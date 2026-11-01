@@ -24,14 +24,13 @@ import {
 import { Roles } from '../roles/roles.decorator';
 import { RoleEnum } from '../roles/roles.enum';
 import { AuthGuard } from '@nestjs/passport';
-
 import {
   InfinityPaginationResponse,
   InfinityPaginationResponseDto,
 } from '../utils/dto/infinity-pagination-response.dto';
 import { NullableType } from '../utils/types/nullable.type';
 import { QueryUserDto } from './dto/query-user.dto';
-import { User } from './domain/user';
+import { UserEntity } from './entities/user.entity';
 import { UsersService } from './users.service';
 import { RolesGuard } from '../roles/roles.guard';
 import { infinityPagination } from '../utils/infinity-pagination';
@@ -48,19 +47,19 @@ export class UsersController {
   constructor(private readonly usersService: UsersService) {}
 
   @ApiCreatedResponse({
-    type: User,
+    type: UserEntity,
   })
   @SerializeOptions({
     groups: ['admin'],
   })
   @Post()
   @HttpCode(HttpStatus.CREATED)
-  create(@Body() createProfileDto: CreateUserDto): Promise<User> {
+  create(@Body() createProfileDto: CreateUserDto): Promise<UserEntity> {
     return this.usersService.create(createProfileDto);
   }
 
   @ApiOkResponse({
-    type: InfinityPaginationResponse(User),
+    type: InfinityPaginationResponse(UserEntity),
   })
   @SerializeOptions({
     groups: ['admin'],
@@ -69,7 +68,7 @@ export class UsersController {
   @HttpCode(HttpStatus.OK)
   async findAll(
     @Query() query: QueryUserDto,
-  ): Promise<InfinityPaginationResponseDto<User>> {
+  ): Promise<InfinityPaginationResponseDto<UserEntity>> {
     const page = query?.page ?? 1;
     let limit = query?.limit ?? 10;
     if (limit > 50) {
@@ -90,7 +89,7 @@ export class UsersController {
   }
 
   @ApiOkResponse({
-    type: User,
+    type: UserEntity,
   })
   @SerializeOptions({
     groups: ['admin'],
@@ -102,12 +101,14 @@ export class UsersController {
     type: String,
     required: true,
   })
-  findOne(@Param('id') id: User['id']): Promise<NullableType<User>> {
+  findOne(
+    @Param('id') id: UserEntity['id'],
+  ): Promise<NullableType<UserEntity>> {
     return this.usersService.findById(id);
   }
 
   @ApiOkResponse({
-    type: User,
+    type: UserEntity,
   })
   @SerializeOptions({
     groups: ['admin'],
@@ -120,9 +121,9 @@ export class UsersController {
     required: true,
   })
   update(
-    @Param('id') id: User['id'],
+    @Param('id') id: UserEntity['id'],
     @Body() updateProfileDto: UpdateUserDto,
-  ): Promise<User | null> {
+  ): Promise<UserEntity | null> {
     return this.usersService.update(id, updateProfileDto);
   }
 
@@ -133,7 +134,7 @@ export class UsersController {
     required: true,
   })
   @HttpCode(HttpStatus.NO_CONTENT)
-  remove(@Param('id') id: User['id']): Promise<void> {
+  remove(@Param('id') id: UserEntity['id']): Promise<void> {
     return this.usersService.remove(id);
   }
 }

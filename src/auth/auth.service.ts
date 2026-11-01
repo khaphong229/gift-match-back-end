@@ -13,7 +13,6 @@ import bcrypt from 'bcryptjs';
 import { AuthEmailLoginDto } from './dto/auth-email-login.dto';
 import { AuthUpdateDto } from './dto/auth-update.dto';
 import { AuthProvidersEnum } from './auth-providers.enum';
-import { SocialInterface } from '../social/interfaces/social.interface';
 import { AuthRegisterLoginDto } from './dto/auth-register-login.dto';
 import { NullableType } from '../utils/types/nullable.type';
 import { LoginResponseDto } from './dto/login-response.dto';
@@ -24,10 +23,20 @@ import { UsersService } from '../users/users.service';
 import { AllConfigType } from '../config/config.type';
 import { MailService } from '../mail/mail.service';
 import { RoleEnum } from '../roles/roles.enum';
-import { Session } from '../session/domain/session';
+import { SessionEntity } from '../session/entities/session.entity';
 import { SessionService } from '../session/session.service';
 import { StatusEnum } from '../statuses/statuses.enum';
-import { User } from '../users/domain/user';
+import { UserEntity } from '../users/entities/user.entity';
+import { RoleEntity } from '../roles/entities/role.entity';
+import { StatusEntity } from '../statuses/entities/status.entity';
+
+export interface SocialPayload {
+  id: string;
+  firstName?: string;
+  lastName?: string;
+  email?: string;
+  emailVerified?: boolean;
+}
 
 @Injectable()
 export class AuthService {
@@ -98,11 +107,11 @@ export class AuthService {
 
   async validateSocialLogin(
     authProvider: string,
-    socialData: SocialInterface,
+    socialData: SocialPayload,
   ): Promise<LoginResponseDto> {
-    let user: NullableType<User> = null;
+    let user: NullableType<UserEntity> = null;
     const socialEmail = socialData.email?.toLowerCase();
-    let userByEmail: NullableType<User> = null;
+    let userByEmail: NullableType<UserEntity> = null;
 
     if (socialEmail && !socialData.emailVerified) {
       throw new UnprocessableEntityException({
@@ -139,21 +148,14 @@ export class AuthService {
         await this.usersService.update(user.id, user);
       }
     } else if (socialData.id) {
-      const role = {
-        id: RoleEnum.user,
-      };
-      const status = {
-        id: StatusEnum.active,
-      };
-
       user = await this.usersService.create({
         email: socialEmail ?? null,
         firstName: socialData.firstName ?? null,
         lastName: socialData.lastName ?? null,
         socialId: socialData.id,
         provider: authProvider,
-        role,
-        status,
+        role: { id: RoleEnum.user },
+        status: { id: StatusEnum.active },
       });
 
       user = await this.usersService.findById(user.id);
@@ -201,12 +203,8 @@ export class AuthService {
     const user = await this.usersService.create({
       ...dto,
       email: dto.email,
-      role: {
-        id: RoleEnum.user,
-      },
-      status: {
-        id: StatusEnum.inactive,
-      },
+      role: { id: RoleEnum.user },
+      status: { id: StatusEnum.inactive },
     });
 
     const hash = await this.jwtService.signAsync(
@@ -232,11 +230,11 @@ export class AuthService {
   }
 
   async confirmEmail(hash: string): Promise<void> {
-    let userId: User['id'];
+    let userId: UserEntity['id'];
 
     try {
       const jwtData = await this.jwtService.verifyAsync<{
-        confirmEmailUserId: User['id'];
+        confirmEmailUserId: UserEntity['id'];
       }>(hash, {
         secret: this.configService.getOrThrow('auth.confirmEmailSecret', {
           infer: true,
@@ -266,21 +264,19 @@ export class AuthService {
       });
     }
 
-    user.status = {
-      id: StatusEnum.active,
-    };
+    user.status = { id: StatusEnum.active } as StatusEntity;
 
     await this.usersService.update(user.id, user);
   }
 
   async confirmNewEmail(hash: string): Promise<void> {
-    let userId: User['id'];
-    let newEmail: User['email'];
+    let userId: UserEntity['id'];
+    let newEmail: UserEntity['email'];
 
     try {
       const jwtData = await this.jwtService.verifyAsync<{
-        confirmEmailUserId: User['id'];
-        newEmail: User['email'];
+        confirmEmailUserId: UserEntity['id'];
+        newEmail: UserEntity['email'];
       }>(hash, {
         secret: this.configService.getOrThrow('auth.confirmEmailSecret', {
           infer: true,
@@ -309,9 +305,7 @@ export class AuthService {
     }
 
     user.email = newEmail;
-    user.status = {
-      id: StatusEnum.active,
-    };
+    user.status = { id: StatusEnum.active } as StatusEntity;
 
     await this.usersService.update(user.id, user);
   }
@@ -325,8 +319,6 @@ export class AuthService {
         { infer: true },
       );
 
-      // With uniform errors enabled we do not reveal whether the email is
-      // registered: respond exactly like the success case and skip the mail.
       if (uniformErrors) {
         return;
       }
@@ -365,11 +357,11 @@ export class AuthService {
   }
 
   async resetPassword(hash: string, password: string): Promise<void> {
-    let userId: User['id'] | undefined;
+    let userId: UserEntity['id'] | undefined;
 
     try {
       const jwtData = this.jwtService.decode<{
-        forgotUserId?: User['id'];
+        forgotUserId?: UserEntity['id'];
       } | null>(hash);
 
       userId = jwtData?.forgotUserId;
@@ -377,7 +369,7 @@ export class AuthService {
       userId = undefined;
     }
 
-    let user: NullableType<User> = null;
+    let user: NullableType<UserEntity> = null;
 
     if (userId !== undefined && userId !== null) {
       try {
@@ -419,14 +411,14 @@ export class AuthService {
     await this.usersService.update(user.id, user);
   }
 
-  async me(userJwtPayload: JwtPayloadType): Promise<NullableType<User>> {
+  async me(userJwtPayload: JwtPayloadType): Promise<NullableType<UserEntity>> {
     return this.usersService.findById(userJwtPayload.id);
   }
 
   async update(
     userJwtPayload: JwtPayloadType,
     userDto: AuthUpdateDto,
-  ): Promise<NullableType<User>> {
+  ): Promise<NullableType<UserEntity>> {
     const currentUser = await this.usersService.findById(userJwtPayload.id);
 
     if (!currentUser) {
@@ -545,9 +537,7 @@ export class AuthService {
 
     const { token, refreshToken, tokenExpires } = await this.getTokensData({
       id: session.user.id,
-      role: {
-        id: user.role.id,
-      },
+      role: { id: user.role.id } as RoleEntity,
       sessionId: session.id,
       hash,
     });
@@ -585,10 +575,7 @@ export class AuthService {
     });
   }
 
-  private getForgotSecret(user: User): string {
-    // The secret embeds the current password hash, so every outstanding
-    // reset link stops verifying as soon as the password changes — this is
-    // what makes reset links single-use without storing anything extra.
+  private getForgotSecret(user: UserEntity): string {
     const forgotSecret = this.configService.getOrThrow('auth.forgotSecret', {
       infer: true,
     });
@@ -597,10 +584,10 @@ export class AuthService {
   }
 
   private async getTokensData(data: {
-    id: User['id'];
-    role: User['role'];
-    sessionId: Session['id'];
-    hash: Session['hash'];
+    id: UserEntity['id'];
+    role: UserEntity['role'];
+    sessionId: SessionEntity['id'];
+    hash: SessionEntity['hash'];
   }) {
     const tokenExpiresIn = this.configService.getOrThrow('auth.expires', {
       infer: true,

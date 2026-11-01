@@ -1,8 +1,8 @@
-import { Session } from '../../../session/domain/session';
-import { User } from '../../../users/domain/user';
+import { SessionEntity } from '../../../session/entities/session.entity';
+import { UserEntity } from '../../../users/entities/user.entity';
 
-export type JwtPayloadType = Pick<User, 'id' | 'role'> & {
-  sessionId: Session['id'];
+export type JwtPayloadType = Pick<UserEntity, 'id' | 'role'> & {
+  sessionId: SessionEntity['id'];
   iat: number;
   exp: number;
 };

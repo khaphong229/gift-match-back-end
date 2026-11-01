@@ -1,24 +1,19 @@
-import {
-  // common
-  Module,
-} from '@nestjs/common';
-
+import { Module } from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
 import { UsersController } from './users.controller';
-
 import { UsersService } from './users.service';
-import { RelationalUserPersistenceModule } from './infrastructure/persistence/relational/relational-persistence.module';
+import { UserEntity } from './entities/user.entity';
+import { RoleEntity } from '../roles/entities/role.entity';
+import { StatusEntity } from '../statuses/entities/status.entity';
 import { FilesModule } from '../files/files.module';
-
-const infrastructurePersistenceModule = RelationalUserPersistenceModule;
 
 @Module({
   imports: [
-    // import modules, etc.
-    infrastructurePersistenceModule,
+    TypeOrmModule.forFeature([UserEntity, RoleEntity, StatusEntity]),
     FilesModule,
   ],
   controllers: [UsersController],
   providers: [UsersService],
-  exports: [UsersService, infrastructurePersistenceModule],
+  exports: [UsersService],
 })
 export class UsersModule {}

@@ -3,33 +3,32 @@ import {
   Injectable,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { CreateUserDto } from './dto/create-user.dto';
-import { NullableType } from '../utils/types/nullable.type';
-import { FilterUserDto, SortUserDto } from './dto/query-user.dto';
-import { UserRepository } from './infrastructure/persistence/user.repository';
-import { User } from './domain/user';
+import { InjectRepository } from '@nestjs/typeorm';
+import { FindOptionsWhere, In, Repository } from 'typeorm';
 import bcrypt from 'bcryptjs';
-import { AuthProvidersEnum } from '../auth/auth-providers.enum';
+import { CreateUserDto } from './dto/create-user.dto';
+import { UpdateUserDto } from './dto/update-user.dto';
+import { FilterUserDto, SortUserDto } from './dto/query-user.dto';
+import { UserEntity } from './entities/user.entity';
+import { FileEntity } from '../files/entities/file.entity';
+import { RoleEntity } from '../roles/entities/role.entity';
+import { StatusEntity } from '../statuses/entities/status.entity';
 import { FilesService } from '../files/files.service';
+import { AuthProvidersEnum } from '../auth/auth-providers.enum';
 import { RoleEnum } from '../roles/roles.enum';
 import { StatusEnum } from '../statuses/statuses.enum';
+import { NullableType } from '../utils/types/nullable.type';
 import { IPaginationOptions } from '../utils/types/pagination-options';
-import { FileType } from '../files/domain/file';
-import { Role } from '../roles/domain/role';
-import { Status } from '../statuses/domain/status';
-import { UpdateUserDto } from './dto/update-user.dto';
 
 @Injectable()
 export class UsersService {
   constructor(
-    private readonly usersRepository: UserRepository,
+    @InjectRepository(UserEntity)
+    private readonly usersRepository: Repository<UserEntity>,
     private readonly filesService: FilesService,
   ) {}
 
-  async create(createUserDto: CreateUserDto): Promise<User> {
-    // Do not remove comment below.
-    // <creating-property />
-
+  async create(createUserDto: CreateUserDto): Promise<UserEntity> {
     let password: string | undefined = undefined;
 
     if (createUserDto.password) {
@@ -40,10 +39,8 @@ export class UsersService {
     let email: string | null = null;
 
     if (createUserDto.email) {
-      const userObject = await this.usersRepository.findByEmail(
-        createUserDto.email,
-      );
-      if (userObject) {
+      const existingUser = await this.findByEmail(createUserDto.email);
+      if (existingUser) {
         throw new UnprocessableEntityException({
           status: HttpStatus.UNPROCESSABLE_ENTITY,
           errors: {
@@ -54,7 +51,7 @@ export class UsersService {
       email = createUserDto.email;
     }
 
-    let photo: FileType | null | undefined = undefined;
+    let photo: FileEntity | null | undefined = undefined;
 
     if (createUserDto.photo?.id) {
       const fileObject = await this.filesService.findById(
@@ -73,13 +70,13 @@ export class UsersService {
       photo = null;
     }
 
-    let role: Role | undefined = undefined;
+    let role: RoleEntity | undefined = undefined;
 
     if (createUserDto.role?.id) {
-      const roleObject = Object.values(RoleEnum)
+      const roleValid = Object.values(RoleEnum)
         .map(String)
         .includes(String(createUserDto.role.id));
-      if (!roleObject) {
+      if (!roleValid) {
         throw new UnprocessableEntityException({
           status: HttpStatus.UNPROCESSABLE_ENTITY,
           errors: {
@@ -88,18 +85,16 @@ export class UsersService {
         });
       }
 
-      role = {
-        id: createUserDto.role.id,
-      };
+      role = { id: Number(createUserDto.role.id) } as RoleEntity;
     }
 
-    let status: Status | undefined = undefined;
+    let status: StatusEntity | undefined = undefined;
 
     if (createUserDto.status?.id) {
-      const statusObject = Object.values(StatusEnum)
+      const statusValid = Object.values(StatusEnum)
         .map(String)
         .includes(String(createUserDto.status.id));
-      if (!statusObject) {
+      if (!statusValid) {
         throw new UnprocessableEntityException({
           status: HttpStatus.UNPROCESSABLE_ENTITY,
           errors: {
@@ -108,24 +103,22 @@ export class UsersService {
         });
       }
 
-      status = {
-        id: createUserDto.status.id,
-      };
+      status = { id: Number(createUserDto.status.id) } as StatusEntity;
     }
 
-    return this.usersRepository.create({
-      // Do not remove comment below.
-      // <creating-property-payload />
+    const entity = this.usersRepository.create({
       firstName: createUserDto.firstName,
       lastName: createUserDto.lastName,
-      email: email,
-      password: password,
-      photo: photo,
-      role: role,
-      status: status,
+      email,
+      password,
+      photo,
+      role,
+      status,
       provider: createUserDto.provider ?? AuthProvidersEnum.email,
       socialId: createUserDto.socialId,
     });
+
+    return this.usersRepository.save(entity);
   }
 
   findManyWithPagination({
@@ -136,65 +129,81 @@ export class UsersService {
     filterOptions?: FilterUserDto | null;
     sortOptions?: SortUserDto[] | null;
     paginationOptions: IPaginationOptions;
-  }): Promise<User[]> {
-    return this.usersRepository.findManyWithPagination({
-      filterOptions,
-      sortOptions,
-      paginationOptions,
+  }): Promise<UserEntity[]> {
+    const where: FindOptionsWhere<UserEntity> = {};
+    if (filterOptions?.roles?.length) {
+      where.role = filterOptions.roles.map((role) => ({
+        id: Number(role.id),
+      }));
+    }
+
+    return this.usersRepository.find({
+      skip: (paginationOptions.page - 1) * paginationOptions.limit,
+      take: paginationOptions.limit,
+      where,
+      order: sortOptions?.reduce(
+        (accumulator, sort) => ({
+          ...accumulator,
+          [sort.orderBy]: sort.order,
+        }),
+        {},
+      ),
     });
   }
 
-  findById(id: User['id']): Promise<NullableType<User>> {
-    return this.usersRepository.findById(id);
+  findById(id: UserEntity['id']): Promise<NullableType<UserEntity>> {
+    return this.usersRepository.findOne({
+      where: { id: Number(id) },
+    });
   }
 
-  findByIds(ids: User['id'][]): Promise<User[]> {
-    return this.usersRepository.findByIds(ids);
+  findByIds(ids: UserEntity['id'][]): Promise<UserEntity[]> {
+    return this.usersRepository.find({
+      where: { id: In(ids.map(Number)) },
+    });
   }
 
-  findByEmail(email: User['email']): Promise<NullableType<User>> {
-    return this.usersRepository.findByEmail(email);
+  findByEmail(email: UserEntity['email']): Promise<NullableType<UserEntity>> {
+    if (!email) return Promise.resolve(null);
+    return this.usersRepository.findOne({
+      where: { email },
+    });
   }
 
   findBySocialIdAndProvider({
     socialId,
     provider,
   }: {
-    socialId: User['socialId'];
-    provider: User['provider'];
-  }): Promise<NullableType<User>> {
-    return this.usersRepository.findBySocialIdAndProvider({
-      socialId,
-      provider,
+    socialId: UserEntity['socialId'];
+    provider: UserEntity['provider'];
+  }): Promise<NullableType<UserEntity>> {
+    if (!socialId || !provider) return Promise.resolve(null);
+    return this.usersRepository.findOne({
+      where: { socialId, provider },
     });
   }
 
   async update(
-    id: User['id'],
+    id: UserEntity['id'],
     updateUserDto: UpdateUserDto,
-  ): Promise<User | null> {
-    // Do not remove comment below.
-    // <updating-property />
+  ): Promise<UserEntity | null> {
+    const entity = await this.findById(id);
 
-    let password: string | undefined = undefined;
+    if (!entity) {
+      return null;
+    }
 
     if (updateUserDto.password) {
-      const userObject = await this.usersRepository.findById(id);
-
-      if (userObject && userObject?.password !== updateUserDto.password) {
+      if (entity.password !== updateUserDto.password) {
         const salt = await bcrypt.genSalt();
-        password = await bcrypt.hash(updateUserDto.password, salt);
+        entity.password = await bcrypt.hash(updateUserDto.password, salt);
       }
     }
 
-    let email: string | null | undefined = undefined;
-
     if (updateUserDto.email) {
-      const userObject = await this.usersRepository.findByEmail(
-        updateUserDto.email,
-      );
+      const existingUser = await this.findByEmail(updateUserDto.email);
 
-      if (userObject && userObject.id !== id) {
+      if (existingUser && existingUser.id !== Number(id)) {
         throw new UnprocessableEntityException({
           status: HttpStatus.UNPROCESSABLE_ENTITY,
           errors: {
@@ -203,12 +212,10 @@ export class UsersService {
         });
       }
 
-      email = updateUserDto.email;
+      entity.email = updateUserDto.email;
     } else if (updateUserDto.email === null) {
-      email = null;
+      entity.email = null;
     }
-
-    let photo: FileType | null | undefined = undefined;
 
     if (updateUserDto.photo?.id) {
       const fileObject = await this.filesService.findById(
@@ -222,18 +229,16 @@ export class UsersService {
           },
         });
       }
-      photo = fileObject;
+      entity.photo = fileObject;
     } else if (updateUserDto.photo === null) {
-      photo = null;
+      entity.photo = null;
     }
 
-    let role: Role | undefined = undefined;
-
     if (updateUserDto.role?.id) {
-      const roleObject = Object.values(RoleEnum)
+      const roleValid = Object.values(RoleEnum)
         .map(String)
         .includes(String(updateUserDto.role.id));
-      if (!roleObject) {
+      if (!roleValid) {
         throw new UnprocessableEntityException({
           status: HttpStatus.UNPROCESSABLE_ENTITY,
           errors: {
@@ -242,18 +247,14 @@ export class UsersService {
         });
       }
 
-      role = {
-        id: updateUserDto.role.id,
-      };
+      entity.role = { id: Number(updateUserDto.role.id) } as RoleEntity;
     }
 
-    let status: Status | undefined = undefined;
-
     if (updateUserDto.status?.id) {
-      const statusObject = Object.values(StatusEnum)
+      const statusValid = Object.values(StatusEnum)
         .map(String)
         .includes(String(updateUserDto.status.id));
-      if (!statusObject) {
+      if (!statusValid) {
         throw new UnprocessableEntityException({
           status: HttpStatus.UNPROCESSABLE_ENTITY,
           errors: {
@@ -262,27 +263,26 @@ export class UsersService {
         });
       }
 
-      status = {
-        id: updateUserDto.status.id,
-      };
+      entity.status = { id: Number(updateUserDto.status.id) } as StatusEntity;
     }
 
-    return this.usersRepository.update(id, {
-      // Do not remove comment below.
-      // <updating-property-payload />
-      firstName: updateUserDto.firstName,
-      lastName: updateUserDto.lastName,
-      email,
-      password,
-      photo,
-      role,
-      status,
-      provider: updateUserDto.provider,
-      socialId: updateUserDto.socialId,
-    });
+    if (updateUserDto.firstName !== undefined) {
+      entity.firstName = updateUserDto.firstName;
+    }
+    if (updateUserDto.lastName !== undefined) {
+      entity.lastName = updateUserDto.lastName;
+    }
+    if (updateUserDto.provider !== undefined) {
+      entity.provider = updateUserDto.provider;
+    }
+    if (updateUserDto.socialId !== undefined) {
+      entity.socialId = updateUserDto.socialId;
+    }
+
+    return this.usersRepository.save(entity);
   }
 
-  async remove(id: User['id']): Promise<void> {
-    await this.usersRepository.remove(id);
+  async remove(id: UserEntity['id']): Promise<void> {
+    await this.usersRepository.softDelete(Number(id));
   }
 }

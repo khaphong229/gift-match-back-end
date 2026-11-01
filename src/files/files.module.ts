@@ -1,31 +1,60 @@
 import {
-  // common
+  HttpStatus,
   Module,
+  UnprocessableEntityException,
 } from '@nestjs/common';
-import { RelationalFilePersistenceModule } from './infrastructure/persistence/relational/relational-persistence.module';
+import { randomStringGenerator } from '@nestjs/common/utils/random-string-generator.util';
+import { ConfigModule, ConfigService } from '@nestjs/config';
+import { MulterModule } from '@nestjs/platform-express';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { diskStorage } from 'multer';
+import { AllConfigType } from '../config/config.type';
+import { FileEntity } from './entities/file.entity';
+import { FilesController } from './files.controller';
 import { FilesService } from './files.service';
-import fileConfig from './config/file.config';
-import { FileConfig, FileDriver } from './config/file-config.type';
-import { FilesLocalModule } from './infrastructure/uploader/local/files.module';
-import { FilesS3Module } from './infrastructure/uploader/s3/files.module';
-import { FilesS3PresignedModule } from './infrastructure/uploader/s3-presigned/files.module';
-
-const infrastructurePersistenceModule = RelationalFilePersistenceModule;
-
-const infrastructureUploaderModule =
-  (fileConfig() as FileConfig).driver === FileDriver.LOCAL
-    ? FilesLocalModule
-    : (fileConfig() as FileConfig).driver === FileDriver.S3
-      ? FilesS3Module
-      : FilesS3PresignedModule;
 
 @Module({
   imports: [
-    // import modules, etc.
-    infrastructurePersistenceModule,
-    infrastructureUploaderModule,
+    TypeOrmModule.forFeature([FileEntity]),
+    MulterModule.registerAsync({
+      imports: [ConfigModule],
+      inject: [ConfigService],
+      useFactory: (configService: ConfigService<AllConfigType>) => ({
+        fileFilter: (request, file, callback) => {
+          if (!file.originalname.match(/\.(jpg|jpeg|png|gif|webp)$/i)) {
+            return callback(
+              new UnprocessableEntityException({
+                status: HttpStatus.UNPROCESSABLE_ENTITY,
+                errors: {
+                  file: `cantUploadFileType`,
+                },
+              }),
+              false,
+            );
+          }
+
+          callback(null, true);
+        },
+        storage: diskStorage({
+          destination: './files',
+          filename: (request, file, callback) => {
+            callback(
+              null,
+              `${randomStringGenerator()}.${file.originalname
+                .split('.')
+                .pop()
+                ?.toLowerCase()}`,
+            );
+          },
+        }),
+        limits: {
+          fileSize: configService.get('file.maxFileSize', { infer: true }),
+        },
+      }),
+    }),
   ],
+  controllers: [FilesController],
   providers: [FilesService],
-  exports: [FilesService, infrastructurePersistenceModule],
+  exports: [FilesService],
 })
 export class FilesModule {}

@@ -6,7 +6,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { Transform, Type, plainToInstance } from 'class-transformer';
-import { User } from '../domain/user';
+import { UserEntity } from '../entities/user.entity';
 import { RoleDto } from '../../roles/dto/role.dto';
 
 export class FilterUserDto {
@@ -21,7 +21,7 @@ export class SortUserDto {
   @ApiProperty()
   @Type(() => String)
   @IsString()
-  orderBy: keyof User;
+  orderBy: keyof UserEntity;
 
   @ApiProperty()
   @IsString()

@@ -1,15 +1,11 @@
-import {
-  // common
-  Module,
-} from '@nestjs/common';
-import { RelationalSessionPersistenceModule } from './infrastructure/persistence/relational/relational-persistence.module';
+import { Module } from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { SessionEntity } from './entities/session.entity';
 import { SessionService } from './session.service';
 
-const infrastructurePersistenceModule = RelationalSessionPersistenceModule;
-
 @Module({
-  imports: [infrastructurePersistenceModule],
+  imports: [TypeOrmModule.forFeature([SessionEntity])],
   providers: [SessionService],
-  exports: [SessionService, infrastructurePersistenceModule],
+  exports: [SessionService],
 })
 export class SessionModule {}

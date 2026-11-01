@@ -22,7 +22,7 @@ import { AuthGuard } from '@nestjs/passport';
 import { AuthRegisterLoginDto } from './dto/auth-register-login.dto';
 import { LoginResponseDto } from './dto/login-response.dto';
 import { NullableType } from '../utils/types/nullable.type';
-import { User } from '../users/domain/user';
+import { UserEntity } from '../users/entities/user.entity';
 import { RefreshResponseDto } from './dto/refresh-response.dto';
 import type { RequestWithUser } from '../utils/types/request-with-user.type';
 import type { JwtPayloadType } from './strategies/types/jwt-payload.type';
@@ -94,12 +94,12 @@ export class AuthController {
   @Get('me')
   @UseGuards(AuthGuard('jwt'))
   @ApiOkResponse({
-    type: User,
+    type: UserEntity,
   })
   @HttpCode(HttpStatus.OK)
   public me(
     @Request() request: RequestWithUser<JwtPayloadType>,
-  ): Promise<NullableType<User>> {
+  ): Promise<NullableType<UserEntity>> {
     return this.service.me(request.user);
   }
 
@@ -142,12 +142,12 @@ export class AuthController {
   @UseGuards(AuthGuard('jwt'))
   @HttpCode(HttpStatus.OK)
   @ApiOkResponse({
-    type: User,
+    type: UserEntity,
   })
   public update(
     @Request() request: RequestWithUser<JwtPayloadType>,
     @Body() userDto: AuthUpdateDto,
-  ): Promise<NullableType<User>> {
+  ): Promise<NullableType<UserEntity>> {
     return this.service.update(request.user, userDto);
   }
 
