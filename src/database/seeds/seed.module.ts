@@ -5,9 +5,9 @@ import { DataSource, DataSourceOptions } from 'typeorm';
 import { TypeOrmConfigService } from '../typeorm-config.service';
 import databaseConfig from '../config/database.config';
 import appConfig from '../../config/app.config';
-import { RoleEntity } from '../../roles/entities/role.entity';
-import { StatusEntity } from '../../statuses/entities/status.entity';
-import { UserEntity } from '../../users/entities/user.entity';
+import { RoleEntity } from '../../modules/roles/entities/role.entity';
+import { StatusEntity } from '../../modules/statuses/entities/status.entity';
+import { UserEntity } from '../../modules/users/entities/user.entity';
 import { InitialSeedService } from './initial-seed.service';
 
 @Module({

@@ -2,19 +2,19 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { DataSource, DataSourceOptions } from 'typeorm';
-import { UsersModule } from './users/users.module';
-import { FilesModule } from './files/files.module';
-import { AuthModule } from './auth/auth.module';
-import { SessionModule } from './session/session.module';
-import { MailModule } from './mail/mail.module';
-import { HomeModule } from './home/home.module';
+import { UsersModule } from './modules/users/users.module';
+import { FilesModule } from './modules/files/files.module';
+import { AuthModule } from './modules/auth/auth.module';
+import { SessionModule } from './modules/session/session.module';
+import { MailModule } from './modules/mail/mail.module';
+import { HomeModule } from './modules/home/home.module';
 import { TypeOrmConfigService } from './database/typeorm-config.service';
 import databaseConfig from './database/config/database.config';
-import authConfig from './auth/config/auth.config';
-import googleConfig from './auth/config/google.config';
+import authConfig from './modules/auth/config/auth.config';
+import googleConfig from './modules/auth/config/google.config';
 import appConfig from './config/app.config';
-import mailConfig from './mail/config/mail.config';
-import fileConfig from './files/config/file.config';
+import mailConfig from './modules/mail/config/mail.config';
+import fileConfig from './modules/files/config/file.config';
 
 @Module({
   imports: [

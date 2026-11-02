@@ -2,11 +2,11 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import bcrypt from 'bcryptjs';
-import { RoleEntity } from '../../roles/entities/role.entity';
-import { RoleEnum } from '../../roles/roles.enum';
-import { StatusEntity } from '../../statuses/entities/status.entity';
-import { StatusEnum } from '../../statuses/statuses.enum';
-import { UserEntity } from '../../users/entities/user.entity';
+import { RoleEntity } from '../../modules/roles/entities/role.entity';
+import { RoleEnum } from '../../modules/roles/roles.enum';
+import { StatusEntity } from '../../modules/statuses/entities/status.entity';
+import { StatusEnum } from '../../modules/statuses/statuses.enum';
+import { UserEntity } from '../../modules/users/entities/user.entity';
 
 @Injectable()
 export class InitialSeedService {
