@@ -1,7 +1,13 @@
-import { HttpException, ServiceUnavailableException } from '@nestjs/common';
+import {
+  HttpException,
+  HttpStatus,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { ResilientHttpService } from './resilient-http.service';
+import { getServiceUrl } from './service-registry.constant';
+import { throwBusinessRuleError } from './business-exception.helper';
 
-describe('ResilientHttpService', () => {
+describe('ResilientHttpService & Shared Contracts', () => {
   let service: ResilientHttpService;
   const originalFetch = global.fetch;
 
@@ -11,6 +17,24 @@ describe('ResilientHttpService', () => {
 
   afterEach(() => {
     global.fetch = originalFetch;
+  });
+
+  it('should resolve default service URLs from SERVICE_REGISTRY', () => {
+    expect(getServiceUrl('user-service')).toContain('3001');
+    expect(getServiceUrl('catalog-service')).toContain('3002');
+    expect(getServiceUrl('matching-service')).toContain('3003');
+    expect(getServiceUrl('reminder-service')).toContain('3004');
+    expect(getServiceUrl('billing-service')).toContain('3005');
+  });
+
+  it('should throw standardized 4xx HttpException via throwBusinessRuleError', () => {
+    expect(() =>
+      throwBusinessRuleError(
+        HttpStatus.CONFLICT,
+        'DUPLICATE_SKU',
+        'Mã SKU đã tồn tại',
+      ),
+    ).toThrow(HttpException);
   });
 
   it('should not retry on 4xx business logic error and keep circuit CLOSED', async () => {
@@ -25,7 +49,6 @@ describe('ResilientHttpService', () => {
           }),
         ),
     });
-    // Cast jest mock to typeof global.fetch for test isolation
     global.fetch = mockFetch as unknown as typeof global.fetch;
 
     await expect(
@@ -47,7 +70,6 @@ describe('ResilientHttpService', () => {
       status: 503,
       text: () => Promise.resolve(JSON.stringify({ message: 'Down' })),
     });
-    // Cast jest mock to typeof global.fetch for test isolation
     global.fetch = mockFetch as unknown as typeof global.fetch;
 
     for (let i = 0; i < 3; i++) {

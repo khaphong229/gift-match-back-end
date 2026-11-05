@@ -1,0 +1,24 @@
+# Cursor Rules — GiftMatch Backend Microservices Monorepo
+
+Bạn đang làm việc trên kho mã nguồn **GiftMatch Backend (NestJS 11 Microservices Monorepo)**. Hãy đọc `CLAUDE.md` và tuân thủ tuyệt đối các quy tắc sau:
+
+1. **Ranh giới 6 Apps & 5 Databases (`Database-per-Service`)**:
+   - `apps/api-gateway` (`:8080`): Điểm vào duy nhất, chỉ định tuyến + kiểm tra JWT + Rate Limit. CẤM viết logic nghiệp vụ hoặc kết nối DB tại đây.
+   - `apps/user-service` (`:3001`, `user_db` — Tú): Auth, Users, Recipients, Wishlists.
+   - `apps/catalog-service` (`:3002`, `catalog_db` — Phong): Products, Tags, Gift Meanings, Affiliate, Discovery.
+   - `apps/matching-service` (`:3003`, `matching_db` — Minh): Gift Matching 2 tầng & Luồng Saga nhiều bước.
+   - `apps/reminder-service` (`:3004`, `reminder_db` — Hòa): Lịch Âm/Dương & Nhắc hẹn Push/Email.
+   - `apps/billing-service` (`:3005`, `billing_db` — Phúc): Gói VIP VietQR & Ví Gift Coin/Streak.
+   - **CẤM** tạo khóa ngoại `@ManyToOne` hoặc SQL `JOIN` giữa các bảng thuộc 2 service khác nhau.
+
+2. **Giao tiếp liên Service & Xử lý lỗi**:
+   - Bắt buộc dùng `ResilientHttpService`, `getServiceUrl`, và `throwBusinessRuleError` từ `@app/common`.
+   - Không bao giờ retry lỗi nghiệp vụ `4xx`.
+   - Giữ nguyên cơ chế Saga Compensation (hoàn Coin khi lỗi) ở `matching-service` và Graceful Fallback ở `reminder-service` / `user-service`.
+
+3. **Quy tắc ESLint & Jest (Chặn lỗi khi commit)**:
+   - Cấm `: any` và `as any`.
+   - Cấm `async` trên hàm không có `await`.
+   - Bắt buộc `{ infer: true }` trong `configService.get('...', { infer: true })`.
+   - Tên hàm test `it(...)` bắt buộc bắt đầu bằng `should` (`it('should ...')`).
+   - Sau khi sửa code, luôn chạy: `npm run lint -- --fix && npm run build && npm test`.
