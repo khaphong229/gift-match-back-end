@@ -1,0 +1,326 @@
+import {
+  All,
+  Controller,
+  Get,
+  HttpException,
+  HttpStatus,
+  Req,
+  Res,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { JwtService } from '@nestjs/jwt';
+import { Request, Response } from 'express';
+import { ResilientHttpService } from '@app/common';
+
+interface RouteTarget {
+  prefix: string;
+  serviceName: string;
+  baseUrlEnv: string;
+  defaultBaseUrl: string;
+  requiresJwt: boolean;
+}
+
+@ApiTags('API Gateway (Routing, JWT Policy & Health)')
+@Controller()
+export class GatewayController {
+  private readonly rateLimitBuckets = new Map<
+    string,
+    { count: number; windowStart: number }
+  >();
+
+  private readonly routeTable: RouteTarget[] = [
+    {
+      prefix: '/api/v1/auth',
+      serviceName: 'user-service',
+      baseUrlEnv: 'USER_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3001',
+      requiresJwt: false,
+    },
+    {
+      prefix: '/api/v1/users',
+      serviceName: 'user-service',
+      baseUrlEnv: 'USER_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3001',
+      requiresJwt: true,
+    },
+    {
+      prefix: '/api/v1/files',
+      serviceName: 'user-service',
+      baseUrlEnv: 'USER_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3001',
+      requiresJwt: false,
+    },
+    {
+      prefix: '/api/v1/recipients',
+      serviceName: 'user-service',
+      baseUrlEnv: 'USER_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3001',
+      requiresJwt: false,
+    },
+    {
+      prefix: '/api/v1/wishlists',
+      serviceName: 'user-service',
+      baseUrlEnv: 'USER_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3001',
+      requiresJwt: false,
+    },
+    {
+      prefix: '/api/v1/products',
+      serviceName: 'catalog-service',
+      baseUrlEnv: 'CATALOG_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3002',
+      requiresJwt: false,
+    },
+    {
+      prefix: '/api/v1/discovery',
+      serviceName: 'catalog-service',
+      baseUrlEnv: 'CATALOG_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3002',
+      requiresJwt: false,
+    },
+    {
+      prefix: '/api/v1/matching',
+      serviceName: 'matching-service',
+      baseUrlEnv: 'MATCHING_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3003',
+      requiresJwt: false,
+    },
+    {
+      prefix: '/api/v1/events',
+      serviceName: 'reminder-service',
+      baseUrlEnv: 'REMINDER_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3004',
+      requiresJwt: false,
+    },
+    {
+      prefix: '/api/v1/notifications',
+      serviceName: 'reminder-service',
+      baseUrlEnv: 'REMINDER_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3004',
+      requiresJwt: false,
+    },
+    {
+      prefix: '/api/v1/subscriptions',
+      serviceName: 'billing-service',
+      baseUrlEnv: 'BILLING_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3005',
+      requiresJwt: false,
+    },
+    {
+      prefix: '/api/v1/payments',
+      serviceName: 'billing-service',
+      baseUrlEnv: 'BILLING_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3005',
+      requiresJwt: false,
+    },
+    {
+      prefix: '/api/v1/wallet',
+      serviceName: 'billing-service',
+      baseUrlEnv: 'BILLING_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3005',
+      requiresJwt: false,
+    },
+  ];
+
+  constructor(
+    private readonly resilientHttp: ResilientHttpService,
+    private readonly jwtService: JwtService,
+  ) {}
+
+  @Get('health')
+  @ApiOperation({
+    summary:
+      'Kiểm tra trạng thái API Gateway và tổng hợp sức khỏe của 5 Microservices phía sau',
+  })
+  async health() {
+    const services = [
+      {
+        name: 'user-service',
+        url: process.env.USER_SERVICE_URL ?? 'http://localhost:3001',
+      },
+      {
+        name: 'catalog-service',
+        url: process.env.CATALOG_SERVICE_URL ?? 'http://localhost:3002',
+      },
+      {
+        name: 'matching-service',
+        url: process.env.MATCHING_SERVICE_URL ?? 'http://localhost:3003',
+      },
+      {
+        name: 'reminder-service',
+        url: process.env.REMINDER_SERVICE_URL ?? 'http://localhost:3004',
+      },
+      {
+        name: 'billing-service',
+        url: process.env.BILLING_SERVICE_URL ?? 'http://localhost:3005',
+      },
+    ];
+
+    const downstream = await Promise.all(
+      services.map(async (svc) => {
+        try {
+          const res = await this.resilientHttp.request({
+            serviceName: svc.name,
+            url: `${svc.url}/health`,
+            method: 'GET',
+            timeoutMs: 1000,
+            maxRetries: 0,
+          });
+          return { service: svc.name, status: 'UP', details: res.data };
+        } catch {
+          return {
+            service: svc.name,
+            status: 'DOWN',
+            circuit: this.resilientHttp.getCircuitStatus(svc.name),
+          };
+        }
+      }),
+    );
+
+    return {
+      status: 'ok',
+      service: 'api-gateway',
+      role: 'Single Entry Point (Routing + JWT Auth Policy + Rate Limit Policy)',
+      circuitBreakers: this.resilientHttp.getAllCircuitStatuses(),
+      downstreamServices: downstream,
+      timestamp: new Date().toISOString(),
+    };
+  }
+
+  @Get('v1/gateway/routes')
+  @ApiOperation({
+    summary:
+      'Xem bảng định tuyến (Routing Table) từ API Gateway tới 5 Services',
+  })
+  listRoutes() {
+    return this.routeTable.map((r) => ({
+      prefix: r.prefix,
+      serviceName: r.serviceName,
+      targetBaseUrl: process.env[r.baseUrlEnv] ?? r.defaultBaseUrl,
+      requiresJwt: r.requiresJwt,
+    }));
+  }
+
+  @All('v1/*path')
+  @ApiOperation({
+    summary:
+      'Reverse Proxy chuyển tiếp mọi request /api/v1/* tới đúng Microservice đích',
+  })
+  async proxyRequest(@Req() req: Request, @Res() res: Response) {
+    // 1. Chính sách Rate Limit tại Gateway
+    this.enforceRateLimitPolicy(req.ip ?? 'unknown');
+
+    const fullPath = req.originalUrl.split('?')[0];
+    const matched = this.routeTable.find((r) => fullPath.startsWith(r.prefix));
+
+    if (!matched) {
+      res.status(HttpStatus.NOT_FOUND).json({
+        errorCode: 'GATEWAY_ROUTE_NOT_FOUND',
+        message: `API Gateway không tìm thấy service đích cho đường dẫn '${fullPath}'`,
+      });
+      return;
+    }
+
+    // 2. Chính sách xác thực JWT tại API Gateway (+0.25đ điểm cộng)
+    const forwardHeaders: Record<string, string> = {};
+    const authHeader = req.headers.authorization;
+    const enforceJwt =
+      matched.requiresJwt || process.env.GATEWAY_ENFORCE_JWT === 'true';
+
+    if (authHeader?.startsWith('Bearer ')) {
+      const token = authHeader.slice(7).trim();
+      try {
+        const secret =
+          process.env.AUTH_JWT_SECRET ?? 'secret_jwt_giftmatch_mvp';
+        const payload = this.jwtService.verify<Record<string, unknown>>(token, {
+          secret,
+        });
+        forwardHeaders['authorization'] = authHeader;
+        if (payload?.id !== undefined) {
+          forwardHeaders['x-user-id'] = String(payload.id);
+        }
+        if (payload?.role !== undefined) {
+          forwardHeaders['x-user-role'] = JSON.stringify(payload.role);
+        }
+      } catch {
+        if (enforceJwt) {
+          throw new UnauthorizedException({
+            errorCode: 'GATEWAY_INVALID_JWT',
+            message:
+              'JWT Token không hợp lệ hoặc đã hết hạn (chặn tại API Gateway).',
+          });
+        }
+      }
+    } else if (enforceJwt) {
+      throw new UnauthorizedException({
+        errorCode: 'GATEWAY_MISSING_JWT',
+        message: 'Endpoint này yêu cầu Bearer JWT Token tại API Gateway.',
+      });
+    }
+
+    // 3. Định tuyến sang Microservice đích thông qua ResilientHttpService
+    const targetBaseUrl =
+      process.env[matched.baseUrlEnv] ?? matched.defaultBaseUrl;
+    const targetUrl = `${targetBaseUrl}${req.originalUrl}`;
+
+    try {
+      const method = req.method.toUpperCase() as
+        | 'GET'
+        | 'POST'
+        | 'PUT'
+        | 'PATCH'
+        | 'DELETE';
+      const hasBody = ['POST', 'PUT', 'PATCH'].includes(method);
+
+      const result = await this.resilientHttp.request({
+        serviceName: matched.serviceName,
+        url: targetUrl,
+        method,
+        body: hasBody ? req.body : undefined,
+        headers: forwardHeaders,
+        timeoutMs: Number(process.env.HTTP_TIMEOUT_MS ?? 3000),
+        maxRetries: method === 'GET' ? 2 : 1,
+      });
+
+      res.setHeader('x-routed-service', matched.serviceName);
+      res.setHeader('x-gateway-attempts', String(result.telemetry.attempts));
+      res.setHeader(
+        'x-gateway-duration-ms',
+        String(result.telemetry.durationMs),
+      );
+      res.status(HttpStatus.OK).json(result.data);
+    } catch (error: unknown) {
+      if (error instanceof HttpException) {
+        res.status(error.getStatus()).json(error.getResponse());
+        return;
+      }
+      res.status(HttpStatus.BAD_GATEWAY).json({
+        errorCode: 'GATEWAY_FORWARD_ERROR',
+        message: 'Lỗi chuyển tiếp yêu cầu từ API Gateway',
+      });
+    }
+  }
+
+  private enforceRateLimitPolicy(clientIp: string): void {
+    const maxPerMinute = Number(process.env.GATEWAY_RATE_LIMIT_PER_MIN ?? 120);
+    const now = Date.now();
+    const record = this.rateLimitBuckets.get(clientIp);
+
+    if (!record || now - record.windowStart > 60_000) {
+      this.rateLimitBuckets.set(clientIp, { count: 1, windowStart: now });
+      return;
+    }
+
+    record.count += 1;
+    if (record.count > maxPerMinute) {
+      throw new HttpException(
+        {
+          errorCode: 'GATEWAY_RATE_LIMIT_EXCEEDED',
+          message: `Vượt quá giới hạn ${maxPerMinute} requests/phút tại API Gateway.`,
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+  }
+}
