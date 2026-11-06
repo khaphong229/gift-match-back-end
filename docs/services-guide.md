@@ -50,7 +50,7 @@ sequenceDiagram
 
 ### 2.2. `SVC-1: apps/user-service` (Cổng `3001` — Phụ trách: Tú — DB: `user_db`)
 - **Phạm vi nghiệp vụ**: `M01 (Auth & Tài khoản)` + `M02 (Hồ sơ người nhận quà - Gift CRM)` + `M08 (Wishlist & Chia sẻ)`.
-- **Các bảng trong `user_db`**: `user`, `session`, `role`, `status`, `file`, `recipient`, `recipient_tag`, `recipient_gift_history`, `wishlist_item`, `wishlist_share`.
+- **Các bảng trong `user_db` (11 bảng)**: `user`, `session`, `role`, `status`, `file`, `recipient`, `recipient_tag` *(khóa theo `tag_slug`)*, `recipient_gift_history`, `recipient_saved_product`, `wishlist_item`, `wishlist_share`.
 - **Đã có sẵn trong code**:
   - `src/modules/auth/*` & `src/modules/users/*`: Đăng ký, đăng nhập Email, đăng nhập Google OAuth, quên mật khẩu, JWT Refresh Token, quản lý User, Upload ảnh (`files`), gửi mail (`mail`).
   - `src/modules/crm/crm.controller.ts`:
@@ -79,7 +79,7 @@ sequenceDiagram
 
 ### 2.4. `SVC-3: apps/matching-service` (Cổng `3003` — Phụ trách: Minh — DB: `matching_db`)
 - **Phạm vi nghiệp vụ**: `M04 (Gợi ý quà tặng 2 tầng, Chấm điểm Rule-based & Lưu kết quả gợi ý)`.
-- **Các bảng trong `matching_db`**: `matching_session`, `matching_recommendation`, `recipient_saved_product`.
+- **Các bảng trong `matching_db` (3 bảng)**: `matching_rule_config` *(trọng số chấm điểm)*, `matching_session`, `matching_recommendation`.
 - **Đã có sẵn trong code (`apps/matching-service/src/matching.controller.ts`)**:
   - `POST /api/v1/matching/sessions`: Thực hiện trọn vẹn **Luồng nghiệp vụ nhiều bước (Saga)** đi qua 4 service (`SVC-3 -> SVC-5 -> SVC-1 -> SVC-2`) và tự động gọi `SVC-5` hoàn lại `10 Coin` nếu `SVC-2` bị lỗi.
   - `GET /api/v1/matching/sessions`, `GET /api/v1/matching/sessions/:id`, `POST /api/v1/matching/saved-products`, `DELETE /api/v1/matching/sessions/:id`.
