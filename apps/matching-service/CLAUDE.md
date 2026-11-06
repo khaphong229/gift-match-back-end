@@ -5,7 +5,7 @@ Kế thừa quy tắc gốc tại [`../../CLAUDE.md`](../../CLAUDE.md) và hư�
 ## Vai trò & Phạm vi dữ liệu
 - **Phụ trách**: **Minh** (`M04 Gợi ý quà tặng 2 tầng, Chấm điểm Rule-based & Luồng Saga nhiều bước`).
 - **Cổng mặc định**: `3003` (`MATCHING_SERVICE_PORT`) — **Database riêng**: `matching_db`.
-- **Các bảng thuộc quyền sở hữu của `matching_db`**: `matching_session`, `matching_recommendation`, `recipient_saved_product`.
+- **Các bảng thuộc quyền sở hữu của `matching_db` (3 bảng)**: `matching_rule_config`, `matching_session`, `matching_recommendation`.
 - **File chính**: `src/matching.controller.ts`, `src/matching.controller.spec.ts`, `src/matching.module.ts`, `src/main.ts`.
 
 ## Quy tắc nghiệp vụ & Luồng nhiều bước (Saga)

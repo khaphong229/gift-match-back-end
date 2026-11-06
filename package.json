@@ -15,6 +15,7 @@
     "schema:drop": "npm run typeorm -- --dataSource=apps/user-service/src/database/data-source.ts schema:drop",
     "seed:run": "ts-node -r tsconfig-paths/register ./apps/user-service/src/database/seeds/run-seed.ts",
     "seed:run:relational": "ts-node -r tsconfig-paths/register ./apps/user-service/src/database/seeds/run-seed.ts",
+    "db:init:docker": "docker exec -i giftmatch-postgres psql -U postgres -f /docker-entrypoint-initdb.d/init-multi-db.sql",
     "prebuild": "rimraf dist",
     "build": "nest build api-gateway && nest build user-service && nest build catalog-service && nest build matching-service && nest build reminder-service && nest build billing-service",
     "build:gateway": "nest build api-gateway",
