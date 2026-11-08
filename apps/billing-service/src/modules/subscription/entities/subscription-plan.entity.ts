@@ -45,10 +45,11 @@ export class SubscriptionPlanEntity {
   @Column({ name: 'billing_cycle_days', type: 'integer' })
   billingCycleDays: number;
 
+  /** DDL: `DEFAULT '{}'::jsonb` (TypeORM chuẩn hoá thành `'{}'`, khớp schema thực tế). */
   @Column({
     name: 'features',
     type: 'jsonb',
-    default: () => "'{}'::jsonb",
+    default: {},
   })
   features: JsonObject;
 

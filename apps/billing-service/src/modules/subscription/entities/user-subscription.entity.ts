@@ -60,11 +60,12 @@ export class UserSubscriptionEntity {
   })
   preferredProvider: string;
 
+  /** DDL: `DEFAULT '{}'::jsonb`, cho phép NULL. */
   @Column({
     name: 'renewal_metadata',
     type: 'jsonb',
     nullable: true,
-    default: () => "'{}'::jsonb",
+    default: {},
   })
   renewalMetadata: JsonObject | null;
 

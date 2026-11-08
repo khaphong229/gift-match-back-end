@@ -99,11 +99,12 @@ export class PaymentTransactionEntity {
   })
   providerTxId: string | null;
 
+  /** DDL: `DEFAULT '{}'::jsonb`, cho phép NULL. */
   @Column({
     name: 'payment_data',
     type: 'jsonb',
     nullable: true,
-    default: () => "'{}'::jsonb",
+    default: {},
   })
   paymentData: JsonObject | null;
 

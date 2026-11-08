@@ -190,9 +190,10 @@ describe('Billing entities ↔ DDL billing_db', () => {
           throw new Error(`${table.name}.${ddlColumn.name} thiếu trong entity`);
         }
         const where = `${table.name}.${ddlColumn.name}`;
-        expect({ where, type: dataSource.driver.normalizeType(column) }).toEqual(
-          { where, type: ddlColumn.type },
-        );
+        expect({
+          where,
+          type: dataSource.driver.normalizeType(column),
+        }).toEqual({ where, type: ddlColumn.type });
         expect({ where, nullable: column.isNullable }).toEqual({
           where,
           nullable: ddlColumn.nullable,
@@ -240,7 +241,10 @@ describe('Billing entities ↔ DDL billing_db', () => {
       const expectedUniques = [
         ...table.columns
           .filter((c) => c.unique)
-          .map((c) => ({ name: `${table.name}_${c.name}_key`, columns: [c.name] })),
+          .map((c) => ({
+            name: `${table.name}_${c.name}_key`,
+            columns: [c.name],
+          })),
         ...table.compositeUniques,
       ].sort((a, b) => a.name.localeCompare(b.name));
       const actualUniques = metadata.uniques
@@ -375,9 +379,7 @@ describe('Billing entity numeric transformers', () => {
     expect(id.from('42')).toBe(42);
     expect(id.from('9223372036854775807')).toBe('9223372036854775807');
     expect(toLedgerIdContract(42)).toBe(42);
-    expect(() => toLedgerIdContract('9223372036854775807')).toThrow(
-      RangeError,
-    );
+    expect(() => toLedgerIdContract('9223372036854775807')).toThrow(RangeError);
   });
 
   it('should keep probability_weight NUMERIC(5,2) without float drift', () => {
