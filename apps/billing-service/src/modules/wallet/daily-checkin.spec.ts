@@ -273,4 +273,3 @@ describe('Daily Check-in & Status/Streak (M10 — unit + HTTP e2e)', () => {
     }
   });
 });
-

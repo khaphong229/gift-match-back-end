@@ -159,4 +159,3 @@ export function listMonthCalendarDates(month: string): {
     dates,
   };
 }
-
