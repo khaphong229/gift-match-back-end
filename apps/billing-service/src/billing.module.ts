@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
+import { JwtModule } from '@nestjs/jwt';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ResilientHttpService } from '@app/common';
 import { BillingController } from './billing.controller';
@@ -19,6 +20,8 @@ import { BillingTypeOrmConfigService } from './database/typeorm-config.service';
     TypeOrmModule.forRootAsync({
       useClass: BillingTypeOrmConfigService,
     }),
+    // Secret được truyền ở từng lần verify (BillingJwtAuthGuard) từ ConfigService typed.
+    JwtModule.register({}),
   ],
   controllers: [BillingHealthController, BillingController],
   providers: [ResilientHttpService],

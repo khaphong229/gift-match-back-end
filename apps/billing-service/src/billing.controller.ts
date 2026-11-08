@@ -7,16 +7,32 @@ import {
   HttpCode,
   HttpStatus,
   Post,
-  Query,
 } from '@nestjs/common';
-import { ApiOperation, ApiProperty, ApiTags } from '@nestjs/swagger';
-import { IsInt, IsNotEmpty, IsString, Min } from 'class-validator';
+import {
+  ApiOperation,
+  ApiProperty,
+  ApiPropertyOptional,
+  ApiQuery,
+  ApiTags,
+} from '@nestjs/swagger';
+import { IsInt, IsNotEmpty, IsOptional, IsString, Min } from 'class-validator';
 import { ResilientHttpService } from '@app/common';
+import {
+  ServiceAuth,
+  SignedWebhook,
+  UserAuth,
+} from './common/decorators/auth.decorators';
+import { EffectiveUserId } from './common/decorators/principal.decorator';
 
 export class CheckoutSubscriptionDto {
-  @ApiProperty({ example: 1 })
+  @ApiPropertyOptional({
+    example: 1,
+    description:
+      'Chỉ để tương thích ngược: nếu gửi thì PHẢI trùng userId trong JWT (403 nếu khác).',
+  })
+  @IsOptional()
   @IsInt()
-  userId: number;
+  userId?: number;
 
   @ApiProperty({
     example: 'PLUS_MONTHLY',
@@ -148,11 +164,15 @@ export class BillingController {
 
   @Post('subscriptions/checkout')
   @HttpCode(HttpStatus.CREATED)
+  @UserAuth({ ownership: [{ in: 'body', field: 'userId' }] })
   @ApiOperation({
     summary:
-      'M09: Tạo lệnh thanh toán gói VIP qua VietQR (Quy tắc nghiệp vụ 4xx: Chống đăng ký trùng gói đang kích hoạt)',
+      'M09: Tạo lệnh thanh toán gói VIP qua VietQR (yêu cầu JWT; userId lấy từ JWT; chống đăng ký trùng gói đang kích hoạt)',
   })
-  checkoutSubscription(@Body() dto: CheckoutSubscriptionDto) {
+  checkoutSubscription(
+    @Body() dto: CheckoutSubscriptionDto,
+    @EffectiveUserId() userId: number,
+  ) {
     const plan = this.plans.find((p) => p.code === dto.planCode);
     if (!plan || plan.code === 'FREE') {
       throw new BadRequestException({
@@ -161,7 +181,7 @@ export class BillingController {
       });
     }
 
-    const currentSub = this.activeSubscriptions.get(dto.userId);
+    const currentSub = this.activeSubscriptions.get(userId);
     if (
       currentSub &&
       currentSub.planCode === dto.planCode &&
@@ -173,10 +193,10 @@ export class BillingController {
       });
     }
 
-    const orderCode = `GM${dto.userId}${Date.now().toString().slice(-6)}`;
+    const orderCode = `GM${userId}${Date.now().toString().slice(-6)}`;
     const tx = {
       orderCode,
-      userId: dto.userId,
+      userId,
       planCode: plan.code,
       amount: plan.price,
       provider: dto.provider,
@@ -190,9 +210,10 @@ export class BillingController {
 
   @Post('payments/webhook')
   @HttpCode(HttpStatus.OK)
+  @SignedWebhook('AUTO')
   @ApiOperation({
     summary:
-      'M09: Webhook nhận kết quả chuyển khoản từ SePay/PayOS -> kích hoạt gói & đồng bộ sang SVC-1',
+      'M09: Webhook SePay/PayOS (chỉ chấp nhận callback có chữ ký/khoá provider hợp lệ, không dùng JWT) -> kích hoạt gói & đồng bộ sang SVC-1',
   })
   async handlePaymentWebhook(
     @Body()
@@ -254,12 +275,18 @@ export class BillingController {
   }
 
   @Get('wallet')
+  @UserAuth({ ownership: [{ in: 'query', field: 'userId' }], allowAdmin: true })
+  @ApiQuery({
+    name: 'userId',
+    required: false,
+    description:
+      'Tương thích ngược: bỏ trống = ví của chính mình (từ JWT); user khác chỉ ADMIN được xem.',
+  })
   @ApiOperation({
     summary:
-      'M10: Xem số dư Gift Coin, chuỗi điểm danh Streak & lịch sử biến động',
+      'M10: Xem số dư Gift Coin, chuỗi điểm danh Streak & lịch sử biến động (yêu cầu JWT, chỉ ví của chính mình)',
   })
-  getWallet(@Query('userId') userId?: string) {
-    const uid = userId ? Number(userId) : 1;
+  getWallet(@EffectiveUserId() uid: number) {
     const wallet = this.getOrCreateWallet(uid);
     const ledgers = this.coinLedgers.filter((l) => l.userId === uid);
     return {
@@ -272,12 +299,13 @@ export class BillingController {
 
   @Post('wallet/checkin')
   @HttpCode(HttpStatus.OK)
+  @UserAuth({ ownership: [{ in: 'body', field: 'userId' }] })
   @ApiOperation({
     summary:
-      'M10: Điểm danh hằng ngày nhận Coin (Quy tắc nghiệp vụ 4xx: Chống điểm danh 2 lần trong cùng 1 ngày 409)',
+      'M10: Điểm danh hằng ngày nhận Coin (yêu cầu JWT; chống điểm danh 2 lần trong cùng 1 ngày 409)',
   })
-  dailyCheckin(@Body() body: { userId: number }) {
-    const wallet = this.getOrCreateWallet(body.userId);
+  dailyCheckin(@EffectiveUserId() userId: number) {
+    const wallet = this.getOrCreateWallet(userId);
     const today = new Date().toISOString().slice(0, 10);
 
     // Quy tắc nghiệp vụ trả lỗi 4xx có ý nghĩa (Yêu cầu #3)
@@ -297,17 +325,17 @@ export class BillingController {
 
     const ledger = {
       id: this.coinLedgers.length + 1,
-      userId: body.userId,
+      userId,
       amount: earned,
       balanceAfter: wallet.coinBalance,
       reasonCode: 'DAILY_CHECKIN',
       refId: today,
-      idempotencyKey: `checkin-${body.userId}-${today}`,
+      idempotencyKey: `checkin-${userId}-${today}`,
       createdAt: new Date().toISOString(),
     };
     this.coinLedgers.push(ledger);
     return {
-      userId: body.userId,
+      userId,
       coinsEarned: earned,
       currentStreak: wallet.currentStreak,
       coinBalance: wallet.coinBalance,
@@ -317,9 +345,10 @@ export class BillingController {
 
   @Post('wallet/deduct')
   @HttpCode(HttpStatus.OK)
+  @ServiceAuth(['matching-service'], { allowLegacyLocal: true })
   @ApiOperation({
     summary:
-      'M10: Trừ Coin có kiểm tra số dư >= amount (400) & chống trừ trùng bằng Idempotency-Key (Phục vụ Saga SVC-3)',
+      'M10 [SERVICE]: Trừ Coin có kiểm tra số dư >= amount (400) & chống trừ trùng bằng Idempotency-Key (Saga SVC-3, chỉ service nội bộ)',
   })
   deductCoins(@Body() dto: WalletDeductDto) {
     const existing = this.coinLedgers.find(
@@ -365,9 +394,10 @@ export class BillingController {
 
   @Post('wallet/refund')
   @HttpCode(HttpStatus.OK)
+  @ServiceAuth(['matching-service'], { allowLegacyLocal: true })
   @ApiOperation({
     summary:
-      'M10: Hoàn trả Coin (Compensating Transaction khi luồng Saga tại SVC-3 gặp lỗi hạ tầng ở bước sau)',
+      'M10 [SERVICE]: Hoàn trả Coin (Compensating Transaction khi Saga tại SVC-3 lỗi ở bước sau, chỉ service nội bộ)',
   })
   refundCoins(
     @Body()
@@ -413,9 +443,10 @@ export class BillingController {
 
   @Post('wallet/events/recipient-completed')
   @HttpCode(HttpStatus.OK)
+  @ServiceAuth(['user-service'], { allowLegacyLocal: true })
   @ApiOperation({
     summary:
-      'M10: Consumer Idempotent nhận sự kiện hoàn thiện hồ sơ người nhận từ SVC-1 (+50 Coin, hỗ trợ đẩy lỗi vào DLQ)',
+      'M10 [SERVICE]: Consumer Idempotent nhận sự kiện hoàn thiện hồ sơ người nhận từ SVC-1 (+50 Coin, hỗ trợ DLQ, chỉ service nội bộ)',
   })
   handleRecipientCompletedEvent(
     @Body()

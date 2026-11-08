@@ -31,7 +31,15 @@ describe('buildSecurityConfig', () => {
   it('should allow missing JWT secret outside production but mark it weak (fail closed later)', () => {
     const config = buildSecurityConfig({ NODE_ENV: 'test' });
 
-    expect(config).toEqual({ jwtSecret: null, jwtSecretIsWeak: true });
+    expect(config).toMatchObject({
+      jwtSecret: null,
+      jwtSecretIsWeak: true,
+      serviceTokens: [],
+      allowLegacyUnauthenticatedServiceCalls: false,
+      returnUrlAllowedHosts: [],
+    });
+    expect(config.webhook.sepayApiKeyDigest).toBeNull();
+    expect(config.webhook.payosChecksumKey).toBeNull();
   });
 
   it('should never fall back to the gateway default secret', () => {
