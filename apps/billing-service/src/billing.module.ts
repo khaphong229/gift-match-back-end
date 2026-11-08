@@ -1,15 +1,21 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
-import { JwtModule } from '@nestjs/jwt';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { ResilientHttpService } from '@app/common';
-import { BillingController } from './billing.controller';
 import { BillingHealthController } from './billing-health.controller';
+import { BillingHttpModule } from './common/http/billing-http.module';
 import appConfig from './config/app.config';
 import databaseConfig from './config/database.config';
 import securityConfig from './config/security.config';
 import { BillingTypeOrmConfigService } from './database/typeorm-config.service';
+import { SubscriptionModule } from './modules/subscription/subscription.module';
+import { WalletModule } from './modules/wallet/wallet.module';
 
+/**
+ * Root module SVC-5. Route nghiệp vụ nằm trong feature module:
+ * - SubscriptionModule: /api/v1/subscriptions/*, /api/v1/payments/webhook
+ * - WalletModule: /api/v1/wallet/*
+ * Health (/health, ngoài /api/v1) đăng ký riêng ở root.
+ */
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -20,10 +26,10 @@ import { BillingTypeOrmConfigService } from './database/typeorm-config.service';
     TypeOrmModule.forRootAsync({
       useClass: BillingTypeOrmConfigService,
     }),
-    // Secret được truyền ở từng lần verify (BillingJwtAuthGuard) từ ConfigService typed.
-    JwtModule.register({}),
+    BillingHttpModule,
+    SubscriptionModule,
+    WalletModule,
   ],
-  controllers: [BillingHealthController, BillingController],
-  providers: [ResilientHttpService],
+  controllers: [BillingHealthController],
 })
 export class BillingModule {}

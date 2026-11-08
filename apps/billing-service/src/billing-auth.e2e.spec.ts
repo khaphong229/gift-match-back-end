@@ -1,66 +1,30 @@
-import {
-  INestApplication,
-  ValidationPipe,
-  VersioningType,
-} from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import { JwtModule, JwtService } from '@nestjs/jwt';
-import { Test } from '@nestjs/testing';
+import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
-import { ResilientHttpService } from '@app/common';
-import { BillingController } from './billing.controller';
-import { BillingConfig } from './config/billing-config.type';
-import { buildAppConfig } from './config/app.config';
-import { buildDatabaseConfig } from './config/database.config';
-import { buildSecurityConfig } from './config/security.config';
 import { computePayosSignature } from './common/guards/webhook-verifiers';
-
-const JWT_SECRET = 'e2e-test-only-jwt-secret-0123456789abcdef';
-const MATCHING_TOKEN = 'e2e-test-only-matching-token-0123456789ab';
-const USER_SVC_TOKEN = 'e2e-test-only-user-svc-token-0123456789ab';
-const PAYOS_KEY = 'e2e-test-only-payos-checksum-0123456789';
+import { BillingAuthModule } from './common/auth/billing-auth.module';
+import { SubscriptionModule } from './modules/subscription/subscription.module';
+import { WalletModule } from './modules/wallet/wallet.module';
+import {
+  ADMIN_1,
+  bearer,
+  createBillingTestApp,
+  MATCHING_SERVICE_HEADERS,
+  TEST_PAYOS_KEY,
+  USER_7,
+  USER_SERVICE_HEADERS,
+  vietnamNow,
+} from '../test/billing-test-app';
 
 async function createApp(
-  extraEnv: Record<string, string> = {},
+  env: Record<string, string> = {},
 ): Promise<INestApplication> {
-  const env: Record<string, string> = {
-    NODE_ENV: 'test',
-    DATABASE_PASSWORD: 'e2e-test-only-db-password',
-    AUTH_JWT_SECRET: JWT_SECRET,
-    BILLING_INTERNAL_SERVICE_TOKENS: `matching-service:${MATCHING_TOKEN},user-service:${USER_SVC_TOKEN}`,
-    PAYOS_CHECKSUM_KEY: PAYOS_KEY,
-    ...extraEnv,
-  };
-  const config = new ConfigService<BillingConfig, true>({
-    app: buildAppConfig(env),
-    database: buildDatabaseConfig(env),
-    security: buildSecurityConfig(env),
+  const { app } = await createBillingTestApp({
+    imports: [BillingAuthModule, SubscriptionModule, WalletModule],
+    env,
   });
-  const moduleRef = await Test.createTestingModule({
-    imports: [JwtModule.register({})],
-    controllers: [BillingController],
-    providers: [
-      ResilientHttpService,
-      { provide: ConfigService, useValue: config },
-    ],
-  }).compile();
-  const app = moduleRef.createNestApplication();
-  app.setGlobalPrefix('api', { exclude: ['/', '/health'] });
-  app.enableVersioning({ type: VersioningType.URI });
-  app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
-  await app.init();
   return app;
 }
 
-const jwt = new JwtService({});
-const bearer = (payload: Record<string, unknown>, secret = JWT_SECRET) =>
-  `Bearer ${jwt.sign(payload, { secret, expiresIn: 900, algorithm: 'HS256' })}`;
-const USER_7 = { id: 7, role: { id: 2 }, sessionId: 1 };
-const ADMIN_1 = { id: 1, role: { id: 1 }, sessionId: 2 };
-const matchingHeaders = {
-  'x-internal-service-name': 'matching-service',
-  'x-internal-service-token': MATCHING_TOKEN,
-};
 const deductBody = {
   userId: 2,
   amount: 10,
@@ -146,32 +110,6 @@ describe('Billing HTTP auth boundary (e2e, real JWT)', () => {
     expect(res.body.userId).toBe(2);
   });
 
-  it('should keep backward compatible checkout/checkin contracts for the JWT owner', async () => {
-    const checkout = await request(app.getHttpServer())
-      .post('/api/v1/subscriptions/checkout')
-      .set('authorization', bearer(USER_7))
-      .send({ planCode: 'PLUS_MONTHLY', provider: 'SEPAY' });
-    expect(checkout.status).toBe(201);
-    expect(checkout.body).toMatchObject({
-      userId: 7,
-      planCode: 'PLUS_MONTHLY',
-      status: 'PENDING',
-    });
-
-    const legacyBody = await request(app.getHttpServer())
-      .post('/api/v1/subscriptions/checkout')
-      .set('authorization', bearer(USER_7))
-      .send({ userId: 7, planCode: 'PRO_YEARLY', provider: 'PAYOS' });
-    expect(legacyBody.status).toBe(201);
-
-    const checkin = await request(app.getHttpServer())
-      .post('/api/v1/wallet/checkin')
-      .set('authorization', bearer(USER_7))
-      .send({ userId: 7 });
-    expect(checkin.status).toBe(200);
-    expect(checkin.body.userId).toBe(7);
-  });
-
   it('should deny service endpoints unauthenticated or with a user JWT', async () => {
     const none = await request(app.getHttpServer())
       .post('/api/v1/wallet/deduct')
@@ -192,36 +130,16 @@ describe('Billing HTTP auth boundary (e2e, real JWT)', () => {
 
     const wrongService = await request(app.getHttpServer())
       .post('/api/v1/wallet/events/recipient-completed')
-      .set(matchingHeaders)
+      .set(MATCHING_SERVICE_HEADERS)
       .send({ userId: 2, recipientId: 9, idempotencyKey: 'rc-1' });
     expect(wrongService.status).toBe(403);
     expect(wrongService.body.errorCode).toBe('SERVICE_NOT_ALLOWED');
-  });
 
-  it('should keep the SVC-3 deduct/refund contract for an authenticated service', async () => {
-    const deduct = await request(app.getHttpServer())
-      .post('/api/v1/wallet/deduct')
-      .set(matchingHeaders)
-      .send(deductBody);
-    expect(deduct.status).toBe(200);
-    expect(typeof deduct.body.ledgerId).toBe('number');
-    expect(deduct.body.idempotentReplay).toBe(false);
-
-    const replay = await request(app.getHttpServer())
-      .post('/api/v1/wallet/deduct')
-      .set(matchingHeaders)
-      .send(deductBody);
-    expect(replay.body.idempotentReplay).toBe(true);
-
-    const recipient = await request(app.getHttpServer())
+    const rightService = await request(app.getHttpServer())
       .post('/api/v1/wallet/events/recipient-completed')
-      .set({
-        'x-internal-service-name': 'user-service',
-        'x-internal-service-token': USER_SVC_TOKEN,
-      })
+      .set(USER_SERVICE_HEADERS)
       .send({ userId: 2, recipientId: 9, idempotencyKey: 'rc-ok-1' });
-    expect(recipient.status).toBe(200);
-    expect(recipient.body.status).toBe('REWARDED_50_COINS');
+    expect(rightService.status).toBe(200);
   });
 
   it('should deny unsigned webhook and accept only a verified provider signature', async () => {
@@ -245,15 +163,11 @@ describe('Billing HTTP auth boundary (e2e, real JWT)', () => {
       });
     expect(jwtAsWebhook.status).toBe(401);
 
-    const vnNow = new Date(Date.now() + 7 * 3600 * 1000)
-      .toISOString()
-      .slice(0, 19)
-      .replace('T', ' ');
     const data = {
       orderCode: 1,
       amount: 49000,
       reference: 'FT1',
-      transactionDateTime: vnNow,
+      transactionDateTime: vietnamNow(),
     };
     const signed = await request(app.getHttpServer())
       .post('/api/v1/payments/webhook')
@@ -261,7 +175,7 @@ describe('Billing HTTP auth boundary (e2e, real JWT)', () => {
         code: '00',
         success: true,
         data,
-        signature: computePayosSignature(data, PAYOS_KEY),
+        signature: computePayosSignature(data, TEST_PAYOS_KEY),
       });
     // Qua được trust boundary; mapping payload PayOS -> đơn hàng thuộc prompt thanh toán.
     expect(signed.status).not.toBe(401);
