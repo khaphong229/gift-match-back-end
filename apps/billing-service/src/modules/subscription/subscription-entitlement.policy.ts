@@ -1,4 +1,9 @@
+import { createHash } from 'node:crypto';
 import { BadRequestException } from '@nestjs/common';
+import {
+  CheckoutPaymentMethod,
+  SupportedPaymentProvider,
+} from './payment-provider.adapter';
 
 export const SUBSCRIPTION_TIERS = ['FREE', 'PLUS', 'PRO'] as const;
 export type SubscriptionTier = (typeof SUBSCRIPTION_TIERS)[number];
@@ -23,6 +28,13 @@ export interface SubscriptionPlanCatalogItem {
   currency: 'VND';
   billingCycleDays: number;
   features: SubscriptionPlanFeatures;
+  version?: number;
+}
+
+export interface SubscriptionSnapshotPeriod {
+  billingCycleDays: number;
+  estimatedStartAt: string;
+  estimatedExpiresAt: string;
 }
 
 export interface SubscriptionEntitlementSnapshot {
@@ -31,8 +43,11 @@ export interface SubscriptionEntitlementSnapshot {
   planName: string;
   tier: SubscriptionTier;
   price: number;
+  amount: number;
   currency: 'VND';
   billingCycleDays: number;
+  version: number;
+  period: SubscriptionSnapshotPeriod;
   maxRecipients: number;
   dailyFreeSpins: number;
   bonusCoins: number;
@@ -195,21 +210,62 @@ export function mapPlanFeaturesToCamelCase(
 export function buildPlanEntitlementSnapshot(
   plan: SubscriptionPlanCatalogItem,
   capturedAt: Date = new Date(),
+  planVersion?: number,
 ): SubscriptionEntitlementSnapshot {
+  const version = Math.max(1, Math.trunc(planVersion ?? plan.version ?? 1));
+  const estimatedStartAt = capturedAt.toISOString();
+  const estimatedExpiresAt = new Date(
+    capturedAt.getTime() + plan.billingCycleDays * 24 * 60 * 60 * 1000,
+  ).toISOString();
+
   return {
     planId: plan.id,
     planCode: plan.code,
     planName: plan.name,
     tier: plan.tier,
     price: plan.price,
+    amount: plan.price,
     currency: 'VND',
     billingCycleDays: plan.billingCycleDays,
+    version,
+    period: {
+      billingCycleDays: plan.billingCycleDays,
+      estimatedStartAt,
+      estimatedExpiresAt,
+    },
     maxRecipients: plan.features.maxRecipients,
     dailyFreeSpins: plan.features.dailyFreeSpins,
     bonusCoins: plan.features.bonusCoins,
     features: { ...plan.features },
-    capturedAt: capturedAt.toISOString(),
+    capturedAt: estimatedStartAt,
   };
+}
+
+/**
+ * Tính SHA-256 fingerprint (64 ký tự hex viết thường) cho yêu cầu checkout
+ * để phát hiện tái sử dụng cùng Idempotency-Key với tham số khác.
+ */
+export function computeCheckoutFingerprint(params: {
+  userId: number;
+  planCode: string;
+  paymentMethod: CheckoutPaymentMethod;
+  provider: SupportedPaymentProvider;
+  mandateId: string | null;
+  autoRenewConsent: boolean;
+  returnUrl: string | null;
+  cancelUrl: string | null;
+}): string {
+  const canonical = JSON.stringify({
+    userId: params.userId,
+    planCode: params.planCode.trim().toUpperCase(),
+    paymentMethod: params.paymentMethod,
+    provider: params.provider,
+    mandateId: params.mandateId ? params.mandateId.trim() : null,
+    autoRenewConsent: Boolean(params.autoRenewConsent),
+    returnUrl: params.returnUrl ?? null,
+    cancelUrl: params.cancelUrl ?? null,
+  });
+  return createHash('sha256').update(canonical, 'utf8').digest('hex');
 }
 
 /**

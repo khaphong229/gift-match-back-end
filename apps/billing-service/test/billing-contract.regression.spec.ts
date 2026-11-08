@@ -15,11 +15,15 @@ import {
   USER_SERVICE_HEADERS,
 } from './billing-test-app';
 
+// Full suite chạy song song/cold ts-jest có thể vượt mặc định 5s.
+jest.setTimeout(30000);
+
 const EXPECTED_ROUTES = [
   'GET /health',
   'GET /api/v1/subscriptions/plans',
   'GET /api/v1/subscriptions/me',
   'POST /api/v1/subscriptions/checkout',
+  'GET /api/v1/subscriptions/checkout/:orderId',
   'POST /api/v1/payments/webhook',
   'GET /api/v1/wallet',
   'GET /api/v1/wallet/ledger',
@@ -284,7 +288,12 @@ describe('Billing contract regression (modular controllers)', () => {
             })),
       );
       expect(
-        operations.map((o) => `${o.method.toUpperCase()} ${o.path}`).sort(),
+        operations
+          .map(
+            (o) =>
+              `${o.method.toUpperCase()} ${o.path.replace(/\{(\w+)\}/g, ':$1')}`,
+          )
+          .sort(),
       ).toEqual(EXPECTED_ROUTES.filter((r) => r !== 'GET /health'));
       for (const { op } of operations) {
         expect(op.summary).toMatch(/^M(09|10)/);

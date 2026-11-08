@@ -2,14 +2,19 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   HttpCode,
   HttpStatus,
+  Param,
   Post,
   Query,
 } from '@nestjs/common';
 import {
+  ApiCreatedResponse,
+  ApiHeader,
   ApiOkResponse,
   ApiOperation,
+  ApiParam,
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
@@ -19,7 +24,12 @@ import {
 } from '../../common/decorators/auth.decorators';
 import { EffectiveUserId } from '../../common/decorators/principal.decorator';
 import { SWAGGER_TAG_SUBSCRIPTION } from '../../common/swagger-tags';
-import { CheckoutSubscriptionDto } from './dto/checkout-subscription.dto';
+import {
+  CheckoutOrderDetailResponseDto,
+  CheckoutSubscriptionDto,
+  CheckoutSubscriptionResponseDto,
+  GetCheckoutOrderQueryDto,
+} from './dto/checkout-subscription.dto';
 import { LegacyPaymentWebhookDto } from './dto/legacy-payment-webhook.dto';
 import {
   SubscriptionMeQueryDto,
@@ -27,7 +37,7 @@ import {
   SubscriptionPlanResponseDto,
 } from './dto/subscription.dto';
 import {
-  LegacyCheckoutTransaction,
+  CheckoutResult,
   LegacyWebhookResult,
   SubscriptionPlanView,
   SubscriptionService,
@@ -68,20 +78,75 @@ export class SubscriptionController {
   @Post('checkout')
   @HttpCode(HttpStatus.CREATED)
   @UserAuth({ ownership: [{ in: 'body', field: 'userId' }] })
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: false,
+    description:
+      'Khoá chống tạo trùng lệnh checkout (kết hợp SHA-256 request fingerprint)',
+  })
   @ApiOperation({
     summary:
-      'M09: Tạo lệnh thanh toán gói VIP qua VietQR (yêu cầu JWT; userId lấy từ JWT; chống đăng ký trùng gói đang kích hoạt)',
+      'M09: Tạo lệnh thanh toán gói VIP (2 phương thức duy nhất: BANK_TRANSFER tạo payment-link/VietQR, DIRECT_DEBIT trên mandate ACTIVE; lấy giá từ DB, snapshot & Idempotency-Key)',
   })
+  @ApiCreatedResponse({ type: CheckoutSubscriptionResponseDto })
   @ApiResponse({
     status: 400,
-    description: 'INVALID_SUBSCRIPTION_PLAN hoặc dữ liệu không hợp lệ',
+    description:
+      'INVALID_SUBSCRIPTION_PLAN, UNSUPPORTED_PAYMENT_METHOD, INACTIVE_MANDATE, INVALID_RETURN_URL hoặc dữ liệu không hợp lệ',
   })
-  @ApiResponse({ status: 409, description: 'PLAN_ALREADY_ACTIVE' })
+  @ApiResponse({
+    status: 403,
+    description: 'FORBIDDEN_CROSS_USER_ACCESS hoặc FORBIDDEN_MANDATE_OWNER',
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'PLAN_ALREADY_ACTIVE hoặc IDEMPOTENCY_KEY_REUSED',
+  })
   checkoutSubscription(
     @Body() dto: CheckoutSubscriptionDto,
     @EffectiveUserId() userId: number,
-  ): Promise<LegacyCheckoutTransaction> {
-    return this.subscriptionService.checkout(userId, dto);
+    @Headers('idempotency-key') idempotencyKeyHeader?: string,
+    @Headers('x-idempotency-key') xIdempotencyKeyHeader?: string,
+  ): Promise<CheckoutResult> {
+    return this.subscriptionService.checkout(
+      userId,
+      dto,
+      idempotencyKeyHeader ?? xIdempotencyKeyHeader,
+    );
+  }
+
+  @Get('checkout/:orderId')
+  @UserAuth({
+    ownership: [{ in: 'query', field: 'userId' }],
+    allowAdmin: false,
+  })
+  @ApiParam({
+    name: 'orderId',
+    description: 'Mã đơn thanh toán (orderCode GM... hoặc UUID giao dịch)',
+  })
+  @ApiOperation({
+    summary:
+      'M09: Xem trạng thái xác minh & snapshot lệnh thanh toán theo orderId (chỉ chủ đơn hàng; đối soát an toàn với provider, kiểm tra returnUrl allowlist)',
+  })
+  @ApiOkResponse({ type: CheckoutOrderDetailResponseDto })
+  @ApiResponse({
+    status: 400,
+    description: 'INVALID_RETURN_URL hoặc INVALID_ORDER_ID',
+  })
+  @ApiResponse({
+    status: 403,
+    description: 'FORBIDDEN_CROSS_USER_ACCESS (không phải chủ đơn hàng)',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'CHECKOUT_ORDER_NOT_FOUND',
+  })
+  getCheckoutOrder(
+    @Param('orderId') orderId: string,
+    @Query() query: GetCheckoutOrderQueryDto,
+    @EffectiveUserId() userId: number,
+  ): Promise<CheckoutOrderDetailResponseDto> {
+    return this.subscriptionService.getCheckoutOrder(userId, orderId, query);
   }
 }
 

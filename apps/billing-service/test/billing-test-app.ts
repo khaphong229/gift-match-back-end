@@ -17,6 +17,7 @@ import { BillingConfig } from '../src/config/billing-config.type';
 import { buildAppConfig } from '../src/config/app.config';
 import { buildDatabaseConfig } from '../src/config/database.config';
 import { buildSecurityConfig } from '../src/config/security.config';
+import { buildTingeeConfig } from '../src/config/tingee.config';
 
 /** Giá trị CHỈ dùng cho test (không phải credential thật). */
 export const TEST_JWT_SECRET = 'billing-test-only-jwt-secret-0123456789ab';
@@ -54,6 +55,7 @@ export function buildTestConfig(
     app: buildAppConfig(env),
     database: buildDatabaseConfig(env),
     security: buildSecurityConfig(env),
+    tingee: buildTingeeConfig(env),
   });
 }
 
@@ -96,6 +98,7 @@ export interface SimPlanRow {
   billing_cycle_days: number;
   features: Record<string, unknown>;
   is_active: boolean;
+  version?: number;
   deleted_at?: Date | null;
 }
 
@@ -128,6 +131,9 @@ export interface SimPaymentTransactionRow {
   provider_tx_id: string | null;
   payment_data: Record<string, unknown> | null;
   plan_snapshot: Record<string, unknown> | null;
+  idempotency_key?: string | null;
+  request_fingerprint?: string | null;
+  version?: number;
   expires_at: Date | null;
   status: string;
   paid_at: Date | null;
@@ -585,8 +591,9 @@ export function createInMemoryWalletDataSource(
       // --- subscription_plan ---
       if (
         normalized.startsWith(
-          'SELECT id, code, name, description, price, billing_cycle_days, features, is_active FROM subscription_plan',
-        )
+          'SELECT id, code, name, description, price, billing_cycle_days, features, is_active',
+        ) &&
+        normalized.includes('FROM subscription_plan')
       ) {
         if (normalized.includes('WHERE code = $1')) {
           const code = String(params[0]).trim().toUpperCase();
@@ -597,7 +604,15 @@ export function createInMemoryWalletDataSource(
               (p.deleted_at === null || p.deleted_at === undefined),
           );
           return Promise.resolve(
-            found ? [{ ...found, features: { ...found.features } }] : [],
+            found
+              ? [
+                  {
+                    ...found,
+                    version: found.version ?? 1,
+                    features: { ...found.features },
+                  },
+                ]
+              : [],
           );
         }
         const activeRows = state.plans
@@ -608,7 +623,11 @@ export function createInMemoryWalletDataSource(
           )
           .slice()
           .sort((a, b) => a.price - b.price || a.id - b.id)
-          .map((p) => ({ ...p, features: { ...p.features } }));
+          .map((p) => ({
+            ...p,
+            version: p.version ?? 1,
+            features: { ...p.features },
+          }));
         return Promise.resolve(activeRows);
       }
 
@@ -679,6 +698,20 @@ export function createInMemoryWalletDataSource(
             : params[3]
               ? new Date(String(params[3]))
               : null;
+        const autoRenew =
+          params.length >= 7 && typeof params[6] === 'boolean'
+            ? params[6]
+            : true;
+        const nextBillingAt =
+          params.length >= 8
+            ? params[7] instanceof Date
+              ? params[7]
+              : params[7]
+                ? new Date(String(params[7]))
+                : null
+            : autoRenew
+              ? expiresAt
+              : null;
         const row: SimUserSubscriptionRow = {
           id,
           user_id: Number(params[0]),
@@ -686,8 +719,8 @@ export function createInMemoryWalletDataSource(
           status: 'ACTIVE',
           started_at: startedAt,
           expires_at: expiresAt,
-          auto_renew: true,
-          next_billing_at: expiresAt,
+          auto_renew: autoRenew,
+          next_billing_at: nextBillingAt,
           preferred_provider: params[4] ? String(params[4]) : 'SEPAY',
           renewal_metadata: parsedMeta,
           cancelled_at: null,
@@ -706,12 +739,29 @@ export function createInMemoryWalletDataSource(
         let rows = state.payments.filter(
           (pt) => pt.deleted_at === null || pt.deleted_at === undefined,
         );
-        if (normalized.includes('WHERE pt.user_id = $1')) {
+        if (
+          normalized.includes(
+            'WHERE pt.user_id = $1 AND pt.idempotency_key = $2',
+          )
+        ) {
+          const userId = Number(params[0]);
+          const idemKey = String(params[1]);
+          rows = rows.filter(
+            (pt) => pt.user_id === userId && pt.idempotency_key === idemKey,
+          );
+        } else if (normalized.includes('WHERE pt.user_id = $1')) {
           const userId = Number(params[0]);
           rows = rows.filter((pt) => pt.user_id === userId);
         } else if (normalized.includes('WHERE pt.provider_tx_id = $1')) {
           const providerTxId = String(params[0]);
           rows = rows.filter((pt) => pt.provider_tx_id === providerTxId);
+        } else if (
+          normalized.includes('WHERE (pt.order_code = $1 OR pt.id::text = $1)')
+        ) {
+          const idOrCode = String(params[0]);
+          rows = rows.filter(
+            (pt) => pt.order_code === idOrCode || pt.id === idOrCode,
+          );
         } else if (normalized.includes('WHERE pt.order_code = $1')) {
           const orderCode = String(params[0]);
           rows = rows.filter((pt) => pt.order_code === orderCode);
@@ -745,6 +795,7 @@ export function createInMemoryWalletDataSource(
       if (normalized.startsWith('INSERT INTO payment_transaction')) {
         const id = `00000000-0000-4000-8000-${String(state.nextPaymentSeq).padStart(12, '0')}`;
         state.nextPaymentSeq += 1;
+        const hasExtendedCols = normalized.includes('idempotency_key');
         const hasPlanSnapshot = normalized.includes('plan_snapshot');
         const parseJsonParam = (
           val: unknown,
@@ -757,12 +808,51 @@ export function createInMemoryWalletDataSource(
           }
           return null;
         };
-        const createdAtParam = hasPlanSnapshot ? params[7] : params[6];
+
+        const userId = Number(params[0]);
+        const idempotencyKey = hasExtendedCols
+          ? params[7] !== null && params[7] !== undefined
+            ? String(params[7])
+            : null
+          : null;
+        if (
+          idempotencyKey !== null &&
+          state.payments.some(
+            (pt) =>
+              pt.user_id === userId && pt.idempotency_key === idempotencyKey,
+          )
+        ) {
+          const err = new Error(
+            'duplicate key value violates unique constraint "uq_payment_transaction_user_idempotency"',
+          ) as Error & { code: string };
+          err.code = '23505';
+          return Promise.reject(err);
+        }
+
+        const requestFingerprint = hasExtendedCols
+          ? params[8] !== null && params[8] !== undefined
+            ? String(params[8])
+            : null
+          : null;
+        const expiresAt = hasExtendedCols
+          ? params[9] instanceof Date
+            ? params[9]
+            : params[9]
+              ? new Date(String(params[9]))
+              : null
+          : null;
+        const version = hasExtendedCols ? Number(params[10] ?? 1) : 1;
+        const createdAtParam = hasExtendedCols
+          ? params[11]
+          : hasPlanSnapshot
+            ? params[7]
+            : params[6];
         const createdAt =
           createdAtParam instanceof Date ? createdAtParam : new Date();
+
         const row: SimPaymentTransactionRow = {
           id,
-          user_id: Number(params[0]),
+          user_id: userId,
           subscription_id: null,
           plan_id: Number(params[1]),
           order_code: String(params[2]),
@@ -773,7 +863,10 @@ export function createInMemoryWalletDataSource(
           provider_tx_id: null,
           payment_data: parseJsonParam(params[5]),
           plan_snapshot: hasPlanSnapshot ? parseJsonParam(params[6]) : null,
-          expires_at: null,
+          idempotency_key: idempotencyKey,
+          request_fingerprint: requestFingerprint,
+          version,
+          expires_at: expiresAt,
           status: 'PENDING',
           paid_at: null,
           raw_webhook_payload: null,
@@ -789,20 +882,32 @@ export function createInMemoryWalletDataSource(
         const id = String(params[0]);
         const found = state.payments.find((pt) => pt.id === id);
         if (found) {
-          found.subscription_id = Number(params[1]);
-          found.amount_paid = Number(params[2]);
-          found.provider_tx_id =
-            params[3] !== null && params[3] !== undefined
-              ? String(params[3])
-              : null;
-          found.status = String(params[4]);
-          found.paid_at =
-            params[5] instanceof Date ? params[5] : new Date(String(params[5]));
-          found.raw_webhook_payload =
-            typeof params[6] === 'string'
-              ? (JSON.parse(params[6]) as Record<string, unknown>)
-              : ((params[6] as Record<string, unknown> | null) ?? null);
-          found.updated_at = found.paid_at;
+          if (normalized.includes("WHERE id = $1 AND status = 'PENDING'")) {
+            if (found.status === 'PENDING') {
+              found.status = String(params[1]);
+              found.updated_at =
+                params[2] instanceof Date
+                  ? params[2]
+                  : new Date(String(params[2]));
+            }
+          } else {
+            found.subscription_id = Number(params[1]);
+            found.amount_paid = Number(params[2]);
+            found.provider_tx_id =
+              params[3] !== null && params[3] !== undefined
+                ? String(params[3])
+                : null;
+            found.status = String(params[4]);
+            found.paid_at =
+              params[5] instanceof Date
+                ? params[5]
+                : new Date(String(params[5]));
+            found.raw_webhook_payload =
+              typeof params[6] === 'string'
+                ? (JSON.parse(params[6]) as Record<string, unknown>)
+                : ((params[6] as Record<string, unknown> | null) ?? null);
+            found.updated_at = found.paid_at;
+          }
         }
         return Promise.resolve([]);
       }
