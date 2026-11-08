@@ -5,34 +5,47 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
+  Matches,
+  Max,
   MaxLength,
   Min,
 } from 'class-validator';
+import {
+  COIN_REASON_CODE_PATTERN,
+  MAX_COIN_CHANGE,
+} from '../coin-ledger.service';
 
 /** Body SVC-3 (matching-service) gửi khi trừ Coin cho Coin Boost — giữ nguyên hợp đồng cũ. */
 export class WalletDeductDto {
   @ApiProperty({ example: 1 })
   @IsInt()
+  @Min(1)
   userId: number;
 
-  @ApiProperty({ example: 10 })
+  @ApiProperty({ example: 10, description: 'Số Coin cần trừ (số nguyên > 0)' })
   @IsInt()
   @Min(1)
+  @Max(MAX_COIN_CHANGE)
   amount: number;
 
-  @ApiProperty({ example: 'MATCHING_DEDUCT' })
+  @ApiProperty({
+    example: 'MATCHING_DEDUCT',
+    description: 'A-Z, 0-9, _ (tối đa 40 ký tự)',
+  })
   @IsString()
-  @IsNotEmpty()
+  @Matches(COIN_REASON_CODE_PATTERN)
   reasonCode: string;
 
   @ApiProperty({ example: 'ms-12345' })
   @IsString()
   @IsNotEmpty()
+  @MaxLength(64)
   refId: string;
 
   @ApiProperty({ example: 'idem-key-001' })
   @IsString()
   @IsNotEmpty()
+  @MaxLength(128)
   idempotencyKey: string;
 }
 
@@ -46,6 +59,7 @@ export class WalletRefundDto {
   @ApiProperty({ example: 10, description: 'Số Coin hoàn lại (> 0)' })
   @IsInt()
   @Min(1)
+  @Max(MAX_COIN_CHANGE)
   amount: number;
 
   @ApiProperty({ example: 'ms-12345' })

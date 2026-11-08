@@ -42,7 +42,7 @@ export class WalletController {
     summary:
       'M10: Xem số dư Gift Coin, chuỗi điểm danh Streak & lịch sử biến động (yêu cầu JWT, chỉ ví của chính mình)',
   })
-  getWallet(@EffectiveUserId() userId: number): WalletView {
+  getWallet(@EffectiveUserId() userId: number): Promise<WalletView> {
     return this.walletService.getWallet(userId);
   }
 
@@ -57,7 +57,7 @@ export class WalletController {
   dailyCheckin(
     @Body() _dto: WalletCheckinDto,
     @EffectiveUserId() userId: number,
-  ): CheckinResult {
+  ): Promise<CheckinResult> {
     return this.walletService.dailyCheckin(userId);
   }
 
@@ -70,9 +70,14 @@ export class WalletController {
   })
   @ApiResponse({
     status: 400,
-    description: 'INSUFFICIENT_COIN_BALANCE hoặc dữ liệu không hợp lệ',
+    description:
+      'INSUFFICIENT_COIN_BALANCE, INSUFFICIENT_AVAILABLE_COIN hoặc dữ liệu không hợp lệ',
   })
-  deductCoins(@Body() dto: WalletDeductDto): DeductResult {
+  @ApiResponse({
+    status: 409,
+    description: 'IDEMPOTENCY_KEY_REUSED (cùng key nhưng khác payload)',
+  })
+  deductCoins(@Body() dto: WalletDeductDto): Promise<DeductResult> {
     return this.walletService.deductCoins(dto);
   }
 
@@ -83,7 +88,12 @@ export class WalletController {
     summary:
       'M10 [SERVICE]: Hoàn trả Coin (Compensating Transaction khi Saga tại SVC-3 lỗi ở bước sau, chỉ service nội bộ)',
   })
-  refundCoins(@Body() dto: WalletRefundDto): RefundResult {
+  @ApiResponse({
+    status: 409,
+    description:
+      'IDEMPOTENCY_KEY_REUSED hoặc REFUND_EXCEEDS_DEBIT (hoàn vượt số đã trừ)',
+  })
+  refundCoins(@Body() dto: WalletRefundDto): Promise<RefundResult> {
     return this.walletService.refundCoins(dto);
   }
 
@@ -96,7 +106,7 @@ export class WalletController {
   })
   handleRecipientCompletedEvent(
     @Body() dto: RecipientCompletedEventDto,
-  ): RecipientCompletedResult {
+  ): Promise<RecipientCompletedResult> {
     return this.walletService.handleRecipientCompleted(dto);
   }
 }
