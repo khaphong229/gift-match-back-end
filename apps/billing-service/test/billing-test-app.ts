@@ -55,14 +55,16 @@ export function buildTestConfig(
   });
 }
 
-interface SimWalletRow {
+export interface SimWalletRow {
   user_id: number;
   coin_balance: number;
+  locked_coin?: number;
+  available_coin?: number;
   current_streak: number;
   last_checkin_date: string | null;
 }
 
-interface SimLedgerRow {
+export interface SimLedgerRow {
   id: string;
   user_id: number;
   amount: number;
@@ -75,7 +77,7 @@ interface SimLedgerRow {
   created_at: Date;
 }
 
-interface SimCheckinRow {
+export interface SimCheckinRow {
   id: number;
   user_id: number;
   checkin_date: string;
@@ -103,6 +105,81 @@ function cloneState(state: SimState): SimState {
   };
 }
 
+function filterLedgerRows(
+  ledgers: SimLedgerRow[],
+  normalizedSql: string,
+  params: unknown[],
+): SimLedgerRow[] {
+  const userId = Number(params[0]);
+  let rows = ledgers.filter((l) => l.user_id === userId);
+
+  if (normalizedSql.includes('amount > 0')) {
+    rows = rows.filter((l) => l.amount > 0);
+  } else if (normalizedSql.includes('amount < 0')) {
+    rows = rows.filter((l) => l.amount < 0);
+  }
+
+  const sourceMatch = /\(reason_code = \$(\d+) OR ref_type = \$\1\)/.exec(
+    normalizedSql,
+  );
+  if (sourceMatch) {
+    const sourceVal = String(params[Number(sourceMatch[1]) - 1]);
+    rows = rows.filter(
+      (l) => l.reason_code === sourceVal || l.ref_type === sourceVal,
+    );
+  }
+
+  const monthMatch = /created_at >= \$(\d+) AND created_at < \$(\d+)/.exec(
+    normalizedSql,
+  );
+  if (monthMatch) {
+    const startUtc = params[Number(monthMatch[1]) - 1] as Date;
+    const endUtc = params[Number(monthMatch[2]) - 1] as Date;
+    rows = rows.filter(
+      (l) =>
+        l.created_at.getTime() >= startUtc.getTime() &&
+        l.created_at.getTime() < endUtc.getTime(),
+    );
+  }
+
+  return rows;
+}
+
+function sortLedgerRows(
+  rows: SimLedgerRow[],
+  normalizedSql: string,
+): SimLedgerRow[] {
+  const sorted = rows.slice();
+  if (normalizedSql.includes('ORDER BY created_at ASC, id ASC')) {
+    return sorted.sort(
+      (a, b) =>
+        a.created_at.getTime() - b.created_at.getTime() ||
+        Number(BigInt(a.id) - BigInt(b.id)),
+    );
+  }
+  if (normalizedSql.includes('ORDER BY amount DESC, id DESC')) {
+    return sorted.sort(
+      (a, b) => b.amount - a.amount || Number(BigInt(b.id) - BigInt(a.id)),
+    );
+  }
+  if (normalizedSql.includes('ORDER BY amount ASC, id ASC')) {
+    return sorted.sort(
+      (a, b) => a.amount - b.amount || Number(BigInt(a.id) - BigInt(b.id)),
+    );
+  }
+  if (normalizedSql.includes('ORDER BY id ASC')) {
+    return sorted.sort((a, b) => Number(BigInt(a.id) - BigInt(b.id)));
+  }
+  if (normalizedSql.includes('ORDER BY id DESC')) {
+    return sorted.sort((a, b) => Number(BigInt(b.id) - BigInt(a.id)));
+  }
+  return sorted.sort(
+    (a, b) =>
+      b.created_at.getTime() - a.created_at.getTime() ||
+      Number(BigInt(b.id) - BigInt(a.id)),
+  );
+}
+
 /**
  * In-memory DataSource mô phỏng chính xác SQL của `CoinLedgerService` + `WalletRepository`
  * (khoá tuần tự transaction, commit/rollback nguyên tử, ví mới 0 Coin) cho unit/e2e test không cần DB.
@@ -112,23 +189,29 @@ export function createInMemoryWalletDataSource(
     {
       user_id: 1,
       coin_balance: 120,
+      locked_coin: 0,
+      available_coin: 120,
       current_streak: 2,
       last_checkin_date: null,
     },
     {
       user_id: 2,
       coin_balance: 300,
+      locked_coin: 0,
+      available_coin: 300,
       current_streak: 0,
       last_checkin_date: null,
     },
   ],
+  initialLedgers: SimLedgerRow[] = [],
+  initialCheckins: SimCheckinRow[] = [],
 ): DataSource {
   let committed: SimState = {
     wallets: new Map(initialWallets.map((w) => [w.user_id, { ...w }])),
-    ledgers: [],
-    checkins: [],
-    nextLedgerId: 1,
-    nextCheckinId: 1,
+    ledgers: initialLedgers.map((l) => ({ ...l })),
+    checkins: initialCheckins.map((c) => ({ ...c })),
+    nextLedgerId: initialLedgers.length + 1,
+    nextCheckinId: initialCheckins.length + 1,
   };
 
   let txLock: Promise<void> = Promise.resolve();
@@ -146,6 +229,8 @@ export function createInMemoryWalletDataSource(
           state.wallets.set(userId, {
             user_id: userId,
             coin_balance: 0,
+            locked_coin: 0,
+            available_coin: 0,
             current_streak: 0,
             last_checkin_date: null,
           });
@@ -154,12 +239,30 @@ export function createInMemoryWalletDataSource(
       }
 
       if (
-        normalized.startsWith('SELECT user_id, coin_balance, current_streak') &&
+        normalized.startsWith('SELECT user_id, coin_balance') &&
         normalized.includes('FROM user_wallet')
       ) {
         const userId = Number(params[0]);
         const row = state.wallets.get(userId);
-        return Promise.resolve(row ? [{ ...row }] : []);
+        if (!row) {
+          return Promise.resolve([]);
+        }
+        const locked = row.locked_coin ?? 0;
+        const available = row.available_coin ?? row.coin_balance - locked;
+        return Promise.resolve([
+          {
+            ...row,
+            locked_coin: locked,
+            available_coin: available,
+          },
+        ]);
+      }
+
+      if (
+        normalized.includes('AS daily_free_spins') &&
+        normalized.includes('AS used_spins')
+      ) {
+        return Promise.resolve([{ daily_free_spins: 1, used_spins: 0 }]);
       }
 
       if (
@@ -199,6 +302,7 @@ export function createInMemoryWalletDataSource(
         const row = state.wallets.get(userId);
         if (row) {
           row.coin_balance = balanceAfter;
+          row.available_coin = balanceAfter - (row.locked_coin ?? 0);
         }
         return Promise.resolve([]);
       }
@@ -228,6 +332,26 @@ export function createInMemoryWalletDataSource(
           (c) => c.user_id === userId && c.checkin_date === date,
         );
         return Promise.resolve(exists ? [{ found: 1 }] : []);
+      }
+
+      if (
+        normalized.includes(
+          "SELECT to_char(checkin_date, 'YYYY-MM-DD') AS checkin_date, streak_day, coins_earned FROM daily_checkin",
+        )
+      ) {
+        const userId = Number(params[0]);
+        const startDate = String(params[1]);
+        const endDate = String(params[2]);
+        const rows = state.checkins
+          .filter(
+            (c) =>
+              c.user_id === userId &&
+              c.checkin_date >= startDate &&
+              c.checkin_date <= endDate,
+          )
+          .slice()
+          .sort((a, b) => a.checkin_date.localeCompare(b.checkin_date));
+        return Promise.resolve(rows);
       }
 
       if (normalized.startsWith('INSERT INTO daily_checkin')) {
@@ -262,10 +386,31 @@ export function createInMemoryWalletDataSource(
         const rows = state.ledgers
           .filter((l) => l.user_id === userId)
           .slice()
-          .sort((a, b) => Number(b.id) - Number(a.id))
+          .sort((a, b) => Number(BigInt(b.id) - BigInt(a.id)))
           .slice(0, limit)
-          .sort((a, b) => Number(a.id) - Number(b.id));
+          .sort((a, b) => Number(BigInt(a.id) - BigInt(b.id)));
         return Promise.resolve(rows);
+      }
+
+      if (
+        normalized.startsWith(
+          'SELECT COUNT(*)::int AS total FROM coin_ledger WHERE',
+        )
+      ) {
+        const filtered = filterLedgerRows(state.ledgers, normalized, params);
+        return Promise.resolve([{ total: filtered.length }]);
+      }
+
+      if (
+        normalized.startsWith(
+          'SELECT id, user_id, amount, balance_after, reason_code, ref_type, ref_id, description, created_at FROM coin_ledger WHERE',
+        )
+      ) {
+        const filtered = filterLedgerRows(state.ledgers, normalized, params);
+        const sorted = sortLedgerRows(filtered, normalized);
+        const limit = Number(params[params.length - 2]);
+        const offset = Number(params[params.length - 1]);
+        return Promise.resolve(sorted.slice(offset, offset + limit));
       }
 
       if (
@@ -334,6 +479,7 @@ class TestConfigModule {}
 export interface BillingTestApp {
   app: INestApplication;
   http: ResilientHttpService;
+  dataSource: DataSource;
 }
 
 /**
@@ -344,8 +490,9 @@ export async function createBillingTestApp(options: {
   imports?: Array<Type<unknown> | DynamicModule>;
   controllers?: Type<unknown>[];
   env?: Record<string, string>;
+  dataSource?: DataSource;
 }): Promise<BillingTestApp> {
-  const fakeDataSource = createInMemoryWalletDataSource();
+  const fakeDataSource = options.dataSource ?? createInMemoryWalletDataSource();
   const configModule: DynamicModule = {
     module: TestConfigModule,
     global: true,
@@ -371,7 +518,11 @@ export async function createBillingTestApp(options: {
     }),
   );
   await app.init();
-  return { app, http: app.get(ResilientHttpService) };
+  return {
+    app,
+    http: app.get(ResilientHttpService),
+    dataSource: fakeDataSource,
+  };
 }
 
 const jwt = new JwtService({});

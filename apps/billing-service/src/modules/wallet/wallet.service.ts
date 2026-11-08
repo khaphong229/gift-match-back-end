@@ -1,15 +1,30 @@
 import { ConflictException, Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
-import { toCalendarDate } from '../../common/utils/date.util';
+import {
+  BILLING_CALENDAR_TIME_ZONE,
+  toCalendarDate,
+} from '../../common/utils/date.util';
+import {
+  buildCheckinRewardSchedule,
+  computeCheckinReward,
+  computeEffectiveCheckinStreak,
+  computeNextCheckinStreak,
+  DEFAULT_CHECKIN_REWARD_POLICY,
+  listMonthCalendarDates,
+} from './checkin-reward-policy';
 import {
   CoinChangeResult,
   CoinLedgerService,
   pgErrorCode,
 } from './coin-ledger.service';
 import {
+  CheckinStatusQueryDto,
+  CheckinStatusResponseDto,
   RecipientCompletedEventDto,
   WalletDeductDto,
+  WalletLedgerPageResponseDto,
+  WalletLedgerQueryDto,
   WalletRefundDto,
 } from './dto/wallet.dto';
 import { toLedgerIdContract } from './entities/coin-ledger.entity';
@@ -25,8 +40,13 @@ export interface LegacyDeadLetter {
 export interface WalletView {
   userId: number;
   coinBalance: number;
+  availableCoin: number;
+  lockedCoin: number;
+  totalCoin: number;
   currentStreak: number;
   lastCheckinDate: string | null;
+  todayCheckedIn: boolean;
+  todaySpinsLeft: number;
   ledgers: LegacyLedgerView[];
   deadLetterQueueCount: number;
 }
@@ -83,9 +103,11 @@ function toLegacyLedger(result: CoinChangeResult): LegacyLedgerView {
 /**
  * M10 — Ví Gift Coin lưu trong billing_db. Mọi thay đổi số dư đi qua CoinLedgerService (transaction + FOR UPDATE).
  *
- * Quy tắc điểm danh đang GIỮ NGUYÊN bản legacy (streak +1 mỗi lần, ≥7 ngày => 30 Coin, ngược lại 10),
- * chỉ đổi ngày nghiệp vụ sang Asia/Ho_Chi_Minh. Chính sách reset streak/thưởng chưa chốt.
- * DLQ của sự kiện recipient vẫn nằm trong bộ nhớ (persist qua inbox ở prompt tích hợp).
+ * Quy tắc điểm danh:
+ * - Ngày nghiệp vụ tính theo Asia/Ho_Chi_Minh; unique(user_id, checkin_date).
+ * - Nếu bỏ lỡ >= 1 ngày (lastCheckinDate < yesterday), chuỗi Streak tự động reset về 1.
+ * - Thưởng điểm danh lấy từ cấu hình versioned trên server (legacy-v1: ngày 1..6 = 10 Coin, >=7 = 30 Coin),
+ *   tuyệt đối không nhận số Coin từ Frontend.
  */
 @Injectable()
 export class WalletService {
@@ -121,27 +143,161 @@ export class WalletService {
     }
   }
 
-  async getWallet(userId: number): Promise<WalletView> {
+  async getWallet(userId: number, now: Date = new Date()): Promise<WalletView> {
     const manager = this.dataSource.manager;
+    const today = toCalendarDate(now);
     const wallet = await this.walletRepository.findWallet(manager, userId);
     const ledgers = wallet
       ? await this.walletRepository.recentLedgers(manager, userId)
       : [];
+    const todayCheckedIn = wallet
+      ? wallet.lastCheckinDate === today ||
+        (await this.walletRepository.hasCheckin(manager, userId, today))
+      : false;
+    const todaySpinsLeft = await this.walletRepository.getTodaySpinsLeft(
+      manager,
+      userId,
+      today,
+    );
+
     // GET không tạo ví: ví chưa có được hiển thị như ví mới 0 Coin (đúng DDL).
+    const totalCoin = wallet?.totalCoin ?? 0;
+    const lockedCoin = wallet?.lockedCoin ?? 0;
+    const availableCoin = wallet?.availableCoin ?? 0;
+
     return {
       userId,
-      coinBalance: wallet?.coinBalance ?? 0,
+      coinBalance: totalCoin,
+      availableCoin,
+      lockedCoin,
+      totalCoin,
       currentStreak: wallet?.currentStreak ?? 0,
       lastCheckinDate: wallet?.lastCheckinDate ?? null,
+      todayCheckedIn,
+      todaySpinsLeft,
       ledgers,
       deadLetterQueueCount: this.deadLetterQueue.length,
     };
   }
 
-  async dailyCheckin(userId: number): Promise<CheckinResult> {
+  async getWalletLedger(
+    userId: number,
+    query: WalletLedgerQueryDto,
+  ): Promise<WalletLedgerPageResponseDto> {
+    const manager = this.dataSource.manager;
+    const { items, total, page, pageSize } =
+      await this.walletRepository.findOwnerLedgerPage(manager, userId, query);
+    const totalPages = total === 0 ? 0 : Math.ceil(total / pageSize);
+    const hasNextPage = page * pageSize < total;
+    const meta = {
+      page,
+      pageSize,
+      total,
+      totalPages,
+      hasNextPage,
+    };
+    return {
+      userId,
+      items,
+      data: items,
+      page,
+      pageSize,
+      total,
+      totalPages,
+      hasNextPage,
+      meta,
+    };
+  }
+
+  /**
+   * Xem trạng thái điểm danh hôm nay, chuỗi Streak hiệu lực (có xét đứt chuỗi khi bỏ lỡ ngày),
+   * cấu hình thưởng versioned hiện hành và lịch điểm danh theo tháng (Asia/Ho_Chi_Minh).
+   * Thuần đọc (SELECT), không tự tạo ví hay biến đổi trạng thái.
+   */
+  async getCheckinStatus(
+    userId: number,
+    query: CheckinStatusQueryDto = {},
+    now: Date = new Date(),
+  ): Promise<CheckinStatusResponseDto> {
+    const manager = this.dataSource.manager;
+    const today = toCalendarDate(now);
+    const month = query.month ?? today.slice(0, 7);
+    const { startDate, endDate, dates } = listMonthCalendarDates(month);
+
+    const wallet = await this.walletRepository.findWallet(manager, userId);
+    const monthEntries = wallet
+      ? await this.walletRepository.findMonthCheckins(
+          manager,
+          userId,
+          startDate,
+          endDate,
+        )
+      : [];
+    const byDate = new Map(monthEntries.map((e) => [e.checkinDate, e]));
+    const todayEntry = byDate.get(today);
+    const todayCheckedIn = wallet
+      ? wallet.lastCheckinDate === today ||
+        todayEntry !== undefined ||
+        (await this.walletRepository.hasCheckin(manager, userId, today))
+      : false;
+
+    const storedStreak = wallet?.currentStreak ?? 0;
+    const lastCheckinDate = wallet?.lastCheckinDate ?? null;
+    const { currentStreak, nextStreakDay, streakBroken } =
+      computeEffectiveCheckinStreak(
+        lastCheckinDate,
+        storedStreak,
+        today,
+        todayCheckedIn,
+      );
+
+    const policy = DEFAULT_CHECKIN_REWARD_POLICY;
+    const todayRewardCoins = todayCheckedIn
+      ? (todayEntry?.coinsEarned ?? computeCheckinReward(currentStreak, policy))
+      : computeCheckinReward(nextStreakDay, policy);
+
+    const checkedInDates = monthEntries.map((e) => e.checkinDate);
+    const calendar = dates.map((date) => {
+      const entry = byDate.get(date);
+      return {
+        date,
+        checkedIn: entry !== undefined,
+        streakDay: entry?.streakDay ?? null,
+        coinsEarned: entry?.coinsEarned ?? null,
+      };
+    });
+
+    return {
+      userId,
+      today,
+      timezone: BILLING_CALENDAR_TIME_ZONE,
+      todayCheckedIn,
+      lastCheckinDate,
+      storedStreak,
+      currentStreak,
+      nextStreakDay,
+      streakBroken,
+      todayRewardCoins,
+      rewardPolicy: {
+        version: policy.version,
+        baseCoins: policy.baseCoins,
+        milestoneStreakDays: policy.milestoneStreakDays,
+        milestoneCoins: policy.milestoneCoins,
+        schedule: buildCheckinRewardSchedule(policy),
+      },
+      month,
+      checkedInDates,
+      calendar,
+    };
+  }
+
+  async dailyCheckin(
+    userId: number,
+    now: Date = new Date(),
+  ): Promise<CheckinResult> {
     return this.inTransaction(async (manager) => {
       const wallet = await this.coinLedger.lockWallet(manager, userId);
-      const today = toCalendarDate();
+      const today = toCalendarDate(now);
 
       if (
         wallet.lastCheckinDate === today ||
@@ -154,8 +310,15 @@ export class WalletService {
         );
       }
 
-      const currentStreak = wallet.currentStreak + 1;
-      const earned = currentStreak >= 7 ? 30 : 10;
+      const { nextStreak: currentStreak } = computeNextCheckinStreak(
+        wallet.lastCheckinDate,
+        wallet.currentStreak,
+        today,
+      );
+      const earned = computeCheckinReward(
+        currentStreak,
+        DEFAULT_CHECKIN_REWARD_POLICY,
+      );
 
       const inserted: Array<{ id: number }> = await manager.query(
         `INSERT INTO daily_checkin (user_id, checkin_date, streak_day, coins_earned)
@@ -190,7 +353,7 @@ export class WalletService {
       }
 
       await manager.query(
-        'UPDATE user_wallet SET current_streak = $2, last_checkin_date = $3 WHERE user_id = $1',
+        'UPDATE user_wallet SET current_streak = $2, last_checkin_date = $3, updated_at = now() WHERE user_id = $1',
         [userId, currentStreak, today],
       );
 
@@ -212,7 +375,7 @@ export class WalletService {
         reasonCode: dto.reasonCode,
         refId: dto.refId,
         idempotencyKey: dto.idempotencyKey,
-        description: 'Trừ Coin theo yêu cầu service nội bộ',
+        description: 'Trừ Coin sử dụng tính năng gợi ý quà tặng',
       }),
     );
     return {
@@ -229,7 +392,7 @@ export class WalletService {
       reasonCode: REASON_MATCHING_REFUND,
       refId: dto.refId,
       idempotencyKey: dto.idempotencyKey,
-      description: 'Hoàn Coin (Saga compensation)',
+      description: 'Hoàn Coin khi huỷ phiên gợi ý quà tặng',
     };
     const result = await this.inTransaction(async (manager) => {
       await this.coinLedger.lockWallet(manager, dto.userId);
@@ -282,7 +445,7 @@ export class WalletService {
         refType: 'RECIPIENT',
         refId: String(dto.recipientId),
         idempotencyKey: dto.idempotencyKey,
-        description: 'Thưởng hoàn thiện hồ sơ người nhận (SVC-1)',
+        description: 'Thưởng hoàn thiện hồ sơ người nhận',
       }),
     );
     const ledgerId = toLedgerIdContract(result.ledgerId);

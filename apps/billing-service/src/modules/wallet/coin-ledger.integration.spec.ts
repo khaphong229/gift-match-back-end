@@ -246,5 +246,147 @@ runIntegration(
       const finalWallet = await walletService.getWallet(88);
       expect(finalWallet.coinBalance).toBe(0);
     });
+
+    it('should return 0 for missing wallet, not mutate on GET, compute todayCheckedIn/todaySpinsLeft, and page owner ledger on PostgreSQL', async () => {
+      // 1. User 9999 chưa có ví: trả 0 Coin, không tạo dòng trong user_wallet
+      const missingView = await walletService.getWallet(9999);
+      expect(missingView).toEqual({
+        userId: 9999,
+        coinBalance: 0,
+        availableCoin: 0,
+        lockedCoin: 0,
+        totalCoin: 0,
+        currentStreak: 0,
+        lastCheckinDate: null,
+        todayCheckedIn: false,
+        todaySpinsLeft: 1,
+        ledgers: [],
+        deadLetterQueueCount: 0,
+      });
+      const dbCheck: Array<{ user_id: number }> = await testDs.query(
+        'SELECT user_id FROM user_wallet WHERE user_id = $1',
+        [9999],
+      );
+      expect(dbCheck).toHaveLength(0);
+
+      // 2. Khoá 30 Coin trên user 1 (120 Coin) và kiểm tra availableCoin/lockedCoin/totalCoin
+      await testDs.query(
+        'UPDATE user_wallet SET locked_coin = 30 WHERE user_id = 1',
+      );
+      const user1BeforeCheckin = await walletService.getWallet(1);
+      expect(user1BeforeCheckin).toMatchObject({
+        userId: 1,
+        coinBalance: 120,
+        availableCoin: 90,
+        lockedCoin: 30,
+        totalCoin: 120,
+        todayCheckedIn: false,
+        todaySpinsLeft: 1,
+      });
+
+      // Điểm danh hôm nay cho user 1 -> todayCheckedIn = true
+      await walletService.dailyCheckin(1);
+      const user1AfterCheckin = await walletService.getWallet(1);
+      expect(user1AfterCheckin.todayCheckedIn).toBe(true);
+      expect(user1AfterCheckin.totalCoin).toBe(130);
+      expect(user1AfterCheckin.availableCoin).toBe(100);
+      expect(user1AfterCheckin.lockedCoin).toBe(30);
+
+      // 3. Phân trang & lọc lịch sử sổ cái của user 88 trên PostgreSQL
+      const page1 = await walletService.getWalletLedger(88, {
+        page: 1,
+        pageSize: 3,
+        type: 'DEBIT',
+        sort: 'createdAt:desc',
+      });
+      expect(page1.userId).toBe(88);
+      expect(page1.total).toBe(5);
+      expect(page1.items).toHaveLength(3);
+      expect(page1.hasNextPage).toBe(true);
+      for (const item of page1.items) {
+        expect(item.userId).toBe(88);
+        expect(item.type).toBe('DEBIT');
+        expect(item.amount).toBe(-10);
+      }
+    });
+
+    it('should reject duplicate date 409, reset streak on missed day, handle midnight, and not double grant concurrent check-in on PostgreSQL', async () => {
+      // Tạo ví user 501 đã điểm danh ngày 2026-11-05 với streak = 6 (bỏ lỡ ngày 06 và 07)
+      await testDs.query(
+        `INSERT INTO user_wallet (user_id, coin_balance, current_streak, last_checkin_date)
+         VALUES (501, 100, 6, '2026-11-05')`,
+      );
+      await testDs.query(
+        `INSERT INTO daily_checkin (user_id, checkin_date, streak_day, coins_earned)
+         VALUES (501, '2026-11-05', 6, 10)`,
+      );
+
+      const day8MorningVn = new Date('2026-11-08T01:00:00.000Z'); // 08:00 giờ VN
+      const statusBefore = await walletService.getCheckinStatus(
+        501,
+        { month: '2026-11' },
+        day8MorningVn,
+      );
+      expect(statusBefore).toMatchObject({
+        userId: 501,
+        today: '2026-11-08',
+        todayCheckedIn: false,
+        storedStreak: 6,
+        currentStreak: 0,
+        nextStreakDay: 1,
+        streakBroken: true,
+        todayRewardCoins: 10,
+        checkedInDates: ['2026-11-05'],
+      });
+
+      // 8 request điểm danh đồng thời cho user 501 vào ngày 2026-11-08: chỉ 1 thành công, 7 bị chặn 409, streak reset về 1
+      const concurrentCheckins = await Promise.allSettled(
+        Array.from({ length: 8 }, () =>
+          walletService.dailyCheckin(501, day8MorningVn),
+        ),
+      );
+      const fulfilled = concurrentCheckins.filter(
+        (r) => r.status === 'fulfilled',
+      );
+      const rejected = concurrentCheckins.filter(
+        (r) => r.status === 'rejected',
+      );
+      expect(fulfilled).toHaveLength(1);
+      expect(rejected).toHaveLength(7);
+
+      const statusAfterDay8 = await walletService.getCheckinStatus(
+        501,
+        { month: '2026-11' },
+        day8MorningVn,
+      );
+      expect(statusAfterDay8).toMatchObject({
+        userId: 501,
+        todayCheckedIn: true,
+        storedStreak: 1,
+        currentStreak: 1,
+        nextStreakDay: 2,
+        streakBroken: false,
+        checkedInDates: ['2026-11-05', '2026-11-08'],
+      });
+
+      // Điểm danh lại lúc 23:59:59+07:00 cùng ngày 2026-11-08 -> 409 ALREADY_CHECKED_IN_TODAY
+      await expect(
+        walletService.dailyCheckin(501, new Date('2026-11-08T16:59:59.000Z')),
+      ).rejects.toMatchObject({
+        response: { errorCode: 'ALREADY_CHECKED_IN_TODAY' },
+      });
+
+      // Sang 00:00:01+07:00 ngày 2026-11-09 -> điểm danh thành công, streak tăng lên 2
+      const day9Result = await walletService.dailyCheckin(
+        501,
+        new Date('2026-11-08T17:00:01.000Z'),
+      );
+      expect(day9Result).toMatchObject({
+        userId: 501,
+        coinsEarned: 10,
+        currentStreak: 2,
+        coinBalance: 120,
+      });
+    });
   },
 );

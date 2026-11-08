@@ -5,16 +5,29 @@ import {
   HttpCode,
   HttpStatus,
   Post,
+  Query,
 } from '@nestjs/common';
-import { ApiOperation, ApiQuery, ApiResponse, ApiTags } from '@nestjs/swagger';
+import {
+  ApiOkResponse,
+  ApiOperation,
+  ApiQuery,
+  ApiResponse,
+  ApiTags,
+} from '@nestjs/swagger';
 import { ServiceAuth, UserAuth } from '../../common/decorators/auth.decorators';
 import { EffectiveUserId } from '../../common/decorators/principal.decorator';
 import { SWAGGER_TAG_WALLET } from '../../common/swagger-tags';
 import {
+  CheckinResponseDto,
+  CheckinStatusQueryDto,
+  CheckinStatusResponseDto,
   RecipientCompletedEventDto,
   WalletCheckinDto,
   WalletDeductDto,
+  WalletLedgerPageResponseDto,
+  WalletLedgerQueryDto,
   WalletRefundDto,
+  WalletResponseDto,
 } from './dto/wallet.dto';
 import {
   CheckinResult,
@@ -40,10 +53,45 @@ export class WalletController {
   })
   @ApiOperation({
     summary:
-      'M10: Xem số dư Gift Coin, chuỗi điểm danh Streak & lịch sử biến động (yêu cầu JWT, chỉ ví của chính mình)',
+      'M10: Xem số dư Gift Coin (availableCoin/lockedCoin/totalCoin), chuỗi Streak, trạng thái điểm danh & lượt quay hôm nay (thuần đọc, không tự tạo ví)',
   })
+  @ApiOkResponse({ type: WalletResponseDto })
   getWallet(@EffectiveUserId() userId: number): Promise<WalletView> {
     return this.walletService.getWallet(userId);
+  }
+
+  @Get('ledger')
+  @UserAuth({
+    ownership: [{ in: 'query', field: 'userId' }],
+    allowAdmin: false,
+  })
+  @ApiOperation({
+    summary:
+      'M10: Xem lịch sử biến động sổ cái Gift Coin có phân trang & lọc theo type/source/month/sort (chỉ chủ ví, chống IDOR, bất biến)',
+  })
+  @ApiOkResponse({ type: WalletLedgerPageResponseDto })
+  getWalletLedger(
+    @Query() query: WalletLedgerQueryDto,
+    @EffectiveUserId() userId: number,
+  ): Promise<WalletLedgerPageResponseDto> {
+    return this.walletService.getWalletLedger(userId, query);
+  }
+
+  @Get('checkin/status')
+  @UserAuth({
+    ownership: [{ in: 'query', field: 'userId' }],
+    allowAdmin: false,
+  })
+  @ApiOperation({
+    summary:
+      'M10: Xem trạng thái điểm danh hôm nay, chuỗi Streak hiệu lực, lịch theo tháng và mức thưởng hiện hành (Asia/Ho_Chi_Minh, chỉ chủ ví)',
+  })
+  @ApiOkResponse({ type: CheckinStatusResponseDto })
+  getCheckinStatus(
+    @Query() query: CheckinStatusQueryDto,
+    @EffectiveUserId() userId: number,
+  ): Promise<CheckinStatusResponseDto> {
+    return this.walletService.getCheckinStatus(userId, query);
   }
 
   @Post('checkin')
@@ -51,8 +99,9 @@ export class WalletController {
   @UserAuth({ ownership: [{ in: 'body', field: 'userId' }] })
   @ApiOperation({
     summary:
-      'M10: Điểm danh hằng ngày nhận Coin (yêu cầu JWT; chống điểm danh 2 lần trong cùng 1 ngày 409)',
+      'M10: Điểm danh hằng ngày nhận Coin (Asia/Ho_Chi_Minh; tự reset Streak nếu bỏ lỡ ngày; chống điểm danh 2 lần trong cùng 1 ngày 409)',
   })
+  @ApiOkResponse({ type: CheckinResponseDto })
   @ApiResponse({ status: 409, description: 'ALREADY_CHECKED_IN_TODAY' })
   dailyCheckin(
     @Body() _dto: WalletCheckinDto,
