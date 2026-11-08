@@ -3,11 +3,14 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { ConflictException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
+import { ResilientHttpService } from '@app/common';
 import { buildDatabaseConfig } from '../../config/database.config';
 import {
   BILLING_ENTITY_GLOB,
   BILLING_MIGRATION_GLOB,
 } from '../../database/typeorm-config.service';
+import { SubscriptionRepository } from '../subscription/subscription.repository';
+import { SubscriptionService } from '../subscription/subscription.service';
 import { CoinLedgerService } from './coin-ledger.service';
 import { WalletRepository } from './wallet.repository';
 import { WalletService } from './wallet.service';
@@ -387,6 +390,168 @@ runIntegration(
         currentStreak: 2,
         coinBalance: 120,
       });
+    });
+
+    it('should enforce Matching Saga deduct/refund invariants, reject over-refund, and never refund twice under concurrency on PostgreSQL', async () => {
+      // Hoàn khi chưa có deduction gốc -> 409 ORIGINAL_DEDUCTION_NOT_FOUND
+      await expect(
+        walletService.refundCoins({
+          userId: 501,
+          amount: 10,
+          refId: 'pg-ms-missing-1',
+          idempotencyKey: 'pg-refund-missing-1',
+        }),
+      ).rejects.toMatchObject({
+        response: { errorCode: 'ORIGINAL_DEDUCTION_NOT_FOUND' },
+      });
+
+      // Trừ 10 Coin cho phiên pg-ms-saga-1 (120 -> 110)
+      const deducted = await walletService.deductCoins({
+        userId: 501,
+        amount: 10,
+        reasonCode: 'MATCHING_DEDUCT',
+        refId: 'pg-ms-saga-1',
+        idempotencyKey: 'pg-deduct-ms-saga-1',
+      });
+      expect(deducted).toMatchObject({
+        balanceAfter: 110,
+        idempotentReplay: false,
+      });
+
+      // Cố trừ lần 2 cho cùng refId bằng key mới -> 409 DUPLICATE_DEDUCTION_REF
+      await expect(
+        walletService.deductCoins({
+          userId: 501,
+          amount: 10,
+          reasonCode: 'MATCHING_DEDUCT',
+          refId: 'pg-ms-saga-1',
+          idempotencyKey: 'pg-deduct-ms-saga-1-dup',
+        }),
+      ).rejects.toMatchObject({
+        response: { errorCode: 'DUPLICATE_DEDUCTION_REF' },
+      });
+
+      // 6 request hoàn Coin đồng thời với KHÁC idempotencyKey cho cùng refId: chỉ 1 thành công (compensated:true), 5 bị chặn 409
+      const concurrentRefunds = await Promise.allSettled(
+        Array.from({ length: 6 }, (_, idx) =>
+          walletService.refundCoins({
+            userId: 501,
+            amount: 10,
+            refId: 'pg-ms-saga-1',
+            idempotencyKey: `pg-refund-ms-saga-1-conc-${idx}`,
+          }),
+        ),
+      );
+      expect(
+        concurrentRefunds.filter((r) => r.status === 'fulfilled'),
+      ).toHaveLength(1);
+      expect(
+        concurrentRefunds.filter((r) => r.status === 'rejected'),
+      ).toHaveLength(5);
+
+      const finalView = await walletService.getWallet(501);
+      expect(finalView.coinBalance).toBe(120);
+    });
+
+    it('should credit once per (userId, recipientId), ignore duplicates with different idempotencyKeys, and survive service restart on PostgreSQL', async () => {
+      // Lần 1: User 601 hoàn thiện hồ sơ người nhận #88 -> nhận +50 Coin
+      const first = await walletService.handleRecipientCompleted({
+        userId: 601,
+        recipientId: 88,
+        idempotencyKey: 'pg-rcp-601-88-http',
+      });
+      expect(first).toEqual({
+        status: 'REWARDED_50_COINS',
+        ledgerId: expect.any(Number),
+        balanceAfter: 50,
+      });
+
+      // Lần 2: Khởi tạo instance WalletService mới trên cùng kết nối PostgreSQL (mô phỏng restart service)
+      // và gửi đồng thời 6 sự kiện cho cùng cặp (userId=601, recipientId=88) với các idempotencyKey KHÁC NHAU
+      const restartedWalletService = new WalletService(
+        testDs,
+        new CoinLedgerService(),
+        new WalletRepository(),
+      );
+      const duplicateDeliveries = await Promise.all(
+        Array.from({ length: 6 }, (_, idx) =>
+          restartedWalletService.handleRecipientCompleted({
+            userId: 601,
+            recipientId: 88,
+            idempotencyKey: `pg-rcp-601-88-rmq-dup-${idx}`,
+          }),
+        ),
+      );
+      for (const dup of duplicateDeliveries) {
+        expect(dup).toEqual({
+          status: 'IGNORED_DUPLICATE_IDEMPOTENT',
+          ledgerId: first.status === 'REWARDED_50_COINS' ? first.ledgerId : 0,
+          balanceAfter: 50,
+        });
+      }
+
+      const view601 = await restartedWalletService.getWallet(601);
+      expect(view601.coinBalance).toBe(50);
+      expect(view601.ledgers).toHaveLength(1);
+    });
+
+    it('should read active plans with camelCase features from PostgreSQL, return default FREE on GET /me without DB mutation, and report seed reconciliation', async () => {
+      const subRepo = new SubscriptionRepository();
+      const fakeHttp = new ResilientHttpService();
+      jest.spyOn(fakeHttp, 'request').mockResolvedValue({
+        data: { ok: true },
+        telemetry: {
+          serviceName: 'user-service',
+          attempts: 1,
+          durationMs: 1,
+          circuitState: 'CLOSED',
+        },
+      });
+      const subService = new SubscriptionService(testDs, subRepo, fakeHttp);
+
+      // 1. Đọc danh sách gói từ PostgreSQL (seed từ init-multi-db.sql)
+      const plans = await subService.getPlans();
+      expect(plans).toHaveLength(3);
+      expect(
+        plans.map((p) => ({ code: p.code, tier: p.tier, price: p.price })),
+      ).toEqual([
+        { code: 'FREE', tier: 'FREE', price: 0 },
+        { code: 'PLUS_MONTHLY', tier: 'PLUS', price: 49000 },
+        { code: 'PRO_YEARLY', tier: 'PRO', price: 399000 },
+      ]);
+      expect(plans[1].features).toEqual({
+        maxRecipients: 50,
+        dailyFreeSpins: 3,
+        bonusCoins: 200,
+      });
+
+      // 2. User 2 trên billing_db mới seed: chưa có dòng user_subscription -> trả FREE mặc định, không ghi DB
+      const me2Before = await subService.getMySubscription(2);
+      expect(me2Before).toMatchObject({
+        userId: 2,
+        subscriptionId: null,
+        planCode: 'FREE',
+        tier: 'FREE',
+        status: 'FREE',
+        isDefaultFree: true,
+        isPaidEntitlement: false,
+      });
+
+      // 3. Báo cáo đối soát phát hiện user 2 lệch seed (PRO ở user_db vs FREE ở billing_db) mà không sửa DB
+      const reconciliation =
+        await subService.generateSeedReconciliationReport();
+      expect(reconciliation.mutatedDatabase).toBe(false);
+      expect(reconciliation.discrepancies).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            userId: 2,
+            externalSource: 'USER_DB_SEED',
+            externalTier: 'PRO',
+            billingEffectiveTier: 'FREE',
+            issueCode: 'SEED_MISMATCH_NO_BILLING_SUBSCRIPTION',
+          }),
+        ]),
+      );
     });
   },
 );

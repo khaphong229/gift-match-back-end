@@ -22,11 +22,14 @@ import {
   CheckinStatusQueryDto,
   CheckinStatusResponseDto,
   RecipientCompletedEventDto,
+  RecipientCompletedResponseDto,
   WalletCheckinDto,
   WalletDeductDto,
+  WalletDeductResponseDto,
   WalletLedgerPageResponseDto,
   WalletLedgerQueryDto,
   WalletRefundDto,
+  WalletRefundResponseDto,
   WalletResponseDto,
 } from './dto/wallet.dto';
 import {
@@ -117,6 +120,7 @@ export class WalletController {
     summary:
       'M10 [SERVICE]: Trừ Coin có kiểm tra số dư >= amount (400) & chống trừ trùng bằng Idempotency-Key (Saga SVC-3, chỉ service nội bộ)',
   })
+  @ApiOkResponse({ type: WalletDeductResponseDto })
   @ApiResponse({
     status: 400,
     description:
@@ -124,7 +128,8 @@ export class WalletController {
   })
   @ApiResponse({
     status: 409,
-    description: 'IDEMPOTENCY_KEY_REUSED (cùng key nhưng khác payload)',
+    description:
+      'IDEMPOTENCY_KEY_REUSED hoặc DUPLICATE_DEDUCTION_REF (trừ trùng cùng refId bằng key khác)',
   })
   deductCoins(@Body() dto: WalletDeductDto): Promise<DeductResult> {
     return this.walletService.deductCoins(dto);
@@ -137,10 +142,11 @@ export class WalletController {
     summary:
       'M10 [SERVICE]: Hoàn trả Coin (Compensating Transaction khi Saga tại SVC-3 lỗi ở bước sau, chỉ service nội bộ)',
   })
+  @ApiOkResponse({ type: WalletRefundResponseDto })
   @ApiResponse({
     status: 409,
     description:
-      'IDEMPOTENCY_KEY_REUSED hoặc REFUND_EXCEEDS_DEBIT (hoàn vượt số đã trừ)',
+      'IDEMPOTENCY_KEY_REUSED, ORIGINAL_DEDUCTION_NOT_FOUND hoặc REFUND_EXCEEDS_DEBIT (hoàn vượt số đã trừ)',
   })
   refundCoins(@Body() dto: WalletRefundDto): Promise<RefundResult> {
     return this.walletService.refundCoins(dto);
@@ -151,7 +157,17 @@ export class WalletController {
   @ServiceAuth(['user-service'], { allowLegacyLocal: true })
   @ApiOperation({
     summary:
-      'M10 [SERVICE]: Consumer Idempotent nhận sự kiện hoàn thiện hồ sơ người nhận từ SVC-1 (+50 Coin, hỗ trợ DLQ, chỉ service nội bộ)',
+      'M10 [SERVICE]: Consumer Idempotent nhận sự kiện hoàn thiện hồ sơ người nhận từ SVC-1 (+50 Coin tối đa 1 lần cho mỗi cặp userId+recipientId, hỗ trợ DLQ non-prod, chỉ service nội bộ)',
+  })
+  @ApiOkResponse({ type: RecipientCompletedResponseDto })
+  @ApiResponse({
+    status: 400,
+    description:
+      'POISON_SIMULATION_DISABLED_IN_PRODUCTION hoặc dữ liệu đầu vào không hợp lệ',
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'IDEMPOTENCY_KEY_REUSED (tái sử dụng key với payload khác)',
   })
   handleRecipientCompletedEvent(
     @Body() dto: RecipientCompletedEventDto,

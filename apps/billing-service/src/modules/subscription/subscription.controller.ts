@@ -5,8 +5,14 @@ import {
   HttpCode,
   HttpStatus,
   Post,
+  Query,
 } from '@nestjs/common';
-import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
+import {
+  ApiOkResponse,
+  ApiOperation,
+  ApiResponse,
+  ApiTags,
+} from '@nestjs/swagger';
 import {
   SignedWebhook,
   UserAuth,
@@ -15,6 +21,11 @@ import { EffectiveUserId } from '../../common/decorators/principal.decorator';
 import { SWAGGER_TAG_SUBSCRIPTION } from '../../common/swagger-tags';
 import { CheckoutSubscriptionDto } from './dto/checkout-subscription.dto';
 import { LegacyPaymentWebhookDto } from './dto/legacy-payment-webhook.dto';
+import {
+  SubscriptionMeQueryDto,
+  SubscriptionMeResponseDto,
+  SubscriptionPlanResponseDto,
+} from './dto/subscription.dto';
 import {
   LegacyCheckoutTransaction,
   LegacyWebhookResult,
@@ -30,10 +41,28 @@ export class SubscriptionController {
   @Get('plans')
   @ApiOperation({
     summary:
-      'M09: Danh sách các gói dịch vụ Subscription (Free, Plus, VIP Pro)',
+      'M09: Danh sách các gói dịch vụ Subscription đang active từ DB (Free, Plus, VIP Pro; features chuẩn hoá camelCase)',
   })
-  getPlans(): SubscriptionPlanView[] {
+  @ApiOkResponse({ type: [SubscriptionPlanResponseDto] })
+  getPlans(): Promise<SubscriptionPlanView[]> {
     return this.subscriptionService.getPlans();
+  }
+
+  @Get('me')
+  @UserAuth({
+    ownership: [{ in: 'query', field: 'userId' }],
+    allowAdmin: false,
+  })
+  @ApiOperation({
+    summary:
+      'M09: Xem gói Subscription hiện tại, snapshot quyền lợi (entitlement), chu kỳ, phương thức thanh toán/uỷ nhiệm đã che (chỉ chủ tài khoản từ JWT)',
+  })
+  @ApiOkResponse({ type: SubscriptionMeResponseDto })
+  getMySubscription(
+    @Query() _query: SubscriptionMeQueryDto,
+    @EffectiveUserId() userId: number,
+  ): Promise<SubscriptionMeResponseDto> {
+    return this.subscriptionService.getMySubscription(userId);
   }
 
   @Post('checkout')
@@ -51,7 +80,7 @@ export class SubscriptionController {
   checkoutSubscription(
     @Body() dto: CheckoutSubscriptionDto,
     @EffectiveUserId() userId: number,
-  ): LegacyCheckoutTransaction {
+  ): Promise<LegacyCheckoutTransaction> {
     return this.subscriptionService.checkout(userId, dto);
   }
 }

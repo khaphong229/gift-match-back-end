@@ -383,6 +383,38 @@ export class WalletRefundDto {
   idempotencyKey: string;
 }
 
+export class WalletDeductResponseDto {
+  @ApiProperty({ example: 1 })
+  ledgerId: number;
+
+  @ApiProperty({ example: 110 })
+  balanceAfter: number;
+
+  @ApiProperty({ example: false })
+  idempotentReplay: boolean;
+}
+
+export class WalletRefundResponseDto {
+  @ApiProperty({ example: 2 })
+  ledgerId: number;
+
+  @ApiProperty({ example: 120 })
+  balanceAfter: number;
+
+  @ApiPropertyOptional({
+    example: true,
+    description: 'Có mặt (true) ở lần hoàn Coin đầu tiên của Saga compensation',
+  })
+  compensated?: true;
+
+  @ApiPropertyOptional({
+    example: true,
+    description:
+      'Có mặt (true) khi request hoàn Coin được replay theo idempotencyKey',
+  })
+  idempotentReplay?: true;
+}
+
 /** Body điểm danh: `userId` chỉ để tương thích ngược, nếu gửi phải trùng JWT. Tuyệt đối không nhận số Coin từ FE. */
 export class WalletCheckinDto {
   @ApiPropertyOptional({
@@ -564,4 +596,40 @@ export class RecipientCompletedEventDto {
   @IsOptional()
   @IsBoolean()
   simulatePoisonMessage?: boolean;
+}
+
+export class RecipientCompletedResponseDto {
+  @ApiProperty({
+    enum: [
+      'REWARDED_50_COINS',
+      'IGNORED_DUPLICATE_IDEMPOTENT',
+      'ROUTED_TO_DLQ',
+    ],
+    example: 'REWARDED_50_COINS',
+  })
+  status:
+    | 'REWARDED_50_COINS'
+    | 'IGNORED_DUPLICATE_IDEMPOTENT'
+    | 'ROUTED_TO_DLQ';
+
+  @ApiPropertyOptional({
+    example: 1,
+    description:
+      'ID bản ghi ledger (có mặt khi status = REWARDED_50_COINS hoặc IGNORED_DUPLICATE_IDEMPOTENT)',
+  })
+  ledgerId?: number;
+
+  @ApiPropertyOptional({
+    example: 170,
+    description:
+      'Số dư Coin sau giao dịch (có mặt khi status = REWARDED_50_COINS hoặc IGNORED_DUPLICATE_IDEMPOTENT)',
+  })
+  balanceAfter?: number;
+
+  @ApiPropertyOptional({
+    example: 1,
+    description:
+      'Kích thước hàng đợi DLQ demo (chỉ có mặt khi status = ROUTED_TO_DLQ ở môi trường non-prod)',
+  })
+  dlqSize?: number;
 }

@@ -1,0 +1,363 @@
+import { BadRequestException } from '@nestjs/common';
+
+export const SUBSCRIPTION_TIERS = ['FREE', 'PLUS', 'PRO'] as const;
+export type SubscriptionTier = (typeof SUBSCRIPTION_TIERS)[number];
+
+export const KNOWN_PLAN_CODES = ['FREE', 'PLUS_MONTHLY', 'PRO_YEARLY'] as const;
+export type KnownPlanCode = (typeof KNOWN_PLAN_CODES)[number];
+
+export interface SubscriptionPlanFeatures {
+  maxRecipients: number;
+  dailyFreeSpins: number;
+  bonusCoins: number;
+  [key: string]: unknown;
+}
+
+export interface SubscriptionPlanCatalogItem {
+  id: number;
+  code: string;
+  tier: SubscriptionTier;
+  name: string;
+  description: string | null;
+  price: number;
+  currency: 'VND';
+  billingCycleDays: number;
+  features: SubscriptionPlanFeatures;
+}
+
+export interface SubscriptionEntitlementSnapshot {
+  planId: number;
+  planCode: string;
+  planName: string;
+  tier: SubscriptionTier;
+  price: number;
+  currency: 'VND';
+  billingCycleDays: number;
+  maxRecipients: number;
+  dailyFreeSpins: number;
+  bonusCoins: number;
+  features: SubscriptionPlanFeatures;
+  capturedAt: string;
+}
+
+export interface MaskedPaymentMethodView {
+  provider: string;
+  type: string;
+  bankCode: string | null;
+  maskedAccount: string | null;
+  accountHolder: string | null;
+}
+
+export interface MaskedMandateView {
+  mandateIdMasked: string;
+  provider: string;
+  status: string;
+  authorizedAt: string | null;
+}
+
+/**
+ * Bảng ánh xạ chính tắc giữa mã gói (`subscription_plan.code` trong `billing_db`)
+ * và cấp tài khoản (`subscription_tier` tại `SVC-1 user-service`).
+ */
+export const PLAN_CODE_TO_TIER_MAP: Readonly<Record<string, SubscriptionTier>> =
+  Object.freeze({
+    FREE: 'FREE',
+    PLUS_MONTHLY: 'PLUS',
+    PRO_YEARLY: 'PRO',
+  });
+
+/**
+ * Hạn mức mặc định theo tier khi JSONB `features` thiếu trường (khớp seed `init-multi-db.sql`).
+ */
+export const DEFAULT_TIER_FEATURES: Readonly<
+  Record<
+    SubscriptionTier,
+    { maxRecipients: number; dailyFreeSpins: number; bonusCoins: number }
+  >
+> = Object.freeze({
+  FREE: { maxRecipients: 3, dailyFreeSpins: 1, bonusCoins: 0 },
+  PLUS: { maxRecipients: 50, dailyFreeSpins: 3, bonusCoins: 200 },
+  PRO: { maxRecipients: 100, dailyFreeSpins: 5, bonusCoins: 1000 },
+});
+
+export const DEFAULT_FREE_PLAN_CATALOG_ITEM: SubscriptionPlanCatalogItem =
+  Object.freeze({
+    id: 1,
+    code: 'FREE',
+    tier: 'FREE',
+    name: 'Gói Miễn Phí',
+    description: 'Tối đa 3 hồ sơ người nhận quà',
+    price: 0,
+    currency: 'VND',
+    billingCycleDays: 30,
+    features: {
+      maxRecipients: 3,
+      dailyFreeSpins: 1,
+      bonusCoins: 0,
+    },
+  });
+
+/**
+ * Đối chiếu mã gói (`FREE`, `PLUS_MONTHLY`, `PRO_YEARLY`) sang cấp `SVC-1` (`FREE`, `PLUS`, `PRO`).
+ */
+export function mapPlanCodeToTier(planCode: string): SubscriptionTier {
+  const normalized = planCode.trim().toUpperCase();
+  const direct = PLAN_CODE_TO_TIER_MAP[normalized];
+  if (direct) {
+    return direct;
+  }
+  if (normalized === 'FREE' || normalized.startsWith('FREE_')) {
+    return 'FREE';
+  }
+  if (normalized === 'PLUS' || normalized.startsWith('PLUS_')) {
+    return 'PLUS';
+  }
+  if (normalized === 'PRO' || normalized.startsWith('PRO_')) {
+    return 'PRO';
+  }
+  throw new BadRequestException({
+    errorCode: 'INVALID_SUBSCRIPTION_PLAN',
+    message: `Không xác định được cấp dịch vụ (tier) cho mã gói '${planCode}'.`,
+  });
+}
+
+/**
+ * Chuyển chuỗi `snake_case` sang `camelCase` (ví dụ: `max_recipients` -> `maxRecipients`).
+ */
+export function snakeToCamelCase(key: string): string {
+  return key.replace(/_+([a-zA-Z0-9])/g, (_, ch: string) => ch.toUpperCase());
+}
+
+function toNonNegativeInt(value: unknown, fallback: number): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num) || num < 0) {
+    return fallback;
+  }
+  return Math.trunc(num);
+}
+
+/**
+ * Chuẩn hoá JSONB `features` từ DB (`snake_case`) sang `camelCase` cho API response & snapshot.
+ * Hỗ trợ đệ quy cho object lồng nhau và bảo toàn mọi khoá mở rộng trong JSONB.
+ */
+export function mapJsonKeysToCamelCase(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => mapJsonKeysToCamelCase(item));
+  }
+  if (typeof value === 'object' && value !== null) {
+    const out: Record<string, unknown> = {};
+    for (const [rawKey, rawVal] of Object.entries(
+      value as Record<string, unknown>,
+    )) {
+      const camelKey = snakeToCamelCase(rawKey);
+      out[camelKey] = mapJsonKeysToCamelCase(rawVal);
+    }
+    return out;
+  }
+  return value;
+}
+
+export function mapPlanFeaturesToCamelCase(
+  rawFeatures: Record<string, unknown> | null | undefined,
+  tier: SubscriptionTier = 'FREE',
+): SubscriptionPlanFeatures {
+  const defaults = DEFAULT_TIER_FEATURES[tier];
+  const converted =
+    typeof rawFeatures === 'object' && rawFeatures !== null
+      ? (mapJsonKeysToCamelCase(rawFeatures) as Record<string, unknown>)
+      : {};
+
+  const maxRecipients = toNonNegativeInt(
+    converted.maxRecipients,
+    defaults.maxRecipients,
+  );
+  const dailyFreeSpins = toNonNegativeInt(
+    converted.dailyFreeSpins,
+    defaults.dailyFreeSpins,
+  );
+  const bonusCoins = toNonNegativeInt(
+    converted.bonusCoins,
+    defaults.bonusCoins,
+  );
+
+  return {
+    ...converted,
+    maxRecipients,
+    dailyFreeSpins,
+    bonusCoins,
+  };
+}
+
+/**
+ * Đóng gói snapshot quyền lợi (entitlement snapshot) tại thời điểm mua/kích hoạt gói
+ * để lưu vào `payment_transaction.plan_snapshot` hoặc trả ra ở `GET /api/v1/subscriptions/me`.
+ */
+export function buildPlanEntitlementSnapshot(
+  plan: SubscriptionPlanCatalogItem,
+  capturedAt: Date = new Date(),
+): SubscriptionEntitlementSnapshot {
+  return {
+    planId: plan.id,
+    planCode: plan.code,
+    planName: plan.name,
+    tier: plan.tier,
+    price: plan.price,
+    currency: 'VND',
+    billingCycleDays: plan.billingCycleDays,
+    maxRecipients: plan.features.maxRecipients,
+    dailyFreeSpins: plan.features.dailyFreeSpins,
+    bonusCoins: plan.features.bonusCoins,
+    features: { ...plan.features },
+    capturedAt: capturedAt.toISOString(),
+  };
+}
+
+/**
+ * Che (mask) số tài khoản / số thẻ / mã uỷ nhiệm thanh toán (mandate):
+ * chỉ giữ tối đa 4 ký tự cuối, phần đầu thay bằng `*`, tuyệt đối không lộ chuỗi gốc.
+ */
+export function maskSensitiveIdentifier(
+  raw: string | null | undefined,
+): string | null {
+  if (raw === null || raw === undefined) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  if (trimmed.length <= 4) {
+    return '****';
+  }
+  const visibleSuffix = trimmed.slice(-4);
+  const maskedPrefix = '*'.repeat(
+    Math.min(Math.max(trimmed.length - 4, 4), 12),
+  );
+  return `${maskedPrefix}${visibleSuffix}`;
+}
+
+function readStringField(
+  obj: Record<string, unknown> | null | undefined,
+  keys: string[],
+): string | null {
+  if (!obj) {
+    return null;
+  }
+  for (const key of keys) {
+    const val = obj[key];
+    if (typeof val === 'string' && val.trim().length > 0) {
+      return val.trim();
+    }
+  }
+  return null;
+}
+
+/**
+ * Trích xuất thông tin phương thức thanh toán đã che (masked) từ `preferred_provider` và `renewal_metadata`.
+ * Không bao giờ trả raw token/secret/số tài khoản đầy đủ.
+ */
+export function extractMaskedPaymentMethod(
+  preferredProvider: string | null | undefined,
+  renewalMetadata: Record<string, unknown> | null | undefined,
+): MaskedPaymentMethodView | null {
+  const provider =
+    readStringField(renewalMetadata, ['provider', 'preferredProvider']) ??
+    (preferredProvider?.trim() || null);
+  if (!provider) {
+    return null;
+  }
+
+  const rawPaymentMethod =
+    typeof renewalMetadata?.paymentMethod === 'object' &&
+    renewalMetadata.paymentMethod !== null
+      ? (renewalMetadata.paymentMethod as Record<string, unknown>)
+      : renewalMetadata;
+
+  const rawAccount = readStringField(rawPaymentMethod, [
+    'accountNumber',
+    'account_number',
+    'cardNumber',
+    'card_number',
+    'maskedAccount',
+    'masked_account',
+    'phoneNumber',
+    'phone_number',
+  ]);
+  const bankCode = readStringField(rawPaymentMethod, [
+    'bankCode',
+    'bank_code',
+    'bankName',
+    'bank_name',
+  ]);
+  const accountHolder = readStringField(rawPaymentMethod, [
+    'accountHolder',
+    'account_holder',
+    'holderName',
+    'holder_name',
+  ]);
+  const methodType =
+    readStringField(rawPaymentMethod, ['type', 'methodType', 'method_type']) ??
+    (provider === 'SEPAY' ? 'BANK_TRANSFER_VIETQR' : 'PAYMENT_LINK');
+
+  return {
+    provider,
+    type: methodType,
+    bankCode,
+    maskedAccount: maskSensitiveIdentifier(rawAccount),
+    accountHolder,
+  };
+}
+
+/**
+ * Trích xuất thông tin uỷ nhiệm thu / авто-debit mandate đã che (masked) từ `renewal_metadata`.
+ * Loại bỏ hoàn toàn `mandateToken` / `secret` nguyên bản.
+ */
+export function extractMaskedMandate(
+  preferredProvider: string | null | undefined,
+  renewalMetadata: Record<string, unknown> | null | undefined,
+): MaskedMandateView | null {
+  if (!renewalMetadata) {
+    return null;
+  }
+  const rawMandate =
+    typeof renewalMetadata.mandate === 'object' &&
+    renewalMetadata.mandate !== null
+      ? (renewalMetadata.mandate as Record<string, unknown>)
+      : renewalMetadata;
+
+  const rawMandateId = readStringField(rawMandate, [
+    'mandateId',
+    'mandate_id',
+    'mandateRef',
+    'mandate_ref',
+    'mandateToken',
+    'mandate_token',
+  ]);
+  if (!rawMandateId) {
+    return null;
+  }
+
+  const provider =
+    readStringField(rawMandate, ['provider']) ??
+    preferredProvider?.trim() ??
+    'SEPAY';
+  const status =
+    readStringField(rawMandate, [
+      'status',
+      'mandateStatus',
+      'mandate_status',
+    ]) ?? 'ACTIVE';
+  const authorizedAt = readStringField(rawMandate, [
+    'authorizedAt',
+    'authorized_at',
+    'createdAt',
+    'created_at',
+  ]);
+
+  return {
+    mandateIdMasked: maskSensitiveIdentifier(rawMandateId) ?? '****',
+    provider,
+    status,
+    authorizedAt,
+  };
+}

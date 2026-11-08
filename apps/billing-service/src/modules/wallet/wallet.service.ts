@@ -1,10 +1,18 @@
-import { ConflictException, Injectable, Logger } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  Logger,
+  Optional,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
 import {
   BILLING_CALENDAR_TIME_ZONE,
   toCalendarDate,
 } from '../../common/utils/date.util';
+import { BillingConfig } from '../../config/billing-config.type';
 import {
   buildCheckinRewardSchedule,
   computeCheckinReward,
@@ -118,6 +126,8 @@ export class WalletService {
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly coinLedger: CoinLedgerService,
     private readonly walletRepository: WalletRepository,
+    @Optional()
+    private readonly configService?: ConfigService<BillingConfig, true>,
   ) {}
 
   private async inTransaction<T>(
@@ -368,16 +378,39 @@ export class WalletService {
   }
 
   async deductCoins(dto: WalletDeductDto): Promise<DeductResult> {
-    const result = await this.inTransaction((manager) =>
-      this.coinLedger.applyCoinChange(manager, {
-        userId: dto.userId,
-        amount: -dto.amount,
-        reasonCode: dto.reasonCode,
-        refId: dto.refId,
-        idempotencyKey: dto.idempotencyKey,
-        description: 'Trừ Coin sử dụng tính năng gợi ý quà tặng',
-      }),
-    );
+    const command = {
+      userId: dto.userId,
+      amount: -dto.amount,
+      reasonCode: dto.reasonCode,
+      refId: dto.refId,
+      idempotencyKey: dto.idempotencyKey,
+      description: 'Trừ Coin sử dụng tính năng gợi ý quà tặng',
+    };
+    const result = await this.inTransaction(async (manager) => {
+      const wallet = await this.coinLedger.lockWallet(manager, dto.userId);
+      const replay = await this.coinLedger.findReplay(manager, command);
+      if (replay) {
+        return replay;
+      }
+      // Nếu đủ số dư mà refId này đã bị trừ trước đó bởi một idempotencyKey khác => chặn trừ trùng phiên
+      if (wallet.coinBalance >= dto.amount) {
+        const totals = await this.walletRepository.debitAndRefundTotals(
+          manager,
+          dto.userId,
+          dto.refId,
+          REASON_MATCHING_REFUND,
+        );
+        if (totals.debited > 0) {
+          throw new ConflictException({
+            errorCode: 'DUPLICATE_DEDUCTION_REF',
+            message: `Phiên tham chiếu '${dto.refId}' đã được trừ Coin trước đó.`,
+            refId: dto.refId,
+            debited: totals.debited,
+          });
+        }
+      }
+      return this.coinLedger.applyCoinChange(manager, command);
+    });
     return {
       ledgerId: toLedgerIdContract(result.ledgerId),
       balanceAfter: result.balanceAfter,
@@ -400,19 +433,32 @@ export class WalletService {
       if (replay) {
         return replay;
       }
-      // Bất biến an toàn: không hoàn vượt số Coin đã trừ cho cùng refId (chống "in" Coin).
+      // Kiểm tra giao dịch trừ Coin gốc (deduction gốc) và mức hoàn tối đa (maxRefundable)
       const totals = await this.walletRepository.debitAndRefundTotals(
         manager,
         dto.userId,
         dto.refId,
         REASON_MATCHING_REFUND,
       );
-      if (totals.refunded + dto.amount > totals.debited) {
+      const maxRefundable = Math.max(0, totals.debited - totals.refunded);
+      if (totals.debited === 0) {
+        throw new ConflictException({
+          errorCode: 'ORIGINAL_DEDUCTION_NOT_FOUND',
+          message: `Không tìm thấy giao dịch trừ Coin gốc cho refId '${dto.refId}'.`,
+          refId: dto.refId,
+          debited: 0,
+          refunded: 0,
+          maxRefundable: 0,
+        });
+      }
+      if (dto.amount > maxRefundable) {
         throw new ConflictException({
           errorCode: 'REFUND_EXCEEDS_DEBIT',
           message: 'Số Coin hoàn vượt quá số Coin đã trừ cho giao dịch này.',
+          refId: dto.refId,
           debited: totals.debited,
           refunded: totals.refunded,
+          maxRefundable,
         });
       }
       return this.coinLedger.applyCoinChange(manager, command);
@@ -428,6 +474,16 @@ export class WalletService {
     dto: RecipientCompletedEventDto,
   ): Promise<RecipientCompletedResult> {
     if (dto.simulatePoisonMessage) {
+      const isProduction =
+        this.configService?.get('app', { infer: true })?.isProduction ??
+        process.env.NODE_ENV === 'production';
+      if (isProduction) {
+        throw new BadRequestException({
+          errorCode: 'POISON_SIMULATION_DISABLED_IN_PRODUCTION',
+          message:
+            'Cờ simulatePoisonMessage chỉ dùng trong môi trường local/test, không được phép trên Production.',
+        });
+      }
       this.deadLetterQueue.push({
         idempotencyKey: dto.idempotencyKey,
         payload: dto,
@@ -437,29 +493,58 @@ export class WalletService {
       return { status: 'ROUTED_TO_DLQ', dlqSize: this.deadLetterQueue.length };
     }
 
-    const result = await this.inTransaction((manager) =>
-      this.coinLedger.applyCoinChange(manager, {
-        userId: dto.userId,
-        amount: RECIPIENT_COMPLETE_REWARD,
-        reasonCode: REASON_RECIPIENT_COMPLETE,
-        refType: 'RECIPIENT',
-        refId: String(dto.recipientId),
-        idempotencyKey: dto.idempotencyKey,
-        description: 'Thưởng hoàn thiện hồ sơ người nhận',
-      }),
-    );
-    const ledgerId = toLedgerIdContract(result.ledgerId);
-    return result.replayed
-      ? {
+    const recipientRefId = String(dto.recipientId);
+    const command = {
+      userId: dto.userId,
+      amount: RECIPIENT_COMPLETE_REWARD,
+      reasonCode: REASON_RECIPIENT_COMPLETE,
+      refType: 'RECIPIENT',
+      refId: recipientRefId,
+      idempotencyKey: dto.idempotencyKey,
+      description: 'Thưởng hoàn thiện hồ sơ người nhận',
+    };
+
+    return this.inTransaction(async (manager) => {
+      await this.coinLedger.lockWallet(manager, dto.userId);
+      const replay = await this.coinLedger.findReplay(manager, command);
+      if (replay) {
+        return {
           status: 'IGNORED_DUPLICATE_IDEMPOTENT',
-          ledgerId,
-          balanceAfter: result.balanceAfter,
-        }
-      : {
-          status: 'REWARDED_50_COINS',
-          ledgerId,
-          balanceAfter: result.balanceAfter,
+          ledgerId: toLedgerIdContract(replay.ledgerId),
+          balanceAfter: replay.balanceAfter,
         };
+      }
+
+      // Chống thưởng lần 2 cho cùng cặp (userId, recipientId) dù gửi bằng idempotencyKey khác (HTTP + RabbitMQ)
+      const existingForPair =
+        await this.walletRepository.findRecipientCompletionLedger(
+          manager,
+          dto.userId,
+          REASON_RECIPIENT_COMPLETE,
+          recipientRefId,
+        );
+      if (existingForPair) {
+        return {
+          status: 'IGNORED_DUPLICATE_IDEMPOTENT',
+          ledgerId: existingForPair.ledgerId,
+          balanceAfter: existingForPair.balanceAfter,
+        };
+      }
+
+      const result = await this.coinLedger.applyCoinChange(manager, command);
+      const ledgerId = toLedgerIdContract(result.ledgerId);
+      return result.replayed
+        ? {
+            status: 'IGNORED_DUPLICATE_IDEMPOTENT',
+            ledgerId,
+            balanceAfter: result.balanceAfter,
+          }
+        : {
+            status: 'REWARDED_50_COINS',
+            ledgerId,
+            balanceAfter: result.balanceAfter,
+          };
+    });
   }
 
   private alreadyCheckedIn(

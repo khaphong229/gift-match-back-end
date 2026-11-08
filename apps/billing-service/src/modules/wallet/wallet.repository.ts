@@ -14,6 +14,7 @@ import {
   WalletLedgerItemDto,
   WalletLedgerQueryDto,
 } from './dto/wallet.dto';
+import { toLedgerIdContract } from './entities/coin-ledger.entity';
 
 export interface WalletReadModel {
   userId: number;
@@ -445,6 +446,37 @@ export class WalletRepository {
     return {
       debited: Number(rows[0]?.debited ?? 0),
       refunded: Number(rows[0]?.refunded ?? 0),
+    };
+  }
+
+  /**
+   * Tìm bản ghi thưởng hoàn thiện hồ sơ người nhận đã cấp trước đó theo `(userId, reasonCode, refId)`
+   * để đảm bảo mỗi cặp `(userId, recipientId)` chỉ nhận +50 Coin đúng 1 lần duy nhất
+   * kể cả khi nhận trùng qua nhiều kênh (HTTP retry / RabbitMQ) với idempotencyKey khác nhau.
+   */
+  async findRecipientCompletionLedger(
+    manager: EntityManager,
+    userId: number,
+    reasonCode: string,
+    recipientRefId: string,
+  ): Promise<{ ledgerId: number; balanceAfter: number } | null> {
+    const rows: Array<{ id: string | number; balance_after: number | string }> =
+      await manager.query(
+        `SELECT id, balance_after
+           FROM coin_ledger
+          WHERE user_id = $1
+            AND reason_code = $2
+            AND ref_id = $3
+          ORDER BY id ASC
+          LIMIT 1`,
+        [userId, reasonCode, recipientRefId],
+      );
+    if (rows.length === 0) {
+      return null;
+    }
+    return {
+      ledgerId: toLedgerIdContract(normalizeDbNumeric(rows[0].id)),
+      balanceAfter: Number(rows[0].balance_after),
     };
   }
 }

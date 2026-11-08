@@ -41,6 +41,8 @@ export function buildTestConfig(
 ): ConfigService<BillingConfig, true> {
   const env: Record<string, string> = {
     NODE_ENV: 'test',
+    DATABASE_HOST: 'localhost',
+    DATABASE_USERNAME: 'billing_test_user',
     DATABASE_PASSWORD: 'billing-test-only-db-password',
     AUTH_JWT_SECRET: TEST_JWT_SECRET,
     BILLING_INTERNAL_SERVICE_TOKENS: `matching-service:${TEST_MATCHING_TOKEN},user-service:${TEST_USER_SVC_TOKEN}`,
@@ -85,12 +87,103 @@ export interface SimCheckinRow {
   coins_earned: number;
 }
 
+export interface SimPlanRow {
+  id: number;
+  code: string;
+  name: string;
+  description: string | null;
+  price: number;
+  billing_cycle_days: number;
+  features: Record<string, unknown>;
+  is_active: boolean;
+  deleted_at?: Date | null;
+}
+
+export interface SimUserSubscriptionRow {
+  id: number;
+  user_id: number;
+  plan_id: number;
+  status: string;
+  started_at: Date | null;
+  expires_at: Date | null;
+  auto_renew: boolean;
+  next_billing_at: Date | null;
+  preferred_provider: string | null;
+  renewal_metadata: Record<string, unknown> | null;
+  cancelled_at: Date | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+export interface SimPaymentTransactionRow {
+  id: string;
+  user_id: number;
+  subscription_id: number | null;
+  plan_id: number;
+  order_code: string;
+  transaction_type: string;
+  amount: number;
+  amount_paid: number;
+  provider: string;
+  provider_tx_id: string | null;
+  payment_data: Record<string, unknown> | null;
+  plan_snapshot: Record<string, unknown> | null;
+  expires_at: Date | null;
+  status: string;
+  paid_at: Date | null;
+  raw_webhook_payload: Record<string, unknown> | null;
+  deleted_at: Date | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+export const DEFAULT_SIM_PLANS: SimPlanRow[] = [
+  {
+    id: 1,
+    code: 'FREE',
+    name: 'Gói Miễn Phí',
+    description: 'Tối đa 3 hồ sơ người nhận quà',
+    price: 0,
+    billing_cycle_days: 30,
+    features: { max_recipients: 3, daily_free_spins: 1, bonus_coins: 0 },
+    is_active: true,
+    deleted_at: null,
+  },
+  {
+    id: 2,
+    code: 'PLUS_MONTHLY',
+    name: 'Gói GiftMatch Plus (Tháng)',
+    description: 'Mở khóa 50 hồ sơ người nhận & tặng 200 Coin',
+    price: 49000,
+    billing_cycle_days: 30,
+    features: { max_recipients: 50, daily_free_spins: 3, bonus_coins: 200 },
+    is_active: true,
+    deleted_at: null,
+  },
+  {
+    id: 3,
+    code: 'PRO_YEARLY',
+    name: 'Gói GiftMatch VIP Pro (Năm)',
+    description: 'Mở khóa 100 hồ sơ người nhận & tặng 1000 Coin',
+    price: 399000,
+    billing_cycle_days: 365,
+    features: { max_recipients: 100, daily_free_spins: 5, bonus_coins: 1000 },
+    is_active: true,
+    deleted_at: null,
+  },
+];
+
 interface SimState {
   wallets: Map<number, SimWalletRow>;
   ledgers: SimLedgerRow[];
   checkins: SimCheckinRow[];
+  plans: SimPlanRow[];
+  subscriptions: SimUserSubscriptionRow[];
+  payments: SimPaymentTransactionRow[];
   nextLedgerId: number;
   nextCheckinId: number;
+  nextSubscriptionId: number;
+  nextPaymentSeq: number;
 }
 
 function cloneState(state: SimState): SimState {
@@ -100,8 +193,23 @@ function cloneState(state: SimState): SimState {
     ),
     ledgers: state.ledgers.map((l) => ({ ...l })),
     checkins: state.checkins.map((c) => ({ ...c })),
+    plans: state.plans.map((p) => ({ ...p, features: { ...p.features } })),
+    subscriptions: state.subscriptions.map((s) => ({
+      ...s,
+      renewal_metadata: s.renewal_metadata ? { ...s.renewal_metadata } : null,
+    })),
+    payments: state.payments.map((pt) => ({
+      ...pt,
+      payment_data: pt.payment_data ? { ...pt.payment_data } : null,
+      plan_snapshot: pt.plan_snapshot ? { ...pt.plan_snapshot } : null,
+      raw_webhook_payload: pt.raw_webhook_payload
+        ? { ...pt.raw_webhook_payload }
+        : null,
+    })),
     nextLedgerId: state.nextLedgerId,
     nextCheckinId: state.nextCheckinId,
+    nextSubscriptionId: state.nextSubscriptionId,
+    nextPaymentSeq: state.nextPaymentSeq,
   };
 }
 
@@ -205,13 +313,31 @@ export function createInMemoryWalletDataSource(
   ],
   initialLedgers: SimLedgerRow[] = [],
   initialCheckins: SimCheckinRow[] = [],
+  initialPlans: SimPlanRow[] = DEFAULT_SIM_PLANS,
+  initialSubscriptions: SimUserSubscriptionRow[] = [],
+  initialPayments: SimPaymentTransactionRow[] = [],
 ): DataSource {
   let committed: SimState = {
     wallets: new Map(initialWallets.map((w) => [w.user_id, { ...w }])),
     ledgers: initialLedgers.map((l) => ({ ...l })),
     checkins: initialCheckins.map((c) => ({ ...c })),
+    plans: initialPlans.map((p) => ({ ...p, features: { ...p.features } })),
+    subscriptions: initialSubscriptions.map((s) => ({
+      ...s,
+      renewal_metadata: s.renewal_metadata ? { ...s.renewal_metadata } : null,
+    })),
+    payments: initialPayments.map((pt) => ({
+      ...pt,
+      payment_data: pt.payment_data ? { ...pt.payment_data } : null,
+      plan_snapshot: pt.plan_snapshot ? { ...pt.plan_snapshot } : null,
+      raw_webhook_payload: pt.raw_webhook_payload
+        ? { ...pt.raw_webhook_payload }
+        : null,
+    })),
     nextLedgerId: initialLedgers.length + 1,
     nextCheckinId: initialCheckins.length + 1,
+    nextSubscriptionId: initialSubscriptions.length + 1,
+    nextPaymentSeq: initialPayments.length + 1,
   };
 
   let txLock: Promise<void> = Promise.resolve();
@@ -414,6 +540,28 @@ export function createInMemoryWalletDataSource(
       }
 
       if (
+        normalized.startsWith(
+          'SELECT id, balance_after FROM coin_ledger WHERE user_id = $1 AND reason_code = $2 AND ref_id = $3 ORDER BY id ASC LIMIT 1',
+        )
+      ) {
+        const userId = Number(params[0]);
+        const reasonCode = String(params[1]);
+        const refId = String(params[2]);
+        const found = state.ledgers
+          .filter(
+            (l) =>
+              l.user_id === userId &&
+              l.reason_code === reasonCode &&
+              l.ref_id === refId,
+          )
+          .slice()
+          .sort((a, b) => Number(BigInt(a.id) - BigInt(b.id)))[0];
+        return Promise.resolve(
+          found ? [{ id: found.id, balance_after: found.balance_after }] : [],
+        );
+      }
+
+      if (
         normalized.includes('COALESCE(-SUM(amount) FILTER') &&
         normalized.includes('FROM coin_ledger')
       ) {
@@ -432,6 +580,231 @@ export function createInMemoryWalletDataSource(
         return Promise.resolve([
           { debited: String(debited), refunded: String(refunded) },
         ]);
+      }
+
+      // --- subscription_plan ---
+      if (
+        normalized.startsWith(
+          'SELECT id, code, name, description, price, billing_cycle_days, features, is_active FROM subscription_plan',
+        )
+      ) {
+        if (normalized.includes('WHERE code = $1')) {
+          const code = String(params[0]).trim().toUpperCase();
+          const found = state.plans.find(
+            (p) =>
+              p.code.toUpperCase() === code &&
+              p.is_active &&
+              (p.deleted_at === null || p.deleted_at === undefined),
+          );
+          return Promise.resolve(
+            found ? [{ ...found, features: { ...found.features } }] : [],
+          );
+        }
+        const activeRows = state.plans
+          .filter(
+            (p) =>
+              p.is_active &&
+              (p.deleted_at === null || p.deleted_at === undefined),
+          )
+          .slice()
+          .sort((a, b) => a.price - b.price || a.id - b.id)
+          .map((p) => ({ ...p, features: { ...p.features } }));
+        return Promise.resolve(activeRows);
+      }
+
+      // --- user_subscription JOIN subscription_plan ---
+      if (
+        normalized.includes('FROM user_subscription us') &&
+        normalized.includes('JOIN subscription_plan sp ON sp.id = us.plan_id')
+      ) {
+        const hasUserFilter = normalized.includes('WHERE us.user_id = $1');
+        const userId = hasUserFilter ? Number(params[0]) : null;
+        const filtered = state.subscriptions
+          .filter((s) => (userId === null ? true : s.user_id === userId))
+          .slice()
+          .sort((a, b) =>
+            userId === null
+              ? a.user_id - b.user_id || b.id - a.id
+              : b.id - a.id,
+          )
+          .flatMap((s) => {
+            const plan = state.plans.find((p) => p.id === s.plan_id);
+            if (!plan) {
+              return [];
+            }
+            return [
+              {
+                ...s,
+                plan_code: plan.code,
+                plan_name: plan.name,
+                plan_description: plan.description,
+                plan_price: plan.price,
+                plan_billing_cycle_days: plan.billing_cycle_days,
+                plan_features: { ...plan.features },
+              },
+            ];
+          });
+        return Promise.resolve(filtered);
+      }
+
+      if (
+        normalized.startsWith(
+          'SELECT COUNT(*)::int AS count FROM user_subscription WHERE user_id = $1',
+        )
+      ) {
+        const userId = Number(params[0]);
+        const count = state.subscriptions.filter(
+          (s) => s.user_id === userId,
+        ).length;
+        return Promise.resolve([{ count }]);
+      }
+
+      if (normalized.startsWith('INSERT INTO user_subscription')) {
+        const id = state.nextSubscriptionId;
+        state.nextSubscriptionId += 1;
+        const rawMeta = params[5];
+        const parsedMeta =
+          typeof rawMeta === 'string'
+            ? (JSON.parse(rawMeta) as Record<string, unknown>)
+            : ((rawMeta as Record<string, unknown> | null) ?? null);
+        const startedAt =
+          params[2] instanceof Date
+            ? params[2]
+            : params[2]
+              ? new Date(String(params[2]))
+              : new Date();
+        const expiresAt =
+          params[3] instanceof Date
+            ? params[3]
+            : params[3]
+              ? new Date(String(params[3]))
+              : null;
+        const row: SimUserSubscriptionRow = {
+          id,
+          user_id: Number(params[0]),
+          plan_id: Number(params[1]),
+          status: 'ACTIVE',
+          started_at: startedAt,
+          expires_at: expiresAt,
+          auto_renew: true,
+          next_billing_at: expiresAt,
+          preferred_provider: params[4] ? String(params[4]) : 'SEPAY',
+          renewal_metadata: parsedMeta,
+          cancelled_at: null,
+          created_at: startedAt,
+          updated_at: startedAt,
+        };
+        state.subscriptions.push(row);
+        return Promise.resolve([{ id }]);
+      }
+
+      // --- payment_transaction JOIN subscription_plan ---
+      if (
+        normalized.includes('FROM payment_transaction pt') &&
+        normalized.includes('JOIN subscription_plan sp ON sp.id = pt.plan_id')
+      ) {
+        let rows = state.payments.filter(
+          (pt) => pt.deleted_at === null || pt.deleted_at === undefined,
+        );
+        if (normalized.includes('WHERE pt.user_id = $1')) {
+          const userId = Number(params[0]);
+          rows = rows.filter((pt) => pt.user_id === userId);
+        } else if (normalized.includes('WHERE pt.provider_tx_id = $1')) {
+          const providerTxId = String(params[0]);
+          rows = rows.filter((pt) => pt.provider_tx_id === providerTxId);
+        } else if (normalized.includes('WHERE pt.order_code = $1')) {
+          const orderCode = String(params[0]);
+          rows = rows.filter((pt) => pt.order_code === orderCode);
+        }
+        const joined = rows
+          .slice()
+          .sort(
+            (a, b) =>
+              b.created_at.getTime() - a.created_at.getTime() ||
+              b.id.localeCompare(a.id),
+          )
+          .flatMap((pt) => {
+            const plan = state.plans.find((p) => p.id === pt.plan_id);
+            if (!plan) {
+              return [];
+            }
+            return [
+              {
+                ...pt,
+                plan_code: plan.code,
+                plan_name: plan.name,
+                plan_price: plan.price,
+                plan_billing_cycle_days: plan.billing_cycle_days,
+                plan_features: { ...plan.features },
+              },
+            ];
+          });
+        return Promise.resolve(joined);
+      }
+
+      if (normalized.startsWith('INSERT INTO payment_transaction')) {
+        const id = `00000000-0000-4000-8000-${String(state.nextPaymentSeq).padStart(12, '0')}`;
+        state.nextPaymentSeq += 1;
+        const hasPlanSnapshot = normalized.includes('plan_snapshot');
+        const parseJsonParam = (
+          val: unknown,
+        ): Record<string, unknown> | null => {
+          if (typeof val === 'string') {
+            return JSON.parse(val) as Record<string, unknown>;
+          }
+          if (typeof val === 'object' && val !== null) {
+            return val as Record<string, unknown>;
+          }
+          return null;
+        };
+        const createdAtParam = hasPlanSnapshot ? params[7] : params[6];
+        const createdAt =
+          createdAtParam instanceof Date ? createdAtParam : new Date();
+        const row: SimPaymentTransactionRow = {
+          id,
+          user_id: Number(params[0]),
+          subscription_id: null,
+          plan_id: Number(params[1]),
+          order_code: String(params[2]),
+          transaction_type: 'INITIAL',
+          amount: Number(params[3]),
+          amount_paid: 0,
+          provider: String(params[4]),
+          provider_tx_id: null,
+          payment_data: parseJsonParam(params[5]),
+          plan_snapshot: hasPlanSnapshot ? parseJsonParam(params[6]) : null,
+          expires_at: null,
+          status: 'PENDING',
+          paid_at: null,
+          raw_webhook_payload: null,
+          deleted_at: null,
+          created_at: createdAt,
+          updated_at: createdAt,
+        };
+        state.payments.push(row);
+        return Promise.resolve([{ id }]);
+      }
+
+      if (normalized.startsWith('UPDATE payment_transaction')) {
+        const id = String(params[0]);
+        const found = state.payments.find((pt) => pt.id === id);
+        if (found) {
+          found.subscription_id = Number(params[1]);
+          found.amount_paid = Number(params[2]);
+          found.provider_tx_id =
+            params[3] !== null && params[3] !== undefined
+              ? String(params[3])
+              : null;
+          found.status = String(params[4]);
+          found.paid_at =
+            params[5] instanceof Date ? params[5] : new Date(String(params[5]));
+          found.raw_webhook_payload =
+            typeof params[6] === 'string'
+              ? (JSON.parse(params[6]) as Record<string, unknown>)
+              : ((params[6] as Record<string, unknown> | null) ?? null);
+          found.updated_at = found.paid_at;
+        }
+        return Promise.resolve([]);
       }
 
       return Promise.reject(new Error(`Unsupported test SQL: ${normalized}`));

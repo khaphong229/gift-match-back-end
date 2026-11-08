@@ -18,6 +18,7 @@ import {
 const EXPECTED_ROUTES = [
   'GET /health',
   'GET /api/v1/subscriptions/plans',
+  'GET /api/v1/subscriptions/me',
   'POST /api/v1/subscriptions/checkout',
   'POST /api/v1/payments/webhook',
   'GET /api/v1/wallet',
