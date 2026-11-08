@@ -58,24 +58,6 @@ export class WalletDeductDto {
   idempotencyKey: string;
 }
 
-@Controller()
-export class BillingHealthController {
-  @Get('health')
-  @ApiTags('Health')
-  @ApiOperation({
-    summary: 'Healthcheck chuẩn cho SVC-5 (Billing & Coin Service)',
-  })
-  health() {
-    return {
-      status: 'ok',
-      service: 'billing-service (SVC-5)',
-      owner: 'Phúc',
-      database: process.env.BILLING_DATABASE_NAME ?? 'billing_db',
-      timestamp: new Date().toISOString(),
-    };
-  }
-}
-
 @ApiTags('Subscriptions, VietQR & Gift Coin Wallet (M09 & M10)')
 @Controller({ version: '1' })
 export class BillingController {
