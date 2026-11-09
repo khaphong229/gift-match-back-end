@@ -32,6 +32,7 @@ import {
   CheckoutSubscriptionResponseDto,
   GetCheckoutOrderQueryDto,
 } from './dto/checkout-subscription.dto';
+import { DirectDebitSupportedBanksResponseDto } from './dto/direct-debit-bank.dto';
 import { LegacyPaymentWebhookDto } from './dto/legacy-payment-webhook.dto';
 import {
   SubscriptionMeQueryDto,
@@ -62,6 +63,16 @@ export class SubscriptionController {
   @ApiOkResponse({ type: [SubscriptionPlanResponseDto] })
   getPlans(): Promise<SubscriptionPlanView[]> {
     return this.subscriptionService.getPlans();
+  }
+
+  @Get('direct-debit/banks')
+  @ApiOperation({
+    summary:
+      'M09: Danh sách ngân hàng hỗ trợ Direct Debit đã được Tingee chứng nhận cho merchant & admin bật (giữ số 0 đầu của BIN, không suy từ /v1/get-banks)',
+  })
+  @ApiOkResponse({ type: DirectDebitSupportedBanksResponseDto })
+  getDirectDebitSupportedBanks(): Promise<DirectDebitSupportedBanksResponseDto> {
+    return this.subscriptionService.getDirectDebitSupportedBanks();
   }
 
   @Get('me')

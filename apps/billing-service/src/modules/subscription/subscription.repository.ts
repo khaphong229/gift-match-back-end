@@ -83,9 +83,51 @@ export interface DirectDebitMandateRecord {
   provider: string;
   status: string;
   authorizedAt: string | null;
+  bankBin?: string | null;
   bankCode?: string | null;
   accountNumber?: string | null;
   accountHolder?: string | null;
+}
+
+export interface SupportedBankRow {
+  id: number | string;
+  bank_bin: string;
+  bank_code: string;
+  bank_name: string;
+  short_name: string | null;
+  logo_url: string | null;
+  provider: string;
+  provider_supported: boolean;
+  verified_at: Date | string | null;
+  source: string;
+  enabled: boolean;
+  display_order: number | string;
+  version: number | string;
+  audit_metadata: Record<string, unknown> | null;
+  verified_by: string | null;
+  created_by: string | null;
+  updated_by: string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+export interface UpsertSupportedBankInput {
+  bankBin: string;
+  bankCode: string;
+  bankName: string;
+  shortName?: string | null;
+  logoUrl?: string | null;
+  provider?: string;
+  providerSupported: boolean;
+  verifiedAt?: Date | string | null;
+  source: string;
+  enabled: boolean;
+  displayOrder?: number;
+  version?: number;
+  auditMetadata?: Record<string, unknown>;
+  verifiedBy?: string | null;
+  createdBy?: string | null;
+  updatedBy?: string | null;
 }
 
 export type InboxMessageStatus =
@@ -239,6 +281,9 @@ function extractMandateRecordFromRow(
     provider: provider.toUpperCase(),
     status: status.toUpperCase(),
     authorizedAt,
+    bankBin:
+      readObjString(rawPaymentMethod, ['bankBin', 'bank_bin']) ??
+      readObjString(rawMandate, ['bankBin', 'bank_bin']),
     bankCode: readObjString(rawPaymentMethod, ['bankCode', 'bank_code']),
     accountNumber: readObjString(rawPaymentMethod, [
       'accountNumber',
@@ -257,8 +302,10 @@ export class SubscriptionRepository {
     string,
     DirectDebitMandateRecord
   >();
+  private readonly fallbackSupportedBanks = new Map<string, SupportedBankRow>();
   private readonly fallbackInbox = new Map<string, InboxMessageRow>();
   private readonly fallbackOutbox = new Map<string, OutboxEventRow>();
+  private nextFallbackSupportedBankId = 1;
   private nextFallbackInboxId = 1;
   private nextFallbackOutboxSeq = 1;
 
@@ -1376,5 +1423,202 @@ export class SubscriptionRepository {
          JOIN subscription_plan sp ON sp.id = us.plan_id
         ORDER BY us.user_id ASC, us.id DESC`,
     );
+  }
+
+  /**
+   * Đọc toàn bộ bản ghi `supported_bank` (sắp xếp `display_order ASC, bank_bin ASC`),
+   * giữ nguyên `bank_bin` dạng chuỗi (không ép kiểu số để không mất chữ số `0` ở đầu).
+   */
+  async findAllSupportedBanks(
+    manager: EntityManager,
+  ): Promise<SupportedBankRow[]> {
+    try {
+      const rows: SupportedBankRow[] = await manager.query(
+        `SELECT id,
+                bank_bin,
+                bank_code,
+                bank_name,
+                short_name,
+                logo_url,
+                provider,
+                provider_supported,
+                verified_at,
+                source,
+                enabled,
+                display_order,
+                version,
+                audit_metadata,
+                verified_by,
+                created_by,
+                updated_by,
+                created_at,
+                updated_at
+           FROM supported_bank
+          ORDER BY display_order ASC, bank_bin ASC`,
+      );
+      return rows.map((r) => ({
+        ...r,
+        bank_bin: String(r.bank_bin),
+      }));
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42P01') {
+        throw error;
+      }
+      return [...this.fallbackSupportedBanks.values()].sort(
+        (a, b) =>
+          Number(a.display_order) - Number(b.display_order) ||
+          a.bank_bin.localeCompare(b.bank_bin),
+      );
+    }
+  }
+
+  /**
+   * Tìm bản ghi `supported_bank` theo `bank_bin` (so sánh chính xác chuỗi giữ số 0 đầu).
+   */
+  async findSupportedBankByBin(
+    manager: EntityManager,
+    bankBin: string,
+  ): Promise<SupportedBankRow | null> {
+    try {
+      const rows: SupportedBankRow[] = await manager.query(
+        `SELECT id,
+                bank_bin,
+                bank_code,
+                bank_name,
+                short_name,
+                logo_url,
+                provider,
+                provider_supported,
+                verified_at,
+                source,
+                enabled,
+                display_order,
+                version,
+                audit_metadata,
+                verified_by,
+                created_by,
+                updated_by,
+                created_at,
+                updated_at
+           FROM supported_bank
+          WHERE bank_bin = $1
+          LIMIT 1`,
+        [bankBin],
+      );
+      const found = rows[0];
+      return found ? { ...found, bank_bin: String(found.bank_bin) } : null;
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42P01') {
+        throw error;
+      }
+      return this.fallbackSupportedBanks.get(bankBin) ?? null;
+    }
+  }
+
+  /**
+   * Thêm mới hoặc cập nhật bản ghi `supported_bank` (hỗ trợ cả DB thật và in-memory fallback khi chưa chạy M006).
+   */
+  async upsertSupportedBank(
+    manager: EntityManager,
+    input: UpsertSupportedBankInput,
+  ): Promise<SupportedBankRow> {
+    const now = new Date();
+    const verifiedAt =
+      input.verifiedAt === undefined
+        ? input.providerSupported
+          ? now
+          : null
+        : input.verifiedAt;
+    const displayOrder = input.displayOrder ?? 100;
+    const version = Math.max(1, Math.trunc(input.version ?? 1));
+    const provider = (input.provider ?? 'TINGEE').trim().toUpperCase();
+    const auditMetadata = input.auditMetadata ?? {};
+
+    try {
+      const rows: SupportedBankRow[] = await manager.query(
+        `INSERT INTO supported_bank
+           (bank_bin, bank_code, bank_name, short_name, logo_url, provider, provider_supported,
+            verified_at, source, enabled, display_order, version, audit_metadata,
+            verified_by, created_by, updated_by, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14, $15, $16, $17, $17)
+         ON CONFLICT (bank_bin) DO UPDATE
+            SET bank_code = EXCLUDED.bank_code,
+                bank_name = EXCLUDED.bank_name,
+                short_name = EXCLUDED.short_name,
+                logo_url = EXCLUDED.logo_url,
+                provider = EXCLUDED.provider,
+                provider_supported = EXCLUDED.provider_supported,
+                verified_at = EXCLUDED.verified_at,
+                source = EXCLUDED.source,
+                enabled = EXCLUDED.enabled,
+                display_order = EXCLUDED.display_order,
+                version = supported_bank.version + 1,
+                audit_metadata = EXCLUDED.audit_metadata,
+                verified_by = EXCLUDED.verified_by,
+                updated_by = EXCLUDED.updated_by,
+                updated_at = EXCLUDED.updated_at
+         RETURNING id, bank_bin, bank_code, bank_name, short_name, logo_url, provider,
+                   provider_supported, verified_at, source, enabled, display_order, version,
+                   audit_metadata, verified_by, created_by, updated_by, created_at, updated_at`,
+        [
+          input.bankBin,
+          input.bankCode,
+          input.bankName,
+          input.shortName ?? null,
+          input.logoUrl ?? null,
+          provider,
+          input.providerSupported,
+          verifiedAt,
+          input.source,
+          input.enabled,
+          displayOrder,
+          version,
+          JSON.stringify(auditMetadata),
+          input.verifiedBy ?? null,
+          input.createdBy ?? null,
+          input.updatedBy ?? null,
+          now,
+        ],
+      );
+      return {
+        ...rows[0],
+        bank_bin: String(rows[0].bank_bin),
+      };
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42P01') {
+        throw error;
+      }
+      const existing = this.fallbackSupportedBanks.get(input.bankBin);
+      const row: SupportedBankRow = {
+        id: existing ? existing.id : this.nextFallbackSupportedBankId++,
+        bank_bin: String(input.bankBin),
+        bank_code: input.bankCode,
+        bank_name: input.bankName,
+        short_name: input.shortName ?? null,
+        logo_url: input.logoUrl ?? null,
+        provider,
+        provider_supported: input.providerSupported,
+        verified_at: verifiedAt,
+        source: input.source,
+        enabled: input.enabled,
+        display_order: displayOrder,
+        version: existing ? Number(existing.version) + 1 : version,
+        audit_metadata: { ...auditMetadata },
+        verified_by: input.verifiedBy ?? null,
+        created_by: existing ? existing.created_by : (input.createdBy ?? null),
+        updated_by: input.updatedBy ?? null,
+        created_at: existing ? existing.created_at : now,
+        updated_at: now,
+      };
+      this.fallbackSupportedBanks.set(row.bank_bin, row);
+      return row;
+    }
+  }
+
+  /**
+   * Xoá toàn bộ dữ liệu `supported_bank` trong bộ nhớ đệm fallback (phục vụ test).
+   */
+  clearSupportedBankFixtures(): void {
+    this.fallbackSupportedBanks.clear();
   }
 }

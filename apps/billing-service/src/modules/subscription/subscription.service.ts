@@ -43,6 +43,14 @@ import {
   TingeeGatewayWebhookResponseDto,
 } from './dto/tingee-gateway-webhook.dto';
 import {
+  DirectDebitSupportedBankItemDto,
+  DirectDebitSupportedBanksResponseDto,
+  evaluateSupportedBankEligibility,
+  normalizeBankBinString,
+  SupportedBankEligibilityOptions,
+  SupportedBankSource,
+} from './dto/direct-debit-bank.dto';
+import {
   BillingPaymentProviderAdapter,
   CheckoutPaymentMethod,
   normalizePaymentMethod,
@@ -66,6 +74,7 @@ import {
   DirectDebitMandateRecord,
   PaymentTransactionJoinedRow,
   SubscriptionRepository,
+  SupportedBankRow,
   toIsoOrNull,
   UserSubscriptionJoinedRow,
 } from './subscription.repository';
@@ -456,6 +465,9 @@ export class SubscriptionService {
           message: `Mandate '${trimmedId}' thuộc provider '${found.provider}', không khớp với '${provider}'.`,
         });
       }
+      if (found.bankBin !== undefined && found.bankBin !== null) {
+        await this.assertSupportedDirectDebitBank(found.bankBin, manager);
+      }
       return found;
     }
 
@@ -469,6 +481,9 @@ export class SubscriptionService {
         message:
           'Phương thức DIRECT_DEBIT yêu cầu uỷ nhiệm thu (mandate) đang ACTIVE của chính chủ tài khoản.',
       });
+    }
+    if (activeMandate.bankBin !== undefined && activeMandate.bankBin !== null) {
+      await this.assertSupportedDirectDebitBank(activeMandate.bankBin, manager);
     }
     return activeMandate;
   }
@@ -572,6 +587,152 @@ export class SubscriptionService {
    */
   async getPlans(): Promise<SubscriptionPlanView[]> {
     return this.subscriptionRepository.findActivePlans(this.dataSource.manager);
+  }
+
+  private resolveSupportedBankEligibilityOptions(): SupportedBankEligibilityOptions {
+    const appCfg = this.configService?.get('app', { infer: true });
+    const isProduction =
+      appCfg?.isProduction ?? process.env.NODE_ENV === 'production';
+    const rawWhitelist = process.env.TINGEE_DIRECT_DEBIT_WHITELIST_BINS;
+    let merchantWhitelistBins: string[] | null = null;
+    if (typeof rawWhitelist === 'string' && rawWhitelist.trim().length > 0) {
+      merchantWhitelistBins = rawWhitelist
+        .split(',')
+        .map((bin) => normalizeBankBinString(bin))
+        .filter((bin): bin is string => bin !== null);
+    }
+    return {
+      isProduction,
+      merchantWhitelistBins,
+    };
+  }
+
+  private mapSupportedBankRowToDto(
+    row: SupportedBankRow,
+  ): DirectDebitSupportedBankItemDto {
+    const normalizedSource = row.source
+      .trim()
+      .toUpperCase() as SupportedBankSource;
+    const nowIso = new Date().toISOString();
+    return {
+      bankBin: String(row.bank_bin),
+      bankCode: row.bank_code.trim(),
+      bankName: row.bank_name.trim(),
+      shortName: row.short_name ? row.short_name.trim() : null,
+      logoUrl: row.logo_url ? row.logo_url.trim() : null,
+      provider: (row.provider || 'TINGEE').trim().toUpperCase(),
+      providerSupported: true,
+      verifiedAt: toIsoOrNull(row.verified_at) ?? nowIso,
+      source: normalizedSource,
+      enabled: true,
+      displayOrder: Number(row.display_order),
+      version: Math.max(1, Number(row.version ?? 1)),
+      isTestFixture: normalizedSource === 'TEST_ONLY',
+      audit: {
+        verifiedBy: row.verified_by ?? null,
+        updatedBy: row.updated_by ?? null,
+        updatedAt: toIsoOrNull(row.updated_at) ?? nowIso,
+      },
+    };
+  }
+
+  /**
+   * `GET /api/v1/subscriptions/direct-debit/banks`:
+   * - Chỉ trả các ngân hàng trong bảng `supported_bank` được Tingee chứng nhận hỗ trợ Direct Debit cho merchant
+   *   (`provider_supported = true`, `verified_at IS NOT NULL`, `source` hợp lệ) VÀ được admin bật (`enabled = true`).
+   * - CẤM suy diễn hỗ trợ Direct Debit từ API `GET /v1/get-banks` (danh sách ngân hàng Banking/VA chung).
+   * - Giữ nguyên `bankBin` dạng chuỗi có chữ số `0` ở đầu (ví dụ `'01201001'`), không ép kiểu số nguyên.
+   * - Ở Production tuyệt đối loại bỏ các dòng `source = 'TEST_ONLY'`.
+   * - Nếu chưa có whitelist ngân hàng Direct Debit thật cho merchant, trả danh sách rỗng `banks: []` kèm `providerBlocker` rõ ràng.
+   */
+  async getDirectDebitSupportedBanks(): Promise<DirectDebitSupportedBanksResponseDto> {
+    const options = this.resolveSupportedBankEligibilityOptions();
+    const tingeeCfg = this.configService?.get('tingee', { infer: true });
+    const environment: 'uat' | 'production' =
+      tingeeCfg?.environment ?? (options.isProduction ? 'production' : 'uat');
+
+    const allRows = await this.subscriptionRepository.findAllSupportedBanks(
+      this.dataSource.manager,
+    );
+
+    const eligibleBanks = allRows
+      .filter((row) => evaluateSupportedBankEligibility(row, options).eligible)
+      .map((row) => this.mapSupportedBankRowToDto(row))
+      .sort(
+        (a, b) =>
+          a.displayOrder - b.displayOrder || a.bankBin.localeCompare(b.bankBin),
+      );
+
+    const hasCertifiedProductionBank = eligibleBanks.some(
+      (b) => !b.isTestFixture,
+    );
+    const whitelistReady = hasCertifiedProductionBank;
+
+    let providerBlocker: string | null = null;
+    if (eligibleBanks.length === 0) {
+      providerBlocker =
+        'BLOCKED_MISSING_TINGEE_DIRECT_DEBIT_WHITELIST: Chưa có danh sách ngân hàng Direct Debit được Tingee chứng nhận cho merchant. Hệ thống không suy diễn từ GET /v1/get-banks và không tạo dữ liệu giả Production.';
+    } else if (!hasCertifiedProductionBank) {
+      providerBlocker =
+        'BLOCKED_MISSING_TINGEE_DIRECT_DEBIT_WHITELIST: Chỉ đang có dữ liệu TEST_ONLY phục vụ kiểm thử; chưa có whitelist ngân hàng Direct Debit thật từ Tingee cho Production.';
+    }
+
+    return {
+      banks: eligibleBanks,
+      total: eligibleBanks.length,
+      provider: 'TINGEE',
+      environment,
+      whitelistReady,
+      providerBlocker,
+    };
+  }
+
+  /**
+   * Kiểm tra fail-closed một `bankBin` có đủ điều kiện Direct Debit cho merchant hay không.
+   * - Từ chối nếu `bankBin` không phải chuỗi chữ số hợp lệ (hoặc bị ép kiểu mất số 0 đầu).
+   * - Từ chối với `400 UNSUPPORTED_DIRECT_DEBIT_BANK` nếu ngân hàng không tồn tại, bị admin tắt (`enabled = false`),
+   *   chưa được Tingee chứng nhận (`provider_supported = false` / `verified_at = null`), suy từ `/v1/get-banks`,
+   *   hoặc là `TEST_ONLY` trong môi trường Production.
+   */
+  async assertSupportedDirectDebitBank(
+    bankBinInput: unknown,
+    manager?: EntityManager,
+  ): Promise<DirectDebitSupportedBankItemDto> {
+    const normalizedBin = normalizeBankBinString(bankBinInput);
+    if (!normalizedBin) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_BANK_BIN',
+        message:
+          'bankBin bắt buộc là chuỗi chữ số hợp lệ (6..12 chữ số, giữ nguyên chữ số 0 ở đầu).',
+      });
+    }
+
+    const em = manager ?? this.dataSource.manager;
+    const row = await this.subscriptionRepository.findSupportedBankByBin(
+      em,
+      normalizedBin,
+    );
+    if (!row) {
+      throw new BadRequestException({
+        errorCode: 'UNSUPPORTED_DIRECT_DEBIT_BANK',
+        reasonCode: 'UNKNOWN_BANK_BIN',
+        bankBin: normalizedBin,
+        message: `Ngân hàng có BIN '${normalizedBin}' chưa nằm trong danh sách Direct Debit được chứng nhận cho merchant.`,
+      });
+    }
+
+    const options = this.resolveSupportedBankEligibilityOptions();
+    const check = evaluateSupportedBankEligibility(row, options);
+    if (!check.eligible) {
+      throw new BadRequestException({
+        errorCode: 'UNSUPPORTED_DIRECT_DEBIT_BANK',
+        reasonCode: check.reasonCode,
+        bankBin: normalizedBin,
+        message: `Ngân hàng có BIN '${normalizedBin}' không đủ điều kiện Direct Debit (${check.reasonCode}).`,
+      });
+    }
+
+    return this.mapSupportedBankRowToDto(row);
   }
 
   /**

@@ -214,6 +214,28 @@ export interface SimOutboxEventRow {
   updated_at: Date;
 }
 
+export interface SimSupportedBankRow {
+  id: number;
+  bank_bin: string;
+  bank_code: string;
+  bank_name: string;
+  short_name: string | null;
+  logo_url: string | null;
+  provider: string;
+  provider_supported: boolean;
+  verified_at: Date | string | null;
+  source: string;
+  enabled: boolean;
+  display_order: number;
+  version: number;
+  audit_metadata: Record<string, unknown> | null;
+  verified_by: string | null;
+  created_by: string | null;
+  updated_by: string | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
 interface SimState {
   wallets: Map<number, SimWalletRow>;
   ledgers: SimLedgerRow[];
@@ -223,12 +245,14 @@ interface SimState {
   payments: SimPaymentTransactionRow[];
   inboxMessages: SimInboxMessageRow[];
   outboxEvents: SimOutboxEventRow[];
+  supportedBanks: SimSupportedBankRow[];
   nextLedgerId: number;
   nextCheckinId: number;
   nextSubscriptionId: number;
   nextPaymentSeq: number;
   nextInboxId: number;
   nextOutboxSeq: number;
+  nextSupportedBankId: number;
 }
 
 function cloneState(state: SimState): SimState {
@@ -260,12 +284,18 @@ function cloneState(state: SimState): SimState {
       payload: { ...oe.payload },
       headers: { ...oe.headers },
     })),
+    supportedBanks: state.supportedBanks.map((sb) => ({
+      ...sb,
+      bank_bin: String(sb.bank_bin),
+      audit_metadata: sb.audit_metadata ? { ...sb.audit_metadata } : null,
+    })),
     nextLedgerId: state.nextLedgerId,
     nextCheckinId: state.nextCheckinId,
     nextSubscriptionId: state.nextSubscriptionId,
     nextPaymentSeq: state.nextPaymentSeq,
     nextInboxId: state.nextInboxId,
     nextOutboxSeq: state.nextOutboxSeq,
+    nextSupportedBankId: state.nextSupportedBankId,
   };
 }
 
@@ -372,6 +402,7 @@ export function createInMemoryWalletDataSource(
   initialPlans: SimPlanRow[] = DEFAULT_SIM_PLANS,
   initialSubscriptions: SimUserSubscriptionRow[] = [],
   initialPayments: SimPaymentTransactionRow[] = [],
+  initialSupportedBanks: SimSupportedBankRow[] = [],
 ): DataSource {
   let committed: SimState = {
     wallets: new Map(initialWallets.map((w) => [w.user_id, { ...w }])),
@@ -392,12 +423,18 @@ export function createInMemoryWalletDataSource(
     })),
     inboxMessages: [],
     outboxEvents: [],
+    supportedBanks: initialSupportedBanks.map((sb) => ({
+      ...sb,
+      bank_bin: String(sb.bank_bin),
+      audit_metadata: sb.audit_metadata ? { ...sb.audit_metadata } : null,
+    })),
     nextLedgerId: initialLedgers.length + 1,
     nextCheckinId: initialCheckins.length + 1,
     nextSubscriptionId: initialSubscriptions.length + 1,
     nextPaymentSeq: initialPayments.length + 1,
     nextInboxId: 1,
     nextOutboxSeq: 1,
+    nextSupportedBankId: initialSupportedBanks.length + 1,
   };
 
   let txLock: Promise<void> = Promise.resolve();
@@ -1199,6 +1236,122 @@ export function createInMemoryWalletDataSource(
             params[4] instanceof Date ? params[4] : new Date(String(params[4]));
         }
         return Promise.resolve([]);
+      }
+
+      // --- supported_bank ---
+      if (normalized.includes('FROM supported_bank')) {
+        if (normalized.includes('WHERE bank_bin = $1')) {
+          const bankBin = String(params[0]);
+          const found = state.supportedBanks.find(
+            (b) => b.bank_bin === bankBin,
+          );
+          return Promise.resolve(
+            found ? [{ ...found, bank_bin: String(found.bank_bin) }] : [],
+          );
+        }
+        const sorted = state.supportedBanks
+          .slice()
+          .sort(
+            (a, b) =>
+              a.display_order - b.display_order ||
+              a.bank_bin.localeCompare(b.bank_bin),
+          )
+          .map((b) => ({ ...b, bank_bin: String(b.bank_bin) }));
+        return Promise.resolve(sorted);
+      }
+
+      if (normalized.startsWith('INSERT INTO supported_bank')) {
+        const bankBin = String(params[0]);
+        const bankCode = String(params[1]);
+        const bankName = String(params[2]);
+        const shortName =
+          params[3] !== null && params[3] !== undefined
+            ? String(params[3])
+            : null;
+        const logoUrl =
+          params[4] !== null && params[4] !== undefined
+            ? String(params[4])
+            : null;
+        const provider = String(params[5] ?? 'TINGEE');
+        const providerSupported = Boolean(params[6]);
+        const verifiedAt =
+          params[7] instanceof Date
+            ? params[7]
+            : params[7] !== null && params[7] !== undefined
+              ? String(params[7])
+              : null;
+        const source = String(params[8]);
+        const enabled = Boolean(params[9]);
+        const displayOrder = Number(params[10] ?? 100);
+        const version = Number(params[11] ?? 1);
+        const auditMetadata =
+          typeof params[12] === 'string'
+            ? (JSON.parse(params[12]) as Record<string, unknown>)
+            : ((params[12] as Record<string, unknown> | null) ?? {});
+        const verifiedBy =
+          params[13] !== null && params[13] !== undefined
+            ? String(params[13])
+            : null;
+        const createdBy =
+          params[14] !== null && params[14] !== undefined
+            ? String(params[14])
+            : null;
+        const updatedBy =
+          params[15] !== null && params[15] !== undefined
+            ? String(params[15])
+            : null;
+        const now =
+          params[16] instanceof Date
+            ? params[16]
+            : new Date(String(params[16] ?? Date.now()));
+
+        const existing = state.supportedBanks.find(
+          (b) => b.bank_bin === bankBin,
+        );
+        if (existing) {
+          existing.bank_code = bankCode;
+          existing.bank_name = bankName;
+          existing.short_name = shortName;
+          existing.logo_url = logoUrl;
+          existing.provider = provider;
+          existing.provider_supported = providerSupported;
+          existing.verified_at = verifiedAt;
+          existing.source = source;
+          existing.enabled = enabled;
+          existing.display_order = displayOrder;
+          existing.version += 1;
+          existing.audit_metadata = auditMetadata;
+          existing.verified_by = verifiedBy;
+          existing.updated_by = updatedBy;
+          existing.updated_at = now;
+          return Promise.resolve([
+            { ...existing, bank_bin: String(existing.bank_bin) },
+          ]);
+        }
+
+        const row: SimSupportedBankRow = {
+          id: state.nextSupportedBankId++,
+          bank_bin: bankBin,
+          bank_code: bankCode,
+          bank_name: bankName,
+          short_name: shortName,
+          logo_url: logoUrl,
+          provider,
+          provider_supported: providerSupported,
+          verified_at: verifiedAt,
+          source,
+          enabled,
+          display_order: displayOrder,
+          version,
+          audit_metadata: auditMetadata,
+          verified_by: verifiedBy,
+          created_by: createdBy,
+          updated_by: updatedBy,
+          created_at: now,
+          updated_at: now,
+        };
+        state.supportedBanks.push(row);
+        return Promise.resolve([{ ...row, bank_bin: String(row.bank_bin) }]);
       }
 
       return Promise.reject(new Error(`Unsupported test SQL: ${normalized}`));

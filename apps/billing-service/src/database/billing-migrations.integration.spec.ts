@@ -45,6 +45,7 @@ const NEW_RELATIONS = [
   'inbox_message',
   'outbox_event',
   'billing_audit_log',
+  'supported_bank',
   'v_billing_wallet_reconciliation',
   'v_billing_payment_reconciliation',
 ];
@@ -480,6 +481,10 @@ describeDb('Billing migrations up/down on disposable DB', () => {
   });
 
   it('should refuse a destructive rollback when new tables contain data', async () => {
+    // Bảng supported_bank đang rỗng => rollback M006 an toàn.
+    await db.undoLastMigration({ transaction: 'each' });
+    expect(await relationExists('supported_bank')).toBe(false);
+
     // View rollback an toàn.
     await db.undoLastMigration({ transaction: 'each' });
     expect(await relationExists('v_billing_wallet_reconciliation')).toBe(false);

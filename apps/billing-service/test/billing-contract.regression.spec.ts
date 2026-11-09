@@ -21,6 +21,7 @@ jest.setTimeout(30000);
 const EXPECTED_ROUTES = [
   'GET /health',
   'GET /api/v1/subscriptions/plans',
+  'GET /api/v1/subscriptions/direct-debit/banks',
   'GET /api/v1/subscriptions/me',
   'POST /api/v1/subscriptions/checkout',
   'GET /api/v1/subscriptions/checkout/:orderId',
