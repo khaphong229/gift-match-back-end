@@ -8,6 +8,7 @@ import {
   Param,
   Post,
   Query,
+  Req,
 } from '@nestjs/common';
 import {
   ApiCreatedResponse,
@@ -23,6 +24,7 @@ import {
   UserAuth,
 } from '../../common/decorators/auth.decorators';
 import { EffectiveUserId } from '../../common/decorators/principal.decorator';
+import { BillingRequest } from '../../common/guards/billing-request.type';
 import { SWAGGER_TAG_SUBSCRIPTION } from '../../common/swagger-tags';
 import {
   CheckoutOrderDetailResponseDto,
@@ -36,6 +38,10 @@ import {
   SubscriptionMeResponseDto,
   SubscriptionPlanResponseDto,
 } from './dto/subscription.dto';
+import {
+  TingeeGatewayWebhookDto,
+  TingeeGatewayWebhookResponseDto,
+} from './dto/tingee-gateway-webhook.dto';
 import {
   CheckoutResult,
   LegacyWebhookResult,
@@ -155,17 +161,53 @@ export class SubscriptionController {
 export class PaymentWebhookController {
   constructor(private readonly subscriptionService: SubscriptionService) {}
 
+  @Post('tingee/gateway-webhook')
+  @HttpCode(HttpStatus.OK)
+  @SignedWebhook('TINGEE')
+  @ApiOperation({
+    summary:
+      'M09: Webhook Tingee Payment Gateway đã ký (HMAC-SHA512 trên raw body + timestamp UTC+7, không dùng JWT) -> lưu Inbox, khoá DB, kích hoạt gói 1 lần, ghi Outbox & đồng bộ SVC-1',
+  })
+  @ApiOkResponse({ type: TingeeGatewayWebhookResponseDto })
+  @ApiResponse({
+    status: 400,
+    description:
+      'ORDER_CODE_NOT_FOUND, WEBHOOK_AMOUNT_MISMATCH, WEBHOOK_MERCHANT_MISMATCH, WEBHOOK_CURRENCY_MISMATCH hoặc dữ liệu không hợp lệ',
+  })
+  @ApiResponse({
+    status: 401,
+    description:
+      'INVALID_WEBHOOK_SIGNATURE, WEBHOOK_TIMESTAMP_EXPIRED hoặc WEBHOOK_JWT_FORBIDDEN',
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'DUPLICATE_PROVIDER_TX_ID (providerTxId đã gắn với đơn khác)',
+  })
+  handleTingeeGatewayWebhook(
+    @Body() body: TingeeGatewayWebhookDto,
+    @Req() req: BillingRequest,
+  ): Promise<TingeeGatewayWebhookResponseDto> {
+    return this.subscriptionService.handleTingeeGatewayWebhook(
+      body,
+      req.billingWebhook,
+    );
+  }
+
   @Post('webhook')
   @HttpCode(HttpStatus.OK)
   @SignedWebhook('AUTO')
   @ApiOperation({
     summary:
-      'M09: Webhook SePay/PayOS (chỉ chấp nhận callback có chữ ký/khoá provider hợp lệ, không dùng JWT) -> kích hoạt gói & đồng bộ sang SVC-1',
+      'M09: Webhook thanh toán alias có kiểm soát (SePay/PayOS/Tingee đã ký hoặc mock nội bộ local/test; không dùng JWT) -> kích hoạt gói & đồng bộ sang SVC-1',
   })
   @ApiResponse({ status: 400, description: 'ORDER_CODE_NOT_FOUND' })
   handlePaymentWebhook(
     @Body() body: LegacyPaymentWebhookDto,
+    @Req() req: BillingRequest,
   ): Promise<LegacyWebhookResult> {
-    return this.subscriptionService.handleLegacyWebhook(body);
+    return this.subscriptionService.handleLegacyWebhook(
+      body,
+      req.billingWebhook,
+    );
   }
 }

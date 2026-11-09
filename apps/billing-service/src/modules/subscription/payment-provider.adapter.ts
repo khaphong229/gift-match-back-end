@@ -10,6 +10,7 @@ import { ConfigService } from '@nestjs/config';
 import { ResilientHttpService } from '@app/common';
 import { assertSafeOutboundUrl } from '../../common/utils/return-url.util';
 import { BillingConfig } from '../../config/billing-config.type';
+import { TINGEE_CLIENT, TingeeClient } from '../tingee/tingee.client';
 
 export const CHECKOUT_PAYMENT_METHODS = [
   'BANK_TRANSFER',
@@ -17,7 +18,11 @@ export const CHECKOUT_PAYMENT_METHODS = [
 ] as const;
 export type CheckoutPaymentMethod = (typeof CHECKOUT_PAYMENT_METHODS)[number];
 
-export const SUPPORTED_PAYMENT_PROVIDERS = ['SEPAY', 'PAYOS'] as const;
+export const SUPPORTED_PAYMENT_PROVIDERS = [
+  'SEPAY',
+  'PAYOS',
+  'TINGEE',
+] as const;
 export type SupportedPaymentProvider =
   (typeof SUPPORTED_PAYMENT_PROVIDERS)[number];
 
@@ -129,13 +134,17 @@ export function normalizePaymentProvider(
     return 'SEPAY';
   }
   const normalized = raw.trim().toUpperCase();
-  if (normalized === 'SEPAY' || normalized === 'PAYOS') {
+  if (
+    normalized === 'SEPAY' ||
+    normalized === 'PAYOS' ||
+    normalized === 'TINGEE'
+  ) {
     return normalized;
   }
   throw new BadRequestException({
     errorCode: 'UNSUPPORTED_PAYMENT_PROVIDER',
     message:
-      'Nhà cung cấp thanh toán không hợp lệ. Chỉ hỗ trợ SEPAY hoặc PAYOS.',
+      'Nhà cung cấp thanh toán không hợp lệ. Chỉ hỗ trợ SEPAY, PAYOS hoặc TINGEE.',
   });
 }
 
@@ -164,6 +173,9 @@ export class BillingPaymentProviderAdapter implements PaymentProviderTransport {
     @Optional()
     @Inject(PAYMENT_PROVIDER_TRANSPORT)
     private readonly customTransport?: PaymentProviderTransport,
+    @Optional()
+    @Inject(TINGEE_CLIENT)
+    private readonly tingeeClient?: TingeeClient,
   ) {}
 
   private isProduction(): boolean {
@@ -226,6 +238,28 @@ export class BillingPaymentProviderAdapter implements PaymentProviderTransport {
   ): Promise<CreatePaymentLinkResult> {
     if (this.customTransport) {
       return this.customTransport.createPaymentLink(req);
+    }
+
+    if (req.provider === 'TINGEE' && this.tingeeClient?.isConfigured) {
+      const link = await this.tingeeClient.createPaymentLink({
+        requestId: req.orderCode,
+        orderId: req.orderCode,
+        amount: req.amount,
+        description: `GiftMatch ${req.planCode} ${req.orderCode}`,
+        returnUrl: req.returnUrl ?? undefined,
+        cancelUrl: req.cancelUrl ?? undefined,
+      });
+      const qrCodeUrl =
+        link.qrCodeUrl ??
+        `https://img.vietqr.io/image/MB-0987654321-compact2.png?amount=${req.amount}&addInfo=${req.orderCode}`;
+      return {
+        provider: 'TINGEE',
+        providerOrderRef: link.providerRef ?? req.orderCode,
+        checkoutUrl: link.checkoutUrl,
+        qrCodeUrl,
+        expiresAt: req.expiresAt,
+        mode: 'LIVE',
+      };
     }
 
     const live = this.resolveLiveProviderEndpoint(req.provider);
@@ -381,6 +415,57 @@ export class BillingPaymentProviderAdapter implements PaymentProviderTransport {
       const mocked = this.mockVerifications.get(req.orderCode);
       if (mocked) {
         return mocked;
+      }
+    }
+
+    if (req.provider === 'TINGEE' && this.tingeeClient?.isConfigured) {
+      try {
+        const tx = await this.tingeeClient.getTransactionStatus({
+          requestId: req.orderCode,
+          transactionId: req.providerOrderRef ?? undefined,
+        });
+        const status: ProviderVerificationStatus =
+          tx.status === 'SUCCESS'
+            ? 'SUCCESS'
+            : tx.status === 'FAILED'
+              ? 'FAILED'
+              : 'PENDING';
+        const amountPaid = tx.amount ?? null;
+        const verified =
+          status === 'SUCCESS' &&
+          typeof tx.transactionId === 'string' &&
+          tx.transactionId.trim().length > 0 &&
+          amountPaid !== null &&
+          amountPaid === req.expectedAmount;
+        return {
+          provider: 'TINGEE',
+          orderCode: req.orderCode,
+          status,
+          verified,
+          providerTxId: tx.transactionId,
+          amountPaid,
+          paidAt: verified ? new Date().toISOString() : null,
+          rawResponse: {
+            code: tx.rawCode,
+            transactionId: tx.transactionId,
+            requestId: tx.requestId,
+            providerStatus: tx.providerStatus,
+            amount: tx.amount,
+          },
+        };
+      } catch (error: unknown) {
+        this.logger.warn(
+          `Không thể đối soát tức thời đơn ${req.orderCode} với Tingee: ${error instanceof Error ? error.message : 'unknown error'}`,
+        );
+        return {
+          provider: 'TINGEE',
+          orderCode: req.orderCode,
+          status: 'UNAVAILABLE',
+          verified: false,
+          providerTxId: null,
+          amountPaid: null,
+          paidAt: null,
+        };
       }
     }
 

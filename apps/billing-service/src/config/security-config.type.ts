@@ -16,6 +16,11 @@ export interface WebhookSecurityConfig {
   maxAgeSeconds: number;
   /** Độ lệch đồng hồ tối đa cho timestamp tương lai (giây). */
   maxFutureSkewSeconds: number;
+  /**
+   * Cờ cô lập mock webhook legacy (CHỈ local/test, CHỈ loopback, CHỈ trên /api/v1/payments/webhook).
+   * Production bật cờ -> không khởi động (fail closed).
+   */
+  allowLegacyMockWebhook?: boolean;
 }
 
 export interface SecurityConfig {

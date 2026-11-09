@@ -88,6 +88,67 @@ export interface DirectDebitMandateRecord {
   accountHolder?: string | null;
 }
 
+export type InboxMessageStatus =
+  | 'RECEIVED'
+  | 'PROCESSED'
+  | 'IGNORED'
+  | 'FAILED'
+  | 'DEAD';
+
+export interface InboxMessageRow {
+  id: number | string;
+  source: string;
+  message_id: string;
+  message_type: string | null;
+  payload_hash: string;
+  payload: Record<string, unknown> | null;
+  signature_verified: boolean;
+  status: InboxMessageStatus;
+  attempts: number;
+  last_error: string | null;
+  received_at: Date | string;
+  processed_at: Date | string | null;
+}
+
+export type OutboxEventStatus =
+  | 'PENDING'
+  | 'PROCESSING'
+  | 'PUBLISHED'
+  | 'FAILED'
+  | 'DEAD';
+
+export interface OutboxEventRow {
+  id: string;
+  aggregate_type: string;
+  aggregate_id: string;
+  event_type: string;
+  destination: string;
+  payload: Record<string, unknown>;
+  headers: Record<string, unknown>;
+  dedupe_key: string | null;
+  status: OutboxEventStatus;
+  attempts: number;
+  available_at: Date | string;
+  locked_until: Date | string | null;
+  last_error: string | null;
+  published_at: Date | string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+export interface ReconciliationConflictRecord {
+  detectedAt: string;
+  reason: string;
+  orderCode: string;
+  existingStatus: string;
+  incomingStatus: string;
+  existingProviderTxId: string | null;
+  incomingProviderTxId: string | null;
+  expectedAmount: number;
+  receivedAmount: number | null;
+  source: string;
+}
+
 export function mapPlanRowToCatalogItem(
   row: PlanRow,
 ): SubscriptionPlanCatalogItem {
@@ -196,6 +257,10 @@ export class SubscriptionRepository {
     string,
     DirectDebitMandateRecord
   >();
+  private readonly fallbackInbox = new Map<string, InboxMessageRow>();
+  private readonly fallbackOutbox = new Map<string, OutboxEventRow>();
+  private nextFallbackInboxId = 1;
+  private nextFallbackOutboxSeq = 1;
 
   /**
    * Đăng ký mandate fixture phục vụ kiểm thử / UAT (không chạm schema gốc).
@@ -866,12 +931,12 @@ export class SubscriptionRepository {
   }
 
   /**
-   * Cập nhật trạng thái kết thúc không thành công (`FAILED` / `EXPIRED`) khi đối soát với provider.
+   * Cập nhật trạng thái kết thúc không thành công (`FAILED` / `EXPIRED` / `CANCELLED`) khi đơn còn `PENDING`.
    */
   async updatePaymentTerminalStatus(
     manager: EntityManager,
     paymentId: string,
-    status: 'FAILED' | 'EXPIRED',
+    status: 'FAILED' | 'EXPIRED' | 'CANCELLED',
     updatedAt: Date = new Date(),
   ): Promise<void> {
     await manager.query(
@@ -881,6 +946,404 @@ export class SubscriptionRepository {
         WHERE id = $1 AND status = 'PENDING'`,
       [paymentId, status, updatedAt],
     );
+  }
+
+  /**
+   * Tìm và khoá dòng `payment_transaction` (`FOR UPDATE`) theo `order_code` bên trong transaction
+   * để chống race condition khi nhiều callback đến đồng thời.
+   */
+  async findPaymentByOrderCodeForUpdate(
+    manager: EntityManager,
+    orderCode: string,
+  ): Promise<PaymentTransactionJoinedRow | null> {
+    try {
+      const rows: PaymentTransactionJoinedRow[] = await manager.query(
+        `SELECT pt.id,
+                pt.user_id,
+                pt.subscription_id,
+                pt.plan_id,
+                pt.order_code,
+                pt.transaction_type,
+                pt.amount,
+                pt.amount_paid,
+                pt.provider,
+                pt.provider_tx_id,
+                pt.payment_data,
+                pt.plan_snapshot,
+                pt.idempotency_key,
+                pt.request_fingerprint,
+                pt.version,
+                pt.expires_at,
+                pt.status,
+                pt.paid_at,
+                pt.created_at,
+                sp.code AS plan_code,
+                sp.name AS plan_name,
+                sp.price AS plan_price,
+                sp.billing_cycle_days AS plan_billing_cycle_days,
+                sp.features AS plan_features
+           FROM payment_transaction pt
+           JOIN subscription_plan sp ON sp.id = pt.plan_id
+          WHERE pt.order_code = $1
+            AND pt.deleted_at IS NULL
+          LIMIT 1
+          FOR UPDATE OF pt`,
+        [orderCode],
+      );
+      return rows[0] ?? null;
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      const rows: PaymentTransactionJoinedRow[] = await manager.query(
+        `SELECT pt.id,
+                pt.user_id,
+                pt.subscription_id,
+                pt.plan_id,
+                pt.order_code,
+                pt.transaction_type,
+                pt.amount,
+                pt.amount_paid,
+                pt.provider,
+                pt.provider_tx_id,
+                pt.payment_data,
+                pt.status,
+                pt.paid_at,
+                pt.created_at,
+                sp.code AS plan_code,
+                sp.name AS plan_name,
+                sp.price AS plan_price,
+                sp.billing_cycle_days AS plan_billing_cycle_days,
+                sp.features AS plan_features
+           FROM payment_transaction pt
+           JOIN subscription_plan sp ON sp.id = pt.plan_id
+          WHERE pt.order_code = $1
+          LIMIT 1
+          FOR UPDATE OF pt`,
+        [orderCode],
+      );
+      return rows[0] ?? null;
+    }
+  }
+
+  /**
+   * Lưu trạng thái mâu thuẫn (vd: callback EXPIRED/CANCELLED/FAILED đến trễ sau khi đơn đã PAID,
+   * hoặc lệch số tiền/providerTxId) vào `payment_data.reconciliationConflicts` để phục vụ đối soát.
+   * TUYỆT ĐỐI KHÔNG đảo ngược trạng thái `PAID` / `PAID_PENDING_SYNC` hay thu hồi quyền subscription.
+   */
+  async recordPaymentReconciliationConflict(
+    manager: EntityManager,
+    paymentId: string,
+    conflict: ReconciliationConflictRecord,
+    updatedAt: Date = new Date(),
+  ): Promise<void> {
+    await manager.query(
+      `UPDATE payment_transaction
+          SET payment_data = jsonb_set(
+                COALESCE(payment_data, '{}'::jsonb),
+                '{reconciliationConflicts}',
+                COALESCE(payment_data->'reconciliationConflicts', '[]'::jsonb) || $2::jsonb,
+                true
+              ),
+              updated_at = $3
+        WHERE id = $1`,
+      [paymentId, JSON.stringify([conflict]), updatedAt],
+    );
+  }
+
+  /**
+   * Cập nhật trạng thái đồng bộ `PAID` + `SYNCED` sau khi gửi sự kiện sang SVC-1 thành công.
+   */
+  async markPaymentAndSubscriptionSynced(
+    manager: EntityManager,
+    paymentId: string,
+    subscriptionId: number | null,
+    syncedAt: Date = new Date(),
+  ): Promise<void> {
+    await manager.query(
+      `UPDATE payment_transaction
+          SET status = 'PAID',
+              updated_at = $2
+        WHERE id = $1 AND status = 'PAID_PENDING_SYNC'`,
+      [paymentId, syncedAt],
+    );
+    if (subscriptionId !== null) {
+      await manager.query(
+        `UPDATE user_subscription
+            SET renewal_metadata = jsonb_set(
+                  COALESCE(renewal_metadata, '{}'::jsonb),
+                  '{syncStatus}',
+                  '"SYNCED"'::jsonb,
+                  true
+                ),
+                updated_at = $2
+          WHERE id = $1`,
+        [subscriptionId, syncedAt],
+      );
+    }
+  }
+
+  async findInboxMessage(
+    manager: EntityManager,
+    source: string,
+    messageId: string,
+  ): Promise<InboxMessageRow | null> {
+    try {
+      const rows: InboxMessageRow[] = await manager.query(
+        `SELECT id, source, message_id, message_type, payload_hash, payload,
+                signature_verified, status, attempts, last_error, received_at, processed_at
+           FROM inbox_message
+          WHERE source = $1 AND message_id = $2
+          LIMIT 1`,
+        [source, messageId],
+      );
+      return rows[0] ?? null;
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42P01') {
+        throw error;
+      }
+      return this.fallbackInbox.get(`${source}:${messageId}`) ?? null;
+    }
+  }
+
+  async upsertInboxMessage(
+    manager: EntityManager,
+    params: {
+      source: string;
+      messageId: string;
+      messageType: string;
+      payloadHash: string;
+      payload: Record<string, unknown>;
+      signatureVerified: boolean;
+      status: InboxMessageStatus;
+      attempts?: number;
+      lastError?: string | null;
+      receivedAt?: Date;
+      processedAt?: Date | null;
+    },
+  ): Promise<InboxMessageRow> {
+    const now = params.receivedAt ?? new Date();
+    const processedAt =
+      params.processedAt !== undefined
+        ? params.processedAt
+        : params.status === 'PROCESSED'
+          ? now
+          : null;
+    try {
+      const rows: InboxMessageRow[] = await manager.query(
+        `INSERT INTO inbox_message
+           (source, message_id, message_type, payload_hash, payload, signature_verified, status, attempts, last_error, received_at, processed_at)
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11)
+         ON CONFLICT (source, message_id) DO UPDATE
+            SET status = EXCLUDED.status,
+                attempts = inbox_message.attempts + 1,
+                last_error = COALESCE(EXCLUDED.last_error, inbox_message.last_error),
+                processed_at = COALESCE(EXCLUDED.processed_at, inbox_message.processed_at)
+         RETURNING id, source, message_id, message_type, payload_hash, payload,
+                   signature_verified, status, attempts, last_error, received_at, processed_at`,
+        [
+          params.source,
+          params.messageId,
+          params.messageType,
+          params.payloadHash,
+          JSON.stringify(params.payload),
+          params.signatureVerified,
+          params.status,
+          params.attempts ?? 1,
+          params.lastError ?? null,
+          now,
+          processedAt,
+        ],
+      );
+      return rows[0];
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42P01') {
+        throw error;
+      }
+      const key = `${params.source}:${params.messageId}`;
+      const existing = this.fallbackInbox.get(key);
+      const row: InboxMessageRow = existing
+        ? {
+            ...existing,
+            status: params.status,
+            attempts: existing.attempts + 1,
+            last_error: params.lastError ?? existing.last_error,
+            processed_at: processedAt ?? existing.processed_at,
+          }
+        : {
+            id: this.nextFallbackInboxId++,
+            source: params.source,
+            message_id: params.messageId,
+            message_type: params.messageType,
+            payload_hash: params.payloadHash,
+            payload: { ...params.payload },
+            signature_verified: params.signatureVerified,
+            status: params.status,
+            attempts: params.attempts ?? 1,
+            last_error: params.lastError ?? null,
+            received_at: now,
+            processed_at: processedAt,
+          };
+      this.fallbackInbox.set(key, row);
+      return row;
+    }
+  }
+
+  async insertOutboxEvent(
+    manager: EntityManager,
+    params: {
+      aggregateType: string;
+      aggregateId: string;
+      eventType: string;
+      destination: string;
+      payload: Record<string, unknown>;
+      headers?: Record<string, unknown>;
+      dedupeKey: string;
+      status?: OutboxEventStatus;
+      lastError?: string | null;
+      publishedAt?: Date | null;
+      createdAt?: Date;
+    },
+  ): Promise<OutboxEventRow> {
+    const now = params.createdAt ?? new Date();
+    const status = params.status ?? 'PENDING';
+    const publishedAt =
+      params.publishedAt !== undefined
+        ? params.publishedAt
+        : status === 'PUBLISHED'
+          ? now
+          : null;
+    try {
+      const rows: OutboxEventRow[] = await manager.query(
+        `INSERT INTO outbox_event
+           (aggregate_type, aggregate_id, event_type, destination, payload, headers, dedupe_key, status, attempts, available_at, last_error, published_at, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, $9, $10, $11, $12, $10, $10)
+         ON CONFLICT (dedupe_key) DO UPDATE
+            SET updated_at = EXCLUDED.updated_at
+         RETURNING id, aggregate_type, aggregate_id, event_type, destination, payload, headers,
+                   dedupe_key, status, attempts, available_at, locked_until, last_error, published_at, created_at, updated_at`,
+        [
+          params.aggregateType,
+          params.aggregateId,
+          params.eventType,
+          params.destination,
+          JSON.stringify(params.payload),
+          JSON.stringify(params.headers ?? {}),
+          params.dedupeKey,
+          status,
+          status === 'PUBLISHED' || status === 'FAILED' ? 1 : 0,
+          now,
+          params.lastError ?? null,
+          publishedAt,
+        ],
+      );
+      return rows[0];
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42P01') {
+        throw error;
+      }
+      const existing = this.fallbackOutbox.get(params.dedupeKey);
+      if (existing) {
+        return existing;
+      }
+      const row: OutboxEventRow = {
+        id: `00000000-0000-4000-9000-${String(this.nextFallbackOutboxSeq++).padStart(12, '0')}`,
+        aggregate_type: params.aggregateType,
+        aggregate_id: params.aggregateId,
+        event_type: params.eventType,
+        destination: params.destination,
+        payload: { ...params.payload },
+        headers: { ...(params.headers ?? {}) },
+        dedupe_key: params.dedupeKey,
+        status,
+        attempts: status === 'PUBLISHED' || status === 'FAILED' ? 1 : 0,
+        available_at: now,
+        locked_until: null,
+        last_error: params.lastError ?? null,
+        published_at: publishedAt,
+        created_at: now,
+        updated_at: now,
+      };
+      this.fallbackOutbox.set(params.dedupeKey, row);
+      return row;
+    }
+  }
+
+  async updateOutboxEventStatus(
+    manager: EntityManager,
+    dedupeKey: string,
+    params: {
+      status: OutboxEventStatus;
+      lastError?: string | null;
+      publishedAt?: Date | null;
+      updatedAt?: Date;
+    },
+  ): Promise<void> {
+    const now = params.updatedAt ?? new Date();
+    const publishedAt =
+      params.publishedAt !== undefined
+        ? params.publishedAt
+        : params.status === 'PUBLISHED'
+          ? now
+          : null;
+    try {
+      await manager.query(
+        `UPDATE outbox_event
+            SET status = $2,
+                attempts = attempts + 1,
+                last_error = $3,
+                published_at = COALESCE($4, published_at),
+                updated_at = $5
+          WHERE dedupe_key = $1`,
+        [dedupeKey, params.status, params.lastError ?? null, publishedAt, now],
+      );
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42P01') {
+        throw error;
+      }
+      const existing = this.fallbackOutbox.get(dedupeKey);
+      if (existing) {
+        existing.status = params.status;
+        existing.attempts += 1;
+        existing.last_error = params.lastError ?? null;
+        existing.published_at = publishedAt ?? existing.published_at;
+        existing.updated_at = now;
+      }
+    }
+  }
+
+  async findOutboxEvents(manager: EntityManager): Promise<OutboxEventRow[]> {
+    try {
+      return await manager.query(
+        `SELECT id, aggregate_type, aggregate_id, event_type, destination, payload, headers,
+                dedupe_key, status, attempts, available_at, locked_until, last_error, published_at, created_at, updated_at
+           FROM outbox_event
+          ORDER BY created_at ASC`,
+      );
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42P01') {
+        throw error;
+      }
+      return [...this.fallbackOutbox.values()];
+    }
+  }
+
+  async findAllInboxMessages(
+    manager: EntityManager,
+  ): Promise<InboxMessageRow[]> {
+    try {
+      return await manager.query(
+        `SELECT id, source, message_id, message_type, payload_hash, payload,
+                signature_verified, status, attempts, last_error, received_at, processed_at
+           FROM inbox_message
+          ORDER BY id ASC`,
+      );
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42P01') {
+        throw error;
+      }
+      return [...this.fallbackInbox.values()];
+    }
   }
 
   /**

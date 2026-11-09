@@ -13,6 +13,7 @@ import { getDataSourceToken } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
 import { ResilientHttpService } from '@app/common';
 import { BillingHttpModule } from '../src/common/http/billing-http.module';
+import { enableExpressRawBodyCapture } from '../src/common/http/raw-body.util';
 import { BillingConfig } from '../src/config/billing-config.type';
 import { buildAppConfig } from '../src/config/app.config';
 import { buildDatabaseConfig } from '../src/config/database.config';
@@ -179,6 +180,40 @@ export const DEFAULT_SIM_PLANS: SimPlanRow[] = [
   },
 ];
 
+export interface SimInboxMessageRow {
+  id: number;
+  source: string;
+  message_id: string;
+  message_type: string | null;
+  payload_hash: string;
+  payload: Record<string, unknown> | null;
+  signature_verified: boolean;
+  status: string;
+  attempts: number;
+  last_error: string | null;
+  received_at: Date;
+  processed_at: Date | null;
+}
+
+export interface SimOutboxEventRow {
+  id: string;
+  aggregate_type: string;
+  aggregate_id: string;
+  event_type: string;
+  destination: string;
+  payload: Record<string, unknown>;
+  headers: Record<string, unknown>;
+  dedupe_key: string | null;
+  status: string;
+  attempts: number;
+  available_at: Date;
+  locked_until: Date | null;
+  last_error: string | null;
+  published_at: Date | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
 interface SimState {
   wallets: Map<number, SimWalletRow>;
   ledgers: SimLedgerRow[];
@@ -186,10 +221,14 @@ interface SimState {
   plans: SimPlanRow[];
   subscriptions: SimUserSubscriptionRow[];
   payments: SimPaymentTransactionRow[];
+  inboxMessages: SimInboxMessageRow[];
+  outboxEvents: SimOutboxEventRow[];
   nextLedgerId: number;
   nextCheckinId: number;
   nextSubscriptionId: number;
   nextPaymentSeq: number;
+  nextInboxId: number;
+  nextOutboxSeq: number;
 }
 
 function cloneState(state: SimState): SimState {
@@ -212,10 +251,21 @@ function cloneState(state: SimState): SimState {
         ? { ...pt.raw_webhook_payload }
         : null,
     })),
+    inboxMessages: state.inboxMessages.map((im) => ({
+      ...im,
+      payload: im.payload ? { ...im.payload } : null,
+    })),
+    outboxEvents: state.outboxEvents.map((oe) => ({
+      ...oe,
+      payload: { ...oe.payload },
+      headers: { ...oe.headers },
+    })),
     nextLedgerId: state.nextLedgerId,
     nextCheckinId: state.nextCheckinId,
     nextSubscriptionId: state.nextSubscriptionId,
     nextPaymentSeq: state.nextPaymentSeq,
+    nextInboxId: state.nextInboxId,
+    nextOutboxSeq: state.nextOutboxSeq,
   };
 }
 
@@ -340,10 +390,14 @@ export function createInMemoryWalletDataSource(
         ? { ...pt.raw_webhook_payload }
         : null,
     })),
+    inboxMessages: [],
+    outboxEvents: [],
     nextLedgerId: initialLedgers.length + 1,
     nextCheckinId: initialCheckins.length + 1,
     nextSubscriptionId: initialSubscriptions.length + 1,
     nextPaymentSeq: initialPayments.length + 1,
+    nextInboxId: 1,
+    nextOutboxSeq: 1,
   };
 
   let txLock: Promise<void> = Promise.resolve();
@@ -890,13 +944,66 @@ export function createInMemoryWalletDataSource(
                   ? params[2]
                   : new Date(String(params[2]));
             }
+          } else if (
+            normalized.includes(
+              "WHERE id = $1 AND status = 'PAID_PENDING_SYNC'",
+            )
+          ) {
+            if (found.status === 'PAID_PENDING_SYNC') {
+              found.status = 'PAID';
+              found.updated_at =
+                params[1] instanceof Date
+                  ? params[1]
+                  : new Date(String(params[1]));
+            }
+          } else if (normalized.includes('reconciliationConflicts')) {
+            const rawAppend = params[1];
+            const parsedAppend =
+              typeof rawAppend === 'string'
+                ? (JSON.parse(rawAppend) as unknown[])
+                : Array.isArray(rawAppend)
+                  ? rawAppend
+                  : [];
+            const currentData =
+              found.payment_data && typeof found.payment_data === 'object'
+                ? { ...found.payment_data }
+                : {};
+            const existingConflicts = Array.isArray(
+              currentData.reconciliationConflicts,
+            )
+              ? [...(currentData.reconciliationConflicts as unknown[])]
+              : [];
+            currentData.reconciliationConflicts = [
+              ...existingConflicts,
+              ...parsedAppend,
+            ];
+            found.payment_data = currentData;
+            found.updated_at =
+              params[2] instanceof Date
+                ? params[2]
+                : new Date(String(params[2]));
           } else {
-            found.subscription_id = Number(params[1]);
-            found.amount_paid = Number(params[2]);
-            found.provider_tx_id =
+            const incomingProviderTxId =
               params[3] !== null && params[3] !== undefined
                 ? String(params[3])
                 : null;
+            if (
+              incomingProviderTxId !== null &&
+              state.payments.some(
+                (other) =>
+                  other.id !== id &&
+                  other.provider_tx_id === incomingProviderTxId,
+              )
+            ) {
+              const err = new Error(
+                'duplicate key value violates unique constraint "uq_payment_transaction_provider_tx_id"',
+              ) as Error & { code: string };
+              err.code = '23505';
+              return Promise.reject(err);
+            }
+            found.subscription_id = Number(params[1]);
+            found.amount_paid = Number(params[2]);
+            found.provider_tx_id = incomingProviderTxId;
             found.status = String(params[4]);
             found.paid_at =
               params[5] instanceof Date
@@ -908,6 +1015,188 @@ export function createInMemoryWalletDataSource(
                 : ((params[6] as Record<string, unknown> | null) ?? null);
             found.updated_at = found.paid_at;
           }
+        }
+        return Promise.resolve([]);
+      }
+
+      if (normalized.startsWith('UPDATE user_subscription')) {
+        const id = Number(params[0]);
+        const foundSub = state.subscriptions.find((s) => s.id === id);
+        if (foundSub && normalized.includes('{syncStatus}')) {
+          const meta =
+            foundSub.renewal_metadata &&
+            typeof foundSub.renewal_metadata === 'object'
+              ? { ...foundSub.renewal_metadata }
+              : {};
+          meta.syncStatus = 'SYNCED';
+          foundSub.renewal_metadata = meta;
+          foundSub.updated_at =
+            params[1] instanceof Date ? params[1] : new Date(String(params[1]));
+        }
+        return Promise.resolve([]);
+      }
+
+      // --- inbox_message ---
+      if (normalized.includes('FROM inbox_message')) {
+        if (normalized.includes('WHERE source = $1 AND message_id = $2')) {
+          const source = String(params[0]);
+          const messageId = String(params[1]);
+          const found = state.inboxMessages.find(
+            (m) => m.source === source && m.message_id === messageId,
+          );
+          return Promise.resolve(found ? [{ ...found }] : []);
+        }
+        const sorted = state.inboxMessages.slice().sort((a, b) => a.id - b.id);
+        return Promise.resolve(sorted);
+      }
+
+      if (normalized.startsWith('INSERT INTO inbox_message')) {
+        const source = String(params[0]);
+        const messageId = String(params[1]);
+        const messageType =
+          params[2] !== null && params[2] !== undefined
+            ? String(params[2])
+            : null;
+        const payloadHash = String(params[3]);
+        const payload =
+          typeof params[4] === 'string'
+            ? (JSON.parse(params[4]) as Record<string, unknown>)
+            : ((params[4] as Record<string, unknown> | null) ?? null);
+        const signatureVerified = Boolean(params[5]);
+        const status = String(params[6]);
+        const attempts = Number(params[7] ?? 1);
+        const lastError =
+          params[8] !== null && params[8] !== undefined
+            ? String(params[8])
+            : null;
+        const receivedAt =
+          params[9] instanceof Date ? params[9] : new Date(String(params[9]));
+        const processedAt =
+          params[10] instanceof Date
+            ? params[10]
+            : params[10]
+              ? new Date(String(params[10]))
+              : null;
+
+        const existing = state.inboxMessages.find(
+          (m) => m.source === source && m.message_id === messageId,
+        );
+        if (existing) {
+          existing.status = status;
+          existing.attempts += 1;
+          existing.last_error = lastError ?? existing.last_error;
+          existing.processed_at = processedAt ?? existing.processed_at;
+          return Promise.resolve([{ ...existing }]);
+        }
+        const row: SimInboxMessageRow = {
+          id: state.nextInboxId++,
+          source,
+          message_id: messageId,
+          message_type: messageType,
+          payload_hash: payloadHash,
+          payload,
+          signature_verified: signatureVerified,
+          status,
+          attempts,
+          last_error: lastError,
+          received_at: receivedAt,
+          processed_at: processedAt,
+        };
+        state.inboxMessages.push(row);
+        return Promise.resolve([{ ...row }]);
+      }
+
+      // --- outbox_event ---
+      if (normalized.includes('FROM outbox_event')) {
+        const sorted = state.outboxEvents
+          .slice()
+          .sort((a, b) => a.created_at.getTime() - b.created_at.getTime());
+        return Promise.resolve(sorted);
+      }
+
+      if (normalized.startsWith('INSERT INTO outbox_event')) {
+        const aggregateType = String(params[0]);
+        const aggregateId = String(params[1]);
+        const eventType = String(params[2]);
+        const destination = String(params[3]);
+        const payload =
+          typeof params[4] === 'string'
+            ? (JSON.parse(params[4]) as Record<string, unknown>)
+            : ((params[4] as Record<string, unknown>) ?? {});
+        const headers =
+          typeof params[5] === 'string'
+            ? (JSON.parse(params[5]) as Record<string, unknown>)
+            : ((params[5] as Record<string, unknown>) ?? {});
+        const dedupeKey =
+          params[6] !== null && params[6] !== undefined
+            ? String(params[6])
+            : null;
+        const status = String(params[7]);
+        const attempts = Number(params[8] ?? 0);
+        const now =
+          params[9] instanceof Date ? params[9] : new Date(String(params[9]));
+        const lastError =
+          params[10] !== null && params[10] !== undefined
+            ? String(params[10])
+            : null;
+        const publishedAt =
+          params[11] instanceof Date
+            ? params[11]
+            : params[11]
+              ? new Date(String(params[11]))
+              : null;
+
+        if (dedupeKey) {
+          const existing = state.outboxEvents.find(
+            (e) => e.dedupe_key === dedupeKey,
+          );
+          if (existing) {
+            existing.updated_at = now;
+            return Promise.resolve([{ ...existing }]);
+          }
+        }
+
+        const row: SimOutboxEventRow = {
+          id: `00000000-0000-4000-9000-${String(state.nextOutboxSeq++).padStart(12, '0')}`,
+          aggregate_type: aggregateType,
+          aggregate_id: aggregateId,
+          event_type: eventType,
+          destination,
+          payload,
+          headers,
+          dedupe_key: dedupeKey,
+          status,
+          attempts,
+          available_at: now,
+          locked_until: null,
+          last_error: lastError,
+          published_at: publishedAt,
+          created_at: now,
+          updated_at: now,
+        };
+        state.outboxEvents.push(row);
+        return Promise.resolve([{ ...row }]);
+      }
+
+      if (normalized.startsWith('UPDATE outbox_event')) {
+        const dedupeKey = String(params[0]);
+        const found = state.outboxEvents.find(
+          (e) => e.dedupe_key === dedupeKey,
+        );
+        if (found) {
+          found.status = String(params[1]);
+          found.attempts += 1;
+          found.last_error =
+            params[2] !== null && params[2] !== undefined
+              ? String(params[2])
+              : null;
+          if (params[3] instanceof Date) {
+            found.published_at = params[3];
+          } else if (typeof params[3] === 'string' && params[3]) {
+            found.published_at = new Date(params[3]);
+          }
+          found.updated_at =
+            params[4] instanceof Date ? params[4] : new Date(String(params[4]));
         }
         return Promise.resolve([]);
       }
@@ -996,6 +1285,7 @@ export async function createBillingTestApp(options: {
     }),
   );
   await app.init();
+  enableExpressRawBodyCapture(app.getHttpAdapter());
   return {
     app,
     http: app.get(ResilientHttpService),

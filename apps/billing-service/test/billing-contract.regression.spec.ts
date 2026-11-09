@@ -24,6 +24,7 @@ const EXPECTED_ROUTES = [
   'GET /api/v1/subscriptions/me',
   'POST /api/v1/subscriptions/checkout',
   'GET /api/v1/subscriptions/checkout/:orderId',
+  'POST /api/v1/payments/tingee/gateway-webhook',
   'POST /api/v1/payments/webhook',
   'GET /api/v1/wallet',
   'GET /api/v1/wallet/ledger',

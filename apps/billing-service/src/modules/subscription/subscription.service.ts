@@ -15,6 +15,9 @@ import {
   ReturnUrlPolicy,
   validateReturnUrl,
 } from '../../common/utils/return-url.util';
+import { VerifiedWebhookContext } from '../../common/guards/billing-request.type';
+import { constantTimeEqualString } from '../../common/guards/guard.util';
+import { sha256Hex } from '../../common/guards/webhook-verifiers';
 import { BillingConfig } from '../../config/billing-config.type';
 import { pgErrorCode } from '../wallet/coin-ledger.service';
 import {
@@ -34,6 +37,11 @@ import {
   SubscriptionMeStatus,
   TierSyncStatus,
 } from './dto/subscription.dto';
+import {
+  TingeeGatewayPaymentStatus,
+  TingeeGatewayWebhookDto,
+  TingeeGatewayWebhookResponseDto,
+} from './dto/tingee-gateway-webhook.dto';
 import {
   BillingPaymentProviderAdapter,
   CheckoutPaymentMethod,
@@ -1310,17 +1318,99 @@ export class SubscriptionService {
     };
   }
 
+  private async syncUserTierToSvc1(
+    userId: number,
+    tier: SubscriptionTier,
+    maxRecipientsQuota: number,
+  ): Promise<{ ok: true } | { ok: false; errorMessage: string }> {
+    const userServiceUrl = getServiceUrl('user-service');
+    try {
+      await this.resilientHttp.request({
+        serviceName: 'user-service',
+        url: `${userServiceUrl}/api/v1/internal/users/${userId}/subscription-tier`,
+        method: 'PATCH',
+        body: {
+          tier,
+          maxRecipientsQuota,
+        },
+        timeoutMs: 1500,
+        maxRetries: 2,
+      });
+      return { ok: true };
+    } catch (error: unknown) {
+      const errorMessage =
+        error instanceof Error ? error.message : 'SVC-1 tier sync failed';
+      return { ok: false, errorMessage };
+    }
+  }
+
+  private normalizeWebhookPaymentStatus(
+    rawStatus: string | undefined,
+    rawCode: string | undefined,
+  ): TingeeGatewayPaymentStatus {
+    if (rawStatus !== undefined && rawStatus.trim().length > 0) {
+      const s = rawStatus.trim().toUpperCase();
+      let normalized: TingeeGatewayPaymentStatus;
+      if (s === 'SUCCESS' || s === 'PAID' || s === 'COMPLETED' || s === '00') {
+        normalized = 'SUCCESS';
+      } else if (s === 'EXPIRED' || s === 'TIMEOUT') {
+        normalized = 'EXPIRED';
+      } else if (s === 'CANCELLED' || s === 'CANCELED') {
+        normalized = 'CANCELLED';
+      } else if (s === 'FAILED' || s === 'ERROR' || s === 'DECLINED') {
+        normalized = 'FAILED';
+      } else if (s === 'PENDING' || s === 'PROCESSING') {
+        normalized = 'PENDING';
+      } else {
+        throw new BadRequestException({
+          errorCode: 'WEBHOOK_INVALID_PAYMENT_STATUS',
+          message: `Trạng thái thanh toán webhook '${rawStatus}' không hợp lệ.`,
+        });
+      }
+
+      if (
+        rawCode !== undefined &&
+        rawCode.trim().length > 0 &&
+        normalized === 'SUCCESS' &&
+        rawCode.trim() !== '00'
+      ) {
+        throw new BadRequestException({
+          errorCode: 'WEBHOOK_STATUS_CODE_CONFLICT',
+          message: `Mã code '${rawCode}' mâu thuẫn với trạng thái '${rawStatus}'.`,
+        });
+      }
+      return normalized;
+    }
+
+    if (rawCode !== undefined && rawCode.trim().length > 0) {
+      if (rawCode.trim() === '00') {
+        return 'SUCCESS';
+      }
+      throw new BadRequestException({
+        errorCode: 'WEBHOOK_INVALID_PAYMENT_STATUS',
+        message: `Mã code webhook '${rawCode}' không xác định được trạng thái thanh toán.`,
+      });
+    }
+
+    return 'SUCCESS';
+  }
+
   private async activateVerifiedPayment(
     tx: PaymentTransactionJoinedRow,
     params: {
       providerTxId: string | null;
       amountPaid: number;
       rawPayload: Record<string, unknown>;
+      inboxSource?: string;
+      inboxMessageId?: string;
+      payloadHash?: string;
     },
   ): Promise<{
     alreadyProcessed: boolean;
     paymentStatus: 'PAID' | 'PAID_PENDING_SYNC';
     expiresAt: Date;
+    subscriptionId: number | null;
+    outboxEventId: string | null;
   }> {
     const existingStatus = tx.status.trim().toUpperCase();
     if (existingStatus === 'PAID' || existingStatus === 'PAID_PENDING_SYNC') {
@@ -1333,6 +1423,11 @@ export class SubscriptionService {
         expiresAt: new Date(
           baseTime.getTime() + cycleDays * 24 * 60 * 60 * 1000,
         ),
+        subscriptionId:
+          tx.subscription_id !== null && tx.subscription_id !== undefined
+            ? Number(tx.subscription_id)
+            : null,
+        outboxEventId: null,
       };
     }
 
@@ -1354,90 +1449,875 @@ export class SubscriptionService {
         ? Boolean(paymentData.autoRenewConsent === true)
         : true;
 
-    const userServiceUrl = getServiceUrl('user-service');
-    let paymentStatus: 'PAID' | 'PAID_PENDING_SYNC' = 'PAID';
-    let syncStatus: 'SYNCED' | 'PENDING_SYNC' = 'SYNCED';
-    try {
-      await this.resilientHttp.request({
-        serviceName: 'user-service',
-        url: `${userServiceUrl}/api/v1/internal/users/${Number(tx.user_id)}/subscription-tier`,
-        method: 'PATCH',
-        body: {
-          tier,
-          maxRecipientsQuota: features.maxRecipients,
-        },
-        timeoutMs: 1500,
-        maxRetries: 2,
-      });
-    } catch {
-      paymentStatus = 'PAID_PENDING_SYNC';
-      syncStatus = 'PENDING_SYNC';
-    }
+    // 1. Gọi SVC-1 để đồng bộ tier; nếu SVC-1 lỗi vẫn lưu PAID_PENDING_SYNC + outbox_event và KHÔNG rollback tiền
+    const syncRes = await this.syncUserTierToSvc1(
+      Number(tx.user_id),
+      tier,
+      features.maxRecipients,
+    );
+    const paymentStatus: 'PAID' | 'PAID_PENDING_SYNC' = syncRes.ok
+      ? 'PAID'
+      : 'PAID_PENDING_SYNC';
+    const syncStatus: 'SYNCED' | 'PENDING_SYNC' = syncRes.ok
+      ? 'SYNCED'
+      : 'PENDING_SYNC';
+
+    let activatedSubId: number | null = null;
+    let outboxEventId: string | null = null;
+    let wasAlreadyProcessedInTx = false;
 
     await this.inTransaction(async (manager) => {
-      const freshTx = await this.subscriptionRepository.findPaymentByOrderCode(
-        manager,
-        tx.order_code,
-      );
+      const freshTx =
+        await this.subscriptionRepository.findPaymentByOrderCodeForUpdate(
+          manager,
+          tx.order_code,
+        );
       if (
         freshTx &&
         (freshTx.status === 'PAID' || freshTx.status === 'PAID_PENDING_SYNC')
       ) {
+        wasAlreadyProcessedInTx = true;
+        activatedSubId =
+          freshTx.subscription_id !== null &&
+          freshTx.subscription_id !== undefined
+            ? Number(freshTx.subscription_id)
+            : null;
         return;
       }
-      await this.subscriptionRepository.recordWebhookSubscriptionActivation(
+
+      if (params.providerTxId) {
+        const existingByProviderTx =
+          await this.subscriptionRepository.findPaymentByProviderTxId(
+            manager,
+            params.providerTxId,
+          );
+        if (existingByProviderTx && existingByProviderTx.id !== tx.id) {
+          throw new ConflictException({
+            errorCode: 'DUPLICATE_PROVIDER_TX_ID',
+            message: `Mã giao dịch provider '${params.providerTxId}' đã được gắn với đơn hàng khác.`,
+          });
+        }
+      }
+
+      const subscriptionId =
+        await this.subscriptionRepository.recordWebhookSubscriptionActivation(
+          manager,
+          {
+            paymentId: tx.id,
+            userId: Number(tx.user_id),
+            planId: Number(tx.plan_id),
+            provider: tx.provider,
+            providerTxId: params.providerTxId,
+            amountPaid: params.amountPaid,
+            paymentStatus,
+            syncStatus,
+            autoRenew,
+            startedAt: now,
+            expiresAt,
+            rawWebhookPayload: params.rawPayload,
+            entitlementSnapshot,
+          },
+        );
+      activatedSubId = subscriptionId;
+
+      const dedupeKey = `svc1-tier-sync:${tx.order_code}`;
+      const outbox = await this.subscriptionRepository.insertOutboxEvent(
         manager,
         {
-          paymentId: tx.id,
-          userId: Number(tx.user_id),
-          planId: Number(tx.plan_id),
-          provider: tx.provider,
-          providerTxId: params.providerTxId,
-          amountPaid: params.amountPaid,
-          paymentStatus,
-          syncStatus,
-          autoRenew,
-          startedAt: now,
-          expiresAt,
-          rawWebhookPayload: params.rawPayload,
-          entitlementSnapshot,
+          aggregateType: 'USER_SUBSCRIPTION',
+          aggregateId: String(subscriptionId),
+          eventType: 'SVC1_SUBSCRIPTION_TIER_SYNC',
+          destination: 'user-service',
+          dedupeKey,
+          status: syncRes.ok ? 'PUBLISHED' : 'FAILED',
+          lastError: syncRes.ok ? null : syncRes.errorMessage,
+          publishedAt: syncRes.ok ? now : null,
+          createdAt: now,
+          payload: {
+            orderCode: tx.order_code,
+            paymentId: tx.id,
+            subscriptionId,
+            userId: Number(tx.user_id),
+            tier,
+            maxRecipientsQuota: features.maxRecipients,
+            providerTxId: params.providerTxId,
+            amountPaid: params.amountPaid,
+          },
         },
       );
+      outboxEventId = outbox.id;
+
+      if (params.inboxSource && params.inboxMessageId) {
+        await this.subscriptionRepository.upsertInboxMessage(manager, {
+          source: params.inboxSource,
+          messageId: params.inboxMessageId,
+          messageType: 'PAYMENT_VERIFIED_SUCCESS',
+          payloadHash:
+            params.payloadHash ?? sha256Hex(JSON.stringify(params.rawPayload)),
+          payload: params.rawPayload,
+          signatureVerified: true,
+          status: 'PROCESSED',
+          receivedAt: now,
+        });
+      }
     });
 
     return {
-      alreadyProcessed: false,
+      alreadyProcessed: wasAlreadyProcessedInTx,
       paymentStatus,
       expiresAt,
+      subscriptionId: activatedSubId,
+      outboxEventId,
     };
+  }
+
+  /**
+   * `POST /api/v1/payments/tingee/gateway-webhook`:
+   * 1. Chữ ký HMAC-SHA512 trên rawBody + timestamp đã được xác minh tại `WebhookSignatureGuard` (`@SignedWebhook('TINGEE')`).
+   * 2. Kiểm tra merchant (`clientId`/`merchantId` constant-time), `currency = VND`, `orderCode`, `providerTxId`, `amountPaid === tx.amount`, `paymentStatus`.
+   * 3. Ghi Inbox unique (`source`, `message_id`), khoá dòng `payment_transaction` (`FOR UPDATE`), xử lý `SUCCESS` đúng 1 lần, kích hoạt `user_subscription` 1 lần, ghi `outbox_event` (`dedupe_key` unique).
+   * 4. Nếu callback `EXPIRED`/`CANCELLED`/`FAILED` đến trễ sau `SUCCESS` (`PAID`/`PAID_PENDING_SYNC`): KHÔNG thu hồi gói của user, lưu conflict vào `payment_data.reconciliationConflicts` để đối soát.
+   * 5. Nếu đồng bộ `SVC-1` thất bại: lưu `PAID_PENDING_SYNC` + `outbox_event` `FAILED` để retry an toàn, KHÔNG rollback tiền đã nhận.
+   */
+  async handleTingeeGatewayWebhook(
+    body: TingeeGatewayWebhookDto,
+    webhookCtx?: VerifiedWebhookContext,
+  ): Promise<TingeeGatewayWebhookResponseDto> {
+    const expectedClientId =
+      this.configService?.get('tingee', { infer: true })?.clientId?.trim() ??
+      '';
+    const incomingMerchant = (
+      body.clientId ??
+      body.merchantId ??
+      webhookCtx?.merchantId ??
+      ''
+    ).trim();
+
+    if (
+      incomingMerchant.length > 0 &&
+      expectedClientId.length > 0 &&
+      !constantTimeEqualString(incomingMerchant, expectedClientId)
+    ) {
+      throw new BadRequestException({
+        errorCode: 'WEBHOOK_MERCHANT_MISMATCH',
+        message:
+          'clientId/merchantId trong webhook không khớp với cấu hình merchant.',
+      });
+    }
+
+    if (
+      body.currency !== undefined &&
+      body.currency.trim().toUpperCase() !== 'VND'
+    ) {
+      throw new BadRequestException({
+        errorCode: 'WEBHOOK_CURRENCY_MISMATCH',
+        message: `Đơn vị tiền tệ '${body.currency}' không hợp lệ (chỉ hỗ trợ VND).`,
+      });
+    }
+
+    const orderCode = (body.orderCode ?? body.orderId ?? '').trim();
+    if (!orderCode) {
+      throw new BadRequestException({
+        errorCode: 'ORDER_CODE_REQUIRED',
+        message: 'Webhook bắt buộc phải có orderCode hoặc orderId.',
+      });
+    }
+
+    const paymentStatus = this.normalizeWebhookPaymentStatus(
+      body.paymentStatus ?? body.status,
+      body.code,
+    );
+    const providerTxId =
+      (body.providerTxId ?? body.transactionId ?? '').trim() || null;
+
+    if (paymentStatus === 'SUCCESS' && !providerTxId) {
+      throw new BadRequestException({
+        errorCode: 'WEBHOOK_PROVIDER_TX_ID_REQUIRED',
+        message:
+          'Webhook SUCCESS bắt buộc phải có providerTxId hoặc transactionId.',
+      });
+    }
+
+    const rawAmount = body.amountPaid ?? body.amount;
+    const hasAmount = rawAmount !== undefined && rawAmount !== null;
+    const numericAmount = hasAmount ? Number(rawAmount) : null;
+
+    const rawPayload: Record<string, unknown> = { ...body };
+    const payloadHash =
+      webhookCtx?.payloadHash ??
+      sha256Hex(webhookCtx?.rawBodyText ?? JSON.stringify(body));
+    const inboxSource = 'TINGEE_GATEWAY';
+    const inboxMessageId =
+      body.eventId && body.eventId.trim().length > 0
+        ? body.eventId.trim()
+        : providerTxId
+          ? `${orderCode}:${paymentStatus}:${providerTxId}`
+          : `${orderCode}:${paymentStatus}:${payloadHash.slice(0, 32)}`;
+
+    type PreCheckResult =
+      | { kind: 'NOT_FOUND' }
+      | {
+          kind: 'IDEMPOTENT_INBOX';
+          tx: PaymentTransactionJoinedRow;
+          inboxStatus: string;
+        }
+      | {
+          kind: 'DUPLICATE_PROVIDER_TX_ID';
+          claimedByOrderCode: string;
+        }
+      | {
+          kind: 'AMOUNT_MISMATCH';
+          expectedAmount: number;
+          actualAmount: number | null;
+        }
+      | {
+          kind: 'ALREADY_PAID';
+          tx: PaymentTransactionJoinedRow;
+          reconciliationRequired: boolean;
+        }
+      | {
+          kind: 'LATE_CALLBACK_IGNORED';
+          tx: PaymentTransactionJoinedRow;
+        }
+      | {
+          kind: 'TERMINAL_RECORDED';
+          tx: PaymentTransactionJoinedRow;
+          terminalStatus: 'EXPIRED' | 'CANCELLED' | 'FAILED';
+        }
+      | {
+          kind: 'IDEMPOTENT_TERMINAL';
+          tx: PaymentTransactionJoinedRow;
+          terminalStatus: string;
+          reconciliationRequired: boolean;
+        }
+      | {
+          kind: 'PENDING_ACK';
+          tx: PaymentTransactionJoinedRow;
+        }
+      | {
+          kind: 'READY_TO_ACTIVATE';
+          tx: PaymentTransactionJoinedRow;
+          reconciliationRequired: boolean;
+        };
+
+    const preCheck: PreCheckResult = await this.inTransaction(
+      async (manager): Promise<PreCheckResult> => {
+        const tx =
+          await this.subscriptionRepository.findPaymentByOrderCodeForUpdate(
+            manager,
+            orderCode,
+          );
+        if (!tx) {
+          return { kind: 'NOT_FOUND' };
+        }
+
+        const existingInbox =
+          await this.subscriptionRepository.findInboxMessage(
+            manager,
+            inboxSource,
+            inboxMessageId,
+          );
+        if (
+          existingInbox &&
+          (existingInbox.status === 'PROCESSED' ||
+            existingInbox.status === 'IGNORED')
+        ) {
+          return {
+            kind: 'IDEMPOTENT_INBOX',
+            tx,
+            inboxStatus: existingInbox.status,
+          };
+        }
+
+        if (providerTxId) {
+          const existingByProviderTx =
+            await this.subscriptionRepository.findPaymentByProviderTxId(
+              manager,
+              providerTxId,
+            );
+          if (existingByProviderTx && existingByProviderTx.id !== tx.id) {
+            await this.subscriptionRepository.recordPaymentReconciliationConflict(
+              manager,
+              tx.id,
+              {
+                detectedAt: new Date().toISOString(),
+                reason: `PROVIDER_TX_ID_CLAIMED_BY_ORDER_${existingByProviderTx.order_code}`,
+                orderCode: tx.order_code,
+                existingStatus: tx.status,
+                incomingStatus: paymentStatus,
+                existingProviderTxId: tx.provider_tx_id,
+                incomingProviderTxId: providerTxId,
+                expectedAmount: Number(tx.amount),
+                receivedAmount: numericAmount,
+                source: inboxSource,
+              },
+            );
+            await this.subscriptionRepository.upsertInboxMessage(manager, {
+              source: inboxSource,
+              messageId: inboxMessageId,
+              messageType: `TINGEE_${paymentStatus}`,
+              payloadHash,
+              payload: rawPayload,
+              signatureVerified: true,
+              status: 'FAILED',
+              lastError: 'DUPLICATE_PROVIDER_TX_ID',
+            });
+            return {
+              kind: 'DUPLICATE_PROVIDER_TX_ID',
+              claimedByOrderCode: existingByProviderTx.order_code,
+            };
+          }
+        }
+
+        const expectedAmount = Number(tx.amount);
+        const isAmountInvalid =
+          (paymentStatus === 'SUCCESS' &&
+            (numericAmount === null ||
+              !Number.isFinite(numericAmount) ||
+              numericAmount !== expectedAmount)) ||
+          (numericAmount !== null &&
+            (!Number.isFinite(numericAmount) ||
+              numericAmount !== expectedAmount));
+
+        if (isAmountInvalid) {
+          await this.subscriptionRepository.recordPaymentReconciliationConflict(
+            manager,
+            tx.id,
+            {
+              detectedAt: new Date().toISOString(),
+              reason: `AMOUNT_MISMATCH: expected=${expectedAmount}, actual=${String(rawAmount)}`,
+              orderCode: tx.order_code,
+              existingStatus: tx.status,
+              incomingStatus: paymentStatus,
+              existingProviderTxId: tx.provider_tx_id,
+              incomingProviderTxId: providerTxId,
+              expectedAmount,
+              receivedAmount: numericAmount,
+              source: inboxSource,
+            },
+          );
+          await this.subscriptionRepository.upsertInboxMessage(manager, {
+            source: inboxSource,
+            messageId: inboxMessageId,
+            messageType: `TINGEE_${paymentStatus}`,
+            payloadHash,
+            payload: rawPayload,
+            signatureVerified: true,
+            status: 'FAILED',
+            lastError: 'WEBHOOK_AMOUNT_MISMATCH',
+          });
+          return {
+            kind: 'AMOUNT_MISMATCH',
+            expectedAmount,
+            actualAmount: numericAmount,
+          };
+        }
+
+        const currentStatus = tx.status.trim().toUpperCase();
+
+        // Đã PAID hoặc PAID_PENDING_SYNC
+        if (currentStatus === 'PAID' || currentStatus === 'PAID_PENDING_SYNC') {
+          if (paymentStatus === 'SUCCESS') {
+            const isConflictingTxId = Boolean(
+              tx.provider_tx_id &&
+              providerTxId &&
+              tx.provider_tx_id !== providerTxId,
+            );
+            if (isConflictingTxId) {
+              await this.subscriptionRepository.recordPaymentReconciliationConflict(
+                manager,
+                tx.id,
+                {
+                  detectedAt: new Date().toISOString(),
+                  reason: `SECOND_SUCCESS_DIFFERENT_PROVIDER_TX_ID: existing=${tx.provider_tx_id}, incoming=${providerTxId}`,
+                  orderCode: tx.order_code,
+                  existingStatus: currentStatus,
+                  incomingStatus: 'SUCCESS',
+                  existingProviderTxId: tx.provider_tx_id,
+                  incomingProviderTxId: providerTxId,
+                  expectedAmount,
+                  receivedAmount: numericAmount,
+                  source: inboxSource,
+                },
+              );
+              await this.subscriptionRepository.upsertInboxMessage(manager, {
+                source: inboxSource,
+                messageId: inboxMessageId,
+                messageType: 'TINGEE_SUCCESS',
+                payloadHash,
+                payload: rawPayload,
+                signatureVerified: true,
+                status: 'IGNORED',
+                lastError: 'SECOND_SUCCESS_DIFFERENT_PROVIDER_TX_ID',
+              });
+              return {
+                kind: 'ALREADY_PAID',
+                tx,
+                reconciliationRequired: true,
+              };
+            }
+
+            await this.subscriptionRepository.upsertInboxMessage(manager, {
+              source: inboxSource,
+              messageId: inboxMessageId,
+              messageType: 'TINGEE_SUCCESS',
+              payloadHash,
+              payload: rawPayload,
+              signatureVerified: true,
+              status: 'PROCESSED',
+            });
+            return {
+              kind: 'ALREADY_PAID',
+              tx,
+              reconciliationRequired: false,
+            };
+          }
+
+          // Callback EXPIRED / CANCELLED / FAILED / PENDING đến trễ sau khi đơn đã SUCCESS -> KHÔNG đảo ngược quyền!
+          await this.subscriptionRepository.recordPaymentReconciliationConflict(
+            manager,
+            tx.id,
+            {
+              detectedAt: new Date().toISOString(),
+              reason: `LATE_${paymentStatus}_CALLBACK_AFTER_${currentStatus}`,
+              orderCode: tx.order_code,
+              existingStatus: currentStatus,
+              incomingStatus: paymentStatus,
+              existingProviderTxId: tx.provider_tx_id,
+              incomingProviderTxId: providerTxId,
+              expectedAmount,
+              receivedAmount: numericAmount,
+              source: inboxSource,
+            },
+          );
+          await this.subscriptionRepository.upsertInboxMessage(manager, {
+            source: inboxSource,
+            messageId: inboxMessageId,
+            messageType: `TINGEE_${paymentStatus}`,
+            payloadHash,
+            payload: rawPayload,
+            signatureVerified: true,
+            status: 'IGNORED',
+            lastError: `LATE_${paymentStatus}_CALLBACK_AFTER_${currentStatus}`,
+          });
+          return {
+            kind: 'LATE_CALLBACK_IGNORED',
+            tx,
+          };
+        }
+
+        // Đơn chưa PAID và nhận trạng thái kết thúc EXPIRED / CANCELLED / FAILED
+        if (
+          paymentStatus === 'EXPIRED' ||
+          paymentStatus === 'CANCELLED' ||
+          paymentStatus === 'FAILED'
+        ) {
+          if (currentStatus === 'PENDING') {
+            await this.subscriptionRepository.updatePaymentTerminalStatus(
+              manager,
+              tx.id,
+              paymentStatus,
+            );
+            await this.subscriptionRepository.upsertInboxMessage(manager, {
+              source: inboxSource,
+              messageId: inboxMessageId,
+              messageType: `TINGEE_${paymentStatus}`,
+              payloadHash,
+              payload: rawPayload,
+              signatureVerified: true,
+              status: 'PROCESSED',
+            });
+            return {
+              kind: 'TERMINAL_RECORDED',
+              tx,
+              terminalStatus: paymentStatus,
+            };
+          }
+
+          if (currentStatus === paymentStatus) {
+            await this.subscriptionRepository.upsertInboxMessage(manager, {
+              source: inboxSource,
+              messageId: inboxMessageId,
+              messageType: `TINGEE_${paymentStatus}`,
+              payloadHash,
+              payload: rawPayload,
+              signatureVerified: true,
+              status: 'PROCESSED',
+            });
+            return {
+              kind: 'IDEMPOTENT_TERMINAL',
+              tx,
+              terminalStatus: currentStatus,
+              reconciliationRequired: false,
+            };
+          }
+
+          await this.subscriptionRepository.recordPaymentReconciliationConflict(
+            manager,
+            tx.id,
+            {
+              detectedAt: new Date().toISOString(),
+              reason: `CONFLICTING_TERMINAL_STATUS_${paymentStatus}_AFTER_${currentStatus}`,
+              orderCode: tx.order_code,
+              existingStatus: currentStatus,
+              incomingStatus: paymentStatus,
+              existingProviderTxId: tx.provider_tx_id,
+              incomingProviderTxId: providerTxId,
+              expectedAmount,
+              receivedAmount: numericAmount,
+              source: inboxSource,
+            },
+          );
+          await this.subscriptionRepository.upsertInboxMessage(manager, {
+            source: inboxSource,
+            messageId: inboxMessageId,
+            messageType: `TINGEE_${paymentStatus}`,
+            payloadHash,
+            payload: rawPayload,
+            signatureVerified: true,
+            status: 'IGNORED',
+            lastError: 'CONFLICTING_TERMINAL_STATUS',
+          });
+          return {
+            kind: 'IDEMPOTENT_TERMINAL',
+            tx,
+            terminalStatus: currentStatus,
+            reconciliationRequired: true,
+          };
+        }
+
+        if (paymentStatus === 'PENDING') {
+          await this.subscriptionRepository.upsertInboxMessage(manager, {
+            source: inboxSource,
+            messageId: inboxMessageId,
+            messageType: 'TINGEE_PENDING',
+            payloadHash,
+            payload: rawPayload,
+            signatureVerified: true,
+            status: 'IGNORED',
+          });
+          return { kind: 'PENDING_ACK', tx };
+        }
+
+        // paymentStatus === 'SUCCESS'
+        const lateFromTerminal = currentStatus !== 'PENDING';
+        if (lateFromTerminal) {
+          await this.subscriptionRepository.recordPaymentReconciliationConflict(
+            manager,
+            tx.id,
+            {
+              detectedAt: new Date().toISOString(),
+              reason: `LATE_SUCCESS_AFTER_${currentStatus}_ACTIVATED`,
+              orderCode: tx.order_code,
+              existingStatus: currentStatus,
+              incomingStatus: 'SUCCESS',
+              existingProviderTxId: tx.provider_tx_id,
+              incomingProviderTxId: providerTxId,
+              expectedAmount,
+              receivedAmount: expectedAmount,
+              source: inboxSource,
+            },
+          );
+        }
+
+        return {
+          kind: 'READY_TO_ACTIVATE',
+          tx,
+          reconciliationRequired: lateFromTerminal,
+        };
+      },
+    );
+
+    if (preCheck.kind === 'NOT_FOUND') {
+      throw new BadRequestException({
+        errorCode: 'ORDER_CODE_NOT_FOUND',
+        message: `Không tìm thấy giao dịch với mã đơn '${orderCode}'.`,
+      });
+    }
+
+    if (preCheck.kind === 'DUPLICATE_PROVIDER_TX_ID') {
+      throw new ConflictException({
+        errorCode: 'DUPLICATE_PROVIDER_TX_ID',
+        message: `Mã giao dịch provider '${providerTxId}' đã được sử dụng cho đơn hàng '${preCheck.claimedByOrderCode}'.`,
+      });
+    }
+
+    if (preCheck.kind === 'AMOUNT_MISMATCH') {
+      throw new BadRequestException({
+        errorCode: 'WEBHOOK_AMOUNT_MISMATCH',
+        message: `Số tiền thanh toán (${String(preCheck.actualAmount)}) không khớp với giá trị đơn hàng (${preCheck.expectedAmount} VND).`,
+      });
+    }
+
+    if (preCheck.kind === 'IDEMPOTENT_INBOX') {
+      const st = preCheck.tx.status.trim().toUpperCase();
+      return {
+        code: '02',
+        message: 'Already processed',
+        status:
+          preCheck.inboxStatus === 'IGNORED' &&
+          (st === 'PAID' || st === 'PAID_PENDING_SYNC') &&
+          paymentStatus !== 'SUCCESS'
+            ? 'IGNORED_LATE_CALLBACK'
+            : 'ALREADY_PROCESSED_IDEMPOTENT',
+        orderCode: preCheck.tx.order_code,
+        providerTxId: preCheck.tx.provider_tx_id ?? providerTxId,
+        subscriptionStatus: st,
+        idempotentReplay: true,
+        reconciliationRequired: preCheck.inboxStatus === 'IGNORED',
+        outboxEventId: null,
+      };
+    }
+
+    if (preCheck.kind === 'ALREADY_PAID') {
+      const st = preCheck.tx.status.trim().toUpperCase();
+      return {
+        code: '02',
+        message: 'Already processed',
+        status: 'ALREADY_PROCESSED_IDEMPOTENT',
+        orderCode: preCheck.tx.order_code,
+        providerTxId: preCheck.tx.provider_tx_id ?? providerTxId,
+        subscriptionStatus: st,
+        idempotentReplay: true,
+        reconciliationRequired: preCheck.reconciliationRequired,
+        outboxEventId: null,
+      };
+    }
+
+    if (preCheck.kind === 'LATE_CALLBACK_IGNORED') {
+      const st = preCheck.tx.status.trim().toUpperCase();
+      return {
+        code: '02',
+        message: 'Late callback ignored; paid entitlement preserved',
+        status: 'IGNORED_LATE_CALLBACK',
+        orderCode: preCheck.tx.order_code,
+        providerTxId: preCheck.tx.provider_tx_id ?? providerTxId,
+        subscriptionStatus: st,
+        idempotentReplay: true,
+        reconciliationRequired: true,
+        outboxEventId: null,
+      };
+    }
+
+    if (preCheck.kind === 'TERMINAL_RECORDED') {
+      return {
+        code: '00',
+        message: 'Terminal status recorded',
+        status: 'TERMINAL_STATUS_RECORDED',
+        orderCode: preCheck.tx.order_code,
+        providerTxId,
+        subscriptionStatus: preCheck.terminalStatus,
+        idempotentReplay: false,
+        reconciliationRequired: false,
+        outboxEventId: null,
+      };
+    }
+
+    if (preCheck.kind === 'IDEMPOTENT_TERMINAL') {
+      return {
+        code: '02',
+        message: 'Already processed',
+        status: 'ALREADY_PROCESSED_IDEMPOTENT',
+        orderCode: preCheck.tx.order_code,
+        providerTxId: preCheck.tx.provider_tx_id ?? providerTxId,
+        subscriptionStatus: preCheck.terminalStatus,
+        idempotentReplay: true,
+        reconciliationRequired: preCheck.reconciliationRequired,
+        outboxEventId: null,
+      };
+    }
+
+    if (preCheck.kind === 'PENDING_ACK') {
+      return {
+        code: '00',
+        message: 'Pending status acknowledged',
+        status: 'PENDING_ACKNOWLEDGED',
+        orderCode: preCheck.tx.order_code,
+        providerTxId,
+        subscriptionStatus: 'PENDING',
+        idempotentReplay: false,
+        reconciliationRequired: false,
+        outboxEventId: null,
+      };
+    }
+
+    // READY_TO_ACTIVATE: kích hoạt gói + ghi Inbox + ghi Outbox + đồng bộ SVC-1
+    const activation = await this.activateVerifiedPayment(preCheck.tx, {
+      providerTxId,
+      amountPaid: Number(preCheck.tx.amount),
+      rawPayload,
+      inboxSource,
+      inboxMessageId,
+      payloadHash,
+    });
+
+    if (activation.alreadyProcessed) {
+      return {
+        code: '02',
+        message: 'Already processed',
+        status: 'ALREADY_PROCESSED_IDEMPOTENT',
+        orderCode: preCheck.tx.order_code,
+        providerTxId: preCheck.tx.provider_tx_id ?? providerTxId,
+        subscriptionStatus: activation.paymentStatus,
+        idempotentReplay: true,
+        reconciliationRequired: false,
+        outboxEventId: activation.outboxEventId,
+      };
+    }
+
+    return {
+      code: '00',
+      message: 'Success',
+      status: 'PROCESSED',
+      orderCode: preCheck.tx.order_code,
+      providerTxId,
+      subscriptionStatus: activation.paymentStatus,
+      idempotentReplay: false,
+      reconciliationRequired: preCheck.reconciliationRequired,
+      outboxEventId: activation.outboxEventId,
+    };
+  }
+
+  /**
+   * Retry an toàn cho các đơn ở trạng thái `PAID_PENDING_SYNC` (khi `SVC-1` phục hồi sau sự cố).
+   * Không bao giờ rollback tiền đã nhận hoặc thu hồi subscription.
+   */
+  async retryPendingTierSyncs(userId?: number): Promise<{
+    retriedCount: number;
+    syncedCount: number;
+    stillPendingCount: number;
+  }> {
+    const manager = this.dataSource.manager;
+    const outboxEvents =
+      await this.subscriptionRepository.findOutboxEvents(manager);
+    const pendingOutbox = outboxEvents.filter(
+      (evt) =>
+        evt.event_type === 'SVC1_SUBSCRIPTION_TIER_SYNC' &&
+        (evt.status === 'FAILED' || evt.status === 'PENDING') &&
+        (userId === undefined || Number(evt.payload.userId) === userId),
+    );
+
+    let retriedCount = 0;
+    let syncedCount = 0;
+    let stillPendingCount = 0;
+
+    for (const evt of pendingOutbox) {
+      const targetUserId = Number(evt.payload.userId);
+      const tier = (evt.payload.tier as SubscriptionTier) ?? 'PLUS';
+      const maxRecipientsQuota = Number(evt.payload.maxRecipientsQuota ?? 50);
+      const paymentId = String(evt.payload.paymentId ?? '');
+      const subscriptionId = Number(evt.payload.subscriptionId ?? 0);
+      const dedupeKey =
+        evt.dedupe_key ?? `svc1-tier-sync:${String(evt.payload.orderCode)}`;
+
+      retriedCount += 1;
+      const syncRes = await this.syncUserTierToSvc1(
+        targetUserId,
+        tier,
+        maxRecipientsQuota,
+      );
+      if (syncRes.ok) {
+        if (paymentId) {
+          await this.subscriptionRepository.markPaymentAndSubscriptionSynced(
+            manager,
+            paymentId,
+            subscriptionId > 0 ? subscriptionId : null,
+          );
+        }
+        await this.subscriptionRepository.updateOutboxEventStatus(
+          manager,
+          dedupeKey,
+          {
+            status: 'PUBLISHED',
+            lastError: null,
+          },
+        );
+        syncedCount += 1;
+      } else {
+        await this.subscriptionRepository.updateOutboxEventStatus(
+          manager,
+          dedupeKey,
+          {
+            status: 'FAILED',
+            lastError: syncRes.errorMessage,
+          },
+        );
+        stillPendingCount += 1;
+      }
+    }
+
+    return {
+      retriedCount,
+      syncedCount,
+      stillPendingCount,
+    };
+  }
+
+  /**
+   * Đối soát chủ động lệnh thanh toán bị mất webhook (lost webhook reconciliation):
+   * Truy vấn trực tiếp trạng thái từ provider (`TingeeClient.getTransactionStatus` / `providerAdapter.verifyOrderStatus`),
+   * tuyệt đối không dựa vào `returnUrl` của FE.
+   */
+  async reconcileOrderWithProvider(
+    orderIdOrCode: string,
+  ): Promise<CheckoutOrderDetailResponseDto> {
+    const trimmed = orderIdOrCode.trim();
+    const tx = await this.subscriptionRepository.findPaymentByOrderIdOrCode(
+      this.dataSource.manager,
+      trimmed,
+    );
+    if (!tx) {
+      throw new NotFoundException({
+        errorCode: 'CHECKOUT_ORDER_NOT_FOUND',
+        message: `Không tìm thấy lệnh thanh toán '${trimmed}' để đối soát.`,
+      });
+    }
+    return this.getCheckoutOrder(Number(tx.user_id), trimmed, {
+      reconcile: true,
+    });
   }
 
   async handleLegacyWebhook(
     body: LegacyPaymentWebhookDto,
+    webhookCtx?: VerifiedWebhookContext,
   ): Promise<LegacyWebhookResult> {
     const manager = this.dataSource.manager;
-    if (body.providerTxId) {
+    const resolvedProviderTxId =
+      (body.providerTxId ?? body.transactionId ?? '').trim() || undefined;
+    const resolvedOrderCode = (body.orderCode ?? body.orderId ?? '').trim();
+
+    if (resolvedProviderTxId) {
       const existingByProviderTx =
         await this.subscriptionRepository.findPaymentByProviderTxId(
           manager,
-          body.providerTxId,
+          resolvedProviderTxId,
         );
-      if (
-        existingByProviderTx &&
-        (existingByProviderTx.status === 'PAID' ||
-          existingByProviderTx.status === 'PAID_PENDING_SYNC')
-      ) {
-        return {
-          status: 'ALREADY_PROCESSED_IDEMPOTENT',
-          providerTxId: body.providerTxId,
-        };
+      if (existingByProviderTx) {
+        if (
+          resolvedOrderCode &&
+          existingByProviderTx.order_code !== resolvedOrderCode
+        ) {
+          throw new ConflictException({
+            errorCode: 'DUPLICATE_PROVIDER_TX_ID',
+            message: `Mã giao dịch provider '${resolvedProviderTxId}' đã thuộc về đơn hàng khác.`,
+          });
+        }
+        if (
+          existingByProviderTx.status === 'PAID' ||
+          existingByProviderTx.status === 'PAID_PENDING_SYNC'
+        ) {
+          return {
+            status: 'ALREADY_PROCESSED_IDEMPOTENT',
+            providerTxId: resolvedProviderTxId,
+          };
+        }
       }
     }
 
-    const tx = body.orderCode
+    const tx = resolvedOrderCode
       ? await this.subscriptionRepository.findPaymentByOrderCode(
           manager,
-          body.orderCode,
+          resolvedOrderCode,
         )
       : null;
     if (!tx) {
@@ -1447,23 +2327,101 @@ export class SubscriptionService {
       });
     }
 
+    const rawAmount = body.amountPaid ?? body.amount;
+    if (
+      rawAmount !== undefined &&
+      rawAmount !== null &&
+      Number(rawAmount) !== Number(tx.amount)
+    ) {
+      await this.subscriptionRepository.recordPaymentReconciliationConflict(
+        manager,
+        tx.id,
+        {
+          detectedAt: new Date().toISOString(),
+          reason: `LEGACY_WEBHOOK_AMOUNT_MISMATCH: expected=${Number(tx.amount)}, actual=${Number(rawAmount)}`,
+          orderCode: tx.order_code,
+          existingStatus: tx.status,
+          incomingStatus: body.status ?? 'SUCCESS',
+          existingProviderTxId: tx.provider_tx_id,
+          incomingProviderTxId: resolvedProviderTxId ?? null,
+          expectedAmount: Number(tx.amount),
+          receivedAmount: Number(rawAmount),
+          source: webhookCtx?.provider ?? 'LEGACY_WEBHOOK',
+        },
+      );
+      throw new BadRequestException({
+        errorCode: 'WEBHOOK_AMOUNT_MISMATCH',
+        message: `Số tiền thanh toán (${Number(rawAmount)}) không khớp với giá trị đơn hàng (${Number(tx.amount)} VND).`,
+      });
+    }
+
+    const incomingStatus = body.status
+      ? this.normalizeWebhookPaymentStatus(body.status, undefined)
+      : 'SUCCESS';
+
     if (tx.status === 'PAID' || tx.status === 'PAID_PENDING_SYNC') {
+      if (incomingStatus !== 'SUCCESS') {
+        await this.subscriptionRepository.recordPaymentReconciliationConflict(
+          manager,
+          tx.id,
+          {
+            detectedAt: new Date().toISOString(),
+            reason: `LATE_${incomingStatus}_AFTER_${tx.status}`,
+            orderCode: tx.order_code,
+            existingStatus: tx.status,
+            incomingStatus,
+            existingProviderTxId: tx.provider_tx_id,
+            incomingProviderTxId: resolvedProviderTxId ?? null,
+            expectedAmount: Number(tx.amount),
+            receivedAmount:
+              rawAmount !== undefined ? Number(rawAmount) : Number(tx.amount),
+            source: webhookCtx?.provider ?? 'LEGACY_WEBHOOK',
+          },
+        );
+      }
       return {
         status: 'ALREADY_PROCESSED_IDEMPOTENT',
-        providerTxId: body.providerTxId ?? tx.provider_tx_id ?? undefined,
+        providerTxId: resolvedProviderTxId ?? tx.provider_tx_id ?? undefined,
       };
     }
 
+    if (
+      incomingStatus === 'EXPIRED' ||
+      incomingStatus === 'CANCELLED' ||
+      incomingStatus === 'FAILED'
+    ) {
+      await this.subscriptionRepository.updatePaymentTerminalStatus(
+        manager,
+        tx.id,
+        incomingStatus,
+      );
+      return {
+        status: 'ALREADY_PROCESSED_IDEMPOTENT',
+        providerTxId: resolvedProviderTxId ?? tx.provider_tx_id ?? undefined,
+      };
+    }
+
+    const inboxSource = webhookCtx?.provider ?? 'LEGACY_WEBHOOK';
+    const inboxMessageId =
+      body.eventId ??
+      webhookCtx?.eventId ??
+      (resolvedProviderTxId
+        ? `${tx.order_code}:SUCCESS:${resolvedProviderTxId}`
+        : undefined);
+
     const activation = await this.activateVerifiedPayment(tx, {
-      providerTxId: body.providerTxId ?? null,
-      amountPaid: Number(body.amountPaid ?? tx.amount),
+      providerTxId: resolvedProviderTxId ?? null,
+      amountPaid: Number(rawAmount ?? tx.amount),
       rawPayload: { ...body },
+      inboxSource,
+      inboxMessageId,
+      payloadHash: webhookCtx?.payloadHash,
     });
 
     if (activation.alreadyProcessed) {
       return {
         status: 'ALREADY_PROCESSED_IDEMPOTENT',
-        providerTxId: body.providerTxId ?? tx.provider_tx_id ?? undefined,
+        providerTxId: resolvedProviderTxId ?? tx.provider_tx_id ?? undefined,
       };
     }
 

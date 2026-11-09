@@ -86,15 +86,41 @@ export function ServiceAuth(
 
 /** Webhook provider: xác minh chữ ký riêng, không dùng JWT. */
 export function SignedWebhook(provider: WebhookProviderSelector = 'AUTO') {
+  const headers =
+    provider === 'TINGEE'
+      ? [
+          ApiHeader({
+            name: 'x-signature',
+            required: true,
+            description:
+              'Chữ ký HMAC-SHA512 (hex 128 ký tự) tính trên "${x-request-timestamp}:${rawBody}" bằng secretToken Tingee',
+          }),
+          ApiHeader({
+            name: 'x-request-timestamp',
+            required: true,
+            description:
+              'Thời gian gửi callback của Tingee theo định dạng yyyyMMddHHmmssSSS (UTC+7)',
+          }),
+          ApiHeader({
+            name: 'x-client-id',
+            required: false,
+            description:
+              'Client ID đối tác Tingee (nếu truyền sẽ kiểm tra khớp)',
+          }),
+        ]
+      : [
+          ApiHeader({
+            name: 'authorization',
+            required: false,
+            description:
+              'SePay: "Apikey <key>". PayOS: chữ ký nằm trong body (signature). Tingee: dùng x-signature + x-request-timestamp.',
+          }),
+        ];
+
   return applyDecorators(
     WebhookProviderPolicy(provider),
     UseGuards(WebhookSignatureGuard),
-    ApiHeader({
-      name: 'authorization',
-      required: false,
-      description:
-        'SePay: "Apikey <key>". PayOS: chữ ký nằm trong body (signature).',
-    }),
+    ...headers,
     ApiUnauthorizedResponse({
       description:
         'Webhook chưa ký, chữ ký sai, hết hạn hoặc provider chưa cấu hình',
