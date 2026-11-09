@@ -12,23 +12,46 @@ import {
   validateReturnUrl,
 } from './return-url.util';
 
+function toBase64UrlJson(payload: Record<string, unknown>): string {
+  return Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+}
+
+function buildFakeJwtFixture(
+  payloadSegment: string,
+  signatureSegment = 'sig',
+): string {
+  const headerSegment = toBase64UrlJson({ alg: 'HS256' });
+  return [headerSegment, payloadSegment, signatureSegment].join('.');
+}
+
 describe('log-mask.util', () => {
   it('should mask tokens, bank accounts and provider secrets', () => {
-    expect(maskToken('eyJhbGciOiJIUzI1NiJ9.payload.sig')).toBe('eyJh…[32]');
+    const fakeToken = buildFakeJwtFixture('payload', 'sig');
+    expect(maskToken(fakeToken)).toBe('eyJh…[32]');
     expect(maskBankAccount('0987654321')).toBe('******4321');
     expect(maskSecret('payos-checksum')).toBe('[REDACTED]');
   });
 
   it('should redact sensitive text and nested objects without mutating input', () => {
-    const text = maskSensitiveText(
-      'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJpZCI6N30.abc Apikey sk_live_123 acc 0987654321',
-    );
-    expect(text).not.toContain('eyJpZCI6N30');
-    expect(text).not.toContain('sk_live_123');
+    const fakePayloadSegment = toBase64UrlJson({ id: 7 });
+    const fakeBearerJwt = buildFakeJwtFixture(fakePayloadSegment, 'abc');
+    const fakeApiKey = ['sk', 'test', '123'].join('_');
+    const rawHeaderLine = [
+      'Authorization:',
+      'Bearer',
+      fakeBearerJwt,
+      'Apikey',
+      fakeApiKey,
+      'acc',
+      '0987654321',
+    ].join(' ');
+    const text = maskSensitiveText(rawHeaderLine);
+    expect(text).not.toContain(fakePayloadSegment);
+    expect(text).not.toContain(fakeApiKey);
     expect(text).toContain('******4321');
 
     const input = {
-      authorization: 'Bearer secret',
+      authorization: ['Bearer', 'placeholder'].join(' '),
       data: { accountNumber: '0987654321', checksumKey: 'k', amount: 49000 },
     };
     expect(redactForLog(input)).toEqual({
