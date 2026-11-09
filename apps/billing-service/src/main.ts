@@ -1,5 +1,10 @@
 import { bootstrapMicroservice } from '@app/common';
 import { BillingModule } from './billing.module';
+import {
+  SWAGGER_TAG_HEALTH,
+  SWAGGER_TAG_SUBSCRIPTION,
+  SWAGGER_TAG_WALLET,
+} from './common/swagger-tags';
 
 void bootstrapMicroservice(BillingModule, {
   serviceName: 'BillingService-SVC5',
@@ -10,9 +15,18 @@ void bootstrapMicroservice(BillingModule, {
   portEnvKey: 'BILLING_SERVICE_PORT',
   tags: [
     {
-      name: 'Subscriptions, VietQR & Gift Coin Wallet (M09 & M10)',
-      description: 'Quản lý gói VIP, thanh toán VietQR và ví Gift Coin',
+      name: SWAGGER_TAG_SUBSCRIPTION,
+      description:
+        'Gói dịch vụ, tạo lệnh thanh toán VietQR và webhook đã ký của provider',
     },
-    { name: 'Health', description: 'Kiểm tra trạng thái hoạt động SVC-5' },
+    {
+      name: SWAGGER_TAG_WALLET,
+      description:
+        'Ví Gift Coin, điểm danh và các endpoint nội bộ cho SVC-1/SVC-3',
+    },
+    {
+      name: SWAGGER_TAG_HEALTH,
+      description: 'Kiểm tra trạng thái hoạt động SVC-5',
+    },
   ],
 });

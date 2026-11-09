@@ -1,12 +1,39 @@
 import { Module } from '@nestjs/common';
-import { ResilientHttpService } from '@app/common';
-import {
-  BillingController,
-  BillingHealthController,
-} from './billing.controller';
+import { ConfigModule } from '@nestjs/config';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { BillingHealthController } from './billing-health.controller';
+import { BillingHttpModule } from './common/http/billing-http.module';
+import appConfig from './config/app.config';
+import databaseConfig from './config/database.config';
+import securityConfig from './config/security.config';
+import tingeeConfig from './config/tingee.config';
+import { BillingTypeOrmConfigService } from './database/typeorm-config.service';
+import { PaymentAdaptersModule } from './modules/payments/adapters/payment-adapters.module';
+import { SubscriptionModule } from './modules/subscription/subscription.module';
+import { WalletModule } from './modules/wallet/wallet.module';
 
+/**
+ * Root module SVC-5. Route nghiệp vụ nằm trong feature module:
+ * - SubscriptionModule: /api/v1/subscriptions/*, /api/v1/payments/webhook
+ * - WalletModule: /api/v1/wallet/*
+ * Health (/health, ngoài /api/v1) đăng ký riêng ở root.
+ * PaymentAdaptersModule (Tingee) là module nội bộ, không có controller.
+ */
 @Module({
-  controllers: [BillingHealthController, BillingController],
-  providers: [ResilientHttpService],
+  imports: [
+    ConfigModule.forRoot({
+      isGlobal: true,
+      cache: true,
+      load: [appConfig, databaseConfig, securityConfig, tingeeConfig],
+    }),
+    TypeOrmModule.forRootAsync({
+      useClass: BillingTypeOrmConfigService,
+    }),
+    BillingHttpModule,
+    PaymentAdaptersModule,
+    SubscriptionModule,
+    WalletModule,
+  ],
+  controllers: [BillingHealthController],
 })
 export class BillingModule {}
