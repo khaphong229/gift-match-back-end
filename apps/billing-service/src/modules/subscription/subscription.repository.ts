@@ -1,10 +1,17 @@
 import { Injectable } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
+import { isEncryptedMandateSecret } from '../../common/utils/mandate-crypto.util';
 import { pgErrorCode } from '../wallet/coin-ledger.service';
 import {
   CheckoutPaymentLinkDto,
   DirectDebitAttemptDto,
 } from './dto/checkout-subscription.dto';
+import {
+  DirectDebitActivationSource,
+  DirectDebitChargeConfirmationState,
+  DirectDebitMandateStatus,
+} from './dto/direct-debit-mandate.dto';
+import { SubscriptionRenewalAttemptStatus } from './dto/subscription-renewal.dto';
 import { CheckoutPaymentMethod } from './payment-provider.adapter';
 import {
   buildPlanEntitlementSnapshot,
@@ -87,6 +94,155 @@ export interface DirectDebitMandateRecord {
   bankCode?: string | null;
   accountNumber?: string | null;
   accountHolder?: string | null;
+}
+
+export interface DirectDebitMandateRow {
+  id: string;
+  user_id: number | string;
+  provider: string;
+  provider_request_id: string;
+  subscription_id: string | null;
+  encrypted_token_ref: string | null;
+  encrypted_phone: string;
+  masked_phone: string;
+  bank_bin: string;
+  bank_code: string;
+  bank_name: string;
+  masked_account: string | null;
+  account_holder_name: string | null;
+  return_url: string;
+  authorization_url: string | null;
+  status: DirectDebitMandateStatus;
+  activation_source: DirectDebitActivationSource | null;
+  requires_account_confirmation_per_charge: boolean;
+  charge_confirmation_state: DirectDebitChargeConfirmationState;
+  requires_reconciliation: boolean;
+  last_reconciliation_error: string | null;
+  activated_at: Date | string | null;
+  revoked_at: Date | string | null;
+  revoke_reason: string | null;
+  expires_at: Date | string | null;
+  audit_metadata: Record<string, unknown> | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+export interface InsertDirectDebitMandateInput {
+  id?: string;
+  userId: number;
+  provider?: string;
+  providerRequestId: string;
+  subscriptionId?: string | null;
+  encryptedTokenRef?: string | null;
+  encryptedPhone: string;
+  maskedPhone: string;
+  bankBin: string;
+  bankCode: string;
+  bankName: string;
+  maskedAccount?: string | null;
+  accountHolderName?: string | null;
+  returnUrl: string;
+  authorizationUrl?: string | null;
+  status?: DirectDebitMandateStatus;
+  activationSource?: DirectDebitActivationSource | null;
+  requiresAccountConfirmationPerCharge?: boolean;
+  chargeConfirmationState?: DirectDebitChargeConfirmationState;
+  requiresReconciliation?: boolean;
+  lastReconciliationError?: string | null;
+  activatedAt?: Date | null;
+  revokedAt?: Date | null;
+  revokeReason?: string | null;
+  expiresAt?: Date | null;
+  auditMetadata?: Record<string, unknown>;
+  createdAt?: Date;
+}
+
+export interface UpdateDirectDebitMandatePatch {
+  subscriptionId?: string | null;
+  encryptedTokenRef?: string | null;
+  maskedAccount?: string | null;
+  accountHolderName?: string | null;
+  authorizationUrl?: string | null;
+  status?: DirectDebitMandateStatus;
+  activationSource?: DirectDebitActivationSource | null;
+  requiresAccountConfirmationPerCharge?: boolean;
+  chargeConfirmationState?: DirectDebitChargeConfirmationState;
+  requiresReconciliation?: boolean;
+  lastReconciliationError?: string | null;
+  activatedAt?: Date | null;
+  revokedAt?: Date | null;
+  revokeReason?: string | null;
+  expiresAt?: Date | null;
+  auditMetadata?: Record<string, unknown>;
+  updatedAt?: Date;
+}
+
+export interface SubscriptionRenewalAttemptRow {
+  id: string;
+  subscription_id: number | string;
+  user_id: number | string;
+  plan_id: number | string;
+  mandate_id: string;
+  billing_period_key: string;
+  attempt: number | string;
+  provider: string;
+  provider_request_id: string;
+  provider_tx_id: string | null;
+  payment_transaction_id: string | null;
+  amount: number | string;
+  currency: string;
+  price_snapshot: Record<string, unknown> | null;
+  status: SubscriptionRenewalAttemptStatus;
+  failure_code: string | null;
+  failure_message: string | null;
+  worker_id: string | null;
+  lease_until: Date | string | null;
+  next_retry_at: Date | string | null;
+  period_start_at: Date | string;
+  period_end_at: Date | string;
+  completed_at: Date | string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+export interface InsertSubscriptionRenewalAttemptInput {
+  id?: string;
+  subscriptionId: number;
+  userId: number;
+  planId: number;
+  mandateId: string;
+  billingPeriodKey: string;
+  attempt: number;
+  provider?: string;
+  providerRequestId: string;
+  providerTxId?: string | null;
+  paymentTransactionId?: string | null;
+  amount: number;
+  currency?: string;
+  priceSnapshot?: Record<string, unknown>;
+  status?: SubscriptionRenewalAttemptStatus;
+  failureCode?: string | null;
+  failureMessage?: string | null;
+  workerId?: string | null;
+  leaseUntil?: Date | null;
+  nextRetryAt?: Date | null;
+  periodStartAt: Date;
+  periodEndAt: Date;
+  completedAt?: Date | null;
+  createdAt?: Date;
+}
+
+export interface UpdateSubscriptionRenewalAttemptPatch {
+  providerTxId?: string | null;
+  paymentTransactionId?: string | null;
+  status?: SubscriptionRenewalAttemptStatus;
+  failureCode?: string | null;
+  failureMessage?: string | null;
+  workerId?: string | null;
+  leaseUntil?: Date | null;
+  nextRetryAt?: Date | null;
+  completedAt?: Date | null;
+  updatedAt?: Date;
 }
 
 export interface SupportedBankRow {
@@ -302,9 +458,19 @@ export class SubscriptionRepository {
     string,
     DirectDebitMandateRecord
   >();
+  private readonly fallbackDirectDebitMandates = new Map<
+    string,
+    DirectDebitMandateRow
+  >();
+  private readonly fallbackRenewalAttempts = new Map<
+    string,
+    SubscriptionRenewalAttemptRow
+  >();
   private readonly fallbackSupportedBanks = new Map<string, SupportedBankRow>();
   private readonly fallbackInbox = new Map<string, InboxMessageRow>();
   private readonly fallbackOutbox = new Map<string, OutboxEventRow>();
+  private nextFallbackMandateSeq = 1;
+  private nextFallbackRenewalSeq = 1;
   private nextFallbackSupportedBankId = 1;
   private nextFallbackInboxId = 1;
   private nextFallbackOutboxSeq = 1;
@@ -323,6 +489,8 @@ export class SubscriptionRepository {
 
   clearMandateFixtures(): void {
     this.mandateFixtures.clear();
+    this.fallbackDirectDebitMandates.clear();
+    this.fallbackRenewalAttempts.clear();
   }
 
   /**
@@ -463,7 +631,7 @@ export class SubscriptionRepository {
   }
 
   /**
-   * Truy vấn toàn bộ mandate từ `user_subscription.renewal_metadata` và mandate fixtures.
+   * Truy vấn toàn bộ mandate từ `direct_debit_mandate`, `user_subscription.renewal_metadata` và mandate fixtures.
    */
   async findAllMandates(
     manager: EntityManager,
@@ -471,6 +639,21 @@ export class SubscriptionRepository {
     const allSubs =
       await this.findAllUserSubscriptionsForReconciliation(manager);
     const byId = new Map<string, DirectDebitMandateRecord>();
+
+    const tableMandates = await this.findAllDirectDebitMandates(manager);
+    for (const row of tableMandates) {
+      byId.set(row.id, {
+        mandateId: row.id,
+        userId: Number(row.user_id),
+        provider: String(row.provider).toUpperCase(),
+        status: String(row.status).toUpperCase(),
+        authorizedAt: toIsoOrNull(row.activated_at ?? row.created_at),
+        bankBin: String(row.bank_bin),
+        bankCode: row.bank_code,
+        accountNumber: row.masked_account ?? null,
+        accountHolder: row.account_holder_name ?? null,
+      });
+    }
 
     for (const row of allSubs) {
       const extracted = extractMandateRecordFromRow(row);
@@ -1620,5 +1803,976 @@ export class SubscriptionRepository {
    */
   clearSupportedBankFixtures(): void {
     this.fallbackSupportedBanks.clear();
+  }
+
+  private normalizeMandateRow(
+    row: DirectDebitMandateRow,
+  ): DirectDebitMandateRow {
+    return {
+      ...row,
+      user_id: Number(row.user_id),
+      bank_bin: String(row.bank_bin),
+      requires_account_confirmation_per_charge: Boolean(
+        row.requires_account_confirmation_per_charge,
+      ),
+      requires_reconciliation: Boolean(row.requires_reconciliation),
+    };
+  }
+
+  /**
+   * Đọc toàn bộ bản ghi `direct_debit_mandate` (hỗ trợ cả DB thật và in-memory fallback khi chưa chạy M007).
+   */
+  async findAllDirectDebitMandates(
+    manager: EntityManager,
+  ): Promise<DirectDebitMandateRow[]> {
+    try {
+      const rows: DirectDebitMandateRow[] = await manager.query(
+        `SELECT id, user_id, provider, provider_request_id, subscription_id,
+                encrypted_token_ref, encrypted_phone, masked_phone,
+                bank_bin, bank_code, bank_name, masked_account, account_holder_name,
+                return_url, authorization_url, status, activation_source,
+                requires_account_confirmation_per_charge, charge_confirmation_state,
+                requires_reconciliation, last_reconciliation_error,
+                activated_at, revoked_at, revoke_reason, expires_at,
+                audit_metadata, created_at, updated_at
+           FROM direct_debit_mandate
+          ORDER BY updated_at DESC, created_at DESC`,
+      );
+      return rows.map((r) => this.normalizeMandateRow(r));
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42P01') {
+        throw error;
+      }
+      return [...this.fallbackDirectDebitMandates.values()].sort(
+        (a, b) =>
+          new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime(),
+      );
+    }
+  }
+
+  async findDirectDebitMandateById(
+    manager: EntityManager,
+    mandateId: string,
+  ): Promise<DirectDebitMandateRow | null> {
+    try {
+      const rows: DirectDebitMandateRow[] = await manager.query(
+        `SELECT id, user_id, provider, provider_request_id, subscription_id,
+                encrypted_token_ref, encrypted_phone, masked_phone,
+                bank_bin, bank_code, bank_name, masked_account, account_holder_name,
+                return_url, authorization_url, status, activation_source,
+                requires_account_confirmation_per_charge, charge_confirmation_state,
+                requires_reconciliation, last_reconciliation_error,
+                activated_at, revoked_at, revoke_reason, expires_at,
+                audit_metadata, created_at, updated_at
+           FROM direct_debit_mandate
+          WHERE id = $1
+          LIMIT 1`,
+        [mandateId],
+      );
+      return rows[0] ? this.normalizeMandateRow(rows[0]) : null;
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42P01') {
+        throw error;
+      }
+      return this.fallbackDirectDebitMandates.get(mandateId) ?? null;
+    }
+  }
+
+  async findDirectDebitMandateByProviderRequestId(
+    manager: EntityManager,
+    provider: string,
+    providerRequestId: string,
+  ): Promise<DirectDebitMandateRow | null> {
+    const normalizedProvider = provider.trim().toUpperCase();
+    const normalizedReqId = providerRequestId.trim();
+    try {
+      const rows: DirectDebitMandateRow[] = await manager.query(
+        `SELECT id, user_id, provider, provider_request_id, subscription_id,
+                encrypted_token_ref, encrypted_phone, masked_phone,
+                bank_bin, bank_code, bank_name, masked_account, account_holder_name,
+                return_url, authorization_url, status, activation_source,
+                requires_account_confirmation_per_charge, charge_confirmation_state,
+                requires_reconciliation, last_reconciliation_error,
+                activated_at, revoked_at, revoke_reason, expires_at,
+                audit_metadata, created_at, updated_at
+           FROM direct_debit_mandate
+          WHERE provider = $1 AND provider_request_id = $2
+          LIMIT 1`,
+        [normalizedProvider, normalizedReqId],
+      );
+      return rows[0] ? this.normalizeMandateRow(rows[0]) : null;
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42P01') {
+        throw error;
+      }
+      for (const row of this.fallbackDirectDebitMandates.values()) {
+        if (
+          row.provider.toUpperCase() === normalizedProvider &&
+          row.provider_request_id === normalizedReqId
+        ) {
+          return row;
+        }
+      }
+      return null;
+    }
+  }
+
+  async findDirectDebitMandateBySubscriptionId(
+    manager: EntityManager,
+    provider: string,
+    subscriptionId: string,
+  ): Promise<DirectDebitMandateRow | null> {
+    const normalizedProvider = provider.trim().toUpperCase();
+    const normalizedSubId = subscriptionId.trim();
+    try {
+      const rows: DirectDebitMandateRow[] = await manager.query(
+        `SELECT id, user_id, provider, provider_request_id, subscription_id,
+                encrypted_token_ref, encrypted_phone, masked_phone,
+                bank_bin, bank_code, bank_name, masked_account, account_holder_name,
+                return_url, authorization_url, status, activation_source,
+                requires_account_confirmation_per_charge, charge_confirmation_state,
+                requires_reconciliation, last_reconciliation_error,
+                activated_at, revoked_at, revoke_reason, expires_at,
+                audit_metadata, created_at, updated_at
+           FROM direct_debit_mandate
+          WHERE provider = $1 AND subscription_id = $2
+          LIMIT 1`,
+        [normalizedProvider, normalizedSubId],
+      );
+      return rows[0] ? this.normalizeMandateRow(rows[0]) : null;
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42P01') {
+        throw error;
+      }
+      for (const row of this.fallbackDirectDebitMandates.values()) {
+        if (
+          row.provider.toUpperCase() === normalizedProvider &&
+          row.subscription_id === normalizedSubId
+        ) {
+          return row;
+        }
+      }
+      return null;
+    }
+  }
+
+  async findUserDirectDebitMandates(
+    manager: EntityManager,
+    userId: number,
+  ): Promise<DirectDebitMandateRow[]> {
+    try {
+      const rows: DirectDebitMandateRow[] = await manager.query(
+        `SELECT id, user_id, provider, provider_request_id, subscription_id,
+                encrypted_token_ref, encrypted_phone, masked_phone,
+                bank_bin, bank_code, bank_name, masked_account, account_holder_name,
+                return_url, authorization_url, status, activation_source,
+                requires_account_confirmation_per_charge, charge_confirmation_state,
+                requires_reconciliation, last_reconciliation_error,
+                activated_at, revoked_at, revoke_reason, expires_at,
+                audit_metadata, created_at, updated_at
+           FROM direct_debit_mandate
+          WHERE user_id = $1
+          ORDER BY updated_at DESC, created_at DESC`,
+        [userId],
+      );
+      return rows.map((r) => this.normalizeMandateRow(r));
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42P01') {
+        throw error;
+      }
+      return [...this.fallbackDirectDebitMandates.values()]
+        .filter((r) => Number(r.user_id) === userId)
+        .sort(
+          (a, b) =>
+            new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime(),
+        );
+    }
+  }
+
+  async insertDirectDebitMandate(
+    manager: EntityManager,
+    input: InsertDirectDebitMandateInput,
+  ): Promise<DirectDebitMandateRow> {
+    if (!isEncryptedMandateSecret(input.encryptedPhone)) {
+      throw new Error('PLAINTEXT_PHONE_AT_REST_FORBIDDEN');
+    }
+    if (
+      input.encryptedTokenRef !== undefined &&
+      input.encryptedTokenRef !== null &&
+      !isEncryptedMandateSecret(input.encryptedTokenRef)
+    ) {
+      throw new Error('PLAINTEXT_TOKEN_REF_AT_REST_FORBIDDEN');
+    }
+
+    const now = input.createdAt ?? new Date();
+    const provider = (input.provider ?? 'TINGEE').trim().toUpperCase();
+    const status: DirectDebitMandateStatus = input.status ?? 'PENDING';
+    const requiresConfirmation =
+      input.requiresAccountConfirmationPerCharge ?? true;
+    const chargeConfirmationState: DirectDebitChargeConfirmationState =
+      input.chargeConfirmationState ??
+      (requiresConfirmation
+        ? 'AWAITING_ACCOUNT_CONFIRMATION'
+        : 'PROVIDER_MANAGED');
+    const requiresReconciliation = input.requiresReconciliation ?? false;
+    const auditMetadata = input.auditMetadata ?? {};
+    const generatedId =
+      input.id ??
+      `00000000-0000-4000-8000-${String(this.nextFallbackMandateSeq++).padStart(12, '0')}`;
+
+    try {
+      const rows: DirectDebitMandateRow[] = await manager.query(
+        `INSERT INTO direct_debit_mandate
+           (id, user_id, provider, provider_request_id, subscription_id,
+            encrypted_token_ref, encrypted_phone, masked_phone,
+            bank_bin, bank_code, bank_name, masked_account, account_holder_name,
+            return_url, authorization_url, status, activation_source,
+            requires_account_confirmation_per_charge, charge_confirmation_state,
+            requires_reconciliation, last_reconciliation_error,
+            activated_at, revoked_at, revoke_reason, expires_at,
+            audit_metadata, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+                 $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25,
+                 $26::jsonb, $27, $27)
+         RETURNING id, user_id, provider, provider_request_id, subscription_id,
+                   encrypted_token_ref, encrypted_phone, masked_phone,
+                   bank_bin, bank_code, bank_name, masked_account, account_holder_name,
+                   return_url, authorization_url, status, activation_source,
+                   requires_account_confirmation_per_charge, charge_confirmation_state,
+                   requires_reconciliation, last_reconciliation_error,
+                   activated_at, revoked_at, revoke_reason, expires_at,
+                   audit_metadata, created_at, updated_at`,
+        [
+          generatedId,
+          input.userId,
+          provider,
+          input.providerRequestId,
+          input.subscriptionId ?? null,
+          input.encryptedTokenRef ?? null,
+          input.encryptedPhone,
+          input.maskedPhone,
+          String(input.bankBin),
+          input.bankCode,
+          input.bankName,
+          input.maskedAccount ?? null,
+          input.accountHolderName ?? null,
+          input.returnUrl,
+          input.authorizationUrl ?? null,
+          status,
+          input.activationSource ?? null,
+          requiresConfirmation,
+          chargeConfirmationState,
+          requiresReconciliation,
+          input.lastReconciliationError ?? null,
+          input.activatedAt ?? null,
+          input.revokedAt ?? null,
+          input.revokeReason ?? null,
+          input.expiresAt ?? null,
+          JSON.stringify(auditMetadata),
+          now,
+        ],
+      );
+      return this.normalizeMandateRow(rows[0]);
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42P01') {
+        throw error;
+      }
+      const row: DirectDebitMandateRow = {
+        id: generatedId,
+        user_id: input.userId,
+        provider,
+        provider_request_id: input.providerRequestId,
+        subscription_id: input.subscriptionId ?? null,
+        encrypted_token_ref: input.encryptedTokenRef ?? null,
+        encrypted_phone: input.encryptedPhone,
+        masked_phone: input.maskedPhone,
+        bank_bin: String(input.bankBin),
+        bank_code: input.bankCode,
+        bank_name: input.bankName,
+        masked_account: input.maskedAccount ?? null,
+        account_holder_name: input.accountHolderName ?? null,
+        return_url: input.returnUrl,
+        authorization_url: input.authorizationUrl ?? null,
+        status,
+        activation_source: input.activationSource ?? null,
+        requires_account_confirmation_per_charge: requiresConfirmation,
+        charge_confirmation_state: chargeConfirmationState,
+        requires_reconciliation: requiresReconciliation,
+        last_reconciliation_error: input.lastReconciliationError ?? null,
+        activated_at: input.activatedAt ?? null,
+        revoked_at: input.revokedAt ?? null,
+        revoke_reason: input.revokeReason ?? null,
+        expires_at: input.expiresAt ?? null,
+        audit_metadata: { ...auditMetadata },
+        created_at: now,
+        updated_at: now,
+      };
+      this.fallbackDirectDebitMandates.set(row.id, row);
+      return row;
+    }
+  }
+
+  async updateDirectDebitMandate(
+    manager: EntityManager,
+    mandateId: string,
+    patch: UpdateDirectDebitMandatePatch,
+  ): Promise<DirectDebitMandateRow | null> {
+    if (
+      patch.encryptedTokenRef !== undefined &&
+      patch.encryptedTokenRef !== null &&
+      !isEncryptedMandateSecret(patch.encryptedTokenRef)
+    ) {
+      throw new Error('PLAINTEXT_TOKEN_REF_AT_REST_FORBIDDEN');
+    }
+
+    const existing = await this.findDirectDebitMandateById(manager, mandateId);
+    if (!existing) {
+      return null;
+    }
+
+    const now = patch.updatedAt ?? new Date();
+    const merged: DirectDebitMandateRow = {
+      ...existing,
+      subscription_id:
+        patch.subscriptionId !== undefined
+          ? patch.subscriptionId
+          : existing.subscription_id,
+      encrypted_token_ref:
+        patch.encryptedTokenRef !== undefined
+          ? patch.encryptedTokenRef
+          : existing.encrypted_token_ref,
+      masked_account:
+        patch.maskedAccount !== undefined
+          ? patch.maskedAccount
+          : existing.masked_account,
+      account_holder_name:
+        patch.accountHolderName !== undefined
+          ? patch.accountHolderName
+          : existing.account_holder_name,
+      authorization_url:
+        patch.authorizationUrl !== undefined
+          ? patch.authorizationUrl
+          : existing.authorization_url,
+      status: patch.status !== undefined ? patch.status : existing.status,
+      activation_source:
+        patch.activationSource !== undefined
+          ? patch.activationSource
+          : existing.activation_source,
+      requires_account_confirmation_per_charge:
+        patch.requiresAccountConfirmationPerCharge !== undefined
+          ? patch.requiresAccountConfirmationPerCharge
+          : existing.requires_account_confirmation_per_charge,
+      charge_confirmation_state:
+        patch.chargeConfirmationState !== undefined
+          ? patch.chargeConfirmationState
+          : existing.charge_confirmation_state,
+      requires_reconciliation:
+        patch.requiresReconciliation !== undefined
+          ? patch.requiresReconciliation
+          : existing.requires_reconciliation,
+      last_reconciliation_error:
+        patch.lastReconciliationError !== undefined
+          ? patch.lastReconciliationError
+          : existing.last_reconciliation_error,
+      activated_at:
+        patch.activatedAt !== undefined
+          ? patch.activatedAt
+          : existing.activated_at,
+      revoked_at:
+        patch.revokedAt !== undefined ? patch.revokedAt : existing.revoked_at,
+      revoke_reason:
+        patch.revokeReason !== undefined
+          ? patch.revokeReason
+          : existing.revoke_reason,
+      expires_at:
+        patch.expiresAt !== undefined ? patch.expiresAt : existing.expires_at,
+      audit_metadata:
+        patch.auditMetadata !== undefined
+          ? { ...(existing.audit_metadata ?? {}), ...patch.auditMetadata }
+          : existing.audit_metadata,
+      updated_at: now,
+    };
+
+    try {
+      const rows: DirectDebitMandateRow[] = await manager.query(
+        `UPDATE direct_debit_mandate
+            SET subscription_id = $2,
+                encrypted_token_ref = $3,
+                masked_account = $4,
+                account_holder_name = $5,
+                authorization_url = $6,
+                status = $7,
+                activation_source = $8,
+                requires_account_confirmation_per_charge = $9,
+                charge_confirmation_state = $10,
+                requires_reconciliation = $11,
+                last_reconciliation_error = $12,
+                activated_at = $13,
+                revoked_at = $14,
+                revoke_reason = $15,
+                expires_at = $16,
+                audit_metadata = $17::jsonb,
+                updated_at = $18
+          WHERE id = $1
+          RETURNING id, user_id, provider, provider_request_id, subscription_id,
+                    encrypted_token_ref, encrypted_phone, masked_phone,
+                    bank_bin, bank_code, bank_name, masked_account, account_holder_name,
+                    return_url, authorization_url, status, activation_source,
+                    requires_account_confirmation_per_charge, charge_confirmation_state,
+                    requires_reconciliation, last_reconciliation_error,
+                    activated_at, revoked_at, revoke_reason, expires_at,
+                    audit_metadata, created_at, updated_at`,
+        [
+          mandateId,
+          merged.subscription_id,
+          merged.encrypted_token_ref,
+          merged.masked_account,
+          merged.account_holder_name,
+          merged.authorization_url,
+          merged.status,
+          merged.activation_source,
+          merged.requires_account_confirmation_per_charge,
+          merged.charge_confirmation_state,
+          merged.requires_reconciliation,
+          merged.last_reconciliation_error,
+          merged.activated_at,
+          merged.revoked_at,
+          merged.revoke_reason,
+          merged.expires_at,
+          JSON.stringify(merged.audit_metadata ?? {}),
+          now,
+        ],
+      );
+      return rows[0] ? this.normalizeMandateRow(rows[0]) : merged;
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42P01') {
+        throw error;
+      }
+      this.fallbackDirectDebitMandates.set(mandateId, merged);
+      return merged;
+    }
+  }
+
+  /**
+   * Khi huỷ liên kết Direct Debit (`unlink`), tắt `auto_renew = false` và cập nhật trạng thái mandate
+   * trong `renewal_metadata`, nhưng TUYỆT ĐỐI KHÔNG XOÁ hay thu hồi thời hạn gói đã thanh toán (`status = 'ACTIVE'`, `expires_at` giữ nguyên).
+   */
+  async disableUserSubscriptionAutoRenewForMandate(
+    manager: EntityManager,
+    userId: number,
+    mandateId: string,
+    mandateStatus: 'REVOKED' | 'UNLINK_UNKNOWN',
+    reason: string,
+    updatedAt: Date,
+  ): Promise<{
+    autoRenewDisabled: boolean;
+    subscriptionExpiresAt: string | null;
+  }> {
+    const userSubs = await this.findUserSubscriptions(manager, userId);
+    const activeSubs = userSubs.filter(
+      (sub) => String(sub.status).toUpperCase() === 'ACTIVE',
+    );
+    if (activeSubs.length === 0) {
+      if (this.mandateFixtures.has(mandateId)) {
+        const fixture = this.mandateFixtures.get(mandateId);
+        if (fixture && fixture.userId === userId) {
+          this.mandateFixtures.set(mandateId, {
+            ...fixture,
+            status: mandateStatus,
+          });
+        }
+      }
+      return { autoRenewDisabled: true, subscriptionExpiresAt: null };
+    }
+
+    const latestActive = activeSubs[0];
+    const currentMeta =
+      latestActive.renewal_metadata &&
+      typeof latestActive.renewal_metadata === 'object'
+        ? { ...latestActive.renewal_metadata }
+        : {};
+    const currentMandateMeta =
+      typeof currentMeta.mandate === 'object' && currentMeta.mandate !== null
+        ? { ...(currentMeta.mandate as Record<string, unknown>) }
+        : {};
+
+    const nextRenewalMetadata: Record<string, unknown> = {
+      ...currentMeta,
+      mandate: {
+        ...currentMandateMeta,
+        mandateId,
+        status: mandateStatus,
+        revokedAt: updatedAt.toISOString(),
+        revokeReason: reason,
+      },
+      autoRenewUnlinkedAt: updatedAt.toISOString(),
+      autoRenewUnlinkReason: reason,
+    };
+
+    await manager.query(
+      `UPDATE user_subscription
+          SET auto_renew = false,
+              next_billing_at = NULL,
+              renewal_metadata = $2::jsonb,
+              updated_at = $3
+        WHERE id = $1 AND user_id = $4`,
+      [latestActive.id, JSON.stringify(nextRenewalMetadata), updatedAt, userId],
+    );
+
+    if (this.mandateFixtures.has(mandateId)) {
+      const fixture = this.mandateFixtures.get(mandateId);
+      if (fixture && fixture.userId === userId) {
+        this.mandateFixtures.set(mandateId, {
+          ...fixture,
+          status: mandateStatus,
+        });
+      }
+    }
+
+    return {
+      autoRenewDisabled: true,
+      subscriptionExpiresAt: toIsoOrNull(latestActive.expires_at),
+    };
+  }
+
+  private normalizeRenewalAttemptRow(
+    row: SubscriptionRenewalAttemptRow,
+  ): SubscriptionRenewalAttemptRow {
+    return {
+      ...row,
+      subscription_id: Number(row.subscription_id),
+      user_id: Number(row.user_id),
+      plan_id: Number(row.plan_id),
+      attempt: Number(row.attempt),
+      amount: Number(row.amount),
+    };
+  }
+
+  /**
+   * Khoá dòng `user_subscription` (`FOR UPDATE`) để đảm bảo chỉ 1 worker xử lý gia hạn cho gói đó tại một thời điểm.
+   */
+  async lockSubscriptionForRenewal(
+    manager: EntityManager,
+    subscriptionId: number,
+  ): Promise<UserSubscriptionJoinedRow | null> {
+    const rows: UserSubscriptionJoinedRow[] = await manager.query(
+      `SELECT us.id,
+              us.user_id,
+              us.plan_id,
+              us.status,
+              us.started_at,
+              us.expires_at,
+              us.auto_renew,
+              us.next_billing_at,
+              us.preferred_provider,
+              us.renewal_metadata,
+              us.cancelled_at,
+              us.created_at,
+              us.updated_at,
+              sp.code AS plan_code,
+              sp.name AS plan_name,
+              sp.description AS plan_description,
+              sp.price AS plan_price,
+              sp.billing_cycle_days AS plan_billing_cycle_days,
+              sp.features AS plan_features
+         FROM user_subscription us
+         JOIN subscription_plan sp ON sp.id = us.plan_id
+        WHERE us.id = $1
+        FOR UPDATE`,
+      [subscriptionId],
+    );
+    return rows[0] ?? null;
+  }
+
+  async findRenewalAttemptsByPeriod(
+    manager: EntityManager,
+    subscriptionId: number,
+    billingPeriodKey: string,
+  ): Promise<SubscriptionRenewalAttemptRow[]> {
+    try {
+      const rows: SubscriptionRenewalAttemptRow[] = await manager.query(
+        `SELECT id, subscription_id, user_id, plan_id, mandate_id, billing_period_key,
+                attempt, provider, provider_request_id, provider_tx_id, payment_transaction_id,
+                amount, currency, price_snapshot, status, failure_code, failure_message,
+                worker_id, lease_until, next_retry_at, period_start_at, period_end_at,
+                completed_at, created_at, updated_at
+           FROM subscription_renewal_attempt
+          WHERE subscription_id = $1 AND billing_period_key = $2
+          ORDER BY attempt ASC`,
+        [subscriptionId, billingPeriodKey],
+      );
+      return rows.map((r) => this.normalizeRenewalAttemptRow(r));
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42P01') {
+        throw error;
+      }
+      return [...this.fallbackRenewalAttempts.values()]
+        .filter(
+          (r) =>
+            Number(r.subscription_id) === subscriptionId &&
+            r.billing_period_key === billingPeriodKey,
+        )
+        .sort((a, b) => Number(a.attempt) - Number(b.attempt));
+    }
+  }
+
+  async findAllRenewalAttemptsForSubscription(
+    manager: EntityManager,
+    subscriptionId: number,
+  ): Promise<SubscriptionRenewalAttemptRow[]> {
+    try {
+      const rows: SubscriptionRenewalAttemptRow[] = await manager.query(
+        `SELECT id, subscription_id, user_id, plan_id, mandate_id, billing_period_key,
+                attempt, provider, provider_request_id, provider_tx_id, payment_transaction_id,
+                amount, currency, price_snapshot, status, failure_code, failure_message,
+                worker_id, lease_until, next_retry_at, period_start_at, period_end_at,
+                completed_at, created_at, updated_at
+           FROM subscription_renewal_attempt
+          WHERE subscription_id = $1
+          ORDER BY created_at ASC, attempt ASC`,
+        [subscriptionId],
+      );
+      return rows.map((r) => this.normalizeRenewalAttemptRow(r));
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42P01') {
+        throw error;
+      }
+      return [...this.fallbackRenewalAttempts.values()]
+        .filter((r) => Number(r.subscription_id) === subscriptionId)
+        .sort((a, b) => Number(a.attempt) - Number(b.attempt));
+    }
+  }
+
+  async insertRenewalAttempt(
+    manager: EntityManager,
+    input: InsertSubscriptionRenewalAttemptInput,
+  ): Promise<SubscriptionRenewalAttemptRow> {
+    const now = input.createdAt ?? new Date();
+    const provider = (input.provider ?? 'TINGEE').trim().toUpperCase();
+    const currency = (input.currency ?? 'VND').trim().toUpperCase();
+    const status: SubscriptionRenewalAttemptStatus =
+      input.status ?? 'IN_PROGRESS';
+    const priceSnapshot = input.priceSnapshot ?? {};
+    const generatedId =
+      input.id ??
+      `00000000-0000-4000-8500-${String(this.nextFallbackRenewalSeq++).padStart(12, '0')}`;
+
+    try {
+      const rows: SubscriptionRenewalAttemptRow[] = await manager.query(
+        `INSERT INTO subscription_renewal_attempt
+           (id, subscription_id, user_id, plan_id, mandate_id, billing_period_key,
+            attempt, provider, provider_request_id, provider_tx_id, payment_transaction_id,
+            amount, currency, price_snapshot, status, failure_code, failure_message,
+            worker_id, lease_until, next_retry_at, period_start_at, period_end_at,
+            completed_at, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb,
+                 $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $24)
+         RETURNING id, subscription_id, user_id, plan_id, mandate_id, billing_period_key,
+                   attempt, provider, provider_request_id, provider_tx_id, payment_transaction_id,
+                   amount, currency, price_snapshot, status, failure_code, failure_message,
+                   worker_id, lease_until, next_retry_at, period_start_at, period_end_at,
+                   completed_at, created_at, updated_at`,
+        [
+          generatedId,
+          input.subscriptionId,
+          input.userId,
+          input.planId,
+          input.mandateId,
+          input.billingPeriodKey,
+          input.attempt,
+          provider,
+          input.providerRequestId,
+          input.providerTxId ?? null,
+          input.paymentTransactionId ?? null,
+          input.amount,
+          currency,
+          JSON.stringify(priceSnapshot),
+          status,
+          input.failureCode ?? null,
+          input.failureMessage ?? null,
+          input.workerId ?? null,
+          input.leaseUntil ?? null,
+          input.nextRetryAt ?? null,
+          input.periodStartAt,
+          input.periodEndAt,
+          input.completedAt ?? null,
+          now,
+        ],
+      );
+      return this.normalizeRenewalAttemptRow(rows[0]);
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42P01') {
+        throw error;
+      }
+      for (const existing of this.fallbackRenewalAttempts.values()) {
+        if (
+          Number(existing.subscription_id) === input.subscriptionId &&
+          existing.billing_period_key === input.billingPeriodKey &&
+          Number(existing.attempt) === input.attempt
+        ) {
+          throw Object.assign(
+            new Error(
+              'duplicate key value violates unique constraint uq_sub_renewal_period_attempt',
+            ),
+            { code: '23505' },
+          );
+        }
+        if (
+          existing.provider.toUpperCase() === provider &&
+          existing.provider_request_id === input.providerRequestId
+        ) {
+          throw Object.assign(
+            new Error(
+              'duplicate key value violates unique constraint uq_sub_renewal_provider_request_id',
+            ),
+            { code: '23505' },
+          );
+        }
+        if (
+          status === 'SUCCEEDED' &&
+          existing.status === 'SUCCEEDED' &&
+          Number(existing.subscription_id) === input.subscriptionId &&
+          existing.billing_period_key === input.billingPeriodKey
+        ) {
+          throw Object.assign(
+            new Error(
+              'duplicate key value violates unique constraint uq_sub_renewal_one_success_per_period',
+            ),
+            { code: '23505' },
+          );
+        }
+        if (
+          (status === 'IN_PROGRESS' ||
+            status === 'UNCERTAIN_PENDING_RECONCILE') &&
+          (existing.status === 'IN_PROGRESS' ||
+            existing.status === 'UNCERTAIN_PENDING_RECONCILE') &&
+          Number(existing.subscription_id) === input.subscriptionId &&
+          existing.billing_period_key === input.billingPeriodKey
+        ) {
+          throw Object.assign(
+            new Error(
+              'duplicate key value violates unique constraint uq_sub_renewal_one_active_in_progress_per_period',
+            ),
+            { code: '23505' },
+          );
+        }
+      }
+      const row: SubscriptionRenewalAttemptRow = {
+        id: generatedId,
+        subscription_id: input.subscriptionId,
+        user_id: input.userId,
+        plan_id: input.planId,
+        mandate_id: input.mandateId,
+        billing_period_key: input.billingPeriodKey,
+        attempt: input.attempt,
+        provider,
+        provider_request_id: input.providerRequestId,
+        provider_tx_id: input.providerTxId ?? null,
+        payment_transaction_id: input.paymentTransactionId ?? null,
+        amount: input.amount,
+        currency,
+        price_snapshot: { ...priceSnapshot },
+        status,
+        failure_code: input.failureCode ?? null,
+        failure_message: input.failureMessage ?? null,
+        worker_id: input.workerId ?? null,
+        lease_until: input.leaseUntil ?? null,
+        next_retry_at: input.nextRetryAt ?? null,
+        period_start_at: input.periodStartAt,
+        period_end_at: input.periodEndAt,
+        completed_at: input.completedAt ?? null,
+        created_at: now,
+        updated_at: now,
+      };
+      this.fallbackRenewalAttempts.set(row.id, row);
+      return row;
+    }
+  }
+
+  async updateRenewalAttempt(
+    manager: EntityManager,
+    attemptId: string,
+    patch: UpdateSubscriptionRenewalAttemptPatch,
+  ): Promise<SubscriptionRenewalAttemptRow | null> {
+    const now = patch.updatedAt ?? new Date();
+    try {
+      const rows: SubscriptionRenewalAttemptRow[] = await manager.query(
+        `UPDATE subscription_renewal_attempt
+            SET provider_tx_id = COALESCE($2, provider_tx_id),
+                payment_transaction_id = COALESCE($3, payment_transaction_id),
+                status = COALESCE($4, status),
+                failure_code = $5,
+                failure_message = $6,
+                worker_id = COALESCE($7, worker_id),
+                lease_until = $8,
+                next_retry_at = $9,
+                completed_at = COALESCE($10, completed_at),
+                updated_at = $11
+          WHERE id = $1
+          RETURNING id, subscription_id, user_id, plan_id, mandate_id, billing_period_key,
+                    attempt, provider, provider_request_id, provider_tx_id, payment_transaction_id,
+                    amount, currency, price_snapshot, status, failure_code, failure_message,
+                    worker_id, lease_until, next_retry_at, period_start_at, period_end_at,
+                    completed_at, created_at, updated_at`,
+        [
+          attemptId,
+          patch.providerTxId ?? null,
+          patch.paymentTransactionId ?? null,
+          patch.status ?? null,
+          patch.failureCode ?? null,
+          patch.failureMessage ?? null,
+          patch.workerId ?? null,
+          patch.leaseUntil ?? null,
+          patch.nextRetryAt ?? null,
+          patch.completedAt ?? null,
+          now,
+        ],
+      );
+      return rows[0] ? this.normalizeRenewalAttemptRow(rows[0]) : null;
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42P01') {
+        throw error;
+      }
+      const existing = this.fallbackRenewalAttempts.get(attemptId);
+      if (!existing) {
+        return null;
+      }
+      const updated: SubscriptionRenewalAttemptRow = {
+        ...existing,
+        provider_tx_id:
+          patch.providerTxId !== undefined
+            ? patch.providerTxId
+            : existing.provider_tx_id,
+        payment_transaction_id:
+          patch.paymentTransactionId !== undefined
+            ? patch.paymentTransactionId
+            : existing.payment_transaction_id,
+        status: patch.status !== undefined ? patch.status : existing.status,
+        failure_code:
+          patch.failureCode !== undefined
+            ? patch.failureCode
+            : existing.failure_code,
+        failure_message:
+          patch.failureMessage !== undefined
+            ? patch.failureMessage
+            : existing.failure_message,
+        worker_id:
+          patch.workerId !== undefined ? patch.workerId : existing.worker_id,
+        lease_until:
+          patch.leaseUntil !== undefined
+            ? patch.leaseUntil
+            : existing.lease_until,
+        next_retry_at:
+          patch.nextRetryAt !== undefined
+            ? patch.nextRetryAt
+            : existing.next_retry_at,
+        completed_at:
+          patch.completedAt !== undefined
+            ? patch.completedAt
+            : existing.completed_at,
+        updated_at: now,
+      };
+      this.fallbackRenewalAttempts.set(attemptId, updated);
+      return updated;
+    }
+  }
+
+  async updateSubscriptionAfterRenewal(
+    manager: EntityManager,
+    subscriptionId: number,
+    patch: {
+      status: string;
+      expiresAt: Date | null;
+      nextBillingAt: Date | null;
+      renewalMetadata: Record<string, unknown>;
+      updatedAt: Date;
+    },
+  ): Promise<void> {
+    await manager.query(
+      `UPDATE user_subscription
+          SET status = $2,
+              expires_at = $3,
+              next_billing_at = $4,
+              renewal_metadata = $5::jsonb,
+              updated_at = $6
+        WHERE id = $1`,
+      [
+        subscriptionId,
+        patch.status,
+        patch.expiresAt,
+        patch.nextBillingAt,
+        JSON.stringify(patch.renewalMetadata),
+        patch.updatedAt,
+      ],
+    );
+  }
+
+  async insertCompletedRenewalPaymentTransaction(
+    manager: EntityManager,
+    params: {
+      userId: number;
+      subscriptionId: number;
+      plan: SubscriptionPlanCatalogItem;
+      orderCode: string;
+      amount: number;
+      provider: string;
+      providerTxId: string | null;
+      status: 'PAID' | 'PAID_PENDING_SYNC';
+      paymentData: Record<string, unknown>;
+      paidAt: Date;
+    },
+  ): Promise<string> {
+    const snapshot = buildPlanEntitlementSnapshot(
+      params.plan,
+      params.paidAt,
+      params.plan.version ?? 1,
+    );
+    try {
+      const rows: Array<{ id: string }> = await manager.query(
+        `INSERT INTO payment_transaction
+           (user_id, subscription_id, plan_id, order_code, transaction_type, amount, amount_paid,
+            provider, provider_tx_id, payment_data, plan_snapshot, status, paid_at, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, 'RENEWAL', $5, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11, $11, $11)
+         RETURNING id`,
+        [
+          params.userId,
+          params.subscriptionId,
+          params.plan.id,
+          params.orderCode,
+          params.amount,
+          params.provider,
+          params.providerTxId,
+          JSON.stringify({ ...params.paymentData, planSnapshot: snapshot }),
+          JSON.stringify(snapshot),
+          params.status,
+          params.paidAt,
+        ],
+      );
+      return rows[0]?.id ?? params.orderCode;
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      const rows: Array<{ id: string }> = await manager.query(
+        `INSERT INTO payment_transaction
+           (user_id, subscription_id, plan_id, order_code, transaction_type, amount, amount_paid,
+            provider, provider_tx_id, payment_data, status, paid_at, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, 'RENEWAL', $5, $5, $6, $7, $8::jsonb, $9, $10, $10, $10)
+         RETURNING id`,
+        [
+          params.userId,
+          params.subscriptionId,
+          params.plan.id,
+          params.orderCode,
+          params.amount,
+          params.provider,
+          params.providerTxId,
+          JSON.stringify({ ...params.paymentData, planSnapshot: snapshot }),
+          params.status,
+          params.paidAt,
+        ],
+      );
+      return rows[0]?.id ?? params.orderCode;
+    }
   }
 }

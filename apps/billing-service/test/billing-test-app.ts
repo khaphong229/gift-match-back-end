@@ -236,6 +236,65 @@ export interface SimSupportedBankRow {
   updated_at: Date;
 }
 
+export interface SimDirectDebitMandateRow {
+  id: string;
+  user_id: number;
+  provider: string;
+  provider_request_id: string;
+  subscription_id: string | null;
+  encrypted_token_ref: string | null;
+  encrypted_phone: string;
+  masked_phone: string;
+  bank_bin: string;
+  bank_code: string;
+  bank_name: string;
+  masked_account: string | null;
+  account_holder_name: string | null;
+  return_url: string;
+  authorization_url: string | null;
+  status: string;
+  activation_source: string | null;
+  requires_account_confirmation_per_charge: boolean;
+  charge_confirmation_state: string;
+  requires_reconciliation: boolean;
+  last_reconciliation_error: string | null;
+  activated_at: Date | null;
+  revoked_at: Date | null;
+  revoke_reason: string | null;
+  expires_at: Date | null;
+  audit_metadata: Record<string, unknown> | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+export interface SimSubscriptionRenewalAttemptRow {
+  id: string;
+  subscription_id: number;
+  user_id: number;
+  plan_id: number;
+  mandate_id: string;
+  billing_period_key: string;
+  attempt: number;
+  provider: string;
+  provider_request_id: string;
+  provider_tx_id: string | null;
+  payment_transaction_id: string | null;
+  amount: number;
+  currency: string;
+  price_snapshot: Record<string, unknown> | null;
+  status: string;
+  failure_code: string | null;
+  failure_message: string | null;
+  worker_id: string | null;
+  lease_until: Date | null;
+  next_retry_at: Date | null;
+  period_start_at: Date;
+  period_end_at: Date;
+  completed_at: Date | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
 interface SimState {
   wallets: Map<number, SimWalletRow>;
   ledgers: SimLedgerRow[];
@@ -246,6 +305,8 @@ interface SimState {
   inboxMessages: SimInboxMessageRow[];
   outboxEvents: SimOutboxEventRow[];
   supportedBanks: SimSupportedBankRow[];
+  directDebitMandates: SimDirectDebitMandateRow[];
+  renewalAttempts: SimSubscriptionRenewalAttemptRow[];
   nextLedgerId: number;
   nextCheckinId: number;
   nextSubscriptionId: number;
@@ -288,6 +349,15 @@ function cloneState(state: SimState): SimState {
       ...sb,
       bank_bin: String(sb.bank_bin),
       audit_metadata: sb.audit_metadata ? { ...sb.audit_metadata } : null,
+    })),
+    directDebitMandates: state.directDebitMandates.map((ddm) => ({
+      ...ddm,
+      bank_bin: String(ddm.bank_bin),
+      audit_metadata: ddm.audit_metadata ? { ...ddm.audit_metadata } : null,
+    })),
+    renewalAttempts: state.renewalAttempts.map((ra) => ({
+      ...ra,
+      price_snapshot: ra.price_snapshot ? { ...ra.price_snapshot } : null,
     })),
     nextLedgerId: state.nextLedgerId,
     nextCheckinId: state.nextCheckinId,
@@ -403,6 +473,7 @@ export function createInMemoryWalletDataSource(
   initialSubscriptions: SimUserSubscriptionRow[] = [],
   initialPayments: SimPaymentTransactionRow[] = [],
   initialSupportedBanks: SimSupportedBankRow[] = [],
+  initialDirectDebitMandates: SimDirectDebitMandateRow[] = [],
 ): DataSource {
   let committed: SimState = {
     wallets: new Map(initialWallets.map((w) => [w.user_id, { ...w }])),
@@ -428,6 +499,12 @@ export function createInMemoryWalletDataSource(
       bank_bin: String(sb.bank_bin),
       audit_metadata: sb.audit_metadata ? { ...sb.audit_metadata } : null,
     })),
+    directDebitMandates: initialDirectDebitMandates.map((ddm) => ({
+      ...ddm,
+      bank_bin: String(ddm.bank_bin),
+      audit_metadata: ddm.audit_metadata ? { ...ddm.audit_metadata } : null,
+    })),
+    renewalAttempts: [],
     nextLedgerId: initialLedgers.length + 1,
     nextCheckinId: initialCheckins.length + 1,
     nextSubscriptionId: initialSubscriptions.length + 1,
@@ -727,6 +804,28 @@ export function createInMemoryWalletDataSource(
         normalized.includes('FROM user_subscription us') &&
         normalized.includes('JOIN subscription_plan sp ON sp.id = us.plan_id')
       ) {
+        if (normalized.includes('WHERE us.id = $1')) {
+          const subId = Number(params[0]);
+          const found = state.subscriptions.find((s) => s.id === subId);
+          if (!found) {
+            return Promise.resolve([]);
+          }
+          const plan = state.plans.find((p) => p.id === found.plan_id);
+          if (!plan) {
+            return Promise.resolve([]);
+          }
+          return Promise.resolve([
+            {
+              ...found,
+              plan_code: plan.code,
+              plan_name: plan.name,
+              plan_description: plan.description,
+              plan_price: plan.price,
+              plan_billing_cycle_days: plan.billing_cycle_days,
+              plan_features: { ...plan.features },
+            },
+          ]);
+        }
         const hasUserFilter = normalized.includes('WHERE us.user_id = $1');
         const userId = hasUserFilter ? Number(params[0]) : null;
         const filtered = state.subscriptions
@@ -822,6 +921,66 @@ export function createInMemoryWalletDataSource(
         return Promise.resolve([{ id }]);
       }
 
+      if (
+        normalized.startsWith('UPDATE user_subscription SET auto_renew = false')
+      ) {
+        const subId = Number(params[0]);
+        const rawMeta = params[1];
+        const parsedMeta =
+          typeof rawMeta === 'string'
+            ? (JSON.parse(rawMeta) as Record<string, unknown>)
+            : ((rawMeta as Record<string, unknown> | null) ?? null);
+        const updatedAt =
+          params[2] instanceof Date
+            ? params[2]
+            : new Date(String(params[2] ?? Date.now()));
+        const userId = Number(params[3]);
+        const target = state.subscriptions.find(
+          (s) => s.id === subId && s.user_id === userId,
+        );
+        if (target) {
+          target.auto_renew = false;
+          target.next_billing_at = null;
+          target.renewal_metadata = parsedMeta;
+          target.updated_at = updatedAt;
+        }
+        return Promise.resolve([]);
+      }
+
+      if (
+        normalized.startsWith(
+          'UPDATE user_subscription SET status = $2, expires_at = $3, next_billing_at = $4',
+        )
+      ) {
+        const subId = Number(params[0]);
+        const target = state.subscriptions.find((s) => s.id === subId);
+        if (target) {
+          target.status = String(params[1]);
+          target.expires_at =
+            params[2] instanceof Date
+              ? params[2]
+              : params[2]
+                ? new Date(String(params[2]))
+                : null;
+          target.next_billing_at =
+            params[3] instanceof Date
+              ? params[3]
+              : params[3]
+                ? new Date(String(params[3]))
+                : null;
+          const rawMeta = params[4];
+          target.renewal_metadata =
+            typeof rawMeta === 'string'
+              ? (JSON.parse(rawMeta) as Record<string, unknown>)
+              : ((rawMeta as Record<string, unknown> | null) ?? null);
+          target.updated_at =
+            params[5] instanceof Date
+              ? params[5]
+              : new Date(String(params[5] ?? Date.now()));
+        }
+        return Promise.resolve([]);
+      }
+
       // --- payment_transaction JOIN subscription_plan ---
       if (
         normalized.includes('FROM payment_transaction pt') &&
@@ -886,8 +1045,6 @@ export function createInMemoryWalletDataSource(
       if (normalized.startsWith('INSERT INTO payment_transaction')) {
         const id = `00000000-0000-4000-8000-${String(state.nextPaymentSeq).padStart(12, '0')}`;
         state.nextPaymentSeq += 1;
-        const hasExtendedCols = normalized.includes('idempotency_key');
-        const hasPlanSnapshot = normalized.includes('plan_snapshot');
         const parseJsonParam = (
           val: unknown,
         ): Record<string, unknown> | null => {
@@ -899,6 +1056,54 @@ export function createInMemoryWalletDataSource(
           }
           return null;
         };
+
+        if (normalized.includes("'RENEWAL'")) {
+          const paidAt =
+            params[10] instanceof Date
+              ? params[10]
+              : params[9] instanceof Date
+                ? params[9]
+                : new Date();
+          const row: SimPaymentTransactionRow = {
+            id,
+            user_id: Number(params[0]),
+            subscription_id:
+              params[1] !== null && params[1] !== undefined
+                ? Number(params[1])
+                : null,
+            plan_id: Number(params[2]),
+            order_code: String(params[3]),
+            transaction_type: 'RENEWAL',
+            amount: Number(params[4]),
+            amount_paid: Number(params[4]),
+            provider: String(params[5]),
+            provider_tx_id:
+              params[6] !== null && params[6] !== undefined
+                ? String(params[6])
+                : null,
+            payment_data: parseJsonParam(params[7]),
+            plan_snapshot: normalized.includes('plan_snapshot')
+              ? parseJsonParam(params[8])
+              : null,
+            idempotency_key: null,
+            request_fingerprint: null,
+            version: 1,
+            expires_at: null,
+            status: String(
+              normalized.includes('plan_snapshot') ? params[9] : params[8],
+            ),
+            paid_at: paidAt,
+            raw_webhook_payload: null,
+            deleted_at: null,
+            created_at: paidAt,
+            updated_at: paidAt,
+          };
+          state.payments.push(row);
+          return Promise.resolve([{ id }]);
+        }
+
+        const hasExtendedCols = normalized.includes('idempotency_key');
+        const hasPlanSnapshot = normalized.includes('plan_snapshot');
 
         const userId = Number(params[0]);
         const idempotencyKey = hasExtendedCols
@@ -1352,6 +1557,533 @@ export function createInMemoryWalletDataSource(
         };
         state.supportedBanks.push(row);
         return Promise.resolve([{ ...row, bank_bin: String(row.bank_bin) }]);
+      }
+
+      // --- direct_debit_mandate ---
+      if (normalized.includes('FROM direct_debit_mandate')) {
+        if (normalized.includes('WHERE id = $1')) {
+          const mandateId = String(params[0]);
+          const found = state.directDebitMandates.find(
+            (m) => m.id === mandateId,
+          );
+          return Promise.resolve(
+            found ? [{ ...found, bank_bin: String(found.bank_bin) }] : [],
+          );
+        }
+        if (
+          normalized.includes(
+            'WHERE provider = $1 AND provider_request_id = $2',
+          )
+        ) {
+          const provider = String(params[0]).trim().toUpperCase();
+          const reqId = String(params[1]).trim();
+          const found = state.directDebitMandates.find(
+            (m) =>
+              m.provider.toUpperCase() === provider &&
+              m.provider_request_id === reqId,
+          );
+          return Promise.resolve(
+            found ? [{ ...found, bank_bin: String(found.bank_bin) }] : [],
+          );
+        }
+        if (
+          normalized.includes('WHERE provider = $1 AND subscription_id = $2')
+        ) {
+          const provider = String(params[0]).trim().toUpperCase();
+          const subId = String(params[1]).trim();
+          const found = state.directDebitMandates.find(
+            (m) =>
+              m.provider.toUpperCase() === provider &&
+              m.subscription_id === subId,
+          );
+          return Promise.resolve(
+            found ? [{ ...found, bank_bin: String(found.bank_bin) }] : [],
+          );
+        }
+        if (normalized.includes('WHERE user_id = $1')) {
+          const userId = Number(params[0]);
+          const rows = state.directDebitMandates
+            .filter((m) => m.user_id === userId)
+            .slice()
+            .sort(
+              (a, b) =>
+                b.updated_at.getTime() - a.updated_at.getTime() ||
+                b.created_at.getTime() - a.created_at.getTime(),
+            )
+            .map((m) => ({ ...m, bank_bin: String(m.bank_bin) }));
+          return Promise.resolve(rows);
+        }
+        const sorted = state.directDebitMandates
+          .slice()
+          .sort(
+            (a, b) =>
+              b.updated_at.getTime() - a.updated_at.getTime() ||
+              b.created_at.getTime() - a.created_at.getTime(),
+          )
+          .map((m) => ({ ...m, bank_bin: String(m.bank_bin) }));
+        return Promise.resolve(sorted);
+      }
+
+      if (normalized.startsWith('INSERT INTO direct_debit_mandate')) {
+        const id = String(params[0]);
+        const userId = Number(params[1]);
+        const provider = String(params[2] ?? 'TINGEE').toUpperCase();
+        const providerRequestId = String(params[3]);
+        const subscriptionId =
+          params[4] !== null && params[4] !== undefined
+            ? String(params[4])
+            : null;
+        const encryptedTokenRef =
+          params[5] !== null && params[5] !== undefined
+            ? String(params[5])
+            : null;
+        const encryptedPhone = String(params[6]);
+        if (
+          !encryptedPhone.startsWith('enc:v1:') ||
+          (encryptedTokenRef !== null &&
+            !encryptedTokenRef.startsWith('enc:v1:'))
+        ) {
+          return Promise.reject(
+            Object.assign(
+              new Error(
+                'new row violates check constraint chk_dd_mandate_encrypted',
+              ),
+              { code: '23514' },
+            ),
+          );
+        }
+        if (
+          state.directDebitMandates.some(
+            (m) =>
+              m.provider.toUpperCase() === provider &&
+              m.provider_request_id === providerRequestId,
+          )
+        ) {
+          return Promise.reject(
+            Object.assign(
+              new Error(
+                'duplicate key value violates unique constraint uq_dd_mandate_provider_request_id',
+              ),
+              { code: '23505' },
+            ),
+          );
+        }
+        const now =
+          params[26] instanceof Date
+            ? params[26]
+            : new Date(String(params[26] ?? Date.now()));
+        const row: SimDirectDebitMandateRow = {
+          id,
+          user_id: userId,
+          provider,
+          provider_request_id: providerRequestId,
+          subscription_id: subscriptionId,
+          encrypted_token_ref: encryptedTokenRef,
+          encrypted_phone: encryptedPhone,
+          masked_phone: String(params[7]),
+          bank_bin: String(params[8]),
+          bank_code: String(params[9]),
+          bank_name: String(params[10]),
+          masked_account:
+            params[11] !== null && params[11] !== undefined
+              ? String(params[11])
+              : null,
+          account_holder_name:
+            params[12] !== null && params[12] !== undefined
+              ? String(params[12])
+              : null,
+          return_url: String(params[13]),
+          authorization_url:
+            params[14] !== null && params[14] !== undefined
+              ? String(params[14])
+              : null,
+          status: String(params[15] ?? 'PENDING'),
+          activation_source:
+            params[16] !== null && params[16] !== undefined
+              ? String(params[16])
+              : null,
+          requires_account_confirmation_per_charge: Boolean(params[17]),
+          charge_confirmation_state: String(
+            params[18] ?? 'AWAITING_ACCOUNT_CONFIRMATION',
+          ),
+          requires_reconciliation: Boolean(params[19]),
+          last_reconciliation_error:
+            params[20] !== null && params[20] !== undefined
+              ? String(params[20])
+              : null,
+          activated_at:
+            params[21] instanceof Date
+              ? params[21]
+              : params[21]
+                ? new Date(String(params[21]))
+                : null,
+          revoked_at:
+            params[22] instanceof Date
+              ? params[22]
+              : params[22]
+                ? new Date(String(params[22]))
+                : null,
+          revoke_reason:
+            params[23] !== null && params[23] !== undefined
+              ? String(params[23])
+              : null,
+          expires_at:
+            params[24] instanceof Date
+              ? params[24]
+              : params[24]
+                ? new Date(String(params[24]))
+                : null,
+          audit_metadata:
+            typeof params[25] === 'string'
+              ? (JSON.parse(params[25]) as Record<string, unknown>)
+              : ((params[25] as Record<string, unknown> | null) ?? {}),
+          created_at: now,
+          updated_at: now,
+        };
+        state.directDebitMandates.push(row);
+        return Promise.resolve([{ ...row, bank_bin: String(row.bank_bin) }]);
+      }
+
+      if (normalized.startsWith('UPDATE direct_debit_mandate')) {
+        const mandateId = String(params[0]);
+        const target = state.directDebitMandates.find(
+          (m) => m.id === mandateId,
+        );
+        if (!target) {
+          return Promise.resolve([]);
+        }
+        const encryptedTokenRef =
+          params[2] !== null && params[2] !== undefined
+            ? String(params[2])
+            : null;
+        if (
+          encryptedTokenRef !== null &&
+          !encryptedTokenRef.startsWith('enc:v1:')
+        ) {
+          return Promise.reject(
+            Object.assign(
+              new Error(
+                'new row violates check constraint chk_dd_mandate_encrypted_token_ref',
+              ),
+              { code: '23514' },
+            ),
+          );
+        }
+        target.subscription_id =
+          params[1] !== null && params[1] !== undefined
+            ? String(params[1])
+            : null;
+        target.encrypted_token_ref = encryptedTokenRef;
+        target.masked_account =
+          params[3] !== null && params[3] !== undefined
+            ? String(params[3])
+            : null;
+        target.account_holder_name =
+          params[4] !== null && params[4] !== undefined
+            ? String(params[4])
+            : null;
+        target.authorization_url =
+          params[5] !== null && params[5] !== undefined
+            ? String(params[5])
+            : null;
+        target.status = String(params[6]);
+        target.activation_source =
+          params[7] !== null && params[7] !== undefined
+            ? String(params[7])
+            : null;
+        target.requires_account_confirmation_per_charge = Boolean(params[8]);
+        target.charge_confirmation_state = String(params[9]);
+        target.requires_reconciliation = Boolean(params[10]);
+        target.last_reconciliation_error =
+          params[11] !== null && params[11] !== undefined
+            ? String(params[11])
+            : null;
+        target.activated_at =
+          params[12] instanceof Date
+            ? params[12]
+            : params[12]
+              ? new Date(String(params[12]))
+              : null;
+        target.revoked_at =
+          params[13] instanceof Date
+            ? params[13]
+            : params[13]
+              ? new Date(String(params[13]))
+              : null;
+        target.revoke_reason =
+          params[14] !== null && params[14] !== undefined
+            ? String(params[14])
+            : null;
+        target.expires_at =
+          params[15] instanceof Date
+            ? params[15]
+            : params[15]
+              ? new Date(String(params[15]))
+              : null;
+        target.audit_metadata =
+          typeof params[16] === 'string'
+            ? (JSON.parse(params[16]) as Record<string, unknown>)
+            : ((params[16] as Record<string, unknown> | null) ?? {});
+        target.updated_at =
+          params[17] instanceof Date
+            ? params[17]
+            : new Date(String(params[17] ?? Date.now()));
+        return Promise.resolve([
+          { ...target, bank_bin: String(target.bank_bin) },
+        ]);
+      }
+
+      // --- subscription_renewal_attempt ---
+      if (normalized.includes('FROM subscription_renewal_attempt')) {
+        if (
+          normalized.includes(
+            'WHERE subscription_id = $1 AND billing_period_key = $2',
+          )
+        ) {
+          const subId = Number(params[0]);
+          const periodKey = String(params[1]);
+          const rows = state.renewalAttempts
+            .filter(
+              (r) =>
+                r.subscription_id === subId &&
+                r.billing_period_key === periodKey,
+            )
+            .slice()
+            .sort((a, b) => a.attempt - b.attempt);
+          return Promise.resolve(rows.map((r) => ({ ...r })));
+        }
+        if (normalized.includes('WHERE subscription_id = $1')) {
+          const subId = Number(params[0]);
+          const rows = state.renewalAttempts
+            .filter((r) => r.subscription_id === subId)
+            .slice()
+            .sort(
+              (a, b) =>
+                a.created_at.getTime() - b.created_at.getTime() ||
+                a.attempt - b.attempt,
+            );
+          return Promise.resolve(rows.map((r) => ({ ...r })));
+        }
+        return Promise.resolve(state.renewalAttempts.map((r) => ({ ...r })));
+      }
+
+      if (normalized.startsWith('INSERT INTO subscription_renewal_attempt')) {
+        const id = String(params[0]);
+        const subId = Number(params[1]);
+        const userId = Number(params[2]);
+        const planId = Number(params[3]);
+        const mandateId = String(params[4]);
+        const periodKey = String(params[5]);
+        const attempt = Number(params[6]);
+        const provider = String(params[7] ?? 'TINGEE').toUpperCase();
+        const providerRequestId = String(params[8]);
+        const status = String(params[14] ?? 'IN_PROGRESS');
+
+        for (const existing of state.renewalAttempts) {
+          if (
+            existing.subscription_id === subId &&
+            existing.billing_period_key === periodKey &&
+            existing.attempt === attempt
+          ) {
+            return Promise.reject(
+              Object.assign(
+                new Error(
+                  'duplicate key value violates unique constraint uq_sub_renewal_period_attempt',
+                ),
+                { code: '23505' },
+              ),
+            );
+          }
+          if (
+            existing.provider.toUpperCase() === provider &&
+            existing.provider_request_id === providerRequestId
+          ) {
+            return Promise.reject(
+              Object.assign(
+                new Error(
+                  'duplicate key value violates unique constraint uq_sub_renewal_provider_request_id',
+                ),
+                { code: '23505' },
+              ),
+            );
+          }
+          if (
+            status === 'SUCCEEDED' &&
+            existing.status === 'SUCCEEDED' &&
+            existing.subscription_id === subId &&
+            existing.billing_period_key === periodKey
+          ) {
+            return Promise.reject(
+              Object.assign(
+                new Error(
+                  'duplicate key value violates unique constraint uq_sub_renewal_one_success_per_period',
+                ),
+                { code: '23505' },
+              ),
+            );
+          }
+          if (
+            (status === 'IN_PROGRESS' ||
+              status === 'UNCERTAIN_PENDING_RECONCILE') &&
+            (existing.status === 'IN_PROGRESS' ||
+              existing.status === 'UNCERTAIN_PENDING_RECONCILE') &&
+            existing.subscription_id === subId &&
+            existing.billing_period_key === periodKey
+          ) {
+            return Promise.reject(
+              Object.assign(
+                new Error(
+                  'duplicate key value violates unique constraint uq_sub_renewal_one_active_in_progress_per_period',
+                ),
+                { code: '23505' },
+              ),
+            );
+          }
+        }
+
+        const now =
+          params[23] instanceof Date
+            ? params[23]
+            : new Date(String(params[23] ?? Date.now()));
+        const row: SimSubscriptionRenewalAttemptRow = {
+          id,
+          subscription_id: subId,
+          user_id: userId,
+          plan_id: planId,
+          mandate_id: mandateId,
+          billing_period_key: periodKey,
+          attempt,
+          provider,
+          provider_request_id: providerRequestId,
+          provider_tx_id:
+            params[9] !== null && params[9] !== undefined
+              ? String(params[9])
+              : null,
+          payment_transaction_id:
+            params[10] !== null && params[10] !== undefined
+              ? String(params[10])
+              : null,
+          amount: Number(params[11]),
+          currency: String(params[12] ?? 'VND'),
+          price_snapshot:
+            typeof params[13] === 'string'
+              ? (JSON.parse(params[13]) as Record<string, unknown>)
+              : ((params[13] as Record<string, unknown> | null) ?? {}),
+          status,
+          failure_code:
+            params[15] !== null && params[15] !== undefined
+              ? String(params[15])
+              : null,
+          failure_message:
+            params[16] !== null && params[16] !== undefined
+              ? String(params[16])
+              : null,
+          worker_id:
+            params[17] !== null && params[17] !== undefined
+              ? String(params[17])
+              : null,
+          lease_until:
+            params[18] instanceof Date
+              ? params[18]
+              : params[18]
+                ? new Date(String(params[18]))
+                : null,
+          next_retry_at:
+            params[19] instanceof Date
+              ? params[19]
+              : params[19]
+                ? new Date(String(params[19]))
+                : null,
+          period_start_at:
+            params[20] instanceof Date
+              ? params[20]
+              : new Date(String(params[20])),
+          period_end_at:
+            params[21] instanceof Date
+              ? params[21]
+              : new Date(String(params[21])),
+          completed_at:
+            params[22] instanceof Date
+              ? params[22]
+              : params[22]
+                ? new Date(String(params[22]))
+                : null,
+          created_at: now,
+          updated_at: now,
+        };
+        state.renewalAttempts.push(row);
+        return Promise.resolve([{ ...row }]);
+      }
+
+      if (normalized.startsWith('UPDATE subscription_renewal_attempt')) {
+        const attemptId = String(params[0]);
+        const target = state.renewalAttempts.find((r) => r.id === attemptId);
+        if (!target) {
+          return Promise.resolve([]);
+        }
+        const nextStatus =
+          params[3] !== null && params[3] !== undefined
+            ? String(params[3])
+            : target.status;
+        if (nextStatus === 'SUCCEEDED' && target.status !== 'SUCCEEDED') {
+          const alreadySucceeded = state.renewalAttempts.some(
+            (r) =>
+              r.id !== attemptId &&
+              r.subscription_id === target.subscription_id &&
+              r.billing_period_key === target.billing_period_key &&
+              r.status === 'SUCCEEDED',
+          );
+          if (alreadySucceeded) {
+            return Promise.reject(
+              Object.assign(
+                new Error(
+                  'duplicate key value violates unique constraint uq_sub_renewal_one_success_per_period',
+                ),
+                { code: '23505' },
+              ),
+            );
+          }
+        }
+        if (params[1] !== null && params[1] !== undefined) {
+          target.provider_tx_id = String(params[1]);
+        }
+        if (params[2] !== null && params[2] !== undefined) {
+          target.payment_transaction_id = String(params[2]);
+        }
+        target.status = nextStatus;
+        target.failure_code =
+          params[4] !== null && params[4] !== undefined
+            ? String(params[4])
+            : null;
+        target.failure_message =
+          params[5] !== null && params[5] !== undefined
+            ? String(params[5])
+            : null;
+        if (params[6] !== null && params[6] !== undefined) {
+          target.worker_id = String(params[6]);
+        }
+        target.lease_until =
+          params[7] instanceof Date
+            ? params[7]
+            : params[7]
+              ? new Date(String(params[7]))
+              : null;
+        target.next_retry_at =
+          params[8] instanceof Date
+            ? params[8]
+            : params[8]
+              ? new Date(String(params[8]))
+              : null;
+        if (params[9] instanceof Date) {
+          target.completed_at = params[9];
+        } else if (params[9]) {
+          target.completed_at = new Date(String(params[9]));
+        }
+        target.updated_at =
+          params[10] instanceof Date
+            ? params[10]
+            : new Date(String(params[10] ?? Date.now()));
+        return Promise.resolve([{ ...target }]);
       }
 
       return Promise.reject(new Error(`Unsupported test SQL: ${normalized}`));
