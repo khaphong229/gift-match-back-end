@@ -12,4 +12,4 @@ RUN npm run build
 ARG APP_NAME=api-gateway
 ENV SERVICE_ENTRY=${APP_NAME}
 
-CMD ["sh", "-c", "node dist/apps/${SERVICE_ENTRY}/main.js"]
+CMD ["sh", "-c", "node $(find dist/apps/${SERVICE_ENTRY} -name main.js | head -n 1)"]
