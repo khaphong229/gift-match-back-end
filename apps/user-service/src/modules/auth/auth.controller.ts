@@ -11,7 +11,6 @@ import {
   Delete,
   SerializeOptions,
 } from '@nestjs/common';
-import { AuthService } from './auth.service';
 import {
   ApiBearerAuth,
   ApiNoContentResponse,
@@ -19,21 +18,28 @@ import {
   ApiOperation,
   ApiTags,
 } from '@nestjs/swagger';
+import { AuthGuard } from '@nestjs/passport';
+
+import { AuthService } from './auth.service';
 import { AuthEmailLoginDto } from './dto/auth-email-login.dto';
 import { AuthForgotPasswordDto } from './dto/auth-forgot-password.dto';
 import { AuthConfirmEmailDto } from './dto/auth-confirm-email.dto';
 import { AuthResetPasswordDto } from './dto/auth-reset-password.dto';
 import { AuthUpdateDto } from './dto/auth-update.dto';
-import { AuthGuard } from '@nestjs/passport';
 import { AuthRegisterLoginDto } from './dto/auth-register-login.dto';
+import { AuthVerifyOtpDto, AuthResendOtpDto } from './dto/auth-verify-otp.dto';
 import { LoginResponseDto } from './dto/login-response.dto';
+import { RefreshResponseDto } from './dto/refresh-response.dto';
 import { NullableType } from '../../utils/types/nullable.type';
 import { UserEntity } from '../users/entities/user.entity';
-import { RefreshResponseDto } from './dto/refresh-response.dto';
 import type { RequestWithUser } from '../../utils/types/request-with-user.type';
 import type { JwtPayloadType } from './strategies/types/jwt-payload.type';
 import type { JwtRefreshPayloadType } from './strategies/types/jwt-refresh-payload.type';
 
+/**
+ * Auth Controller — Phân hệ M01: Auth & Quản lý Tài khoản (GiftMatch)
+ * Tiền tố URL: /api/v1/auth
+ */
 @ApiTags('Auth')
 @Controller({
   path: 'auth',
@@ -42,6 +48,12 @@ import type { JwtRefreshPayloadType } from './strategies/types/jwt-refresh-paylo
 export class AuthController {
   constructor(private readonly service: AuthService) {}
 
+  // 1. Đăng nhập & Đăng ký cơ bản
+
+  /**
+   * POST /api/v1/auth/email/login
+   * Đăng nhập bằng Email & Mật khẩu
+   */
   @SerializeOptions({
     groups: ['me'],
   })
@@ -55,9 +67,13 @@ export class AuthController {
     return this.service.validateLogin(loginDto);
   }
 
-  @Post('email/register')
+  /**
+   * POST /api/v1/auth/email/register
+   * Đăng ký tài khoản mới bằng Email
+   */
+  @Post('/email/register')
   @ApiOperation({
-    summary: 'Đăng ký tài khoản mới bằng Email & Mật khẩu (M01)',
+    summary: 'Đăng ký tài khoản mới bằng email & mật khẩu',
   })
   @ApiNoContentResponse({
     description: 'Đăng ký thành công, đã gửi email kích hoạt',
@@ -67,15 +83,32 @@ export class AuthController {
     return this.service.register(createUserDto);
   }
 
-  @Post('email/confirm')
-  @ApiOperation({ summary: 'Xác nhận kích hoạt tài khoản qua mã hash email' })
+  /**
+   * POST /api/v1/auth/email/verify-otp
+   * Xác thực mã OTP 6 số để kích hoạt tài khoản
+   */
+  @Post('email/verify-otp')
+  @ApiOperation({ summary: 'Xác thực mã OTP 6 số để kích hoạt tài khoản' })
   @HttpCode(HttpStatus.NO_CONTENT)
-  async confirmEmail(
-    @Body() confirmEmailDto: AuthConfirmEmailDto,
-  ): Promise<void> {
-    return this.service.confirmEmail(confirmEmailDto.hash);
+  async verifyOtp(@Body() verifyOtpDto: AuthVerifyOtpDto): Promise<void> {
+    return this.service.verifyOtp(verifyOtpDto);
   }
 
+  /**
+   * POST /api/v1/auth/email/resend-otp
+   * Gửi lại mã OTP mới qua Email
+   */
+  @Post('email/resend-otp')
+  @ApiOperation({ summary: 'Gửi lại mã OTP mới qua Email' })
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async resendOtp(@Body() resendOtpDto: AuthResendOtpDto): Promise<void> {
+    return this.service.resendOtp(resendOtpDto);
+  }
+
+  /**
+   * POST /api/v1/auth/email/confirm/new
+   * Xác nhận đổi sang địa chỉ email mới
+   */
   @Post('email/confirm/new')
   @ApiOperation({ summary: 'Xác nhận đổi sang địa chỉ email mới' })
   @HttpCode(HttpStatus.NO_CONTENT)
@@ -85,6 +118,12 @@ export class AuthController {
     return this.service.confirmNewEmail(confirmEmailDto.hash);
   }
 
+  // 2. Khôi phục mật khẩu
+
+  /**
+   * POST /api/v1/auth/forgot/password
+   * Yêu cầu gửi link đặt lại mật khẩu qua email
+   */
   @Post('forgot/password')
   @ApiOperation({
     summary: 'Yêu cầu gửi liên kết đặt lại mật khẩu qua Email (M01)',
@@ -96,6 +135,10 @@ export class AuthController {
     return this.service.forgotPassword(forgotPasswordDto.email);
   }
 
+  /**
+   * POST /api/v1/auth/reset/password
+   * Đặt lại mật khẩu mới bằng mã hash
+   */
   @Post('reset/password')
   @ApiOperation({ summary: 'Đặt lại mật khẩu mới bằng mã hash khôi phục' })
   @HttpCode(HttpStatus.NO_CONTENT)
@@ -106,23 +149,12 @@ export class AuthController {
     );
   }
 
-  @ApiBearerAuth()
-  @SerializeOptions({
-    groups: ['me'],
-  })
-  @Get('me')
-  @UseGuards(AuthGuard('jwt'))
-  @ApiOperation({ summary: 'Lấy thông tin tài khoản hiện tại đang đăng nhập' })
-  @ApiOkResponse({
-    type: UserEntity,
-  })
-  @HttpCode(HttpStatus.OK)
-  public me(
-    @Request() request: RequestWithUser<JwtPayloadType>,
-  ): Promise<NullableType<UserEntity>> {
-    return this.service.me(request.user);
-  }
+  // 3. Quản lý phiên (Session & Token)
 
+  /**
+   * POST /api/v1/auth/refresh
+   * Cấp lại Access Token mới bằng Refresh Token
+   */
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Làm mới Access Token bằng Refresh Token' })
   @ApiOkResponse({
@@ -143,6 +175,10 @@ export class AuthController {
     });
   }
 
+  /**
+   * POST /api/v1/auth/logout
+   * Đăng xuất phiên làm việc hiện tại
+   */
   @ApiBearerAuth()
   @Post('logout')
   @UseGuards(AuthGuard('jwt'))
@@ -156,6 +192,33 @@ export class AuthController {
     });
   }
 
+  // 4. Hồ sơ người dùng hiện tại (Yêu cầu đăng nhập)
+
+  /**
+   * GET /api/v1/auth/me
+   * Lấy thông tin cá nhân của tài khoản đang đăng nhập
+   */
+  @ApiBearerAuth()
+  @SerializeOptions({
+    groups: ['me'],
+  })
+  @Get('me')
+  @UseGuards(AuthGuard('jwt'))
+  @ApiOperation({ summary: 'Lấy thông tin tài khoản hiện tại đang đăng nhập' })
+  @ApiOkResponse({
+    type: UserEntity,
+  })
+  @HttpCode(HttpStatus.OK)
+  public me(
+    @Request() request: RequestWithUser<JwtPayloadType>,
+  ): Promise<NullableType<UserEntity>> {
+    return this.service.me(request.user);
+  }
+
+  /**
+   * PATCH /api/v1/auth/me
+   * Cập nhật thông tin cá nhân hoặc Đổi mật khẩu
+   */
   @ApiBearerAuth()
   @SerializeOptions({
     groups: ['me'],
@@ -163,7 +226,7 @@ export class AuthController {
   @Patch('me')
   @UseGuards(AuthGuard('jwt'))
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Cập nhật hồ sơ cá nhân của người dùng hiện tại' })
+  @ApiOperation({ summary: 'Cập nhật hồ sơ cá nhân hoặc đổi mật khẩu' })
   @ApiOkResponse({
     type: UserEntity,
   })
@@ -174,6 +237,10 @@ export class AuthController {
     return this.service.update(request.user, userDto);
   }
 
+  /**
+   * DELETE /api/v1/auth/me
+   * Xóa mềm (Soft Delete) tài khoản cá nhân
+   */
   @ApiBearerAuth()
   @Delete('me')
   @UseGuards(AuthGuard('jwt'))

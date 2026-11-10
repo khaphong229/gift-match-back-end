@@ -24,7 +24,7 @@ export class UserEntity extends EntityRelationalHelper {
   @PrimaryGeneratedColumn()
   id: number;
 
-  @ApiProperty({ type: String, example: 'john.doe@example.com' })
+  @ApiProperty({ type: String, example: 'tuduong@example.com' })
   @Expose({ groups: ['me', 'admin'] })
   @Column({ type: String, unique: true, nullable: true })
   email: string | null;
@@ -41,41 +41,75 @@ export class UserEntity extends EntityRelationalHelper {
   @ApiProperty({ type: String, example: '1234567890' })
   @Expose({ groups: ['me', 'admin'] })
   @Index()
-  @Column({ type: String, nullable: true })
+  @Column({ name: 'social_id', type: String, nullable: true })
   socialId?: string | null;
 
   @ApiProperty({ type: String, example: 'John' })
   @Index()
-  @Column({ type: String, nullable: true })
+  @Column({ name: 'first_name', type: String, nullable: true })
   firstName: string | null;
 
   @ApiProperty({ type: String, example: 'Doe' })
   @Index()
-  @Column({ type: String, nullable: true })
+  @Column({ name: 'last_name', type: String, nullable: true })
   lastName: string | null;
 
   @ApiProperty({ type: () => FileEntity })
   @OneToOne(() => FileEntity, { eager: true })
-  @JoinColumn()
+  @JoinColumn({ name: 'photo_id' })
   photo?: FileEntity | null;
 
   @ApiProperty({ type: () => RoleEntity })
   @ManyToOne(() => RoleEntity, { eager: true })
+  @JoinColumn({ name: 'role_id' })
   role?: RoleEntity | null;
 
   @ApiProperty({ type: () => StatusEntity })
   @ManyToOne(() => StatusEntity, { eager: true })
+  @JoinColumn({ name: 'status_id' })
   status?: StatusEntity;
 
+  @ApiProperty({ type: String, example: '0901234567' })
+  @Column({ type: String, nullable: true })
+  phone?: string | null;
+
+  @ApiProperty({ type: String, example: '1995-10-25' })
+  @Column({ name: 'birth_date', type: 'date', nullable: true })
+  birthDate?: Date | null;
+
+  @ApiProperty({ type: String, example: 'male' })
+  @Column({ type: String, nullable: true })
+  gender?: string | null;
+
+  @ApiProperty({ type: Boolean, example: false })
+  @Column({ name: 'is_onboarded', type: Boolean, default: false })
+  isOnboarded: boolean;
+
+  @ApiProperty({ type: String, example: 'FREE' })
+  @Column({ name: 'subscription_tier', type: String, default: 'FREE' })
+  subscriptionTier: string;
+
+  @ApiProperty({ type: Number, example: 3 })
+  @Column({ name: 'max_recipients_quota', type: Number, default: 3 })
+  maxRecipientsQuota: number;
+
+  @Exclude({ toPlainOnly: true })
+  @Column({ name: 'otp_code', type: String, nullable: true })
+  otpCode?: string | null;
+
+  @Exclude({ toPlainOnly: true })
+  @Column({ name: 'otp_expires_at', type: 'timestamptz', nullable: true })
+  otpExpiresAt?: Date | null;
+
   @ApiProperty()
-  @CreateDateColumn()
+  @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
 
   @ApiProperty()
-  @UpdateDateColumn()
+  @UpdateDateColumn({ name: 'updated_at', type: 'timestamptz' })
   updatedAt: Date;
 
   @ApiProperty()
-  @DeleteDateColumn()
+  @DeleteDateColumn({ name: 'deleted_at', type: 'timestamptz' })
   deletedAt: Date;
 }

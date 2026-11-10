@@ -10,13 +10,15 @@ import crypto from 'crypto';
 import { randomStringGenerator } from '@nestjs/common/utils/random-string-generator.util';
 import { JwtService } from '@nestjs/jwt';
 import bcrypt from 'bcryptjs';
+import { ConfigService } from '@nestjs/config';
+
 import { AuthEmailLoginDto } from './dto/auth-email-login.dto';
 import { AuthUpdateDto } from './dto/auth-update.dto';
 import { AuthProvidersEnum } from './auth-providers.enum';
 import { AuthRegisterLoginDto } from './dto/auth-register-login.dto';
+import { AuthVerifyOtpDto, AuthResendOtpDto } from './dto/auth-verify-otp.dto';
 import { NullableType } from '../../utils/types/nullable.type';
 import { LoginResponseDto } from './dto/login-response.dto';
-import { ConfigService } from '@nestjs/config';
 import { JwtRefreshPayloadType } from './strategies/types/jwt-refresh-payload.type';
 import { JwtPayloadType } from './strategies/types/jwt-payload.type';
 import { UsersService } from '../users/users.service';
@@ -38,6 +40,10 @@ export interface SocialPayload {
   emailVerified?: boolean;
 }
 
+/**
+ * Auth Service — Phân hệ M01: Auth & Quản lý Tài khoản (GiftMatch)
+ * Quản lý đăng nhập, đăng ký, xác thực token JWT, khôi phục mật khẩu và session.
+ */
 @Injectable()
 export class AuthService {
   constructor(
@@ -48,13 +54,15 @@ export class AuthService {
     private readonly configService: ConfigService<AllConfigType>,
   ) {}
 
+  // 1. Nhóm Đăng nhập (Login)
+
+  /**
+   * Đăng nhập chuẩn bằng Email và Mật khẩu
+   */
   async validateLogin(loginDto: AuthEmailLoginDto): Promise<LoginResponseDto> {
     const user = await this.usersService.findByEmail(loginDto.email);
-
     if (!user) {
-      throw this.invalidLoginException({
-        email: 'notFound',
-      });
+      throw this.invalidLoginException({ email: 'notFound' });
     }
 
     if (user.provider !== AuthProvidersEnum.email) {
@@ -64,63 +72,57 @@ export class AuthService {
     }
 
     if (!user.password) {
-      throw this.invalidLoginException({
-        password: 'incorrectPassword',
-      });
+      throw this.invalidLoginException({ password: 'incorrectPassword' });
     }
 
-    const isValidPassword = await bcrypt.compare(
+    const isPasswordValid = await bcrypt.compare(
       loginDto.password,
       user.password,
     );
-
-    if (!isValidPassword) {
-      throw this.invalidLoginException({
-        password: 'incorrectPassword',
-      });
+    if (!isPasswordValid) {
+      throw this.invalidLoginException({ password: 'incorrectPassword' });
     }
 
-    const hash = crypto
-      .createHash('sha256')
-      .update(randomStringGenerator())
-      .digest('hex');
-
+    const sessionHash = this.generateSessionHash();
     const session = await this.sessionService.create({
       user,
-      hash,
+      hash: sessionHash,
     });
 
-    const { token, refreshToken, tokenExpires } = await this.getTokensData({
+    const tokens = await this.getTokensData({
       id: user.id,
       role: user.role,
       sessionId: session.id,
-      hash,
+      hash: sessionHash,
     });
 
     return {
-      refreshToken,
-      token,
-      tokenExpires,
+      token: tokens.token,
+      refreshToken: tokens.refreshToken,
+      tokenExpires: tokens.tokenExpires,
       user,
     };
   }
 
+  /**
+   * Đăng nhập một chạm bằng mạng xã hội (Google OAuth)
+   * Tự động đăng ký tài khoản mới nếu chưa tồn tại, hoặc liên kết với tài khoản có sẵn.
+   */
   async validateSocialLogin(
     authProvider: string,
     socialData: SocialPayload,
   ): Promise<LoginResponseDto> {
-    let user: NullableType<UserEntity> = null;
     const socialEmail = socialData.email?.toLowerCase();
-    let userByEmail: NullableType<UserEntity> = null;
 
     if (socialEmail && !socialData.emailVerified) {
       throw new UnprocessableEntityException({
         status: HttpStatus.UNPROCESSABLE_ENTITY,
-        errors: {
-          email: 'emailNotVerified',
-        },
+        errors: { email: 'emailNotVerified' },
       });
     }
+
+    let userByEmail: NullableType<UserEntity> = null;
+    let user: NullableType<UserEntity> = null;
 
     if (socialEmail) {
       userByEmail = await this.usersService.findByEmail(socialEmail);
@@ -140,11 +142,9 @@ export class AuthService {
       await this.usersService.update(user.id, user);
     } else if (userByEmail) {
       user = userByEmail;
-
       if (user.status?.id?.toString() === StatusEnum.inactive.toString()) {
         user.provider = authProvider;
         user.socialId = socialData.id;
-
         await this.usersService.update(user.id, user);
       }
     } else if (socialData.id) {
@@ -157,118 +157,136 @@ export class AuthService {
         role: { id: RoleEnum.user },
         status: { id: StatusEnum.active },
       });
-
       user = await this.usersService.findById(user.id);
     }
 
     if (!user) {
       throw new UnprocessableEntityException({
         status: HttpStatus.UNPROCESSABLE_ENTITY,
-        errors: {
-          user: 'userNotFound',
-        },
+        errors: { user: 'userNotFound' },
       });
     }
 
-    const hash = crypto
-      .createHash('sha256')
-      .update(randomStringGenerator())
-      .digest('hex');
-
+    const sessionHash = this.generateSessionHash();
     const session = await this.sessionService.create({
       user,
-      hash,
+      hash: sessionHash,
     });
 
-    const {
-      token: jwtToken,
-      refreshToken,
-      tokenExpires,
-    } = await this.getTokensData({
+    const tokens = await this.getTokensData({
       id: user.id,
       role: user.role,
       sessionId: session.id,
-      hash,
+      hash: sessionHash,
     });
 
     return {
-      refreshToken,
-      token: jwtToken,
-      tokenExpires,
+      token: tokens.token,
+      refreshToken: tokens.refreshToken,
+      tokenExpires: tokens.tokenExpires,
       user,
     };
   }
 
+  // 2. Nhóm Đăng ký & Xác thực Email
+
+  /**
+   * Đăng ký tài khoản mới bằng Email
+   * Tạo tài khoản ở trạng thái 'Inactive' và gửi mã xác thực OTP 6 số qua Email.
+   */
   async register(dto: AuthRegisterLoginDto): Promise<void> {
-    const user = await this.usersService.create({
+    const otp = crypto.randomInt(100000, 999999).toString();
+    const otpExpiresAt = new Date(Date.now() + 5 * 60 * 1000); // Có hiệu lực 5 phút
+
+    await this.usersService.create({
       ...dto,
       email: dto.email,
       role: { id: RoleEnum.user },
       status: { id: StatusEnum.inactive },
+      otpCode: otp,
+      otpExpiresAt,
     });
 
-    const hash = await this.jwtService.signAsync(
-      {
-        confirmEmailUserId: user.id,
-      },
-      {
-        secret: this.configService.getOrThrow('auth.confirmEmailSecret', {
-          infer: true,
-        }),
-        expiresIn: this.configService.getOrThrow('auth.confirmEmailExpires', {
-          infer: true,
-        }),
-      },
-    );
-
-    await this.mailService.userSignUp({
+    await this.mailService.sendSignUpOtp({
       to: dto.email,
-      data: {
-        hash,
-      },
+      data: { otp, minutes: 5 },
     });
   }
 
-  async confirmEmail(hash: string): Promise<void> {
-    let userId: UserEntity['id'];
+  /**
+   * Xác thực mã OTP 6 số để kích hoạt tài khoản
+   */
+  async verifyOtp(dto: AuthVerifyOtpDto): Promise<void> {
+    const user = await this.usersService.findByEmail(dto.email);
 
-    try {
-      const jwtData = await this.jwtService.verifyAsync<{
-        confirmEmailUserId: UserEntity['id'];
-      }>(hash, {
-        secret: this.configService.getOrThrow('auth.confirmEmailSecret', {
-          infer: true,
-        }),
-        algorithms: ['HS256'],
-      });
-
-      userId = jwtData.confirmEmailUserId;
-    } catch {
-      throw new UnprocessableEntityException({
-        status: HttpStatus.UNPROCESSABLE_ENTITY,
-        errors: {
-          hash: `invalidHash`,
-        },
+    if (!user) {
+      throw new NotFoundException({
+        status: HttpStatus.NOT_FOUND,
+        error: 'userNotFound',
       });
     }
 
-    const user = await this.usersService.findById(userId);
+    if (user.status?.id?.toString() === StatusEnum.active.toString()) {
+      return;
+    }
 
-    if (
-      !user ||
-      user?.status?.id?.toString() !== StatusEnum.inactive.toString()
-    ) {
-      throw new NotFoundException({
-        status: HttpStatus.NOT_FOUND,
-        error: `notFound`,
+    if (!user.otpCode || user.otpCode !== dto.otp) {
+      throw new UnprocessableEntityException({
+        status: HttpStatus.UNPROCESSABLE_ENTITY,
+        errors: { otp: 'invalidOtp' },
+      });
+    }
+
+    if (!user.otpExpiresAt || new Date() > new Date(user.otpExpiresAt)) {
+      throw new UnprocessableEntityException({
+        status: HttpStatus.UNPROCESSABLE_ENTITY,
+        errors: { otp: 'otpExpired' },
       });
     }
 
     user.status = { id: StatusEnum.active } as StatusEntity;
+    user.otpCode = null;
+    user.otpExpiresAt = null;
 
     await this.usersService.update(user.id, user);
   }
 
+  /**
+   * Gửi lại mã OTP mới khi mã cũ hết hạn
+   */
+  async resendOtp(dto: AuthResendOtpDto): Promise<void> {
+    const user = await this.usersService.findByEmail(dto.email);
+
+    if (!user) {
+      throw new NotFoundException({
+        status: HttpStatus.NOT_FOUND,
+        error: 'userNotFound',
+      });
+    }
+
+    if (user.status?.id?.toString() === StatusEnum.active.toString()) {
+      throw new UnprocessableEntityException({
+        status: HttpStatus.UNPROCESSABLE_ENTITY,
+        errors: { email: 'alreadyActive' },
+      });
+    }
+
+    const otp = crypto.randomInt(100000, 999999).toString();
+    const otpExpiresAt = new Date(Date.now() + 5 * 60 * 1000);
+
+    user.otpCode = otp;
+    user.otpExpiresAt = otpExpiresAt;
+    await this.usersService.update(user.id, user);
+
+    await this.mailService.sendSignUpOtp({
+      to: dto.email,
+      data: { otp, minutes: 5 },
+    });
+  }
+
+  /**
+   * Xác nhận đổi sang địa chỉ Email mới
+   */
   async confirmNewEmail(hash: string): Promise<void> {
     let userId: UserEntity['id'];
     let newEmail: UserEntity['email'];
@@ -283,33 +301,33 @@ export class AuthService {
         }),
         algorithms: ['HS256'],
       });
-
       userId = jwtData.confirmEmailUserId;
       newEmail = jwtData.newEmail;
     } catch {
       throw new UnprocessableEntityException({
         status: HttpStatus.UNPROCESSABLE_ENTITY,
-        errors: {
-          hash: `invalidHash`,
-        },
+        errors: { hash: 'invalidHash' },
       });
     }
 
     const user = await this.usersService.findById(userId);
-
     if (!user) {
       throw new NotFoundException({
         status: HttpStatus.NOT_FOUND,
-        error: `notFound`,
+        error: 'notFound',
       });
     }
 
     user.email = newEmail;
     user.status = { id: StatusEnum.active } as StatusEntity;
-
     await this.usersService.update(user.id, user);
   }
 
+  // 3. Nhóm Khôi phục mật khẩu (Forgot & Reset)
+
+  /**
+   * Yêu cầu khôi phục mật khẩu qua Email
+   */
   async forgotPassword(email: string): Promise<void> {
     const user = await this.usersService.findByEmail(email);
 
@@ -318,29 +336,22 @@ export class AuthService {
         'auth.uniformErrors',
         { infer: true },
       );
-
       if (uniformErrors) {
         return;
       }
-
       throw new UnprocessableEntityException({
         status: HttpStatus.UNPROCESSABLE_ENTITY,
-        errors: {
-          email: 'emailNotExists',
-        },
+        errors: { email: 'emailNotExists' },
       });
     }
 
     const tokenExpiresIn = this.configService.getOrThrow('auth.forgotExpires', {
       infer: true,
     });
-
     const tokenExpires = Date.now() + ms(tokenExpiresIn);
 
     const hash = await this.jwtService.signAsync(
-      {
-        forgotUserId: user.id,
-      },
+      { forgotUserId: user.id },
       {
         secret: this.getForgotSecret(user),
         expiresIn: tokenExpiresIn,
@@ -349,13 +360,13 @@ export class AuthService {
 
     await this.mailService.forgotPassword({
       to: email,
-      data: {
-        hash,
-        tokenExpires,
-      },
+      data: { hash, tokenExpires },
     });
   }
 
+  /**
+   * Đặt lại mật khẩu mới bằng mã hash nhận được từ email
+   */
   async resetPassword(hash: string, password: string): Promise<void> {
     let userId: UserEntity['id'] | undefined;
 
@@ -363,14 +374,12 @@ export class AuthService {
       const jwtData = this.jwtService.decode<{
         forgotUserId?: UserEntity['id'];
       } | null>(hash);
-
       userId = jwtData?.forgotUserId;
     } catch {
       userId = undefined;
     }
 
     let user: NullableType<UserEntity> = null;
-
     if (userId !== undefined && userId !== null) {
       try {
         user = await this.usersService.findById(userId);
@@ -382,9 +391,7 @@ export class AuthService {
     if (!user) {
       throw new UnprocessableEntityException({
         status: HttpStatus.UNPROCESSABLE_ENTITY,
-        errors: {
-          hash: `invalidHash`,
-        },
+        errors: { hash: 'invalidHash' },
       });
     }
 
@@ -396,92 +403,128 @@ export class AuthService {
     } catch {
       throw new UnprocessableEntityException({
         status: HttpStatus.UNPROCESSABLE_ENTITY,
-        errors: {
-          hash: `invalidHash`,
-        },
+        errors: { hash: 'invalidHash' },
       });
     }
 
     user.password = password;
-
-    await this.sessionService.deleteByUserId({
-      userId: user.id,
-    });
-
+    await this.sessionService.deleteByUserId({ userId: user.id });
     await this.usersService.update(user.id, user);
   }
 
+  // 4. Nhóm Quản lý phiên (Refresh Token & Logout)
+
+  /**
+   * Cấp lại Access Token mới bằng Refresh Token (Token Rotation)
+   */
+  async refreshToken(
+    data: Pick<JwtRefreshPayloadType, 'sessionId' | 'hash'>,
+  ): Promise<Omit<LoginResponseDto, 'user'>> {
+    const newSessionHash = this.generateSessionHash();
+
+    const session = await this.sessionService.updateByHash(
+      { id: data.sessionId, hash: data.hash },
+      { hash: newSessionHash },
+    );
+
+    if (!session) {
+      throw new UnauthorizedException();
+    }
+
+    const user = await this.usersService.findById(session.user.id);
+    if (!user?.role) {
+      throw new UnauthorizedException();
+    }
+
+    const tokens = await this.getTokensData({
+      id: session.user.id,
+      role: { id: user.role.id } as RoleEntity,
+      sessionId: session.id,
+      hash: newSessionHash,
+    });
+
+    return {
+      token: tokens.token,
+      refreshToken: tokens.refreshToken,
+      tokenExpires: tokens.tokenExpires,
+    };
+  }
+
+  /**
+   * Đăng xuất phiên làm việc hiện tại: Xóa Session khỏi Database
+   */
+  async logout(data: Pick<JwtPayloadType, 'sessionId'>): Promise<void> {
+    await this.sessionService.deleteById(data.sessionId);
+  }
+
+  // 5. Nhóm Hồ sơ người dùng hiện tại (Me & Update)
+
+  /**
+   * Lấy thông tin cá nhân của User từ JWT payload
+   */
   async me(userJwtPayload: JwtPayloadType): Promise<NullableType<UserEntity>> {
     return this.usersService.findById(userJwtPayload.id);
   }
 
+  /**
+   * Cập nhật thông tin cá nhân hoặc Đổi mật khẩu
+   */
   async update(
     userJwtPayload: JwtPayloadType,
     userDto: AuthUpdateDto,
   ): Promise<NullableType<UserEntity>> {
     const currentUser = await this.usersService.findById(userJwtPayload.id);
-
     if (!currentUser) {
       throw new UnprocessableEntityException({
         status: HttpStatus.UNPROCESSABLE_ENTITY,
-        errors: {
-          user: 'userNotFound',
-        },
+        errors: { user: 'userNotFound' },
       });
     }
 
+    // Đổi mật khẩu
     if (userDto.password) {
       if (!userDto.oldPassword) {
         throw new UnprocessableEntityException({
           status: HttpStatus.UNPROCESSABLE_ENTITY,
-          errors: {
-            oldPassword: 'missingOldPassword',
-          },
+          errors: { oldPassword: 'missingOldPassword' },
         });
       }
 
       if (!currentUser.password) {
         throw new UnprocessableEntityException({
           status: HttpStatus.UNPROCESSABLE_ENTITY,
-          errors: {
-            oldPassword: 'incorrectOldPassword',
-          },
+          errors: { oldPassword: 'incorrectOldPassword' },
         });
       }
 
-      const isValidOldPassword = await bcrypt.compare(
+      const isOldPasswordCorrect = await bcrypt.compare(
         userDto.oldPassword,
         currentUser.password,
       );
-
-      if (!isValidOldPassword) {
+      if (!isOldPasswordCorrect) {
         throw new UnprocessableEntityException({
           status: HttpStatus.UNPROCESSABLE_ENTITY,
-          errors: {
-            oldPassword: 'incorrectOldPassword',
-          },
-        });
-      } else {
-        await this.sessionService.deleteByUserIdWithExclude({
-          userId: currentUser.id,
-          excludeSessionId: userJwtPayload.sessionId,
+          errors: { oldPassword: 'incorrectOldPassword' },
         });
       }
+
+      await this.sessionService.deleteByUserIdWithExclude({
+        userId: currentUser.id,
+        excludeSessionId: userJwtPayload.sessionId,
+      });
     }
 
+    // Đổi email
     if (userDto.email && userDto.email !== currentUser.email) {
       const userByEmail = await this.usersService.findByEmail(userDto.email);
-
       if (userByEmail && userByEmail.id !== currentUser.id) {
         throw new UnprocessableEntityException({
           status: HttpStatus.UNPROCESSABLE_ENTITY,
-          errors: {
-            email: 'emailExists',
-          },
+          errors: { email: 'emailExists' },
         });
       }
 
-      const hash = await this.jwtService.signAsync(
+      const confirmHash = await this.jwtService.signAsync(
         {
           confirmEmailUserId: currentUser.id,
           newEmail: userDto.email,
@@ -498,9 +541,7 @@ export class AuthService {
 
       await this.mailService.confirmNewEmail({
         to: userDto.email,
-        data: {
-          hash,
-        },
+        data: { hash: confirmHash },
       });
     }
 
@@ -508,55 +549,31 @@ export class AuthService {
     delete userDto.oldPassword;
 
     await this.usersService.update(userJwtPayload.id, userDto);
-
     return this.usersService.findById(userJwtPayload.id);
   }
 
-  async refreshToken(
-    data: Pick<JwtRefreshPayloadType, 'sessionId' | 'hash'>,
-  ): Promise<Omit<LoginResponseDto, 'user'>> {
-    const hash = crypto
-      .createHash('sha256')
-      .update(randomStringGenerator())
-      .digest('hex');
-
-    const session = await this.sessionService.updateByHash(
-      { id: data.sessionId, hash: data.hash },
-      { hash },
-    );
-
-    if (!session) {
-      throw new UnauthorizedException();
-    }
-
-    const user = await this.usersService.findById(session.user.id);
-
-    if (!user?.role) {
-      throw new UnauthorizedException();
-    }
-
-    const { token, refreshToken, tokenExpires } = await this.getTokensData({
-      id: session.user.id,
-      role: { id: user.role.id } as RoleEntity,
-      sessionId: session.id,
-      hash,
-    });
-
-    return {
-      token,
-      refreshToken,
-      tokenExpires,
-    };
-  }
-
+  /**
+   * Xóa mềm (Soft Delete) tài khoản người dùng
+   */
   async softDelete(userJwtPayload: JwtPayloadType): Promise<void> {
     await this.usersService.remove(userJwtPayload.id);
   }
 
-  async logout(data: Pick<JwtPayloadType, 'sessionId'>) {
-    return this.sessionService.deleteById(data.sessionId);
+  // 6. Các hàm tiện ích riêng (Private Helpers)
+
+  /**
+   * Sinh chuỗi SHA-256 ngẫu nhiên đại diện cho Session
+   */
+  private generateSessionHash(): string {
+    return crypto
+      .createHash('sha256')
+      .update(randomStringGenerator())
+      .digest('hex');
   }
 
+  /**
+   * Chuẩn hóa lỗi đăng nhập trả về mã 422 Unprocessable Entity
+   */
   private invalidLoginException(
     errors: Record<string, string>,
   ): UnprocessableEntityException {
@@ -575,28 +592,32 @@ export class AuthService {
     });
   }
 
+  /**
+   * Tạo secret động cho luồng quên mật khẩu: kết hợp bí mật gốc + mật khẩu hiện tại
+   */
   private getForgotSecret(user: UserEntity): string {
     const forgotSecret = this.configService.getOrThrow('auth.forgotSecret', {
       infer: true,
     });
-
     return `${forgotSecret}${user.password ?? ''}`;
   }
 
+  /**
+   * Ký đồng thời Access Token (1h) và Refresh Token (30d)
+   */
   private async getTokensData(data: {
     id: UserEntity['id'];
     role: UserEntity['role'];
     sessionId: SessionEntity['id'];
     hash: SessionEntity['hash'];
-  }) {
+  }): Promise<{ token: string; refreshToken: string; tokenExpires: number }> {
     const tokenExpiresIn = this.configService.getOrThrow('auth.expires', {
       infer: true,
     });
-
     const tokenExpires = Date.now() + ms(tokenExpiresIn);
 
     const [token, refreshToken] = await Promise.all([
-      await this.jwtService.signAsync(
+      this.jwtService.signAsync(
         {
           id: data.id,
           role: data.role,
@@ -607,7 +628,7 @@ export class AuthService {
           expiresIn: tokenExpiresIn,
         },
       ),
-      await this.jwtService.signAsync(
+      this.jwtService.signAsync(
         {
           sessionId: data.sessionId,
           hash: data.hash,
