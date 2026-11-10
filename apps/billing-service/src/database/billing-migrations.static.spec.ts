@@ -90,6 +90,8 @@ describe('Billing migrations (static safety checks)', () => {
       'BillingSubscriptionRenewalAttempt1794096000008',
       'BillingLuckySpinConfigAndIdempotency1794096000009',
       'BillingProductViewSessionIndexes1794096000010',
+      'BillingRewardVideoAndSettings1794096000011',
+      'BillingReferralAndRewardRecord1794096000012',
     ]);
   });
 

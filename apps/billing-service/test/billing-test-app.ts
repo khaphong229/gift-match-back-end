@@ -350,6 +350,152 @@ export interface SimProductViewSessionRow {
   is_rewarded: boolean;
 }
 
+export interface SimRewardVideoRow {
+  id: string;
+  title: string;
+  description: string | null;
+  video_url: string;
+  thumbnail_url: string;
+  duration_seconds: number;
+  aspect_ratio: string;
+  display_order: number;
+  status: string;
+  version: number;
+  created_by_admin_id: number | null;
+  updated_by_admin_id: number | null;
+  published_at: Date | null;
+  paused_at: Date | null;
+  unpublished_at: Date | null;
+  audit_metadata: Record<string, unknown>;
+  created_at: Date;
+  updated_at: Date;
+}
+
+export interface SimVideoRewardSettingsRow {
+  id: number;
+  version: number;
+  status: string;
+  enabled: boolean;
+  coin_per_view: number;
+  min_watch_seconds: number;
+  max_coin_per_day: number;
+  repeat_reward_allowed: boolean;
+  effective_at: Date;
+  updated_by_admin_id: number | null;
+  change_reason: string | null;
+  audit_metadata: Record<string, unknown>;
+  created_at: Date;
+  updated_at: Date;
+}
+
+export interface SimRewardVideoSessionRow {
+  id: string;
+  user_id: number;
+  video_id: string;
+  watch_date: string;
+  settings_version: number;
+  video_version: number;
+  reward_snapshot: Record<string, unknown>;
+  started_at: Date;
+  last_heartbeat_at: Date | null;
+  watched_seconds: number;
+  completed_at: Date | null;
+  status: string;
+  is_rewarded: boolean;
+  coins_rewarded: number;
+  reward_ledger_id: string | null;
+  idempotency_key: string | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+export interface SimReferralRewardConfigRow {
+  id: number;
+  version: number;
+  status: string;
+  enabled: boolean;
+  eligible_stage: string;
+  referrer_reward_coin: number;
+  referee_reward_coin: number;
+  effective_at: Date;
+  updated_by_admin_id: number | null;
+  change_reason: string | null;
+  audit_metadata: Record<string, unknown>;
+  created_at: Date;
+  updated_at: Date;
+}
+
+export interface SimReferralCodeMappingRow {
+  user_id: number;
+  referral_code: string;
+  is_active: boolean;
+  created_at: Date;
+  updated_at: Date;
+}
+
+export interface SimReferralRewardRecordRow {
+  id: string;
+  referrer_user_id: number;
+  referred_user_id: number;
+  referral_code: string;
+  reward_stage: string;
+  event_id: string | null;
+  source_service: string;
+  config_version: number;
+  reward_snapshot: Record<string, unknown>;
+  status: string;
+  referrer_coins_rewarded: number;
+  referee_coins_rewarded: number;
+  referrer_ledger_id: string | null;
+  referee_ledger_id: string | null;
+  idempotency_key: string | null;
+  qualified_at: Date | null;
+  rewarded_at: Date | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+const DEFAULT_SIM_REFERRAL_REWARD_CONFIGS: SimReferralRewardConfigRow[] = [
+  {
+    id: 1,
+    version: 1,
+    status: 'ACTIVE',
+    enabled: false,
+    eligible_stage: 'FIRST_QUALIFIED_ACTION',
+    referrer_reward_coin: 50,
+    referee_reward_coin: 20,
+    effective_at: new Date('2026-04-20T00:00:00.000Z'),
+    updated_by_admin_id: null,
+    change_reason:
+      'Default v1 fail-closed referral reward settings (POLICY_BLOCKED until approved)',
+    audit_metadata: {
+      seededBy: '1794096000012-BillingReferralAndRewardRecord',
+    },
+    created_at: new Date('2026-04-20T00:00:00.000Z'),
+    updated_at: new Date('2026-04-20T00:00:00.000Z'),
+  },
+];
+
+const DEFAULT_SIM_VIDEO_REWARD_SETTINGS: SimVideoRewardSettingsRow[] = [
+  {
+    id: 1,
+    version: 1,
+    status: 'ACTIVE',
+    enabled: false,
+    coin_per_view: 10,
+    min_watch_seconds: 15,
+    max_coin_per_day: 50,
+    repeat_reward_allowed: false,
+    effective_at: new Date('2026-04-20T00:00:00.000Z'),
+    updated_by_admin_id: null,
+    change_reason:
+      'Default v1 fail-closed video reward settings (production disabled by default)',
+    audit_metadata: { seededBy: '1794096000011-BillingRewardVideoAndSettings' },
+    created_at: new Date('2026-04-20T00:00:00.000Z'),
+    updated_at: new Date('2026-04-20T00:00:00.000Z'),
+  },
+];
+
 const DEFAULT_SIM_SPIN_CONFIGS: SimLuckySpinConfigRow[] = [
   {
     id: 1,
@@ -432,6 +578,12 @@ interface SimState {
   spinRewards: SimLuckySpinRewardRow[];
   spinLogs: SimLuckySpinLogRow[];
   productViewSessions: SimProductViewSessionRow[];
+  rewardVideos: SimRewardVideoRow[];
+  videoRewardSettings: SimVideoRewardSettingsRow[];
+  rewardVideoSessions: SimRewardVideoSessionRow[];
+  referralConfigs: SimReferralRewardConfigRow[];
+  referralCodeMappings: SimReferralCodeMappingRow[];
+  referralRecords: SimReferralRewardRecordRow[];
   nextLedgerId: number;
   nextCheckinId: number;
   nextSubscriptionId: number;
@@ -440,6 +592,7 @@ interface SimState {
   nextOutboxSeq: number;
   nextSupportedBankId: number;
   nextSpinLogId: number;
+  nextVideoRewardSettingsId: number;
 }
 
 function cloneState(state: SimState): SimState {
@@ -495,6 +648,29 @@ function cloneState(state: SimState): SimState {
       reward_snapshot: sl.reward_snapshot ? { ...sl.reward_snapshot } : null,
     })),
     productViewSessions: state.productViewSessions.map((pvs) => ({ ...pvs })),
+    rewardVideos: state.rewardVideos.map((rv) => ({
+      ...rv,
+      audit_metadata: { ...rv.audit_metadata },
+    })),
+    videoRewardSettings: state.videoRewardSettings.map((vrs) => ({
+      ...vrs,
+      audit_metadata: { ...vrs.audit_metadata },
+    })),
+    rewardVideoSessions: state.rewardVideoSessions.map((rvs) => ({
+      ...rvs,
+      reward_snapshot: { ...rvs.reward_snapshot },
+    })),
+    referralConfigs: state.referralConfigs.map((rc) => ({
+      ...rc,
+      audit_metadata: { ...rc.audit_metadata },
+    })),
+    referralCodeMappings: state.referralCodeMappings.map((rcm) => ({
+      ...rcm,
+    })),
+    referralRecords: state.referralRecords.map((rr) => ({
+      ...rr,
+      reward_snapshot: { ...rr.reward_snapshot },
+    })),
     nextLedgerId: state.nextLedgerId,
     nextCheckinId: state.nextCheckinId,
     nextSubscriptionId: state.nextSubscriptionId,
@@ -503,6 +679,7 @@ function cloneState(state: SimState): SimState {
     nextOutboxSeq: state.nextOutboxSeq,
     nextSupportedBankId: state.nextSupportedBankId,
     nextSpinLogId: state.nextSpinLogId,
+    nextVideoRewardSettingsId: state.nextVideoRewardSettingsId,
   };
 }
 
@@ -649,6 +826,18 @@ export function createInMemoryWalletDataSource(
     })),
     spinLogs: [],
     productViewSessions: [],
+    rewardVideos: [],
+    videoRewardSettings: DEFAULT_SIM_VIDEO_REWARD_SETTINGS.map((vrs) => ({
+      ...vrs,
+      audit_metadata: { ...vrs.audit_metadata },
+    })),
+    rewardVideoSessions: [],
+    referralConfigs: DEFAULT_SIM_REFERRAL_REWARD_CONFIGS.map((rc) => ({
+      ...rc,
+      audit_metadata: { ...rc.audit_metadata },
+    })),
+    referralCodeMappings: [],
+    referralRecords: [],
     nextLedgerId: initialLedgers.length + 1,
     nextCheckinId: initialCheckins.length + 1,
     nextSubscriptionId: initialSubscriptions.length + 1,
@@ -657,6 +846,7 @@ export function createInMemoryWalletDataSource(
     nextOutboxSeq: 1,
     nextSupportedBankId: initialSupportedBanks.length + 1,
     nextSpinLogId: 1,
+    nextVideoRewardSettingsId: 2,
   };
 
   let txLock: Promise<void> = Promise.resolve();
@@ -2811,6 +3001,842 @@ export function createInMemoryWalletDataSource(
             ? params[10]
             : new Date(String(params[10] ?? Date.now()));
         return Promise.resolve([{ ...target }]);
+      }
+
+      // --- reward_video ---
+      if (
+        normalized.startsWith(
+          'SELECT COUNT(*)::int AS total FROM reward_video rv',
+        )
+      ) {
+        const statusFilter =
+          params[0] !== null && params[0] !== undefined
+            ? String(params[0])
+            : null;
+        const searchLike =
+          params[1] !== null && params[1] !== undefined
+            ? String(params[1]).replace(/^%|%$/g, '').toLowerCase()
+            : null;
+        const filtered = state.rewardVideos.filter((rv) => {
+          if (statusFilter && rv.status !== statusFilter) {
+            return false;
+          }
+          if (searchLike && !rv.title.toLowerCase().includes(searchLike)) {
+            return false;
+          }
+          return true;
+        });
+        return Promise.resolve([{ total: filtered.length }]);
+      }
+
+      if (normalized.includes('FROM reward_video rv')) {
+        if (normalized.includes("WHERE rv.status = 'PUBLISHED'")) {
+          const limit = Number(params[0] ?? 11);
+          const offset = Number(params[1] ?? 0);
+          const rows = state.rewardVideos
+            .filter((rv) => rv.status === 'PUBLISHED')
+            .slice()
+            .sort(
+              (a, b) =>
+                a.display_order - b.display_order ||
+                b.created_at.getTime() - a.created_at.getTime() ||
+                b.id.localeCompare(a.id),
+            )
+            .slice(offset, offset + limit)
+            .map((rv) => ({
+              ...rv,
+              audit_metadata: { ...rv.audit_metadata },
+            }));
+          return Promise.resolve(rows);
+        }
+
+        const statusFilter =
+          params[0] !== null && params[0] !== undefined
+            ? String(params[0])
+            : null;
+        const searchLike =
+          params[1] !== null && params[1] !== undefined
+            ? String(params[1]).replace(/^%|%$/g, '').toLowerCase()
+            : null;
+        const limit = Number(params[2] ?? 20);
+        const offset = Number(params[3] ?? 0);
+        const rows = state.rewardVideos
+          .filter((rv) => {
+            if (statusFilter && rv.status !== statusFilter) {
+              return false;
+            }
+            if (searchLike && !rv.title.toLowerCase().includes(searchLike)) {
+              return false;
+            }
+            return true;
+          })
+          .slice()
+          .sort(
+            (a, b) =>
+              a.display_order - b.display_order ||
+              b.created_at.getTime() - a.created_at.getTime() ||
+              b.id.localeCompare(a.id),
+          )
+          .slice(offset, offset + limit)
+          .map((rv) => ({
+            ...rv,
+            audit_metadata: { ...rv.audit_metadata },
+          }));
+        return Promise.resolve(rows);
+      }
+
+      if (
+        normalized.includes('FROM reward_video WHERE id = $1') ||
+        (normalized.includes('FROM reward_video') &&
+          !normalized.includes('reward_video_session') &&
+          normalized.includes('WHERE id = $1'))
+      ) {
+        const videoId = String(params[0]);
+        const found = state.rewardVideos.find((rv) => rv.id === videoId);
+        return Promise.resolve(
+          found
+            ? [
+                {
+                  ...found,
+                  audit_metadata: { ...found.audit_metadata },
+                },
+              ]
+            : [],
+        );
+      }
+
+      if (
+        normalized.startsWith('INSERT INTO reward_video ') ||
+        normalized.startsWith('INSERT INTO reward_video(')
+      ) {
+        const now =
+          params[14] instanceof Date
+            ? params[14]
+            : new Date(String(params[14] ?? Date.now()));
+        const row: SimRewardVideoRow = {
+          id: String(params[0]),
+          title: String(params[1]),
+          description:
+            params[2] !== null && params[2] !== undefined
+              ? String(params[2])
+              : null,
+          video_url: String(params[3]),
+          thumbnail_url: String(params[4]),
+          duration_seconds: Number(params[5]),
+          aspect_ratio: String(params[6] ?? '9:16'),
+          display_order: Number(params[7] ?? 0),
+          status: String(params[8] ?? 'DRAFT'),
+          version: 1,
+          created_by_admin_id:
+            params[9] !== null && params[9] !== undefined
+              ? Number(params[9])
+              : null,
+          updated_by_admin_id:
+            params[9] !== null && params[9] !== undefined
+              ? Number(params[9])
+              : null,
+          published_at:
+            params[10] instanceof Date
+              ? params[10]
+              : params[10]
+                ? new Date(String(params[10]))
+                : null,
+          paused_at:
+            params[11] instanceof Date
+              ? params[11]
+              : params[11]
+                ? new Date(String(params[11]))
+                : null,
+          unpublished_at:
+            params[12] instanceof Date
+              ? params[12]
+              : params[12]
+                ? new Date(String(params[12]))
+                : null,
+          audit_metadata:
+            typeof params[13] === 'string'
+              ? (JSON.parse(params[13]) as Record<string, unknown>)
+              : ((params[13] as Record<string, unknown> | null) ?? {}),
+          created_at: now,
+          updated_at: now,
+        };
+        state.rewardVideos.push(row);
+        return Promise.resolve([
+          { ...row, audit_metadata: { ...row.audit_metadata } },
+        ]);
+      }
+
+      if (normalized.startsWith('UPDATE reward_video ')) {
+        const videoId = String(params[0]);
+        const expectedVersion = Number(params[1]);
+        const target = state.rewardVideos.find(
+          (rv) => rv.id === videoId && rv.version === expectedVersion,
+        );
+        if (!target) {
+          return Promise.resolve([]);
+        }
+        target.title = String(params[2]);
+        target.description =
+          params[3] !== null && params[3] !== undefined
+            ? String(params[3])
+            : null;
+        target.video_url = String(params[4]);
+        target.thumbnail_url = String(params[5]);
+        target.duration_seconds = Number(params[6]);
+        target.aspect_ratio = String(params[7] ?? '9:16');
+        target.display_order = Number(params[8] ?? 0);
+        target.status = String(params[9]);
+        target.version += 1;
+        target.updated_by_admin_id =
+          params[10] !== null && params[10] !== undefined
+            ? Number(params[10])
+            : null;
+        target.published_at =
+          params[11] instanceof Date
+            ? params[11]
+            : params[11]
+              ? new Date(String(params[11]))
+              : null;
+        target.paused_at =
+          params[12] instanceof Date
+            ? params[12]
+            : params[12]
+              ? new Date(String(params[12]))
+              : null;
+        target.unpublished_at =
+          params[13] instanceof Date
+            ? params[13]
+            : params[13]
+              ? new Date(String(params[13]))
+              : null;
+        target.audit_metadata =
+          typeof params[14] === 'string'
+            ? (JSON.parse(params[14]) as Record<string, unknown>)
+            : ((params[14] as Record<string, unknown> | null) ?? {});
+        target.updated_at =
+          params[15] instanceof Date
+            ? params[15]
+            : new Date(String(params[15] ?? Date.now()));
+        return Promise.resolve([
+          { ...target, audit_metadata: { ...target.audit_metadata } },
+        ]);
+      }
+
+      // --- reward_video_session ---
+      if (
+        normalized.startsWith(
+          'SELECT COUNT(*)::int AS total FROM reward_video_session rvs WHERE rvs.video_id = $1',
+        )
+      ) {
+        const videoId = String(params[0]);
+        const count = state.rewardVideoSessions.filter(
+          (s) => s.video_id === videoId,
+        ).length;
+        return Promise.resolve([{ total: count }]);
+      }
+
+      if (
+        normalized.includes('AS earned_today') &&
+        normalized.includes('AS rewarded_sessions_today') &&
+        normalized.includes('FROM reward_video_session rvs')
+      ) {
+        const userId = Number(params[0]);
+        const videoId =
+          params[1] !== null && params[1] !== undefined
+            ? String(params[1])
+            : null;
+        const watchDate = String(params[2]);
+        const userRewardedToday = state.rewardVideoSessions.filter(
+          (s) =>
+            s.user_id === userId && s.watch_date === watchDate && s.is_rewarded,
+        );
+        const earnedToday = userRewardedToday.reduce(
+          (sum, s) => sum + Number(s.coins_rewarded ?? 0),
+          0,
+        );
+        const rewardedSessionsToday = userRewardedToday.length;
+        const videoRewardedTodayCount = videoId
+          ? userRewardedToday.filter((s) => s.video_id === videoId).length
+          : 0;
+        return Promise.resolve([
+          {
+            earned_today: earnedToday,
+            rewarded_sessions_today: rewardedSessionsToday,
+            video_rewarded_today_count: videoRewardedTodayCount,
+          },
+        ]);
+      }
+
+      if (normalized.startsWith('INSERT INTO reward_video_session')) {
+        const now =
+          params[7] instanceof Date
+            ? params[7]
+            : new Date(String(params[7] ?? Date.now()));
+        const row: SimRewardVideoSessionRow = {
+          id: String(params[0]),
+          user_id: Number(params[1]),
+          video_id: String(params[2]),
+          watch_date: String(params[3]),
+          settings_version: Number(params[4] ?? 1),
+          video_version: Number(params[5] ?? 1),
+          reward_snapshot:
+            typeof params[6] === 'string'
+              ? (JSON.parse(params[6]) as Record<string, unknown>)
+              : ((params[6] as Record<string, unknown> | null) ?? {}),
+          started_at: now,
+          last_heartbeat_at: null,
+          watched_seconds: 0,
+          completed_at: null,
+          status: String(params[8] ?? 'STARTED'),
+          is_rewarded: false,
+          coins_rewarded: 0,
+          reward_ledger_id: null,
+          idempotency_key: null,
+          created_at: now,
+          updated_at: now,
+        };
+        state.rewardVideoSessions.push(row);
+        return Promise.resolve([
+          { ...row, reward_snapshot: { ...row.reward_snapshot } },
+        ]);
+      }
+
+      if (normalized.startsWith('UPDATE reward_video_session')) {
+        if (normalized.includes('SET watched_seconds = $2')) {
+          const sessionId = String(params[0]);
+          const watchedSeconds = Number(params[1]);
+          const lastHeartbeatAt =
+            params[2] instanceof Date
+              ? params[2]
+              : new Date(String(params[2] ?? Date.now()));
+          const rewardSnapshot =
+            typeof params[3] === 'string'
+              ? (JSON.parse(params[3]) as Record<string, unknown>)
+              : ((params[3] as Record<string, unknown> | null) ?? {});
+          const target = state.rewardVideoSessions.find(
+            (s) => s.id === sessionId && !s.is_rewarded,
+          );
+          if (!target) {
+            return Promise.resolve([]);
+          }
+          target.watched_seconds = watchedSeconds;
+          target.last_heartbeat_at = lastHeartbeatAt;
+          target.reward_snapshot = rewardSnapshot;
+          target.updated_at = lastHeartbeatAt;
+          return Promise.resolve([
+            { ...target, reward_snapshot: { ...target.reward_snapshot } },
+          ]);
+        }
+
+        if (
+          normalized.includes("SET status = 'COMPLETED'") &&
+          normalized.includes('is_rewarded = TRUE')
+        ) {
+          const sessionId = String(params[0]);
+          const coinsRewarded = Number(params[1]);
+          const rewardLedgerId =
+            params[2] !== null && params[2] !== undefined
+              ? String(params[2])
+              : null;
+          const idempotencyKey =
+            params[3] !== null && params[3] !== undefined
+              ? String(params[3])
+              : null;
+          const completedAt =
+            params[4] instanceof Date
+              ? params[4]
+              : new Date(String(params[4] ?? Date.now()));
+          const target = state.rewardVideoSessions.find(
+            (s) => s.id === sessionId && !s.is_rewarded,
+          );
+          if (!target) {
+            return Promise.resolve([]);
+          }
+          if (
+            idempotencyKey &&
+            state.rewardVideoSessions.some(
+              (s) =>
+                s.id !== target.id &&
+                s.user_id === target.user_id &&
+                s.idempotency_key === idempotencyKey,
+            )
+          ) {
+            const dupErr = new Error(
+              'duplicate key value violates unique constraint "uq_reward_video_session_idempotency"',
+            ) as Error & { code?: string };
+            dupErr.code = '23505';
+            return Promise.reject(dupErr);
+          }
+          target.status = 'COMPLETED';
+          target.is_rewarded = true;
+          target.coins_rewarded = coinsRewarded;
+          target.reward_ledger_id = rewardLedgerId;
+          target.idempotency_key = idempotencyKey;
+          target.completed_at = completedAt;
+          target.updated_at = completedAt;
+          return Promise.resolve([{ id: target.id }]);
+        }
+
+        if (normalized.includes('SET started_at = $1')) {
+          const startedAt =
+            params[0] instanceof Date ? params[0] : new Date(String(params[0]));
+          if (normalized.includes('watched_seconds = $2')) {
+            const watchedSeconds = Number(params[1]);
+            const sessionId = String(params[2]);
+            const target = state.rewardVideoSessions.find(
+              (s) => s.id === sessionId,
+            );
+            if (target) {
+              target.started_at = startedAt;
+              target.watched_seconds = watchedSeconds;
+              target.last_heartbeat_at = startedAt;
+            }
+          } else {
+            const sessionId = String(params[1]);
+            const target = state.rewardVideoSessions.find(
+              (s) => s.id === sessionId,
+            );
+            if (target) {
+              target.started_at = startedAt;
+            }
+          }
+          return Promise.resolve([]);
+        }
+      }
+
+      if (normalized.includes('FROM reward_video_session')) {
+        if (normalized.includes('WHERE id = $1')) {
+          const sessionId = String(params[0]);
+          const found = state.rewardVideoSessions.find(
+            (s) => s.id === sessionId,
+          );
+          return Promise.resolve(
+            found
+              ? [{ ...found, reward_snapshot: { ...found.reward_snapshot } }]
+              : [],
+          );
+        }
+        return Promise.resolve(
+          state.rewardVideoSessions.map((s) => ({
+            ...s,
+            reward_snapshot: { ...s.reward_snapshot },
+          })),
+        );
+      }
+
+      // --- video_reward_settings ---
+      if (normalized.includes('FROM video_reward_settings')) {
+        if (normalized.includes("WHERE status = 'ACTIVE'")) {
+          const active = state.videoRewardSettings
+            .filter((s) => s.status === 'ACTIVE')
+            .slice()
+            .sort((a, b) => b.version - a.version || b.id - a.id)[0];
+          return Promise.resolve(
+            active
+              ? [{ ...active, audit_metadata: { ...active.audit_metadata } }]
+              : [],
+          );
+        }
+        const limit = Number(params[0] ?? 20);
+        const rows = state.videoRewardSettings
+          .slice()
+          .sort((a, b) => b.version - a.version || b.id - a.id)
+          .slice(0, limit)
+          .map((s) => ({
+            ...s,
+            audit_metadata: { ...s.audit_metadata },
+          }));
+        return Promise.resolve(rows);
+      }
+
+      if (
+        normalized.startsWith(
+          "UPDATE video_reward_settings SET status = 'ARCHIVED'",
+        )
+      ) {
+        const now =
+          params[0] instanceof Date
+            ? params[0]
+            : new Date(String(params[0] ?? Date.now()));
+        for (const row of state.videoRewardSettings) {
+          if (row.status === 'ACTIVE') {
+            row.status = 'ARCHIVED';
+            row.updated_at = now;
+          }
+        }
+        return Promise.resolve([]);
+      }
+
+      if (normalized.startsWith('INSERT INTO video_reward_settings')) {
+        const version = Number(params[0]);
+        if (state.videoRewardSettings.some((s) => s.version === version)) {
+          const dupErr = new Error(
+            'duplicate key value violates unique constraint "uq_video_reward_settings_version"',
+          ) as Error & { code?: string };
+          dupErr.code = '23505';
+          return Promise.reject(dupErr);
+        }
+        if (state.videoRewardSettings.some((s) => s.status === 'ACTIVE')) {
+          const dupErr = new Error(
+            'duplicate key value violates unique constraint "uq_video_reward_settings_single_active"',
+          ) as Error & { code?: string };
+          dupErr.code = '23505';
+          return Promise.reject(dupErr);
+        }
+        const now =
+          params[10] instanceof Date
+            ? params[10]
+            : new Date(String(params[10] ?? Date.now()));
+        const row: SimVideoRewardSettingsRow = {
+          id: state.nextVideoRewardSettingsId,
+          version,
+          status: 'ACTIVE',
+          enabled: Boolean(params[1]),
+          coin_per_view: Number(params[2]),
+          min_watch_seconds: Number(params[3]),
+          max_coin_per_day: Number(params[4]),
+          repeat_reward_allowed: Boolean(params[5]),
+          effective_at:
+            params[6] instanceof Date
+              ? params[6]
+              : new Date(String(params[6] ?? now)),
+          updated_by_admin_id:
+            params[7] !== null && params[7] !== undefined
+              ? Number(params[7])
+              : null,
+          change_reason:
+            params[8] !== null && params[8] !== undefined
+              ? String(params[8])
+              : null,
+          audit_metadata:
+            typeof params[9] === 'string'
+              ? (JSON.parse(params[9]) as Record<string, unknown>)
+              : ((params[9] as Record<string, unknown> | null) ?? {}),
+          created_at: now,
+          updated_at: now,
+        };
+        state.nextVideoRewardSettingsId += 1;
+        state.videoRewardSettings.push(row);
+        return Promise.resolve([
+          { ...row, audit_metadata: { ...row.audit_metadata } },
+        ]);
+      }
+
+      // --- referral_reward_config ---
+      if (normalized.includes('FROM referral_reward_config')) {
+        const active = state.referralConfigs
+          .filter((rc) => rc.status === 'ACTIVE')
+          .slice()
+          .sort((a, b) => b.version - a.version || b.id - a.id)[0];
+        return Promise.resolve(
+          active
+            ? [{ ...active, audit_metadata: { ...active.audit_metadata } }]
+            : [],
+        );
+      }
+
+      // --- referral_code_mapping ---
+      if (normalized.includes('FROM referral_code_mapping')) {
+        if (normalized.includes('WHERE user_id = $1')) {
+          const userId = Number(params[0]);
+          const found = state.referralCodeMappings.find(
+            (m) => m.user_id === userId,
+          );
+          return Promise.resolve(found ? [{ ...found }] : []);
+        }
+        if (normalized.includes('WHERE referral_code = $1')) {
+          const code = String(params[0]);
+          const found = state.referralCodeMappings.find(
+            (m) => m.referral_code === code,
+          );
+          return Promise.resolve(found ? [{ ...found }] : []);
+        }
+      }
+
+      if (normalized.startsWith('INSERT INTO referral_code_mapping')) {
+        const userId = Number(params[0]);
+        const referralCode = String(params[1]);
+        const now =
+          params[2] instanceof Date
+            ? params[2]
+            : new Date(String(params[2] ?? Date.now()));
+        const existingByUser = state.referralCodeMappings.find(
+          (m) => m.user_id === userId,
+        );
+        if (existingByUser) {
+          return Promise.resolve([{ ...existingByUser }]);
+        }
+        if (
+          state.referralCodeMappings.some(
+            (m) => m.referral_code === referralCode && m.user_id !== userId,
+          )
+        ) {
+          const dupErr = new Error(
+            'duplicate key value violates unique constraint "referral_code_mapping_referral_code_key"',
+          ) as Error & { code?: string };
+          dupErr.code = '23505';
+          return Promise.reject(dupErr);
+        }
+        const row: SimReferralCodeMappingRow = {
+          user_id: userId,
+          referral_code: referralCode,
+          is_active: true,
+          created_at: now,
+          updated_at: now,
+        };
+        state.referralCodeMappings.push(row);
+        return Promise.resolve([{ ...row }]);
+      }
+
+      // --- referral_reward_record ---
+      if (
+        normalized.includes('AS total_invited_count') &&
+        normalized.includes('FROM referral_reward_record rrr')
+      ) {
+        const userId = Number(params[0]);
+        const asReferrer = state.referralRecords.filter(
+          (r) => r.referrer_user_id === userId,
+        );
+        const distinctInvited = new Set(
+          asReferrer.map((r) => r.referred_user_id),
+        );
+        const rewardedInvited = new Set(
+          asReferrer
+            .filter((r) => r.status === 'REWARDED')
+            .map((r) => r.referred_user_id),
+        );
+        const pendingInvited = new Set(
+          asReferrer
+            .filter(
+              (r) =>
+                (r.status === 'PENDING_ELIGIBILITY' ||
+                  r.status === 'POLICY_BLOCKED') &&
+                !rewardedInvited.has(r.referred_user_id),
+            )
+            .map((r) => r.referred_user_id),
+        );
+        const coinsAsReferrer = asReferrer
+          .filter((r) => r.status === 'REWARDED')
+          .reduce((sum, r) => sum + Number(r.referrer_coins_rewarded ?? 0), 0);
+        const coinsAsReferee = state.referralRecords
+          .filter(
+            (r) => r.referred_user_id === userId && r.status === 'REWARDED',
+          )
+          .reduce((sum, r) => sum + Number(r.referee_coins_rewarded ?? 0), 0);
+        return Promise.resolve([
+          {
+            total_invited_count: distinctInvited.size,
+            rewarded_invited_count: rewardedInvited.size,
+            pending_invited_count: pendingInvited.size,
+            total_coins_earned: coinsAsReferrer + coinsAsReferee,
+          },
+        ]);
+      }
+
+      if (
+        normalized.startsWith(
+          'SELECT COUNT(*)::int AS total FROM referral_reward_record rrr',
+        )
+      ) {
+        const userId = Number(params[0]);
+        const statusFilter =
+          params[1] !== null && params[1] !== undefined
+            ? String(params[1])
+            : null;
+        const filtered = state.referralRecords.filter((r) => {
+          if (r.referrer_user_id !== userId && r.referred_user_id !== userId) {
+            return false;
+          }
+          if (statusFilter && r.status !== statusFilter) {
+            return false;
+          }
+          return true;
+        });
+        return Promise.resolve([{ total: filtered.length }]);
+      }
+
+      if (normalized.includes('FROM referral_reward_record')) {
+        if (normalized.includes('WHERE event_id = $1')) {
+          const eventId = String(params[0]);
+          const found = state.referralRecords.find(
+            (r) => r.event_id === eventId,
+          );
+          return Promise.resolve(
+            found
+              ? [{ ...found, reward_snapshot: { ...found.reward_snapshot } }]
+              : [],
+          );
+        }
+        if (
+          normalized.includes(
+            'WHERE referred_user_id = $1 AND reward_stage = $2',
+          )
+        ) {
+          const referredUserId = Number(params[0]);
+          const rewardStage = String(params[1]);
+          const found = state.referralRecords.find(
+            (r) =>
+              r.referred_user_id === referredUserId &&
+              r.reward_stage === rewardStage,
+          );
+          return Promise.resolve(
+            found
+              ? [{ ...found, reward_snapshot: { ...found.reward_snapshot } }]
+              : [],
+          );
+        }
+        if (normalized.includes('WHERE referred_user_id = $1')) {
+          const referredUserId = Number(params[0]);
+          const rows = state.referralRecords
+            .filter((r) => r.referred_user_id === referredUserId)
+            .slice()
+            .sort((a, b) => a.created_at.getTime() - b.created_at.getTime())
+            .map((r) => ({
+              ...r,
+              reward_snapshot: { ...r.reward_snapshot },
+            }));
+          return Promise.resolve(rows);
+        }
+        const userId = Number(params[0]);
+        const statusFilter =
+          params[1] !== null && params[1] !== undefined
+            ? String(params[1])
+            : null;
+        const limit = Number(params[2] ?? 20);
+        const offset = Number(params[3] ?? 0);
+        const rows = state.referralRecords
+          .filter((r) => {
+            if (
+              r.referrer_user_id !== userId &&
+              r.referred_user_id !== userId
+            ) {
+              return false;
+            }
+            if (statusFilter && r.status !== statusFilter) {
+              return false;
+            }
+            return true;
+          })
+          .slice()
+          .sort(
+            (a, b) =>
+              b.created_at.getTime() - a.created_at.getTime() ||
+              b.id.localeCompare(a.id),
+          )
+          .slice(offset, offset + limit)
+          .map((r) => ({
+            ...r,
+            reward_snapshot: { ...r.reward_snapshot },
+          }));
+        return Promise.resolve(rows);
+      }
+
+      if (normalized.startsWith('INSERT INTO referral_reward_record')) {
+        const id = String(params[0]);
+        const referrerUserId = Number(params[1]);
+        const referredUserId = Number(params[2]);
+        const referralCode = String(params[3]);
+        const rewardStage = String(params[4]);
+        const eventId =
+          params[5] !== null && params[5] !== undefined
+            ? String(params[5])
+            : null;
+        const sourceService = String(params[6] ?? 'user-service');
+        const configVersion = Number(params[7] ?? 1);
+        const rewardSnapshot =
+          typeof params[8] === 'string'
+            ? (JSON.parse(params[8]) as Record<string, unknown>)
+            : ((params[8] as Record<string, unknown> | null) ?? {});
+        const status = String(params[9] ?? 'PENDING_ELIGIBILITY');
+        const referrerCoinsRewarded = Number(params[10] ?? 0);
+        const refereeCoinsRewarded = Number(params[11] ?? 0);
+        const referrerLedgerId =
+          params[12] !== null && params[12] !== undefined
+            ? String(params[12])
+            : null;
+        const refereeLedgerId =
+          params[13] !== null && params[13] !== undefined
+            ? String(params[13])
+            : null;
+        const idempotencyKey =
+          params[14] !== null && params[14] !== undefined
+            ? String(params[14])
+            : null;
+        const qualifiedAt =
+          params[15] instanceof Date
+            ? params[15]
+            : params[15]
+              ? new Date(String(params[15]))
+              : null;
+        const rewardedAt =
+          params[16] instanceof Date
+            ? params[16]
+            : params[16]
+              ? new Date(String(params[16]))
+              : null;
+        const now =
+          params[17] instanceof Date
+            ? params[17]
+            : new Date(String(params[17] ?? Date.now()));
+
+        if (referrerUserId === referredUserId) {
+          const chkErr = new Error(
+            'new row for relation "referral_reward_record" violates check constraint "chk_referral_reward_no_self_referral"',
+          ) as Error & { code?: string };
+          chkErr.code = '23514';
+          return Promise.reject(chkErr);
+        }
+
+        if (
+          eventId &&
+          state.referralRecords.some((r) => r.event_id === eventId)
+        ) {
+          const dupErr = new Error(
+            'duplicate key value violates unique constraint "uq_referral_reward_event_id"',
+          ) as Error & { code?: string };
+          dupErr.code = '23505';
+          return Promise.reject(dupErr);
+        }
+
+        if (
+          state.referralRecords.some(
+            (r) =>
+              r.referred_user_id === referredUserId &&
+              r.reward_stage === rewardStage,
+          )
+        ) {
+          const dupErr = new Error(
+            'duplicate key value violates unique constraint "uq_referral_reward_referred_stage"',
+          ) as Error & { code?: string };
+          dupErr.code = '23505';
+          return Promise.reject(dupErr);
+        }
+
+        const row: SimReferralRewardRecordRow = {
+          id,
+          referrer_user_id: referrerUserId,
+          referred_user_id: referredUserId,
+          referral_code: referralCode,
+          reward_stage: rewardStage,
+          event_id: eventId,
+          source_service: sourceService,
+          config_version: configVersion,
+          reward_snapshot: rewardSnapshot,
+          status,
+          referrer_coins_rewarded: referrerCoinsRewarded,
+          referee_coins_rewarded: refereeCoinsRewarded,
+          referrer_ledger_id: referrerLedgerId,
+          referee_ledger_id: refereeLedgerId,
+          idempotency_key: idempotencyKey,
+          qualified_at: qualifiedAt,
+          rewarded_at: rewardedAt,
+          created_at: now,
+          updated_at: now,
+        };
+        state.referralRecords.push(row);
+        return Promise.resolve([
+          { ...row, reward_snapshot: { ...row.reward_snapshot } },
+        ]);
       }
 
       return Promise.reject(new Error(`Unsupported test SQL: ${normalized}`));

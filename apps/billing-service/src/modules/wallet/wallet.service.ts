@@ -51,6 +51,42 @@ import {
   StartProductViewSessionResponseDto,
 } from './dto/product-view.dto';
 import {
+  ApplyReferralCodeDto,
+  ApplyReferralCodeResponseDto,
+  GetReferralHistoryQueryDto,
+  ReferralEligibleEventDto,
+  ReferralEligibleEventResponseDto,
+  ReferralEligibleStage,
+  ReferralHistoryItemDto,
+  ReferralHistoryResponseDto,
+  ReferralMeResponseDto,
+  ReferralPolicySnapshotDto,
+} from './dto/referral.dto';
+import {
+  AdminListRewardVideosQueryDto,
+  AdminRewardVideoListResponseDto,
+  ClaimVideoViewSessionDto,
+  ClaimVideoViewSessionResponseDto,
+  CreateRewardVideoDto,
+  GetVideoFeedQueryDto,
+  PutVideoRewardSettingsDto,
+  REWARD_VIDEO_STATUSES,
+  RewardVideoItemDto,
+  RewardVideoStatus,
+  StartVideoViewSessionDto,
+  StartVideoViewSessionResponseDto,
+  UpdateRewardVideoDto,
+  validateSafeMediaUrl,
+  VideoFeedItemDto,
+  VideoFeedResponseDto,
+  VideoRewardSettingsResponseDto,
+  VideoRewardSettingsVersionDto,
+  VideoRewardStatusResponseDto,
+  VideoSessionRewardSnapshotDto,
+  VideoViewHeartbeatDto,
+  VideoViewHeartbeatResponseDto,
+} from './dto/reward-video.dto';
+import {
   CheckinStatusQueryDto,
   CheckinStatusResponseDto,
   RecipientCompletedEventDto,
@@ -64,6 +100,11 @@ import {
   LegacyLedgerView,
   LuckySpinLogRow,
   LuckySpinRewardRow,
+  ReferralCodeMappingRow,
+  ReferralRewardRecordRow,
+  RewardVideoRow,
+  RewardVideoSessionRow,
+  VideoRewardSettingsRow,
   WalletRepository,
 } from './wallet.repository';
 
@@ -121,10 +162,93 @@ export const REASON_RECIPIENT_COMPLETE = 'RECIPIENT_COMPLETE';
 export const REASON_LUCKY_SPIN_PAID_COST = 'LUCKY_SPIN_PAID_COST';
 export const REASON_LUCKY_SPIN_REWARD = 'LUCKY_SPIN_REWARD';
 export const REASON_PRODUCT_VIEW_REWARD = 'PRODUCT_VIEW_REWARD';
+export const REASON_VIDEO_REWARD = 'VIDEO_REWARD';
+export const REASON_REFERRAL_REWARD_REFERRER = 'REFERRAL_REWARD_REFERRER';
+export const REASON_REFERRAL_REWARD_REFEREE = 'REFERRAL_REWARD_REFEREE';
 export const RECIPIENT_COMPLETE_REWARD = 50;
+
+const REFERRAL_CODE_FORMAT_PATTERN = /^[A-Z0-9_-]{6,32}$/;
+
+const FORBIDDEN_REFERRAL_CLIENT_FIELDS = [
+  'eligible',
+  'isEligible',
+  'eventId',
+  'rewardStage',
+  'stage',
+  'coinsEarned',
+  'referrerRewardCoin',
+  'refereeRewardCoin',
+  'grantNow',
+  'forceGrant',
+  'forceReward',
+  'verifiedByUserService',
+  'registeredAt',
+  'is_eligible',
+  'event_id',
+  'reward_stage',
+  'coins_earned',
+  'referrer_reward_coin',
+  'referee_reward_coin',
+  'grant_now',
+  'force_grant',
+  'force_reward',
+] as const;
 
 const UUID_V4_OR_GENERIC_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const FORBIDDEN_VIDEO_REWARD_CLIENT_FIELDS = [
+  'rewardCoin',
+  'coinReward',
+  'coinsRewarded',
+  'coinsEarned',
+  'coinPerView',
+  'minWatchSeconds',
+  'maxCoinPerDay',
+  'repeatRewardAllowed',
+  'watchedSeconds',
+  'startedAt',
+  'completedAt',
+  'rewardedAt',
+  'viewDate',
+  'watchDate',
+  'isRewarded',
+  'rewardSnapshot',
+  'forceReward',
+  'forceComplete',
+  'serverTimestamp',
+  'lastHeartbeatAt',
+  'balanceAfter',
+  'settingsVersion',
+  'videoVersion',
+  'reward_coin',
+  'coin_reward',
+  'coins_rewarded',
+  'coins_earned',
+  'coin_per_view',
+  'min_watch_seconds',
+  'max_coin_per_day',
+  'repeat_reward_allowed',
+  'watched_seconds',
+  'started_at',
+  'completed_at',
+  'rewarded_at',
+  'view_date',
+  'watch_date',
+  'is_rewarded',
+  'reward_snapshot',
+  'settings_version',
+  'video_version',
+] as const;
+
+interface EffectiveVideoRewardPolicy {
+  version: number;
+  enabled: boolean;
+  coinPerView: number;
+  minWatchSeconds: number;
+  maxCoinPerDay: number;
+  repeatRewardAllowed: boolean;
+}
 
 const FORBIDDEN_PRODUCT_VIEW_CLIENT_FIELDS = [
   'rewardCoin',
@@ -268,6 +392,7 @@ function toLegacyLedger(result: CoinChangeResult): LegacyLedgerView {
 export class WalletService {
   private readonly logger = new Logger(WalletService.name);
   private readonly deadLetterQueue: LegacyDeadLetter[] = [];
+  private readonly videoSessionStartTimestamps = new Map<number, number[]>();
 
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
@@ -1690,5 +1815,2152 @@ export class WalletService {
           'Không thể xác minh trạng thái sản phẩm với Catalog Service; tạm dừng cấp thưởng để bảo toàn số dư.',
       });
     }
+  }
+
+  /**
+   * M10 (Admin): Danh sách video thưởng có lọc trạng thái, tìm kiếm tiêu đề và phân trang.
+   */
+  async listAdminRewardVideos(
+    query: AdminListRewardVideosQueryDto,
+  ): Promise<AdminRewardVideoListResponseDto> {
+    const page = Math.max(1, Number(query.page ?? 1));
+    const limit = Math.min(50, Math.max(1, Number(query.limit ?? 20)));
+    const { rows, total } =
+      await this.walletRepository.findAdminRewardVideosPage(
+        this.dataSource.manager,
+        {
+          page,
+          limit,
+          status: query.status,
+          search: query.search,
+        },
+      );
+    const totalPages = total === 0 ? 0 : Math.ceil(total / limit);
+
+    return {
+      items: rows.map((row) => this.mapRewardVideoRow(row)),
+      meta: {
+        page,
+        limit,
+        total,
+        totalPages,
+        hasNext: page < totalPages,
+        hasPrev: page > 1 && totalPages > 0,
+      },
+    };
+  }
+
+  /**
+   * M10 (Admin): Tạo mới metadata video thưởng (`9:16`, `durationSeconds > 0`, URL HTTPS trong allowlist).
+   */
+  async createAdminRewardVideo(
+    adminUserId: number,
+    dto: CreateRewardVideoDto,
+  ): Promise<RewardVideoItemDto> {
+    const aspectRatio = (dto.aspectRatio ?? '9:16').trim();
+    if (aspectRatio !== '9:16') {
+      throw new UnprocessableEntityException({
+        errorCode: 'INVALID_VIDEO_ASPECT_RATIO',
+        message: 'Video thưởng bắt buộc có tỷ lệ khung hình dọc 9:16.',
+      });
+    }
+
+    const durationSeconds = Number(dto.durationSeconds);
+    if (!Number.isInteger(durationSeconds) || durationSeconds <= 0) {
+      throw new UnprocessableEntityException({
+        errorCode: 'INVALID_VIDEO_DURATION',
+        message: 'Thời lượng video thưởng phải là số nguyên lớn hơn 0 giây.',
+      });
+    }
+
+    const allowedHostsCsv = process.env.BILLING_REWARD_VIDEO_ALLOWED_HOSTS;
+    const safeVideoUrl = validateSafeMediaUrl(
+      dto.videoUrl,
+      'videoUrl',
+      allowedHostsCsv,
+    );
+    const safeThumbnailUrl = validateSafeMediaUrl(
+      dto.thumbnailUrl,
+      'thumbnailUrl',
+      allowedHostsCsv,
+    );
+
+    const title = dto.title.trim();
+    if (!title) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_VIDEO_TITLE',
+        message: 'Tiêu đề video không được để trống.',
+      });
+    }
+
+    const status: RewardVideoStatus = dto.status ?? 'DRAFT';
+    const displayOrder = Math.max(0, Number(dto.displayOrder ?? 0));
+    const now = new Date();
+    const publishedAt = status === 'PUBLISHED' ? now : null;
+    const pausedAt = status === 'PAUSED' ? now : null;
+    const unpublishedAt = status === 'UNPUBLISHED' ? now : null;
+    const id = randomUUID();
+
+    const row = await this.dataSource.transaction((manager) => {
+      return this.walletRepository.insertRewardVideo(manager, {
+        id,
+        title,
+        description:
+          typeof dto.description === 'string' &&
+          dto.description.trim().length > 0
+            ? dto.description.trim()
+            : null,
+        videoUrl: safeVideoUrl,
+        thumbnailUrl: safeThumbnailUrl,
+        durationSeconds,
+        aspectRatio: '9:16',
+        displayOrder,
+        status,
+        adminUserId,
+        publishedAt,
+        pausedAt,
+        unpublishedAt,
+        auditMetadata: {
+          createdByAdminId: adminUserId,
+          createdAt: now.toISOString(),
+          history: [
+            {
+              action: 'CREATED',
+              version: 1,
+              status,
+              byAdminId: adminUserId,
+              at: now.toISOString(),
+            },
+          ],
+        },
+        now,
+      });
+    });
+
+    return this.mapRewardVideoRow(row);
+  }
+
+  /**
+   * M10 (Admin): Cập nhật metadata/trạng thái video thưởng (`PUBLISHED` / `PAUSED` / `UNPUBLISHED` / `ARCHIVED`),
+   * kiểm tra optimistic locking (`expectedVersion`) và bảo toàn `reward_snapshot` của các phiên xem đã khởi tạo.
+   */
+  async updateAdminRewardVideo(
+    adminUserId: number,
+    videoId: string,
+    dto: UpdateRewardVideoDto,
+  ): Promise<RewardVideoItemDto> {
+    const normalizedId = typeof videoId === 'string' ? videoId.trim() : '';
+    if (
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+        normalizedId,
+      )
+    ) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_REWARD_VIDEO_ID',
+        message: 'videoId phải là UUID hợp lệ.',
+      });
+    }
+
+    if (dto.aspectRatio !== undefined && dto.aspectRatio.trim() !== '9:16') {
+      throw new UnprocessableEntityException({
+        errorCode: 'INVALID_VIDEO_ASPECT_RATIO',
+        message: 'Video thưởng bắt buộc có tỷ lệ khung hình dọc 9:16.',
+      });
+    }
+
+    if (
+      dto.durationSeconds !== undefined &&
+      (!Number.isInteger(Number(dto.durationSeconds)) ||
+        Number(dto.durationSeconds) <= 0)
+    ) {
+      throw new UnprocessableEntityException({
+        errorCode: 'INVALID_VIDEO_DURATION',
+        message: 'Thời lượng video thưởng phải là số nguyên lớn hơn 0 giây.',
+      });
+    }
+
+    const allowedHostsCsv = process.env.BILLING_REWARD_VIDEO_ALLOWED_HOSTS;
+    const nextSafeVideoUrl =
+      dto.videoUrl !== undefined
+        ? validateSafeMediaUrl(dto.videoUrl, 'videoUrl', allowedHostsCsv)
+        : undefined;
+    const nextSafeThumbnailUrl =
+      dto.thumbnailUrl !== undefined
+        ? validateSafeMediaUrl(
+            dto.thumbnailUrl,
+            'thumbnailUrl',
+            allowedHostsCsv,
+          )
+        : undefined;
+
+    return this.dataSource.transaction(async (manager) => {
+      const existing = await this.walletRepository.findRewardVideoByIdForUpdate(
+        manager,
+        normalizedId,
+      );
+      if (!existing) {
+        throw new NotFoundException({
+          errorCode: 'REWARD_VIDEO_NOT_FOUND',
+          message: `Không tìm thấy video thưởng ${normalizedId}.`,
+        });
+      }
+
+      const currentVersion = Number(existing.version ?? 1);
+      if (
+        dto.expectedVersion !== undefined &&
+        Number(dto.expectedVersion) !== currentVersion
+      ) {
+        throw new ConflictException({
+          errorCode: 'REWARD_VIDEO_VERSION_CONFLICT',
+          message: `Phiên bản video không khớp (hiện tại: v${currentVersion}, yêu cầu: v${dto.expectedVersion}).`,
+        });
+      }
+
+      const nextTitle =
+        dto.title !== undefined ? dto.title.trim() : existing.title;
+      if (!nextTitle) {
+        throw new BadRequestException({
+          errorCode: 'INVALID_VIDEO_TITLE',
+          message: 'Tiêu đề video không được để trống.',
+        });
+      }
+
+      const nextDescription =
+        dto.description !== undefined
+          ? typeof dto.description === 'string' &&
+            dto.description.trim().length > 0
+            ? dto.description.trim()
+            : null
+          : existing.description;
+
+      const nextStatus: RewardVideoStatus =
+        dto.status !== undefined && REWARD_VIDEO_STATUSES.includes(dto.status)
+          ? dto.status
+          : (existing.status as RewardVideoStatus);
+
+      const now = new Date();
+      const existingPublishedAt = existing.published_at
+        ? new Date(existing.published_at)
+        : null;
+      const existingPausedAt = existing.paused_at
+        ? new Date(existing.paused_at)
+        : null;
+      const existingUnpublishedAt = existing.unpublished_at
+        ? new Date(existing.unpublished_at)
+        : null;
+
+      const nextPublishedAt =
+        nextStatus === 'PUBLISHED' && existing.status !== 'PUBLISHED'
+          ? now
+          : existingPublishedAt;
+      const nextPausedAt =
+        nextStatus === 'PAUSED' && existing.status !== 'PAUSED'
+          ? now
+          : existingPausedAt;
+      const nextUnpublishedAt =
+        nextStatus === 'UNPUBLISHED' && existing.status !== 'UNPUBLISHED'
+          ? now
+          : existingUnpublishedAt;
+
+      const prevAudit =
+        existing.audit_metadata && typeof existing.audit_metadata === 'object'
+          ? existing.audit_metadata
+          : {};
+      const prevHistory = Array.isArray(prevAudit.history)
+        ? prevAudit.history
+        : [];
+
+      const updated = await this.walletRepository.updateRewardVideo(manager, {
+        id: normalizedId,
+        expectedVersion: currentVersion,
+        title: nextTitle,
+        description: nextDescription,
+        videoUrl: nextSafeVideoUrl ?? existing.video_url,
+        thumbnailUrl: nextSafeThumbnailUrl ?? existing.thumbnail_url,
+        durationSeconds:
+          dto.durationSeconds !== undefined
+            ? Number(dto.durationSeconds)
+            : Number(existing.duration_seconds),
+        aspectRatio: '9:16',
+        displayOrder:
+          dto.displayOrder !== undefined
+            ? Math.max(0, Number(dto.displayOrder))
+            : Number(existing.display_order ?? 0),
+        status: nextStatus,
+        adminUserId,
+        publishedAt: nextPublishedAt,
+        pausedAt: nextPausedAt,
+        unpublishedAt: nextUnpublishedAt,
+        auditMetadata: {
+          ...prevAudit,
+          lastUpdatedByAdminId: adminUserId,
+          lastUpdatedAt: now.toISOString(),
+          history: [
+            ...prevHistory.slice(-19),
+            {
+              action:
+                nextStatus !== existing.status
+                  ? `STATUS_${existing.status}_TO_${nextStatus}`
+                  : 'UPDATED',
+              version: currentVersion + 1,
+              previousStatus: existing.status,
+              status: nextStatus,
+              changeReason: dto.changeReason ?? null,
+              byAdminId: adminUserId,
+              at: now.toISOString(),
+            },
+          ],
+        },
+        now,
+      });
+
+      if (!updated) {
+        throw new ConflictException({
+          errorCode: 'REWARD_VIDEO_VERSION_CONFLICT',
+          message: `Bản ghi video thưởng ${normalizedId} đã được cập nhật bởi yêu cầu khác.`,
+        });
+      }
+
+      const preservedSessionCount =
+        await this.walletRepository.countRewardVideoSessionsForVideo(
+          manager,
+          normalizedId,
+        );
+
+      return {
+        ...this.mapRewardVideoRow(updated),
+        activeSessionsPreserved: true,
+        preservedSessionCount,
+      };
+    });
+  }
+
+  /**
+   * M10 (Admin): Xem cấu hình thưởng xem video đang ACTIVE và lịch sử các phiên bản (`version`).
+   */
+  async getAdminVideoRewardSettings(): Promise<VideoRewardSettingsResponseDto> {
+    const [activeRow, historyRows] = await Promise.all([
+      this.walletRepository.findActiveVideoRewardSettings(
+        this.dataSource.manager,
+      ),
+      this.walletRepository.findVideoRewardSettingsHistory(
+        this.dataSource.manager,
+        20,
+      ),
+    ]);
+
+    const fallbackNow = new Date().toISOString();
+    const activeSettings: VideoRewardSettingsVersionDto = activeRow
+      ? this.mapVideoRewardSettingsRow(activeRow)
+      : {
+          id: 1,
+          version: 1,
+          status: 'ACTIVE',
+          enabled: false,
+          coinPerView: 10,
+          minWatchSeconds: 15,
+          maxCoinPerDay: 50,
+          repeatRewardAllowed: false,
+          effectiveAt: fallbackNow,
+          updatedByAdminId: null,
+          changeReason:
+            'Default v1 fail-closed video reward settings (production disabled by default)',
+          createdAt: fallbackNow,
+          updatedAt: fallbackNow,
+        };
+
+    const history =
+      historyRows.length > 0
+        ? historyRows.map((row) => this.mapVideoRewardSettingsRow(row))
+        : [activeSettings];
+
+    return {
+      activeSettings,
+      history,
+    };
+  }
+
+  /**
+   * M10 (Admin): Tạo phiên bản mới (`version + 1`) cho cấu hình thưởng xem video.
+   * Phiên bản cũ được chuyển sang `ARCHIVED` để các `reward_video_session` đã tạo vẫn giữ nguyên `settings_version`.
+   */
+  async putAdminVideoRewardSettings(
+    adminUserId: number,
+    dto: PutVideoRewardSettingsDto,
+  ): Promise<VideoRewardSettingsResponseDto> {
+    const coinPerView = Number(dto.coinPerView);
+    const minWatchSeconds = Number(dto.minWatchSeconds);
+    const maxCoinPerDay = Number(dto.maxCoinPerDay);
+
+    if (
+      !Number.isInteger(coinPerView) ||
+      coinPerView <= 0 ||
+      !Number.isInteger(minWatchSeconds) ||
+      minWatchSeconds <= 0 ||
+      !Number.isInteger(maxCoinPerDay) ||
+      maxCoinPerDay < coinPerView
+    ) {
+      throw new UnprocessableEntityException({
+        errorCode: 'INVALID_VIDEO_REWARD_SETTINGS',
+        message:
+          'coinPerView > 0, minWatchSeconds > 0 và maxCoinPerDay phải lớn hơn hoặc bằng coinPerView.',
+      });
+    }
+
+    const isProduction =
+      this.configService?.get('app', { infer: true })?.isProduction ??
+      process.env.NODE_ENV === 'production';
+    if (
+      isProduction &&
+      dto.enabled === true &&
+      process.env.BILLING_VIDEO_REWARD_POLICY_APPROVED !== 'true'
+    ) {
+      throw new ForbiddenException({
+        errorCode: 'VIDEO_REWARD_PRODUCTION_POLICY_NOT_APPROVED',
+        message:
+          'Production mặc định tắt video reward cho tới khi policy được phê duyệt (BILLING_VIDEO_REWARD_POLICY_APPROVED=true).',
+      });
+    }
+
+    const now = new Date();
+    let effectiveAt = now;
+    if (dto.effectiveAt !== undefined && dto.effectiveAt.trim().length > 0) {
+      const parsed = new Date(dto.effectiveAt);
+      if (Number.isNaN(parsed.getTime())) {
+        throw new BadRequestException({
+          errorCode: 'INVALID_EFFECTIVE_AT',
+          message: 'effectiveAt phải là chuỗi thời gian ISO-8601 hợp lệ.',
+        });
+      }
+      effectiveAt = parsed;
+    }
+
+    return this.dataSource.transaction(async (manager) => {
+      const currentActive =
+        await this.walletRepository.findActiveVideoRewardSettings(
+          manager,
+          true,
+        );
+      const historyBefore =
+        await this.walletRepository.findVideoRewardSettingsHistory(manager, 20);
+      const currentVersion = currentActive ? Number(currentActive.version) : 0;
+
+      if (
+        dto.expectedVersion !== undefined &&
+        currentActive &&
+        Number(dto.expectedVersion) !== currentVersion
+      ) {
+        throw new ConflictException({
+          errorCode: 'VIDEO_REWARD_SETTINGS_VERSION_CONFLICT',
+          message: `Phiên bản cấu hình video reward không khớp (hiện tại: v${currentVersion}, yêu cầu: v${dto.expectedVersion}).`,
+        });
+      }
+
+      const maxHistoryVersion = historyBefore.reduce(
+        (maxVer, row) => Math.max(maxVer, Number(row.version ?? 0)),
+        currentVersion,
+      );
+      const nextVersion = Math.max(1, maxHistoryVersion + 1);
+
+      await this.walletRepository.archiveActiveVideoRewardSettings(
+        manager,
+        now,
+      );
+
+      const newActiveRow =
+        await this.walletRepository.insertVideoRewardSettingsVersion(manager, {
+          version: nextVersion,
+          enabled: Boolean(dto.enabled),
+          coinPerView,
+          minWatchSeconds,
+          maxCoinPerDay,
+          repeatRewardAllowed: Boolean(dto.repeatRewardAllowed),
+          effectiveAt,
+          updatedByAdminId: adminUserId,
+          changeReason:
+            typeof dto.changeReason === 'string' &&
+            dto.changeReason.trim().length > 0
+              ? dto.changeReason.trim()
+              : null,
+          auditMetadata: {
+            previousVersion: currentVersion > 0 ? currentVersion : null,
+            updatedByAdminId: adminUserId,
+            updatedAt: now.toISOString(),
+          },
+          now,
+        });
+
+      const historyAfter =
+        await this.walletRepository.findVideoRewardSettingsHistory(manager, 20);
+
+      return {
+        activeSettings: this.mapVideoRewardSettingsRow(newActiveRow),
+        history: historyAfter.map((row) => this.mapVideoRewardSettingsRow(row)),
+      };
+    });
+  }
+
+  private mapRewardVideoRow(row: RewardVideoRow): RewardVideoItemDto {
+    const toIsoOrNull = (
+      val: Date | string | null | undefined,
+    ): string | null => (val ? new Date(val).toISOString() : null);
+    const createdAtIso =
+      toIsoOrNull(row.created_at) ?? new Date().toISOString();
+    const updatedAtIso = toIsoOrNull(row.updated_at) ?? createdAtIso;
+
+    return {
+      videoId: row.id,
+      title: row.title,
+      description: row.description ?? null,
+      videoUrl: row.video_url,
+      thumbnailUrl: row.thumbnail_url,
+      durationSeconds: Number(row.duration_seconds),
+      aspectRatio: row.aspect_ratio,
+      displayOrder: Number(row.display_order ?? 0),
+      status: (REWARD_VIDEO_STATUSES.includes(row.status as RewardVideoStatus)
+        ? row.status
+        : 'DRAFT') as RewardVideoStatus,
+      version: Number(row.version ?? 1),
+      createdByAdminId:
+        row.created_by_admin_id !== null &&
+        row.created_by_admin_id !== undefined
+          ? Number(row.created_by_admin_id)
+          : null,
+      updatedByAdminId:
+        row.updated_by_admin_id !== null &&
+        row.updated_by_admin_id !== undefined
+          ? Number(row.updated_by_admin_id)
+          : null,
+      publishedAt: toIsoOrNull(row.published_at),
+      pausedAt: toIsoOrNull(row.paused_at),
+      unpublishedAt: toIsoOrNull(row.unpublished_at),
+      createdAt: createdAtIso,
+      updatedAt: updatedAtIso,
+    };
+  }
+
+  private mapVideoRewardSettingsRow(
+    row: VideoRewardSettingsRow,
+  ): VideoRewardSettingsVersionDto {
+    const toIso = (val: Date | string | null | undefined): string =>
+      val ? new Date(val).toISOString() : new Date().toISOString();
+
+    return {
+      id: Number(row.id),
+      version: Number(row.version),
+      status: row.status === 'ARCHIVED' ? 'ARCHIVED' : 'ACTIVE',
+      enabled: Boolean(row.enabled),
+      coinPerView: Number(row.coin_per_view),
+      minWatchSeconds: Number(row.min_watch_seconds),
+      maxCoinPerDay: Number(row.max_coin_per_day),
+      repeatRewardAllowed: Boolean(row.repeat_reward_allowed),
+      effectiveAt: toIso(row.effective_at),
+      updatedByAdminId:
+        row.updated_by_admin_id !== null &&
+        row.updated_by_admin_id !== undefined
+          ? Number(row.updated_by_admin_id)
+          : null,
+      changeReason: row.change_reason ?? null,
+      createdAt: toIso(row.created_at),
+      updatedAt: toIso(row.updated_at),
+    };
+  }
+
+  /**
+   * M10 (User): Lấy feed video thưởng đang ở trạng thái PUBLISHED theo cursor/limit.
+   */
+  async getVideoFeed(
+    query: GetVideoFeedQueryDto,
+  ): Promise<VideoFeedResponseDto> {
+    const limit = Math.min(30, Math.max(1, Number(query.limit ?? 10)));
+    const offset = this.parseVideoFeedCursor(query.cursor);
+    const policy = await this.resolveEffectiveVideoRewardPolicy(
+      this.dataSource.manager,
+    );
+
+    if (!policy.enabled) {
+      return {
+        enabled: false,
+        items: [],
+        nextCursor: null,
+        hasMore: false,
+        settings: {
+          version: policy.version,
+          enabled: false,
+          coinPerView: policy.coinPerView,
+          minWatchSeconds: policy.minWatchSeconds,
+          maxCoinPerDay: policy.maxCoinPerDay,
+          repeatRewardAllowed: policy.repeatRewardAllowed,
+        },
+      };
+    }
+
+    const rows = await this.walletRepository.findPublishedRewardVideosByCursor(
+      this.dataSource.manager,
+      {
+        offset,
+        limit,
+      },
+    );
+
+    const hasMore = rows.length > limit;
+    const pageRows = hasMore ? rows.slice(0, limit) : rows;
+    const nextCursor = hasMore
+      ? this.encodeVideoFeedCursor(offset + limit)
+      : null;
+
+    return {
+      enabled: true,
+      items: pageRows.map((row) => this.mapVideoFeedItem(row, policy)),
+      nextCursor,
+      hasMore,
+      settings: {
+        version: policy.version,
+        enabled: policy.enabled,
+        coinPerView: policy.coinPerView,
+        minWatchSeconds: policy.minWatchSeconds,
+        maxCoinPerDay: policy.maxCoinPerDay,
+        repeatRewardAllowed: policy.repeatRewardAllowed,
+      },
+    };
+  }
+
+  /**
+   * M10 (User): Khởi tạo phiên xem video thưởng (`reward_video_session`) và chụp snapshot cấu hình tại thời điểm bắt đầu.
+   */
+  async startVideoViewSession(
+    videoId: string,
+    dto: StartVideoViewSessionDto,
+    rawBody?: Record<string, unknown>,
+  ): Promise<StartVideoViewSessionResponseDto> {
+    this.assertNoClientVideoRewardOverride(dto, rawBody);
+
+    const normalizedVideoId = typeof videoId === 'string' ? videoId.trim() : '';
+    if (!UUID_V4_OR_GENERIC_PATTERN.test(normalizedVideoId)) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_REWARD_VIDEO_ID',
+        message: 'videoId phải là UUID hợp lệ.',
+      });
+    }
+
+    const userId = Number(dto.userId);
+    if (!Number.isInteger(userId) || userId <= 0) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_USER_ID',
+        message: 'userId phải là số nguyên dương.',
+      });
+    }
+
+    this.assertVideoSessionStartRateLimit(userId);
+
+    return this.inTransaction(async (manager) => {
+      const policy = await this.resolveEffectiveVideoRewardPolicy(manager);
+      if (!policy.enabled) {
+        throw new ForbiddenException({
+          errorCode: 'VIDEO_REWARD_PROGRAM_DISABLED',
+          message: 'Chương trình nhận thưởng xem video hiện đang tạm dừng.',
+        });
+      }
+
+      const video = await this.walletRepository.findRewardVideoById(
+        manager,
+        normalizedVideoId,
+      );
+      if (!video) {
+        throw new NotFoundException({
+          errorCode: 'REWARD_VIDEO_NOT_FOUND',
+          message: `Không tìm thấy video thưởng ${normalizedVideoId}.`,
+        });
+      }
+
+      if (video.status !== 'PUBLISHED') {
+        throw new UnprocessableEntityException({
+          errorCode: 'VIDEO_NOT_AVAILABLE_FOR_REWARD',
+          message: `Video ${normalizedVideoId} hiện ở trạng thái ${video.status} và không khả dụng để nhận thưởng.`,
+        });
+      }
+
+      const now = new Date();
+      const watchDate = toCalendarDate(now, BILLING_CALENDAR_TIME_ZONE);
+      const sessionId = randomUUID();
+      const videoVersion = Number(video.version ?? 1);
+      const durationSeconds = Number(video.duration_seconds);
+      const minWatchSeconds = policy.minWatchSeconds;
+      const expiresAt = new Date(now.getTime() + 60 * 60 * 1000).toISOString();
+
+      const rewardSnapshot: VideoSessionRewardSnapshotDto = {
+        videoId: normalizedVideoId,
+        videoVersion,
+        durationSeconds,
+        aspectRatio: video.aspect_ratio || '9:16',
+        settingsVersion: policy.version,
+        coinReward: policy.coinPerView,
+        minWatchSeconds,
+        maxCoinPerDay: policy.maxCoinPerDay,
+        repeatRewardAllowed: policy.repeatRewardAllowed,
+      };
+
+      const inserted = await this.walletRepository.insertRewardVideoSession(
+        manager,
+        {
+          id: sessionId,
+          userId,
+          videoId: normalizedVideoId,
+          watchDate,
+          videoVersion,
+          settingsVersion: policy.version,
+          startedAt: now,
+          rewardSnapshot: {
+            ...rewardSnapshot,
+            heartbeatCount: 0,
+            lastHeartbeatWatchedSecond: 0,
+          },
+        },
+      );
+
+      return {
+        sessionId: inserted.id,
+        userId,
+        videoId: normalizedVideoId,
+        watchDate,
+        status: 'STARTED',
+        startedAt: now.toISOString(),
+        expiresAt,
+        watchedSeconds: 0,
+        rewardSnapshot,
+      };
+    });
+  }
+
+  /**
+   * M10 (User): Ghi nhận nhịp xem video (`heartbeat`) có kiểm tra tiến độ đơn điệu, trạng thái đang phát/hiển thị và chống nhảy cóc thời gian.
+   */
+  async heartbeatVideoViewSession(
+    sessionId: string,
+    dto: VideoViewHeartbeatDto,
+    rawBody?: Record<string, unknown>,
+  ): Promise<VideoViewHeartbeatResponseDto> {
+    this.assertNoClientVideoRewardOverride(dto, rawBody);
+
+    const normalizedSessionId =
+      typeof sessionId === 'string' ? sessionId.trim() : '';
+    if (!UUID_V4_OR_GENERIC_PATTERN.test(normalizedSessionId)) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_VIDEO_SESSION_ID',
+        message: 'sessionId phải là UUID hợp lệ.',
+      });
+    }
+
+    const userId = Number(dto.userId);
+    if (!Number.isInteger(userId) || userId <= 0) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_USER_ID',
+        message: 'userId phải là số nguyên dương.',
+      });
+    }
+
+    const nextWatched = Number(dto.watchedSecond);
+    if (!Number.isInteger(nextWatched) || nextWatched < 0) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_WATCHED_SECOND',
+        message: 'watchedSecond phải là số nguyên không âm.',
+      });
+    }
+
+    return this.inTransaction(async (manager) => {
+      const session =
+        await this.walletRepository.findRewardVideoSessionByIdForUpdate(
+          manager,
+          normalizedSessionId,
+        );
+      if (!session) {
+        throw new NotFoundException({
+          errorCode: 'VIDEO_VIEW_SESSION_NOT_FOUND',
+          message: `Không tìm thấy phiên xem video ${normalizedSessionId}.`,
+        });
+      }
+
+      if (Number(session.user_id) !== userId) {
+        throw new ForbiddenException({
+          errorCode: 'FORBIDDEN_VIDEO_SESSION_OWNER',
+          message:
+            'Bạn không có quyền cập nhật phiên xem video của người dùng khác.',
+        });
+      }
+
+      if (
+        session.is_rewarded ||
+        session.status === 'COMPLETED' ||
+        session.status === 'REWARDED'
+      ) {
+        throw new ConflictException({
+          errorCode: 'VIDEO_SESSION_ALREADY_REWARDED',
+          message:
+            'Phiên xem video này đã nhận thưởng và không thể gửi thêm heartbeat.',
+        });
+      }
+
+      if (session.status !== 'STARTED') {
+        throw new ConflictException({
+          errorCode: 'VIDEO_SESSION_INVALID_STATE',
+          message: `Phiên xem video ở trạng thái ${session.status} không hợp lệ để gửi heartbeat.`,
+        });
+      }
+
+      const snapshot = this.extractVideoSessionSnapshot(session);
+      const currentWatched = Number(session.watched_seconds ?? 0);
+
+      if (nextWatched < currentWatched) {
+        throw new UnprocessableEntityException({
+          errorCode: 'VIDEO_HEARTBEAT_NON_MONOTONIC',
+          message: `Tiến độ xem video (watchedSecond=${nextWatched}) không được nhỏ hơn tiến độ đã ghi nhận (${currentWatched}s).`,
+        });
+      }
+
+      if ((!dto.playing || !dto.visible) && nextWatched > currentWatched) {
+        throw new UnprocessableEntityException({
+          errorCode: 'VIDEO_HEARTBEAT_NOT_PLAYING_OR_HIDDEN',
+          message:
+            'Không thể cộng thêm thời gian xem khi video đang tạm dừng (playing=false) hoặc màn hình bị ẩn (visible=false).',
+        });
+      }
+
+      const now = new Date();
+      const startedAt = new Date(session.started_at);
+      const serverElapsedSeconds = Math.max(
+        0,
+        Math.floor((now.getTime() - startedAt.getTime()) / 1000),
+      );
+      const deltaWatched = nextWatched - currentWatched;
+      const maxHeartbeatStepSeconds = Math.max(
+        1,
+        Number(process.env.BILLING_VIDEO_MAX_HEARTBEAT_STEP_SECONDS ?? 6),
+      );
+
+      if (
+        deltaWatched > maxHeartbeatStepSeconds ||
+        nextWatched > serverElapsedSeconds + 2 ||
+        (snapshot.durationSeconds > 0 &&
+          nextWatched > snapshot.durationSeconds + 2)
+      ) {
+        throw new UnprocessableEntityException({
+          errorCode: 'SYNTHETIC_WATCH_PROGRESS_LEAP',
+          message: `Phát hiện bước nhảy thời gian xem bất thường (watchedSecond=${nextWatched}s, delta=${deltaWatched}s, serverElapsed=${serverElapsedSeconds}s).`,
+        });
+      }
+
+      const prevRawSnapshot =
+        session.reward_snapshot && typeof session.reward_snapshot === 'object'
+          ? session.reward_snapshot
+          : {};
+      const prevHeartbeatCount = Number(prevRawSnapshot.heartbeatCount ?? 0);
+
+      await this.walletRepository.updateRewardVideoSessionHeartbeat(manager, {
+        id: session.id,
+        watchedSeconds: nextWatched,
+        lastHeartbeatAt: now,
+        rewardSnapshot: {
+          ...prevRawSnapshot,
+          ...snapshot,
+          heartbeatCount: prevHeartbeatCount + 1,
+          lastHeartbeatWatchedSecond: nextWatched,
+          lastHeartbeatPlaying: Boolean(dto.playing),
+          lastHeartbeatVisible: Boolean(dto.visible),
+          lastHeartbeatAt: now.toISOString(),
+        },
+      });
+
+      return {
+        sessionId: session.id,
+        userId,
+        videoId: session.video_id,
+        status: session.status,
+        watchedSeconds: nextWatched,
+        minWatchSeconds: snapshot.minWatchSeconds,
+        serverElapsedSeconds,
+        playing: Boolean(dto.playing),
+        visible: Boolean(dto.visible),
+        progressAccepted: nextWatched > currentWatched,
+        eligibleToClaim:
+          nextWatched >= snapshot.minWatchSeconds &&
+          serverElapsedSeconds >= snapshot.minWatchSeconds,
+        lastHeartbeatAt: now.toISOString(),
+      };
+    });
+  }
+
+  /**
+   * M10 (User): Yêu cầu nhận thưởng Gift Coin (`VIDEO_REWARD`) cho phiên xem video hợp lệ, kiểm tra hạn mức ngày theo `Asia/Ho_Chi_Minh`.
+   */
+  async claimVideoViewSession(
+    sessionId: string,
+    dto: ClaimVideoViewSessionDto,
+    rawBody?: Record<string, unknown>,
+  ): Promise<ClaimVideoViewSessionResponseDto> {
+    this.assertNoClientVideoRewardOverride(dto, rawBody);
+
+    const normalizedSessionId =
+      typeof sessionId === 'string' ? sessionId.trim() : '';
+    if (!UUID_V4_OR_GENERIC_PATTERN.test(normalizedSessionId)) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_VIDEO_SESSION_ID',
+        message: 'sessionId phải là UUID hợp lệ.',
+      });
+    }
+
+    const userId = Number(dto.userId);
+    if (!Number.isInteger(userId) || userId <= 0) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_USER_ID',
+        message: 'userId phải là số nguyên dương.',
+      });
+    }
+
+    return this.inTransaction(async (manager) => {
+      // Khóa ví user trước tiên để tuần tự hóa toàn bộ các yêu cầu claim song song của cùng userId
+      await this.coinLedger.lockWallet(manager, userId);
+
+      const session =
+        await this.walletRepository.findRewardVideoSessionByIdForUpdate(
+          manager,
+          normalizedSessionId,
+        );
+      if (!session) {
+        throw new NotFoundException({
+          errorCode: 'VIDEO_VIEW_SESSION_NOT_FOUND',
+          message: `Không tìm thấy phiên xem video ${normalizedSessionId}.`,
+        });
+      }
+
+      if (Number(session.user_id) !== userId) {
+        throw new ForbiddenException({
+          errorCode: 'FORBIDDEN_VIDEO_SESSION_OWNER',
+          message:
+            'Bạn không có quyền nhận thưởng cho phiên xem video của người dùng khác.',
+        });
+      }
+
+      if (
+        session.is_rewarded ||
+        session.status === 'COMPLETED' ||
+        session.status === 'REWARDED'
+      ) {
+        throw new ConflictException({
+          errorCode: 'VIDEO_SESSION_ALREADY_REWARDED',
+          message: 'Mỗi phiên xem video chỉ được nhận thưởng tối đa 1 lần.',
+        });
+      }
+
+      if (session.status !== 'STARTED') {
+        throw new ConflictException({
+          errorCode: 'VIDEO_SESSION_INVALID_STATE',
+          message: `Phiên xem video ở trạng thái ${session.status} không hợp lệ để nhận thưởng.`,
+        });
+      }
+
+      const snapshot = this.extractVideoSessionSnapshot(session);
+      const now = new Date();
+      const startedAt = new Date(session.started_at);
+      const serverElapsedSeconds = Math.max(
+        0,
+        Math.floor((now.getTime() - startedAt.getTime()) / 1000),
+      );
+      const watchedSeconds = Number(session.watched_seconds ?? 0);
+
+      if (
+        watchedSeconds < snapshot.minWatchSeconds ||
+        serverElapsedSeconds < snapshot.minWatchSeconds
+      ) {
+        throw new UnprocessableEntityException({
+          errorCode: 'VIDEO_WATCH_DURATION_TOO_SHORT',
+          message: `Chưa đạt thời lượng xem tối thiểu ${snapshot.minWatchSeconds}s (watched=${watchedSeconds}s, elapsed=${serverElapsedSeconds}s).`,
+        });
+      }
+
+      const todayWatchDate = toCalendarDate(now, BILLING_CALENDAR_TIME_ZONE);
+      const quotaStats =
+        await this.walletRepository.getVideoRewardDailyQuotaStats(
+          manager,
+          userId,
+          session.video_id,
+          todayWatchDate,
+        );
+
+      if (
+        !snapshot.repeatRewardAllowed &&
+        quotaStats.alreadyRewardedForVideoToday
+      ) {
+        throw new ConflictException({
+          errorCode: 'VIDEO_REPEAT_REWARD_NOT_ALLOWED',
+          message:
+            'Cấu hình hiện tại không cho phép nhận thưởng lặp lại cho cùng một video.',
+        });
+      }
+
+      const dailyLimit = snapshot.maxCoinPerDay;
+      if (quotaStats.earnedToday + snapshot.coinReward > dailyLimit) {
+        throw new ForbiddenException({
+          errorCode: 'DAILY_VIDEO_REWARD_QUOTA_EXCEEDED',
+          message: `Đã đạt trần nhận thưởng xem video trong ngày (${quotaStats.earnedToday}/${dailyLimit} Gift Coin).`,
+        });
+      }
+
+      const idempotencyKey = `video-reward-session:${session.id}`;
+      const ledgerResult = await this.coinLedger.applyCoinChange(manager, {
+        userId,
+        amount: snapshot.coinReward,
+        reasonCode: REASON_VIDEO_REWARD,
+        idempotencyKey,
+        refType: 'REWARD_VIDEO_SESSION',
+        refId: session.id,
+        description: `Thưởng xem video #${session.video_id} (${watchedSeconds}s)`,
+      });
+
+      const updatedSession =
+        await this.walletRepository.markRewardVideoSessionRewarded(manager, {
+          id: session.id,
+          coinsRewarded: snapshot.coinReward,
+          rewardLedgerId: String(ledgerResult.ledgerId),
+          idempotencyKey,
+          completedAt: now,
+        });
+      if (!updatedSession && !ledgerResult.replayed) {
+        throw new ConflictException({
+          errorCode: 'VIDEO_SESSION_ALREADY_REWARDED',
+          message: 'Mỗi phiên xem video chỉ được nhận thưởng tối đa 1 lần.',
+        });
+      }
+
+      const earnedToday =
+        quotaStats.earnedToday +
+        (ledgerResult.replayed ? 0 : snapshot.coinReward);
+      const remaining = Math.max(0, dailyLimit - earnedToday);
+
+      return {
+        sessionId: session.id,
+        userId,
+        videoId: session.video_id,
+        watchDate: todayWatchDate,
+        status: 'COMPLETED',
+        isRewarded: true,
+        coinsEarned: snapshot.coinReward,
+        earnedToday,
+        dailyLimit,
+        remaining,
+        balance: ledgerResult.balanceAfter,
+        coinBalance: ledgerResult.balanceAfter,
+        ledgerId: toLedgerIdContract(ledgerResult.ledgerId),
+        settingsVersion: snapshot.settingsVersion,
+        videoVersion: snapshot.videoVersion,
+        completedAt: now.toISOString(),
+      };
+    });
+  }
+
+  /**
+   * M10 (User): Truy vấn hạn mức thưởng xem video trong ngày (`earnedToday`, `dailyLimit`, `remaining`, `balance`) theo `Asia/Ho_Chi_Minh`.
+   */
+  async getVideoRewardStatus(
+    userId: number,
+  ): Promise<VideoRewardStatusResponseDto> {
+    const normalizedUserId = Number(userId);
+    if (!Number.isInteger(normalizedUserId) || normalizedUserId <= 0) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_USER_ID',
+        message: 'userId phải là số nguyên dương.',
+      });
+    }
+
+    const now = new Date();
+    const watchDate = toCalendarDate(now, BILLING_CALENDAR_TIME_ZONE);
+    const [policy, quotaStats, walletRow] = await Promise.all([
+      this.resolveEffectiveVideoRewardPolicy(this.dataSource.manager),
+      this.walletRepository.getVideoRewardDailyQuotaStats(
+        this.dataSource.manager,
+        normalizedUserId,
+        null,
+        watchDate,
+      ),
+      this.walletRepository.findWallet(
+        this.dataSource.manager,
+        normalizedUserId,
+      ),
+    ]);
+
+    const earnedToday = quotaStats.earnedToday;
+    const dailyLimit = policy.maxCoinPerDay;
+    const remaining = policy.enabled
+      ? Math.max(0, dailyLimit - earnedToday)
+      : 0;
+    const balance = walletRow ? Number(walletRow.coinBalance ?? 0) : 0;
+    const dailyCapReached =
+      !policy.enabled ||
+      remaining < policy.coinPerView ||
+      earnedToday >= dailyLimit;
+
+    return {
+      userId: normalizedUserId,
+      watchDate,
+      timeZone: BILLING_CALENDAR_TIME_ZONE,
+      enabled: policy.enabled,
+      settingsVersion: policy.version,
+      coinPerView: policy.coinPerView,
+      minWatchSeconds: policy.minWatchSeconds,
+      dailyLimit,
+      earnedToday,
+      remaining,
+      rewardedSessionsToday: quotaStats.rewardedSessionsToday,
+      repeatRewardAllowed: policy.repeatRewardAllowed,
+      dailyCapReached,
+      balance,
+    };
+  }
+
+  private assertNoClientVideoRewardOverride(
+    dto:
+      | StartVideoViewSessionDto
+      | VideoViewHeartbeatDto
+      | ClaimVideoViewSessionDto,
+    rawBody?: Record<string, unknown>,
+  ): void {
+    const dtoRecord = dto as unknown as Record<string, unknown>;
+    for (const key of FORBIDDEN_VIDEO_REWARD_CLIENT_FIELDS) {
+      if (
+        (dtoRecord && dtoRecord[key] !== undefined) ||
+        (rawBody && rawBody[key] !== undefined)
+      ) {
+        throw new BadRequestException({
+          errorCode: 'CLIENT_VIDEO_REWARD_OVERRIDE_FORBIDDEN',
+          message:
+            'Cấu hình thưởng xem video và thời gian bắt đầu/kết thúc do server tự quyết định; nghiêm cấm client gửi ghi đè.',
+          forbiddenField: key,
+        });
+      }
+    }
+  }
+
+  private assertVideoSessionStartRateLimit(userId: number): void {
+    const maxPerMinute = Math.max(
+      1,
+      Number(process.env.BILLING_VIDEO_START_RATE_LIMIT_PER_MIN ?? 30),
+    );
+    const nowMs = Date.now();
+    const windowStartMs = nowMs - 60_000;
+    const recent = (this.videoSessionStartTimestamps.get(userId) ?? []).filter(
+      (ts) => ts >= windowStartMs,
+    );
+    if (recent.length >= maxPerMinute) {
+      throw new ForbiddenException({
+        errorCode: 'VIDEO_SESSION_START_RATE_LIMITED',
+        message: `Bạn đã khởi tạo quá số phiên xem video cho phép trong 1 phút (tối đa ${maxPerMinute} phiên/phút).`,
+      });
+    }
+    recent.push(nowMs);
+    this.videoSessionStartTimestamps.set(userId, recent);
+  }
+
+  private async resolveEffectiveVideoRewardPolicy(
+    manager: EntityManager,
+  ): Promise<EffectiveVideoRewardPolicy> {
+    const activeRow =
+      await this.walletRepository.findActiveVideoRewardSettings(manager);
+    const isProduction =
+      this.configService?.get('app', { infer: true })?.isProduction ??
+      process.env.NODE_ENV === 'production';
+
+    if (
+      activeRow &&
+      activeRow.updated_by_admin_id !== null &&
+      activeRow.updated_by_admin_id !== undefined
+    ) {
+      return {
+        version: Number(activeRow.version ?? 1),
+        enabled: Boolean(activeRow.enabled),
+        coinPerView: Math.max(1, Number(activeRow.coin_per_view ?? 10)),
+        minWatchSeconds: Math.max(1, Number(activeRow.min_watch_seconds ?? 15)),
+        maxCoinPerDay: Math.max(1, Number(activeRow.max_coin_per_day ?? 50)),
+        repeatRewardAllowed: Boolean(activeRow.repeat_reward_allowed),
+      };
+    }
+
+    const coinPerView = Math.max(
+      1,
+      Number(
+        process.env.BILLING_VIDEO_REWARD_COIN_PER_VIEW ??
+          activeRow?.coin_per_view ??
+          10,
+      ),
+    );
+    const minWatchSeconds = Math.max(
+      1,
+      Number(
+        process.env.BILLING_VIDEO_REWARD_MIN_WATCH_SECONDS ??
+          activeRow?.min_watch_seconds ??
+          15,
+      ),
+    );
+    const maxCoinPerDay = Math.max(
+      coinPerView,
+      Number(
+        process.env.BILLING_VIDEO_REWARD_MAX_COIN_PER_DAY ??
+          activeRow?.max_coin_per_day ??
+          50,
+      ),
+    );
+
+    const enabled = isProduction
+      ? process.env.BILLING_VIDEO_REWARD_ENABLED === 'true' &&
+        process.env.BILLING_VIDEO_REWARD_POLICY_APPROVED === 'true'
+      : process.env.BILLING_VIDEO_REWARD_ENABLED !== 'false';
+
+    const repeatRewardAllowed =
+      process.env.BILLING_VIDEO_REWARD_REPEAT_ALLOWED !== undefined
+        ? process.env.BILLING_VIDEO_REWARD_REPEAT_ALLOWED === 'true'
+        : !isProduction;
+
+    return {
+      version: activeRow ? Number(activeRow.version ?? 1) : 1,
+      enabled,
+      coinPerView,
+      minWatchSeconds,
+      maxCoinPerDay,
+      repeatRewardAllowed,
+    };
+  }
+
+  private extractVideoSessionSnapshot(
+    session: RewardVideoSessionRow,
+  ): VideoSessionRewardSnapshotDto {
+    const raw =
+      session.reward_snapshot && typeof session.reward_snapshot === 'object'
+        ? session.reward_snapshot
+        : {};
+    const coinReward = Math.max(1, Number(raw.coinReward ?? 10));
+    const minWatchSeconds = Math.max(1, Number(raw.minWatchSeconds ?? 15));
+    const maxCoinPerDay = Math.max(coinReward, Number(raw.maxCoinPerDay ?? 50));
+    const repeatRewardAllowed =
+      raw.repeatRewardAllowed !== undefined
+        ? Boolean(raw.repeatRewardAllowed)
+        : true;
+    const durationSeconds = Math.max(0, Number(raw.durationSeconds ?? 30));
+
+    return {
+      videoId:
+        typeof raw.videoId === 'string' && raw.videoId.length > 0
+          ? raw.videoId
+          : session.video_id,
+      videoVersion: Number(raw.videoVersion ?? session.video_version ?? 1),
+      durationSeconds,
+      aspectRatio:
+        typeof raw.aspectRatio === 'string' && raw.aspectRatio.length > 0
+          ? raw.aspectRatio
+          : '9:16',
+      settingsVersion: Number(
+        raw.settingsVersion ?? session.settings_version ?? 1,
+      ),
+      coinReward,
+      minWatchSeconds,
+      maxCoinPerDay,
+      repeatRewardAllowed,
+    };
+  }
+
+  private encodeVideoFeedCursor(offset: number): string {
+    return Buffer.from(
+      JSON.stringify({ offset: Math.max(0, offset) }),
+      'utf8',
+    ).toString('base64url');
+  }
+
+  private parseVideoFeedCursor(cursor?: string): number {
+    if (!cursor || cursor.trim().length === 0) {
+      return 0;
+    }
+    const trimmed = cursor.trim();
+    if (/^\d+$/.test(trimmed)) {
+      return Number(trimmed);
+    }
+
+    try {
+      const decodedText = Buffer.from(trimmed, 'base64url').toString('utf8');
+      if (/^\d+$/.test(decodedText)) {
+        return Number(decodedText);
+      }
+      const decoded = JSON.parse(decodedText) as { offset?: unknown };
+      const offset = Number(decoded.offset);
+      if (Number.isInteger(offset) && offset >= 0) {
+        return offset;
+      }
+    } catch {
+      // fall through to BadRequestException
+    }
+
+    throw new BadRequestException({
+      errorCode: 'INVALID_VIDEO_FEED_CURSOR',
+      message: 'Cursor phân trang feed video không hợp lệ.',
+    });
+  }
+
+  private mapVideoFeedItem(
+    row: RewardVideoRow,
+    policy: EffectiveVideoRewardPolicy,
+  ): VideoFeedItemDto {
+    const publishedAtIso = row.published_at
+      ? new Date(row.published_at).toISOString()
+      : row.created_at
+        ? new Date(row.created_at).toISOString()
+        : new Date().toISOString();
+
+    return {
+      videoId: row.id,
+      title: row.title,
+      description: row.description ?? null,
+      videoUrl: row.video_url,
+      thumbnailUrl: row.thumbnail_url,
+      durationSeconds: Number(row.duration_seconds),
+      aspectRatio: row.aspect_ratio,
+      displayOrder: Number(row.display_order ?? 0),
+      version: Number(row.version ?? 1),
+      coinReward: policy.coinPerView,
+      minWatchSeconds: policy.minWatchSeconds,
+      publishedAt: publishedAtIso,
+    };
+  }
+
+  /**
+   * M10 (User): Lấy mã giới thiệu cá nhân, trạng thái đã áp mã và thống kê tổng quan giới thiệu.
+   */
+  async getReferralMe(userId: number): Promise<ReferralMeResponseDto> {
+    const normalizedUserId = Number(userId);
+    if (!Number.isInteger(normalizedUserId) || normalizedUserId <= 0) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_USER_ID',
+        message: 'userId phải là số nguyên dương.',
+      });
+    }
+
+    return this.inTransaction(async (manager) => {
+      const [mapping, referredRecords, stats, policy] = await Promise.all([
+        this.ensureUserReferralCode(manager, normalizedUserId),
+        this.walletRepository.findReferralRecordsByReferredUserId(
+          manager,
+          normalizedUserId,
+        ),
+        this.walletRepository.getReferralSummaryStats(
+          manager,
+          normalizedUserId,
+        ),
+        this.resolveEffectiveReferralPolicy(manager),
+      ]);
+
+      const firstReferredRecord = referredRecords[0] ?? null;
+
+      return {
+        userId: normalizedUserId,
+        referralCode: mapping.referral_code,
+        isActive: Boolean(mapping.is_active),
+        appliedReferralCode: firstReferredRecord
+          ? firstReferredRecord.referral_code
+          : null,
+        appliedByReferrerUserId: firstReferredRecord
+          ? Number(firstReferredRecord.referrer_user_id)
+          : null,
+        totalInvitedCount: stats.totalInvitedCount,
+        rewardedInvitedCount: stats.rewardedInvitedCount,
+        pendingInvitedCount: stats.pendingInvitedCount,
+        totalCoinsEarnedFromReferrals: stats.totalCoinsEarnedFromReferrals,
+        policy,
+      };
+    });
+  }
+
+  /**
+   * M10 (User): Áp mã giới thiệu (`POST /api/v1/referrals/apply`).
+   * Tuyệt đối KHÔNG tự cộng Coin từ request của Frontend; chỉ ghi nhận liên kết `APPLIED` (`PENDING_ELIGIBILITY`),
+   * chặn tự giới thiệu (`SELF_REFERRAL_FORBIDDEN`), vòng lặp (`REFERRAL_LOOP_DETECTED`) và nhiều người mời (`DUPLICATE_REFERRER_FORBIDDEN`).
+   */
+  async applyReferralCode(
+    userId: number,
+    dto: ApplyReferralCodeDto,
+    rawBody?: Record<string, unknown>,
+  ): Promise<ApplyReferralCodeResponseDto> {
+    this.assertNoForgedReferralEligibility(dto, rawBody);
+
+    const normalizedUserId = Number(userId);
+    if (!Number.isInteger(normalizedUserId) || normalizedUserId <= 0) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_USER_ID',
+        message: 'userId phải là số nguyên dương.',
+      });
+    }
+
+    const isProduction =
+      this.configService?.get('app', { infer: true })?.isProduction ??
+      process.env.NODE_ENV === 'production';
+    if (isProduction && process.env.BILLING_REFERRAL_APPLY_ENABLED !== 'true') {
+      throw new ForbiddenException({
+        errorCode: 'REFERRAL_APPLY_OWNERSHIP_PENDING_SVC1',
+        message:
+          'Trên Production, việc áp mã giới thiệu thuộc quyền xác thực đăng ký của User Service (SVC-1); tạm khóa cho tới khi bật BILLING_REFERRAL_APPLY_ENABLED=true.',
+      });
+    }
+
+    const rawCode =
+      typeof dto.referralCode === 'string'
+        ? dto.referralCode.trim().toUpperCase()
+        : '';
+    if (!REFERRAL_CODE_FORMAT_PATTERN.test(rawCode)) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_REFERRAL_CODE',
+        message: 'Mã giới thiệu phải gồm 6..32 ký tự chữ hoa hoặc chữ số.',
+      });
+    }
+
+    await this.verifyReferralUserWithUserServiceIfRequired(normalizedUserId);
+
+    return this.inTransaction(async (manager) => {
+      await this.coinLedger.lockWallet(manager, normalizedUserId);
+
+      const mapping = await this.walletRepository.findReferralCodeByCode(
+        manager,
+        rawCode,
+      );
+      if (!mapping || !mapping.is_active) {
+        throw new NotFoundException({
+          errorCode: 'REFERRAL_CODE_NOT_FOUND',
+          message: `Không tìm thấy mã giới thiệu ${rawCode} hoặc mã đã ngừng hoạt động.`,
+        });
+      }
+
+      const referrerUserId = Number(mapping.user_id);
+      if (referrerUserId === normalizedUserId) {
+        throw new UnprocessableEntityException({
+          errorCode: 'SELF_REFERRAL_FORBIDDEN',
+          message: 'Không thể tự nhập mã giới thiệu của chính mình.',
+        });
+      }
+
+      const existingForReferred =
+        await this.walletRepository.findReferralRecordsByReferredUserId(
+          manager,
+          normalizedUserId,
+        );
+      if (existingForReferred.length > 0) {
+        const existingReferrerId = Number(
+          existingForReferred[0].referrer_user_id,
+        );
+        if (existingReferrerId === referrerUserId) {
+          throw new ConflictException({
+            errorCode: 'REFERRAL_ALREADY_APPLIED',
+            message: 'Bạn đã áp dụng mã giới thiệu này trước đó.',
+          });
+        }
+        throw new ConflictException({
+          errorCode: 'DUPLICATE_REFERRER_FORBIDDEN',
+          message:
+            'Mỗi tài khoản chỉ được áp dụng tối đa 1 người giới thiệu duy nhất.',
+        });
+      }
+
+      await this.assertNoReferralCycle(
+        manager,
+        referrerUserId,
+        normalizedUserId,
+      );
+
+      const policy = await this.resolveEffectiveReferralPolicy(manager);
+      const now = new Date();
+      const recordId = randomUUID();
+
+      const inserted = await this.walletRepository.insertReferralRewardRecord(
+        manager,
+        {
+          id: recordId,
+          referrerUserId,
+          referredUserId: normalizedUserId,
+          referralCode: mapping.referral_code,
+          rewardStage: 'APPLIED',
+          eventId: null,
+          sourceService: 'billing-service-apply',
+          configVersion: policy.configVersion,
+          rewardSnapshot: {
+            stage: 'APPLIED',
+            configVersion: policy.configVersion,
+            eligibleStage: policy.eligibleStage,
+            referrerRewardCoin: policy.referrerRewardCoin,
+            refereeRewardCoin: policy.refereeRewardCoin,
+            policyBlocked: policy.policyBlocked,
+            appliedAt: now.toISOString(),
+          },
+          status: 'PENDING_ELIGIBILITY',
+          referrerCoinsRewarded: 0,
+          refereeCoinsRewarded: 0,
+          referrerLedgerId: null,
+          refereeLedgerId: null,
+          idempotencyKey: `referral-apply:${normalizedUserId}`,
+          qualifiedAt: null,
+          rewardedAt: null,
+          now,
+        },
+      );
+
+      return {
+        recordId: inserted.id,
+        referredUserId: normalizedUserId,
+        referrerUserId,
+        referralCode: mapping.referral_code,
+        rewardStage: 'APPLIED',
+        status: 'PENDING_ELIGIBILITY',
+        coinsGrantedNow: 0,
+        message:
+          'Đã ghi nhận mã giới thiệu; phần thưởng sẽ được xét duyệt khi nhận sự kiện đủ điều kiện xác thực từ User Service (SVC-1).',
+        createdAt: new Date(inserted.created_at).toISOString(),
+      };
+    });
+  }
+
+  /**
+   * M10 (User): Xem lịch sử giới thiệu có phân trang (`GET /api/v1/referrals/history`).
+   */
+  async getReferralHistory(
+    userId: number,
+    query: GetReferralHistoryQueryDto,
+  ): Promise<ReferralHistoryResponseDto> {
+    const normalizedUserId = Number(userId);
+    if (!Number.isInteger(normalizedUserId) || normalizedUserId <= 0) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_USER_ID',
+        message: 'userId phải là số nguyên dương.',
+      });
+    }
+
+    const page = Math.max(1, Number(query.page ?? 1));
+    const limit = Math.min(50, Math.max(1, Number(query.limit ?? 20)));
+    const { rows, total } = await this.walletRepository.findReferralHistoryPage(
+      this.dataSource.manager,
+      {
+        userId: normalizedUserId,
+        page,
+        limit,
+        status: query.status,
+      },
+    );
+    const totalPages = total === 0 ? 0 : Math.ceil(total / limit);
+
+    return {
+      items: rows.map((row) =>
+        this.mapReferralHistoryItem(row, normalizedUserId),
+      ),
+      meta: {
+        page,
+        limit,
+        total,
+        totalPages,
+        hasNext: page < totalPages,
+        hasPrev: page > 1 && totalPages > 0,
+      },
+    };
+  }
+
+  /**
+   * M10 [SERVICE]: Nhận sự kiện đủ điều kiện giới thiệu đã xác thực từ SVC-1 (`POST /api/v1/internal/referrals/eligible-event`).
+   * Chỉ cấp thưởng tối đa 1 lần cho mỗi cặp `(referredUserId, stage)` và `eventId` bất biến; nếu chính sách đang khóa (`POLICY_BLOCKED`)
+   * thì ghi nhận `status = 'POLICY_BLOCKED'` mà không cộng Coin thật.
+   */
+  async handleReferralEligibleEvent(
+    dto: ReferralEligibleEventDto,
+  ): Promise<ReferralEligibleEventResponseDto> {
+    const eventId = typeof dto.eventId === 'string' ? dto.eventId.trim() : '';
+    if (!eventId || eventId.length > 128) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_REFERRAL_EVENT_ID',
+        message: 'eventId bắt buộc không rỗng và tối đa 128 ký tự.',
+      });
+    }
+
+    const referredUserId = Number(dto.referredUserId);
+    if (!Number.isInteger(referredUserId) || referredUserId <= 0) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_REFERRED_USER_ID',
+        message: 'referredUserId phải là số nguyên dương.',
+      });
+    }
+
+    if (
+      dto.referrerUserId !== undefined &&
+      Number(dto.referrerUserId) === referredUserId
+    ) {
+      throw new UnprocessableEntityException({
+        errorCode: 'SELF_REFERRAL_FORBIDDEN',
+        message: 'Không thể tự giới thiệu chính mình.',
+      });
+    }
+
+    return this.inTransaction(async (manager) => {
+      const existingByEvent =
+        await this.walletRepository.findReferralRecordByEventId(
+          manager,
+          eventId,
+        );
+      if (existingByEvent) {
+        if (
+          Number(existingByEvent.referred_user_id) !== referredUserId ||
+          existingByEvent.reward_stage !== dto.stage
+        ) {
+          throw new ConflictException({
+            errorCode: 'REFERRAL_EVENT_ID_CONFLICT',
+            message: `eventId ${eventId} đã được sử dụng cho một sự kiện giới thiệu khác.`,
+          });
+        }
+        return this.mapEligibleEventReplayResponse(existingByEvent, eventId);
+      }
+
+      const existingRecords =
+        await this.walletRepository.findReferralRecordsByReferredUserId(
+          manager,
+          referredUserId,
+        );
+
+      let referrerUserId: number;
+      let referralCode: string;
+
+      if (existingRecords.length > 0) {
+        const boundReferrerId = Number(existingRecords[0].referrer_user_id);
+        if (
+          dto.referrerUserId !== undefined &&
+          Number(dto.referrerUserId) !== boundReferrerId
+        ) {
+          throw new ConflictException({
+            errorCode: 'DUPLICATE_REFERRER_FORBIDDEN',
+            message:
+              'Tài khoản được giới thiệu đã gắn với một người giới thiệu khác.',
+          });
+        }
+        referrerUserId = boundReferrerId;
+        referralCode = existingRecords[0].referral_code;
+      } else if (dto.referralCode && dto.referralCode.trim().length > 0) {
+        const normalizedCode = dto.referralCode.trim().toUpperCase();
+        const mapping = await this.walletRepository.findReferralCodeByCode(
+          manager,
+          normalizedCode,
+        );
+        if (!mapping || !mapping.is_active) {
+          throw new NotFoundException({
+            errorCode: 'REFERRAL_CODE_NOT_FOUND',
+            message: `Không tìm thấy mã giới thiệu ${normalizedCode}.`,
+          });
+        }
+        referrerUserId = Number(mapping.user_id);
+        if (
+          dto.referrerUserId !== undefined &&
+          Number(dto.referrerUserId) !== referrerUserId
+        ) {
+          throw new ConflictException({
+            errorCode: 'REFERRER_CODE_MISMATCH',
+            message: 'referrerUserId không khớp với chủ sở hữu referralCode.',
+          });
+        }
+        referralCode = mapping.referral_code;
+      } else if (dto.referrerUserId !== undefined) {
+        referrerUserId = Number(dto.referrerUserId);
+        const mapping = await this.ensureUserReferralCode(
+          manager,
+          referrerUserId,
+        );
+        referralCode = mapping.referral_code;
+      } else {
+        throw new NotFoundException({
+          errorCode: 'REFERRAL_ATTRIBUTION_NOT_FOUND',
+          message: `Chưa có bản ghi áp mã giới thiệu cho referredUserId=${referredUserId}.`,
+        });
+      }
+
+      if (referrerUserId === referredUserId) {
+        throw new UnprocessableEntityException({
+          errorCode: 'SELF_REFERRAL_FORBIDDEN',
+          message: 'Không thể tự giới thiệu chính mình.',
+        });
+      }
+
+      await this.assertNoReferralCycle(manager, referrerUserId, referredUserId);
+
+      // Khóa ví theo thứ tự userId tăng dần để tuần tự hóa các sự kiện đồng thời và chống deadlock
+      const firstLockId = Math.min(referrerUserId, referredUserId);
+      const secondLockId = Math.max(referrerUserId, referredUserId);
+      await this.coinLedger.lockWallet(manager, firstLockId);
+      await this.coinLedger.lockWallet(manager, secondLockId);
+
+      // Kiểm tra lại sau khi đã giữ khóa ví để chống double grant khi đua đồng thời
+      const recheckByEvent =
+        await this.walletRepository.findReferralRecordByEventId(
+          manager,
+          eventId,
+        );
+      if (recheckByEvent) {
+        if (
+          Number(recheckByEvent.referred_user_id) !== referredUserId ||
+          recheckByEvent.reward_stage !== dto.stage
+        ) {
+          throw new ConflictException({
+            errorCode: 'REFERRAL_EVENT_ID_CONFLICT',
+            message: `eventId ${eventId} đã được sử dụng cho một sự kiện giới thiệu khác.`,
+          });
+        }
+        return this.mapEligibleEventReplayResponse(recheckByEvent, eventId);
+      }
+
+      const existingStageRecord =
+        await this.walletRepository.findReferralRecordByReferredAndStageForUpdate(
+          manager,
+          referredUserId,
+          dto.stage,
+        );
+      if (existingStageRecord) {
+        return this.mapEligibleEventReplayResponse(
+          existingStageRecord,
+          existingStageRecord.event_id ?? eventId,
+        );
+      }
+
+      const policy = await this.resolveEffectiveReferralPolicy(manager);
+
+      const alreadyRewardedAnyStage = existingRecords.find(
+        (r) => r.status === 'REWARDED',
+      );
+      if (alreadyRewardedAnyStage && policy.eligibleStage !== 'BOTH') {
+        return this.mapEligibleEventReplayResponse(
+          alreadyRewardedAnyStage,
+          alreadyRewardedAnyStage.event_id ?? eventId,
+        );
+      }
+
+      if (
+        policy.eligibleStage !== 'BOTH' &&
+        policy.eligibleStage !== dto.stage
+      ) {
+        return {
+          recordId: existingRecords[0]?.id ?? randomUUID(),
+          eventId,
+          referrerUserId,
+          referredUserId,
+          referralCode,
+          stage: dto.stage,
+          status: 'STAGE_NOT_ELIGIBLE_FOR_REWARD',
+          policyBlocked: policy.policyBlocked,
+          idempotentReplay: false,
+          configVersion: policy.configVersion,
+          referrerCoinsGranted: 0,
+          refereeCoinsGranted: 0,
+          referrerLedgerId: null,
+          refereeLedgerId: null,
+          rewardedAt: null,
+        };
+      }
+
+      const now = new Date();
+      const qualifiedAt =
+        dto.occurredAt && !Number.isNaN(new Date(dto.occurredAt).getTime())
+          ? new Date(dto.occurredAt)
+          : now;
+      const recordId = randomUUID();
+
+      if (policy.policyBlocked || !policy.enabled) {
+        const blockedRecord =
+          await this.walletRepository.insertReferralRewardRecord(manager, {
+            id: recordId,
+            referrerUserId,
+            referredUserId,
+            referralCode,
+            rewardStage: dto.stage,
+            eventId,
+            sourceService: 'user-service',
+            configVersion: policy.configVersion,
+            rewardSnapshot: {
+              stage: dto.stage,
+              eventId,
+              configVersion: policy.configVersion,
+              eligibleStage: policy.eligibleStage,
+              referrerRewardCoin: policy.referrerRewardCoin,
+              refereeRewardCoin: policy.refereeRewardCoin,
+              policyBlocked: true,
+              reason:
+                'Chính sách mức Coin và mốc thưởng giới thiệu đang ở chế độ POLICY_BLOCKED (chưa phát thưởng thật).',
+            },
+            status: 'POLICY_BLOCKED',
+            referrerCoinsRewarded: 0,
+            refereeCoinsRewarded: 0,
+            referrerLedgerId: null,
+            refereeLedgerId: null,
+            idempotencyKey: `referral-eligible:${referredUserId}:${dto.stage}`,
+            qualifiedAt,
+            rewardedAt: null,
+            now,
+          });
+
+        return {
+          recordId: blockedRecord.id,
+          eventId,
+          referrerUserId,
+          referredUserId,
+          referralCode,
+          stage: dto.stage,
+          status: 'POLICY_BLOCKED',
+          policyBlocked: true,
+          idempotentReplay: false,
+          configVersion: policy.configVersion,
+          referrerCoinsGranted: 0,
+          refereeCoinsGranted: 0,
+          referrerLedgerId: null,
+          refereeLedgerId: null,
+          rewardedAt: null,
+        };
+      }
+
+      let referrerLedgerId: string | null = null;
+      let refereeLedgerId: string | null = null;
+
+      if (policy.referrerRewardCoin > 0) {
+        const referrerLedger = await this.coinLedger.applyCoinChange(manager, {
+          userId: referrerUserId,
+          amount: policy.referrerRewardCoin,
+          reasonCode: REASON_REFERRAL_REWARD_REFERRER,
+          idempotencyKey: `referral-reward:referrer:${referredUserId}:${dto.stage}`,
+          refType: 'REFERRAL_REWARD',
+          refId: recordId,
+          description: `Thưởng giới thiệu người dùng mới #${referredUserId} (${dto.stage})`,
+        });
+        referrerLedgerId = String(referrerLedger.ledgerId);
+      }
+
+      if (policy.refereeRewardCoin > 0) {
+        const refereeLedger = await this.coinLedger.applyCoinChange(manager, {
+          userId: referredUserId,
+          amount: policy.refereeRewardCoin,
+          reasonCode: REASON_REFERRAL_REWARD_REFEREE,
+          idempotencyKey: `referral-reward:referee:${referredUserId}:${dto.stage}`,
+          refType: 'REFERRAL_REWARD',
+          refId: recordId,
+          description: `Thưởng chào mừng từ mã giới thiệu ${referralCode} (${dto.stage})`,
+        });
+        refereeLedgerId = String(refereeLedger.ledgerId);
+      }
+
+      const rewardedRecord =
+        await this.walletRepository.insertReferralRewardRecord(manager, {
+          id: recordId,
+          referrerUserId,
+          referredUserId,
+          referralCode,
+          rewardStage: dto.stage,
+          eventId,
+          sourceService: 'user-service',
+          configVersion: policy.configVersion,
+          rewardSnapshot: {
+            stage: dto.stage,
+            eventId,
+            configVersion: policy.configVersion,
+            eligibleStage: policy.eligibleStage,
+            referrerRewardCoin: policy.referrerRewardCoin,
+            refereeRewardCoin: policy.refereeRewardCoin,
+            policyBlocked: false,
+            rewardedAt: now.toISOString(),
+          },
+          status: 'REWARDED',
+          referrerCoinsRewarded: policy.referrerRewardCoin,
+          refereeCoinsRewarded: policy.refereeRewardCoin,
+          referrerLedgerId,
+          refereeLedgerId,
+          idempotencyKey: `referral-eligible:${referredUserId}:${dto.stage}`,
+          qualifiedAt,
+          rewardedAt: now,
+          now,
+        });
+
+      return {
+        recordId: rewardedRecord.id,
+        eventId,
+        referrerUserId,
+        referredUserId,
+        referralCode,
+        stage: dto.stage,
+        status: 'REWARDED',
+        policyBlocked: false,
+        idempotentReplay: false,
+        configVersion: policy.configVersion,
+        referrerCoinsGranted: policy.referrerRewardCoin,
+        refereeCoinsGranted: policy.refereeRewardCoin,
+        referrerLedgerId: referrerLedgerId
+          ? toLedgerIdContract(referrerLedgerId)
+          : null,
+        refereeLedgerId: refereeLedgerId
+          ? toLedgerIdContract(refereeLedgerId)
+          : null,
+        rewardedAt: now.toISOString(),
+      };
+    });
+  }
+
+  private assertNoForgedReferralEligibility(
+    dto: ApplyReferralCodeDto,
+    rawBody?: Record<string, unknown>,
+  ): void {
+    const dtoRecord = dto as unknown as Record<string, unknown>;
+    for (const key of FORBIDDEN_REFERRAL_CLIENT_FIELDS) {
+      if (
+        (dtoRecord && dtoRecord[key] !== undefined) ||
+        (rawBody && rawBody[key] !== undefined)
+      ) {
+        throw new BadRequestException({
+          errorCode: 'FE_FORGED_REFERRAL_ELIGIBILITY_FORBIDDEN',
+          message:
+            'Điều kiện hợp lệ và số Coin thưởng giới thiệu chỉ được quyết định bởi sự kiện xác thực từ SVC-1; nghiêm cấm Frontend tự gửi điều kiện nhận thưởng.',
+          forbiddenField: key,
+        });
+      }
+    }
+  }
+
+  private async ensureUserReferralCode(
+    manager: EntityManager,
+    userId: number,
+  ): Promise<ReferralCodeMappingRow> {
+    const existing = await this.walletRepository.findReferralCodeByUserId(
+      manager,
+      userId,
+    );
+    if (existing) {
+      return existing;
+    }
+
+    const digest = createHash('sha256')
+      .update(`giftmatch-referral-code:${userId}`)
+      .digest('hex')
+      .slice(0, 6)
+      .toUpperCase();
+    const paddedUser = String(userId).padStart(6, '0');
+    const referralCode = `GM${paddedUser}${digest}`.slice(0, 24);
+
+    return this.walletRepository.upsertReferralCodeMapping(manager, {
+      userId,
+      referralCode,
+      now: new Date(),
+    });
+  }
+
+  private async assertNoReferralCycle(
+    manager: EntityManager,
+    candidateReferrerUserId: number,
+    referredUserId: number,
+  ): Promise<void> {
+    const visited = new Set<number>([referredUserId]);
+    let currentUserId = candidateReferrerUserId;
+
+    for (let depth = 0; depth < 6; depth += 1) {
+      if (visited.has(currentUserId)) {
+        throw new UnprocessableEntityException({
+          errorCode: 'REFERRAL_LOOP_DETECTED',
+          message:
+            'Phát hiện vòng lặp giới thiệu chéo giữa các tài khoản (không thể mời ngược người đã mời mình).',
+        });
+      }
+      visited.add(currentUserId);
+
+      const records =
+        await this.walletRepository.findReferralRecordsByReferredUserId(
+          manager,
+          currentUserId,
+        );
+      if (records.length === 0) {
+        return;
+      }
+      currentUserId = Number(records[0].referrer_user_id);
+    }
+  }
+
+  private async resolveEffectiveReferralPolicy(
+    manager: EntityManager,
+  ): Promise<ReferralPolicySnapshotDto> {
+    const activeRow =
+      await this.walletRepository.findActiveReferralRewardConfig(manager);
+    const isProduction =
+      this.configService?.get('app', { infer: true })?.isProduction ??
+      process.env.NODE_ENV === 'production';
+
+    const stageEnv = process.env.BILLING_REFERRAL_ELIGIBLE_STAGE?.trim();
+    const rawStage =
+      stageEnv || activeRow?.eligible_stage || 'FIRST_QUALIFIED_ACTION';
+    const eligibleStage: 'REGISTERED' | 'FIRST_QUALIFIED_ACTION' | 'BOTH' =
+      rawStage === 'REGISTERED' || rawStage === 'BOTH'
+        ? rawStage
+        : 'FIRST_QUALIFIED_ACTION';
+
+    const referrerRewardCoin = Math.max(
+      0,
+      Number(
+        process.env.BILLING_REFERRAL_REFERRER_COIN ??
+          activeRow?.referrer_reward_coin ??
+          50,
+      ),
+    );
+    const refereeRewardCoin = Math.max(
+      0,
+      Number(
+        process.env.BILLING_REFERRAL_REFEREE_COIN ??
+          activeRow?.referee_reward_coin ??
+          20,
+      ),
+    );
+
+    let enabled: boolean;
+    if (process.env.BILLING_REFERRAL_POLICY_BLOCKED === 'true') {
+      enabled = false;
+    } else if (
+      activeRow &&
+      activeRow.updated_by_admin_id !== null &&
+      activeRow.updated_by_admin_id !== undefined
+    ) {
+      enabled = Boolean(activeRow.enabled);
+    } else if (isProduction) {
+      enabled =
+        process.env.BILLING_REFERRAL_REWARD_ENABLED === 'true' &&
+        process.env.BILLING_REFERRAL_REWARD_POLICY_APPROVED === 'true';
+    } else {
+      enabled = process.env.BILLING_REFERRAL_REWARD_ENABLED !== 'false';
+    }
+
+    return {
+      configVersion: activeRow ? Number(activeRow.version ?? 1) : 1,
+      enabled,
+      policyBlocked: !enabled,
+      eligibleStage,
+      referrerRewardCoin,
+      refereeRewardCoin,
+    };
+  }
+
+  private async verifyReferralUserWithUserServiceIfRequired(
+    userId: number,
+  ): Promise<void> {
+    if (process.env.BILLING_REFERRAL_VERIFY_USER_SERVICE !== 'true') {
+      return;
+    }
+    if (!this.http) {
+      throw new ServiceUnavailableException({
+        errorCode: 'USER_SERVICE_VERIFICATION_UNAVAILABLE',
+        message:
+          'ResilientHttpService chưa sẵn sàng để xác minh tài khoản với User Service (SVC-1).',
+      });
+    }
+
+    const baseUrl = getServiceUrl('user-service').replace(/\/+$/, '');
+    try {
+      await this.http.request<{ id?: number }>({
+        serviceName: 'user-service',
+        url: `${baseUrl}/api/v1/users/${userId}`,
+        method: 'GET',
+        timeoutMs: 2000,
+        maxRetries: 1,
+      });
+    } catch (error: unknown) {
+      if (error instanceof HttpException) {
+        const status = error.getStatus();
+        if (status === 404) {
+          throw new NotFoundException({
+            errorCode: 'REFERRED_USER_NOT_FOUND',
+            message: `Không tìm thấy người dùng #${userId} trên User Service (SVC-1).`,
+          });
+        }
+        if (status >= 400 && status < 500) {
+          throw new UnprocessableEntityException({
+            errorCode: 'REFERRED_USER_NOT_ELIGIBLE',
+            message: `Người dùng #${userId} không đủ điều kiện áp mã giới thiệu.`,
+          });
+        }
+      }
+      throw new ServiceUnavailableException({
+        errorCode: 'USER_SERVICE_VERIFICATION_UNAVAILABLE',
+        message:
+          'Không thể xác minh trạng thái đăng ký với User Service (SVC-1); tạm dừng áp mã để đảm bảo an toàn.',
+      });
+    }
+  }
+
+  private mapEligibleEventReplayResponse(
+    row: ReferralRewardRecordRow,
+    eventId: string,
+  ): ReferralEligibleEventResponseDto {
+    const stage: ReferralEligibleStage =
+      row.reward_stage === 'REGISTERED'
+        ? 'REGISTERED'
+        : 'FIRST_QUALIFIED_ACTION';
+    const status =
+      row.status === 'POLICY_BLOCKED' ? 'POLICY_BLOCKED' : 'REWARDED';
+
+    return {
+      recordId: row.id,
+      eventId: row.event_id ?? eventId,
+      referrerUserId: Number(row.referrer_user_id),
+      referredUserId: Number(row.referred_user_id),
+      referralCode: row.referral_code,
+      stage,
+      status,
+      policyBlocked: status === 'POLICY_BLOCKED',
+      idempotentReplay: true,
+      configVersion: Number(row.config_version ?? 1),
+      referrerCoinsGranted: Number(row.referrer_coins_rewarded ?? 0),
+      refereeCoinsGranted: Number(row.referee_coins_rewarded ?? 0),
+      referrerLedgerId:
+        row.referrer_ledger_id !== null && row.referrer_ledger_id !== undefined
+          ? toLedgerIdContract(row.referrer_ledger_id)
+          : null,
+      refereeLedgerId:
+        row.referee_ledger_id !== null && row.referee_ledger_id !== undefined
+          ? toLedgerIdContract(row.referee_ledger_id)
+          : null,
+      rewardedAt: row.rewarded_at
+        ? new Date(row.rewarded_at).toISOString()
+        : null,
+    };
+  }
+
+  private mapReferralHistoryItem(
+    row: ReferralRewardRecordRow,
+    viewerUserId: number,
+  ): ReferralHistoryItemDto {
+    const referrerUserId = Number(row.referrer_user_id);
+    const referredUserId = Number(row.referred_user_id);
+    const role: 'REFERRER' | 'REFEREE' =
+      referrerUserId === viewerUserId ? 'REFERRER' : 'REFEREE';
+    const referrerCoinsRewarded = Number(row.referrer_coins_rewarded ?? 0);
+    const refereeCoinsRewarded = Number(row.referee_coins_rewarded ?? 0);
+    const coinsEarned =
+      role === 'REFERRER' ? referrerCoinsRewarded : refereeCoinsRewarded;
+
+    return {
+      recordId: row.id,
+      role,
+      referrerUserId,
+      referredUserId,
+      referralCode: row.referral_code,
+      rewardStage: row.reward_stage,
+      status: row.status,
+      coinsEarned,
+      referrerCoinsRewarded,
+      refereeCoinsRewarded,
+      configVersion: Number(row.config_version ?? 1),
+      rewardSnapshot:
+        row.reward_snapshot && typeof row.reward_snapshot === 'object'
+          ? row.reward_snapshot
+          : {},
+      qualifiedAt: row.qualified_at
+        ? new Date(row.qualified_at).toISOString()
+        : null,
+      rewardedAt: row.rewarded_at
+        ? new Date(row.rewarded_at).toISOString()
+        : null,
+      createdAt: row.created_at
+        ? new Date(row.created_at).toISOString()
+        : new Date().toISOString(),
+    };
   }
 }

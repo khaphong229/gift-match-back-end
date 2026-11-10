@@ -1022,6 +1022,1234 @@ export class WalletRepository {
     );
     return rows.length > 0;
   }
+
+  /**
+   * Danh sách video thưởng cho Admin có lọc theo status/search và phân trang.
+   */
+  async findAdminRewardVideosPage(
+    manager: EntityManager,
+    filters: {
+      page: number;
+      limit: number;
+      status?: string;
+      search?: string;
+    },
+  ): Promise<{ rows: RewardVideoRow[]; total: number }> {
+    const offset = (filters.page - 1) * filters.limit;
+    const statusParam = filters.status ?? null;
+    const searchParam =
+      filters.search && filters.search.trim().length > 0
+        ? `%${filters.search.trim().toLowerCase()}%`
+        : null;
+
+    const countRows: Array<{ total: number | string }> = await manager.query(
+      `SELECT COUNT(*)::int AS total
+         FROM reward_video rv
+        WHERE ($1::varchar IS NULL OR rv.status = $1)
+          AND ($2::varchar IS NULL OR LOWER(rv.title) LIKE $2)`,
+      [statusParam, searchParam],
+    );
+
+    const rows: RewardVideoRow[] = await manager.query(
+      `SELECT rv.id,
+              rv.title,
+              rv.description,
+              rv.video_url,
+              rv.thumbnail_url,
+              rv.duration_seconds,
+              rv.aspect_ratio,
+              rv.display_order,
+              rv.status,
+              rv.version,
+              rv.created_by_admin_id,
+              rv.updated_by_admin_id,
+              rv.published_at,
+              rv.paused_at,
+              rv.unpublished_at,
+              rv.audit_metadata,
+              rv.created_at,
+              rv.updated_at
+         FROM reward_video rv
+        WHERE ($1::varchar IS NULL OR rv.status = $1)
+          AND ($2::varchar IS NULL OR LOWER(rv.title) LIKE $2)
+        ORDER BY rv.display_order ASC, rv.created_at DESC, rv.id DESC
+        LIMIT $3 OFFSET $4`,
+      [statusParam, searchParam, filters.limit, offset],
+    );
+
+    return {
+      rows,
+      total: Number(countRows[0]?.total ?? 0),
+    };
+  }
+
+  /**
+   * Tạo mới bản ghi `reward_video`.
+   */
+  async insertRewardVideo(
+    manager: EntityManager,
+    input: InsertRewardVideoInput,
+  ): Promise<RewardVideoRow> {
+    const rows: RewardVideoRow[] = await manager.query(
+      `INSERT INTO reward_video (
+         id,
+         title,
+         description,
+         video_url,
+         thumbnail_url,
+         duration_seconds,
+         aspect_ratio,
+         display_order,
+         status,
+         version,
+         created_by_admin_id,
+         updated_by_admin_id,
+         published_at,
+         paused_at,
+         unpublished_at,
+         audit_metadata,
+         created_at,
+         updated_at
+       )
+       VALUES (
+         $1, $2, $3, $4, $5, $6, $7, $8, $9, 1, $10, $10, $11, $12, $13, $14::jsonb, $15, $15
+       )
+       RETURNING id,
+                 title,
+                 description,
+                 video_url,
+                 thumbnail_url,
+                 duration_seconds,
+                 aspect_ratio,
+                 display_order,
+                 status,
+                 version,
+                 created_by_admin_id,
+                 updated_by_admin_id,
+                 published_at,
+                 paused_at,
+                 unpublished_at,
+                 audit_metadata,
+                 created_at,
+                 updated_at`,
+      [
+        input.id,
+        input.title,
+        input.description,
+        input.videoUrl,
+        input.thumbnailUrl,
+        input.durationSeconds,
+        input.aspectRatio,
+        input.displayOrder,
+        input.status,
+        input.adminUserId,
+        input.publishedAt,
+        input.pausedAt,
+        input.unpublishedAt,
+        JSON.stringify(input.auditMetadata),
+        input.now,
+      ],
+    );
+    return rows[0];
+  }
+
+  /**
+   * Đọc và khóa dòng `reward_video` (`FOR UPDATE`).
+   */
+  async findRewardVideoByIdForUpdate(
+    manager: EntityManager,
+    videoId: string,
+  ): Promise<RewardVideoRow | null> {
+    const rows: RewardVideoRow[] = await manager.query(
+      `SELECT id,
+              title,
+              description,
+              video_url,
+              thumbnail_url,
+              duration_seconds,
+              aspect_ratio,
+              display_order,
+              status,
+              version,
+              created_by_admin_id,
+              updated_by_admin_id,
+              published_at,
+              paused_at,
+              unpublished_at,
+              audit_metadata,
+              created_at,
+              updated_at
+         FROM reward_video
+        WHERE id = $1
+          FOR UPDATE`,
+      [videoId],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Cập nhật `reward_video` với kiểm tra `version` để chống ghi đè đồng thời.
+   */
+  async updateRewardVideo(
+    manager: EntityManager,
+    input: UpdateRewardVideoInput,
+  ): Promise<RewardVideoRow | null> {
+    const rows: RewardVideoRow[] = await manager.query(
+      `UPDATE reward_video
+          SET title = $3,
+              description = $4,
+              video_url = $5,
+              thumbnail_url = $6,
+              duration_seconds = $7,
+              aspect_ratio = $8,
+              display_order = $9,
+              status = $10,
+              version = version + 1,
+              updated_by_admin_id = $11,
+              published_at = $12,
+              paused_at = $13,
+              unpublished_at = $14,
+              audit_metadata = $15::jsonb,
+              updated_at = $16
+        WHERE id = $1
+          AND version = $2
+      RETURNING id,
+                title,
+                description,
+                video_url,
+                thumbnail_url,
+                duration_seconds,
+                aspect_ratio,
+                display_order,
+                status,
+                version,
+                created_by_admin_id,
+                updated_by_admin_id,
+                published_at,
+                paused_at,
+                unpublished_at,
+                audit_metadata,
+                created_at,
+                updated_at`,
+      [
+        input.id,
+        input.expectedVersion,
+        input.title,
+        input.description,
+        input.videoUrl,
+        input.thumbnailUrl,
+        input.durationSeconds,
+        input.aspectRatio,
+        input.displayOrder,
+        input.status,
+        input.adminUserId,
+        input.publishedAt,
+        input.pausedAt,
+        input.unpublishedAt,
+        JSON.stringify(input.auditMetadata),
+        input.now,
+      ],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Đếm số phiên xem (`reward_video_session`) đã khởi tạo của một video (để xác nhận giữ nguyên snapshot).
+   */
+  async countRewardVideoSessionsForVideo(
+    manager: EntityManager,
+    videoId: string,
+  ): Promise<number> {
+    const rows: Array<{ total: number | string }> = await manager.query(
+      `SELECT COUNT(*)::int AS total
+         FROM reward_video_session rvs
+        WHERE rvs.video_id = $1`,
+      [videoId],
+    );
+    return Math.max(0, Number(rows[0]?.total ?? 0));
+  }
+
+  /**
+   * Lấy cấu hình `video_reward_settings` đang `ACTIVE` (hoặc khóa `FOR UPDATE` nếu `forUpdate = true`).
+   */
+  async findActiveVideoRewardSettings(
+    manager: EntityManager,
+    forUpdate = false,
+  ): Promise<VideoRewardSettingsRow | null> {
+    const lockClause = forUpdate ? 'FOR UPDATE' : '';
+    const rows: VideoRewardSettingsRow[] = await manager.query(
+      `SELECT id,
+              version,
+              status,
+              enabled,
+              coin_per_view,
+              min_watch_seconds,
+              max_coin_per_day,
+              repeat_reward_allowed,
+              effective_at,
+              updated_by_admin_id,
+              change_reason,
+              audit_metadata,
+              created_at,
+              updated_at
+         FROM video_reward_settings
+        WHERE status = 'ACTIVE'
+        ORDER BY version DESC, id DESC
+        LIMIT 1
+        ${lockClause}`,
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Lấy lịch sử phiên bản `video_reward_settings` theo thứ tự `version DESC`.
+   */
+  async findVideoRewardSettingsHistory(
+    manager: EntityManager,
+    limit = 20,
+  ): Promise<VideoRewardSettingsRow[]> {
+    const rows: VideoRewardSettingsRow[] = await manager.query(
+      `SELECT id,
+              version,
+              status,
+              enabled,
+              coin_per_view,
+              min_watch_seconds,
+              max_coin_per_day,
+              repeat_reward_allowed,
+              effective_at,
+              updated_by_admin_id,
+              change_reason,
+              audit_metadata,
+              created_at,
+              updated_at
+         FROM video_reward_settings
+        ORDER BY version DESC, id DESC
+        LIMIT $1`,
+      [limit],
+    );
+    return rows;
+  }
+
+  /**
+   * Chuyển trạng thái cấu hình `ACTIVE` hiện tại sang `ARCHIVED` trước khi tạo version mới.
+   */
+  async archiveActiveVideoRewardSettings(
+    manager: EntityManager,
+    now: Date,
+  ): Promise<void> {
+    await manager.query(
+      `UPDATE video_reward_settings
+          SET status = 'ARCHIVED',
+              updated_at = $1
+        WHERE status = 'ACTIVE'`,
+      [now],
+    );
+  }
+
+  /**
+   * Tạo mới một phiên bản cấu hình `video_reward_settings` với `status = 'ACTIVE'`.
+   */
+  async insertVideoRewardSettingsVersion(
+    manager: EntityManager,
+    input: InsertVideoRewardSettingsInput,
+  ): Promise<VideoRewardSettingsRow> {
+    const rows: VideoRewardSettingsRow[] = await manager.query(
+      `INSERT INTO video_reward_settings (
+         version,
+         status,
+         enabled,
+         coin_per_view,
+         min_watch_seconds,
+         max_coin_per_day,
+         repeat_reward_allowed,
+         effective_at,
+         updated_by_admin_id,
+         change_reason,
+         audit_metadata,
+         created_at,
+         updated_at
+       )
+       VALUES (
+         $1, 'ACTIVE', $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $11
+       )
+       RETURNING id,
+                 version,
+                 status,
+                 enabled,
+                 coin_per_view,
+                 min_watch_seconds,
+                 max_coin_per_day,
+                 repeat_reward_allowed,
+                 effective_at,
+                 updated_by_admin_id,
+                 change_reason,
+                 audit_metadata,
+                 created_at,
+                 updated_at`,
+      [
+        input.version,
+        input.enabled,
+        input.coinPerView,
+        input.minWatchSeconds,
+        input.maxCoinPerDay,
+        input.repeatRewardAllowed,
+        input.effectiveAt,
+        input.updatedByAdminId,
+        input.changeReason,
+        JSON.stringify(input.auditMetadata),
+        input.now,
+      ],
+    );
+    return rows[0];
+  }
+
+  /**
+   * Lấy danh sách video thưởng đang `PUBLISHED` cho User Feed theo `LIMIT / OFFSET` cursor.
+   * Luôn lấy `limit + 1` dòng để xác định `hasMore` và `nextCursor`.
+   */
+  async findPublishedRewardVideosByCursor(
+    manager: EntityManager,
+    input: { offset: number; limit: number },
+  ): Promise<RewardVideoRow[]> {
+    const fetchLimit = Math.max(1, input.limit) + 1;
+    const offset = Math.max(0, input.offset);
+    const rows: RewardVideoRow[] = await manager.query(
+      `SELECT rv.id,
+              rv.title,
+              rv.description,
+              rv.video_url,
+              rv.thumbnail_url,
+              rv.duration_seconds,
+              rv.aspect_ratio,
+              rv.display_order,
+              rv.status,
+              rv.version,
+              rv.created_by_admin_id,
+              rv.updated_by_admin_id,
+              rv.published_at,
+              rv.paused_at,
+              rv.unpublished_at,
+              rv.audit_metadata,
+              rv.created_at,
+              rv.updated_at
+         FROM reward_video rv
+        WHERE rv.status = 'PUBLISHED'
+        ORDER BY rv.display_order ASC, rv.created_at DESC, rv.id DESC
+        LIMIT $1 OFFSET $2`,
+      [fetchLimit, offset],
+    );
+    return rows;
+  }
+
+  /**
+   * Đọc bản ghi `reward_video` theo `videoId` (không khóa).
+   */
+  async findRewardVideoById(
+    manager: EntityManager,
+    videoId: string,
+  ): Promise<RewardVideoRow | null> {
+    const rows: RewardVideoRow[] = await manager.query(
+      `SELECT id,
+              title,
+              description,
+              video_url,
+              thumbnail_url,
+              duration_seconds,
+              aspect_ratio,
+              display_order,
+              status,
+              version,
+              created_by_admin_id,
+              updated_by_admin_id,
+              published_at,
+              paused_at,
+              unpublished_at,
+              audit_metadata,
+              created_at,
+              updated_at
+         FROM reward_video
+        WHERE id = $1`,
+      [videoId],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Tạo phiên xem video thưởng (`reward_video_session`) kèm snapshot cấu hình và video bất biến.
+   */
+  async insertRewardVideoSession(
+    manager: EntityManager,
+    input: InsertRewardVideoSessionInput,
+  ): Promise<RewardVideoSessionRow> {
+    const rows: RewardVideoSessionRow[] = await manager.query(
+      `INSERT INTO reward_video_session (
+         id,
+         user_id,
+         video_id,
+         watch_date,
+         settings_version,
+         video_version,
+         reward_snapshot,
+         started_at,
+         last_heartbeat_at,
+         watched_seconds,
+         completed_at,
+         status,
+         is_rewarded,
+         coins_rewarded,
+         reward_ledger_id,
+         idempotency_key,
+         created_at,
+         updated_at
+       )
+       VALUES (
+         $1, $2, $3, $4, $5, $6, $7::jsonb, $8, NULL, 0, NULL, 'STARTED', FALSE, 0, NULL, NULL, $8, $8
+       )
+       RETURNING id,
+                 user_id,
+                 video_id,
+                 to_char(watch_date, 'YYYY-MM-DD') AS watch_date,
+                 settings_version,
+                 video_version,
+                 reward_snapshot,
+                 started_at,
+                 last_heartbeat_at,
+                 watched_seconds,
+                 completed_at,
+                 status,
+                 is_rewarded,
+                 coins_rewarded,
+                 reward_ledger_id,
+                 idempotency_key,
+                 created_at,
+                 updated_at`,
+      [
+        input.id,
+        input.userId,
+        input.videoId,
+        input.watchDate,
+        input.settingsVersion,
+        input.videoVersion,
+        JSON.stringify(input.rewardSnapshot),
+        input.startedAt,
+      ],
+    );
+    return rows[0];
+  }
+
+  /**
+   * Đọc và khóa dòng `reward_video_session` (`FOR UPDATE`).
+   */
+  async findRewardVideoSessionByIdForUpdate(
+    manager: EntityManager,
+    sessionId: string,
+  ): Promise<RewardVideoSessionRow | null> {
+    const rows: RewardVideoSessionRow[] = await manager.query(
+      `SELECT id,
+              user_id,
+              video_id,
+              to_char(watch_date, 'YYYY-MM-DD') AS watch_date,
+              settings_version,
+              video_version,
+              reward_snapshot,
+              started_at,
+              last_heartbeat_at,
+              watched_seconds,
+              completed_at,
+              status,
+              is_rewarded,
+              coins_rewarded,
+              reward_ledger_id,
+              idempotency_key,
+              created_at,
+              updated_at
+         FROM reward_video_session
+        WHERE id = $1
+          FOR UPDATE`,
+      [sessionId],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Cập nhật tiến độ xem video (`watched_seconds`, `last_heartbeat_at`, `reward_snapshot`) khi nhận heartbeat.
+   */
+  async updateRewardVideoSessionHeartbeat(
+    manager: EntityManager,
+    input: UpdateRewardVideoSessionHeartbeatInput,
+  ): Promise<RewardVideoSessionRow | null> {
+    const rows: RewardVideoSessionRow[] = await manager.query(
+      `UPDATE reward_video_session
+          SET watched_seconds = $2,
+              last_heartbeat_at = $3,
+              reward_snapshot = $4::jsonb,
+              updated_at = $3
+        WHERE id = $1
+          AND is_rewarded = FALSE
+      RETURNING id,
+                user_id,
+                video_id,
+                to_char(watch_date, 'YYYY-MM-DD') AS watch_date,
+                settings_version,
+                video_version,
+                reward_snapshot,
+                started_at,
+                last_heartbeat_at,
+                watched_seconds,
+                completed_at,
+                status,
+                is_rewarded,
+                coins_rewarded,
+                reward_ledger_id,
+                idempotency_key,
+                created_at,
+                updated_at`,
+      [
+        input.id,
+        input.watchedSeconds,
+        input.lastHeartbeatAt,
+        JSON.stringify(input.rewardSnapshot),
+      ],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Đánh dấu `reward_video_session` đã hoàn thành và nhận thưởng nguyên tử (`WHERE id = $1 AND is_rewarded = FALSE`).
+   */
+  async markRewardVideoSessionRewarded(
+    manager: EntityManager,
+    input: MarkRewardVideoSessionRewardedInput,
+  ): Promise<boolean> {
+    const rows: Array<{ id: string }> = await manager.query(
+      `UPDATE reward_video_session
+          SET status = 'COMPLETED',
+              is_rewarded = TRUE,
+              coins_rewarded = $2,
+              reward_ledger_id = $3,
+              idempotency_key = $4,
+              completed_at = $5,
+              updated_at = $5
+        WHERE id = $1
+          AND is_rewarded = FALSE
+      RETURNING id`,
+      [
+        input.id,
+        input.coinsRewarded,
+        input.rewardLedgerId,
+        input.idempotencyKey,
+        input.completedAt,
+      ],
+    );
+    return rows.length > 0;
+  }
+
+  /**
+   * Thống kê tổng số Coin đã nhận từ xem video trong ngày (`watchDate`, múi giờ `Asia/Ho_Chi_Minh`),
+   * số phiên đã nhận thưởng hôm nay, và kiểm tra xem `videoId` đã từng được nhận thưởng hôm nay chưa.
+   */
+  async getVideoRewardDailyQuotaStats(
+    manager: EntityManager,
+    userId: number,
+    videoId: string | null,
+    watchDate: string,
+  ): Promise<{
+    earnedToday: number;
+    rewardedSessionsToday: number;
+    alreadyRewardedForVideoToday: boolean;
+  }> {
+    const rows: Array<{
+      earned_today: number | string | null;
+      rewarded_sessions_today: number | string | null;
+      video_rewarded_today_count: number | string | null;
+    }> = await manager.query(
+      `SELECT
+         COALESCE((
+           SELECT SUM(rvs.coins_rewarded)::int
+             FROM reward_video_session rvs
+            WHERE rvs.user_id = $1
+              AND rvs.watch_date = $3
+              AND rvs.is_rewarded = TRUE
+         ), 0) AS earned_today,
+         (
+           SELECT COUNT(*)::int
+             FROM reward_video_session rvs
+            WHERE rvs.user_id = $1
+              AND rvs.watch_date = $3
+              AND rvs.is_rewarded = TRUE
+         ) AS rewarded_sessions_today,
+         (
+           SELECT COUNT(*)::int
+             FROM reward_video_session rvs
+            WHERE rvs.user_id = $1
+              AND ($2::uuid IS NOT NULL AND rvs.video_id = $2::uuid)
+              AND rvs.watch_date = $3
+              AND rvs.is_rewarded = TRUE
+         ) AS video_rewarded_today_count`,
+      [userId, videoId, watchDate],
+    );
+
+    const earnedToday = Math.max(0, Number(rows[0]?.earned_today ?? 0));
+    const rewardedSessionsToday = Math.max(
+      0,
+      Number(rows[0]?.rewarded_sessions_today ?? 0),
+    );
+    const videoRewardedTodayCount = Math.max(
+      0,
+      Number(rows[0]?.video_rewarded_today_count ?? 0),
+    );
+
+    return {
+      earnedToday,
+      rewardedSessionsToday,
+      alreadyRewardedForVideoToday: videoRewardedTodayCount > 0,
+    };
+  }
+
+  /**
+   * Đọc phiên bản cấu hình thưởng giới thiệu đang `ACTIVE`.
+   */
+  async findActiveReferralRewardConfig(
+    manager: EntityManager,
+  ): Promise<ReferralRewardConfigRow | null> {
+    const rows: ReferralRewardConfigRow[] = await manager.query(
+      `SELECT id,
+              version,
+              status,
+              enabled,
+              eligible_stage,
+              referrer_reward_coin,
+              referee_reward_coin,
+              effective_at,
+              updated_by_admin_id,
+              change_reason,
+              audit_metadata,
+              created_at,
+              updated_at
+         FROM referral_reward_config
+        WHERE status = 'ACTIVE'
+        ORDER BY version DESC
+        LIMIT 1`,
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Tra cứu mã giới thiệu theo `userId`.
+   */
+  async findReferralCodeByUserId(
+    manager: EntityManager,
+    userId: number,
+  ): Promise<ReferralCodeMappingRow | null> {
+    const rows: ReferralCodeMappingRow[] = await manager.query(
+      `SELECT user_id,
+              referral_code,
+              is_active,
+              created_at,
+              updated_at
+         FROM referral_code_mapping
+        WHERE user_id = $1`,
+      [userId],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Tra cứu mã giới thiệu theo `referralCode` (chữ hoa).
+   */
+  async findReferralCodeByCode(
+    manager: EntityManager,
+    referralCode: string,
+  ): Promise<ReferralCodeMappingRow | null> {
+    const rows: ReferralCodeMappingRow[] = await manager.query(
+      `SELECT user_id,
+              referral_code,
+              is_active,
+              created_at,
+              updated_at
+         FROM referral_code_mapping
+        WHERE referral_code = $1`,
+      [referralCode],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Khởi tạo hoặc đọc lại mã giới thiệu an toàn cho `userId` (`ON CONFLICT (user_id) DO NOTHING`).
+   */
+  async upsertReferralCodeMapping(
+    manager: EntityManager,
+    input: { userId: number; referralCode: string; now: Date },
+  ): Promise<ReferralCodeMappingRow> {
+    const rows: ReferralCodeMappingRow[] = await manager.query(
+      `INSERT INTO referral_code_mapping (
+         user_id,
+         referral_code,
+         is_active,
+         created_at,
+         updated_at
+       )
+       VALUES ($1, $2, TRUE, $3, $3)
+       ON CONFLICT (user_id) DO UPDATE
+         SET updated_at = referral_code_mapping.updated_at
+       RETURNING user_id,
+                 referral_code,
+                 is_active,
+                 created_at,
+                 updated_at`,
+      [input.userId, input.referralCode, input.now],
+    );
+    return rows[0];
+  }
+
+  /**
+   * Tìm toàn bộ các bản ghi giới thiệu của `referredUserId` (để kiểm tra đã áp mã và người giới thiệu gốc).
+   */
+  async findReferralRecordsByReferredUserId(
+    manager: EntityManager,
+    referredUserId: number,
+  ): Promise<ReferralRewardRecordRow[]> {
+    const rows: ReferralRewardRecordRow[] = await manager.query(
+      `SELECT id,
+              referrer_user_id,
+              referred_user_id,
+              referral_code,
+              reward_stage,
+              event_id,
+              source_service,
+              config_version,
+              reward_snapshot,
+              status,
+              referrer_coins_rewarded,
+              referee_coins_rewarded,
+              referrer_ledger_id,
+              referee_ledger_id,
+              idempotency_key,
+              qualified_at,
+              rewarded_at,
+              created_at,
+              updated_at
+         FROM referral_reward_record
+        WHERE referred_user_id = $1
+        ORDER BY created_at ASC`,
+      [referredUserId],
+    );
+    return rows;
+  }
+
+  /**
+   * Tìm bản ghi giới thiệu theo `eventId` bất biến.
+   */
+  async findReferralRecordByEventId(
+    manager: EntityManager,
+    eventId: string,
+  ): Promise<ReferralRewardRecordRow | null> {
+    const rows: ReferralRewardRecordRow[] = await manager.query(
+      `SELECT id,
+              referrer_user_id,
+              referred_user_id,
+              referral_code,
+              reward_stage,
+              event_id,
+              source_service,
+              config_version,
+              reward_snapshot,
+              status,
+              referrer_coins_rewarded,
+              referee_coins_rewarded,
+              referrer_ledger_id,
+              referee_ledger_id,
+              idempotency_key,
+              qualified_at,
+              rewarded_at,
+              created_at,
+              updated_at
+         FROM referral_reward_record
+        WHERE event_id = $1`,
+      [eventId],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Tìm và khóa dòng bản ghi giới thiệu theo cặp `(referredUserId, rewardStage)`.
+   */
+  async findReferralRecordByReferredAndStageForUpdate(
+    manager: EntityManager,
+    referredUserId: number,
+    rewardStage: string,
+  ): Promise<ReferralRewardRecordRow | null> {
+    const rows: ReferralRewardRecordRow[] = await manager.query(
+      `SELECT id,
+              referrer_user_id,
+              referred_user_id,
+              referral_code,
+              reward_stage,
+              event_id,
+              source_service,
+              config_version,
+              reward_snapshot,
+              status,
+              referrer_coins_rewarded,
+              referee_coins_rewarded,
+              referrer_ledger_id,
+              referee_ledger_id,
+              idempotency_key,
+              qualified_at,
+              rewarded_at,
+              created_at,
+              updated_at
+         FROM referral_reward_record
+        WHERE referred_user_id = $1
+          AND reward_stage = $2
+          FOR UPDATE`,
+      [referredUserId, rewardStage],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Thêm mới bản ghi `referral_reward_record`.
+   */
+  async insertReferralRewardRecord(
+    manager: EntityManager,
+    input: InsertReferralRewardRecordInput,
+  ): Promise<ReferralRewardRecordRow> {
+    const rows: ReferralRewardRecordRow[] = await manager.query(
+      `INSERT INTO referral_reward_record (
+         id,
+         referrer_user_id,
+         referred_user_id,
+         referral_code,
+         reward_stage,
+         event_id,
+         source_service,
+         config_version,
+         reward_snapshot,
+         status,
+         referrer_coins_rewarded,
+         referee_coins_rewarded,
+         referrer_ledger_id,
+         referee_ledger_id,
+         idempotency_key,
+         qualified_at,
+         rewarded_at,
+         created_at,
+         updated_at
+       )
+       VALUES (
+         $1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, $14, $15, $16, $17, $18, $18
+       )
+       RETURNING id,
+                 referrer_user_id,
+                 referred_user_id,
+                 referral_code,
+                 reward_stage,
+                 event_id,
+                 source_service,
+                 config_version,
+                 reward_snapshot,
+                 status,
+                 referrer_coins_rewarded,
+                 referee_coins_rewarded,
+                 referrer_ledger_id,
+                 referee_ledger_id,
+                 idempotency_key,
+                 qualified_at,
+                 rewarded_at,
+                 created_at,
+                 updated_at`,
+      [
+        input.id,
+        input.referrerUserId,
+        input.referredUserId,
+        input.referralCode,
+        input.rewardStage,
+        input.eventId,
+        input.sourceService,
+        input.configVersion,
+        JSON.stringify(input.rewardSnapshot),
+        input.status,
+        input.referrerCoinsRewarded,
+        input.refereeCoinsRewarded,
+        input.referrerLedgerId,
+        input.refereeLedgerId,
+        input.idempotencyKey,
+        input.qualifiedAt,
+        input.rewardedAt,
+        input.now,
+      ],
+    );
+    return rows[0];
+  }
+
+  /**
+   * Thống kê tổng quan giới thiệu cho `GET /api/v1/referrals/me`.
+   */
+  async getReferralSummaryStats(
+    manager: EntityManager,
+    userId: number,
+  ): Promise<{
+    totalInvitedCount: number;
+    rewardedInvitedCount: number;
+    pendingInvitedCount: number;
+    totalCoinsEarnedFromReferrals: number;
+  }> {
+    const rows: Array<{
+      total_invited_count: number | string | null;
+      rewarded_invited_count: number | string | null;
+      pending_invited_count: number | string | null;
+      total_coins_earned: number | string | null;
+    }> = await manager.query(
+      `SELECT
+         (
+           SELECT COUNT(DISTINCT rrr.referred_user_id)::int
+             FROM referral_reward_record rrr
+            WHERE rrr.referrer_user_id = $1
+         ) AS total_invited_count,
+         (
+           SELECT COUNT(DISTINCT rrr.referred_user_id)::int
+             FROM referral_reward_record rrr
+            WHERE rrr.referrer_user_id = $1
+              AND rrr.status = 'REWARDED'
+         ) AS rewarded_invited_count,
+         (
+           SELECT COUNT(DISTINCT rrr.referred_user_id)::int
+             FROM referral_reward_record rrr
+            WHERE rrr.referrer_user_id = $1
+              AND rrr.status IN ('PENDING_ELIGIBILITY', 'POLICY_BLOCKED')
+              AND NOT EXISTS (
+                SELECT 1
+                  FROM referral_reward_record r2
+                 WHERE r2.referrer_user_id = $1
+                   AND r2.referred_user_id = rrr.referred_user_id
+                   AND r2.status = 'REWARDED'
+              )
+         ) AS pending_invited_count,
+         COALESCE((
+           SELECT SUM(rrr.referrer_coins_rewarded)::int
+             FROM referral_reward_record rrr
+            WHERE rrr.referrer_user_id = $1
+              AND rrr.status = 'REWARDED'
+         ), 0) + COALESCE((
+           SELECT SUM(rrr.referee_coins_rewarded)::int
+             FROM referral_reward_record rrr
+            WHERE rrr.referred_user_id = $1
+              AND rrr.status = 'REWARDED'
+         ), 0) AS total_coins_earned`,
+      [userId],
+    );
+
+    return {
+      totalInvitedCount: Math.max(0, Number(rows[0]?.total_invited_count ?? 0)),
+      rewardedInvitedCount: Math.max(
+        0,
+        Number(rows[0]?.rewarded_invited_count ?? 0),
+      ),
+      pendingInvitedCount: Math.max(
+        0,
+        Number(rows[0]?.pending_invited_count ?? 0),
+      ),
+      totalCoinsEarnedFromReferrals: Math.max(
+        0,
+        Number(rows[0]?.total_coins_earned ?? 0),
+      ),
+    };
+  }
+
+  /**
+   * Danh sách lịch sử giới thiệu có phân trang cho `GET /api/v1/referrals/history`.
+   */
+  async findReferralHistoryPage(
+    manager: EntityManager,
+    input: {
+      userId: number;
+      page: number;
+      limit: number;
+      status?: string;
+    },
+  ): Promise<{ rows: ReferralRewardRecordRow[]; total: number }> {
+    const offset = (Math.max(1, input.page) - 1) * Math.max(1, input.limit);
+    const statusParam = input.status ?? null;
+
+    const countRows: Array<{ total: number | string }> = await manager.query(
+      `SELECT COUNT(*)::int AS total
+         FROM referral_reward_record rrr
+        WHERE (rrr.referrer_user_id = $1 OR rrr.referred_user_id = $1)
+          AND ($2::varchar IS NULL OR rrr.status = $2::varchar)`,
+      [input.userId, statusParam],
+    );
+
+    const rows: ReferralRewardRecordRow[] = await manager.query(
+      `SELECT rrr.id,
+              rrr.referrer_user_id,
+              rrr.referred_user_id,
+              rrr.referral_code,
+              rrr.reward_stage,
+              rrr.event_id,
+              rrr.source_service,
+              rrr.config_version,
+              rrr.reward_snapshot,
+              rrr.status,
+              rrr.referrer_coins_rewarded,
+              rrr.referee_coins_rewarded,
+              rrr.referrer_ledger_id,
+              rrr.referee_ledger_id,
+              rrr.idempotency_key,
+              rrr.qualified_at,
+              rrr.rewarded_at,
+              rrr.created_at,
+              rrr.updated_at
+         FROM referral_reward_record rrr
+        WHERE (rrr.referrer_user_id = $1 OR rrr.referred_user_id = $1)
+          AND ($2::varchar IS NULL OR rrr.status = $2::varchar)
+        ORDER BY rrr.created_at DESC, rrr.id DESC
+        LIMIT $3 OFFSET $4`,
+      [input.userId, statusParam, input.limit, offset],
+    );
+
+    return {
+      rows,
+      total: Math.max(0, Number(countRows[0]?.total ?? 0)),
+    };
+  }
+}
+
+export interface RewardVideoRow {
+  id: string;
+  title: string;
+  description: string | null;
+  video_url: string;
+  thumbnail_url: string;
+  duration_seconds: number | string;
+  aspect_ratio: string;
+  display_order: number | string;
+  status: string;
+  version: number | string;
+  created_by_admin_id: number | string | null;
+  updated_by_admin_id: number | string | null;
+  published_at: Date | string | null;
+  paused_at: Date | string | null;
+  unpublished_at: Date | string | null;
+  audit_metadata?: Record<string, unknown> | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+export interface InsertRewardVideoInput {
+  id: string;
+  title: string;
+  description: string | null;
+  videoUrl: string;
+  thumbnailUrl: string;
+  durationSeconds: number;
+  aspectRatio: string;
+  displayOrder: number;
+  status: string;
+  adminUserId: number;
+  publishedAt: Date | null;
+  pausedAt: Date | null;
+  unpublishedAt: Date | null;
+  auditMetadata: Record<string, unknown>;
+  now: Date;
+}
+
+export interface UpdateRewardVideoInput {
+  id: string;
+  expectedVersion: number;
+  title: string;
+  description: string | null;
+  videoUrl: string;
+  thumbnailUrl: string;
+  durationSeconds: number;
+  aspectRatio: string;
+  displayOrder: number;
+  status: string;
+  adminUserId: number;
+  publishedAt: Date | null;
+  pausedAt: Date | null;
+  unpublishedAt: Date | null;
+  auditMetadata: Record<string, unknown>;
+  now: Date;
+}
+
+export interface VideoRewardSettingsRow {
+  id: number | string;
+  version: number | string;
+  status: string;
+  enabled: boolean;
+  coin_per_view: number | string;
+  min_watch_seconds: number | string;
+  max_coin_per_day: number | string;
+  repeat_reward_allowed: boolean;
+  effective_at: Date | string;
+  updated_by_admin_id: number | string | null;
+  change_reason: string | null;
+  audit_metadata?: Record<string, unknown> | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+export interface InsertVideoRewardSettingsInput {
+  version: number;
+  enabled: boolean;
+  coinPerView: number;
+  minWatchSeconds: number;
+  maxCoinPerDay: number;
+  repeatRewardAllowed: boolean;
+  effectiveAt: Date;
+  updatedByAdminId: number;
+  changeReason: string | null;
+  auditMetadata: Record<string, unknown>;
+  now: Date;
+}
+
+export interface RewardVideoSessionRow {
+  id: string;
+  user_id: number;
+  video_id: string;
+  watch_date: string;
+  settings_version: number | string;
+  video_version: number | string;
+  reward_snapshot: Record<string, unknown> | null;
+  started_at: Date | string;
+  last_heartbeat_at: Date | string | null;
+  watched_seconds: number | string;
+  completed_at: Date | string | null;
+  status: string;
+  is_rewarded: boolean;
+  coins_rewarded: number | string;
+  reward_ledger_id: number | string | null;
+  idempotency_key: string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+export interface InsertRewardVideoSessionInput {
+  id: string;
+  userId: number;
+  videoId: string;
+  watchDate: string;
+  settingsVersion: number;
+  videoVersion: number;
+  rewardSnapshot: Record<string, unknown>;
+  startedAt: Date;
+}
+
+export interface UpdateRewardVideoSessionHeartbeatInput {
+  id: string;
+  watchedSeconds: number;
+  lastHeartbeatAt: Date;
+  rewardSnapshot: Record<string, unknown>;
+}
+
+export interface MarkRewardVideoSessionRewardedInput {
+  id: string;
+  coinsRewarded: number;
+  rewardLedgerId: string;
+  idempotencyKey: string;
+  completedAt: Date;
 }
 
 export interface ProductViewSessionRow {
@@ -1102,4 +2330,71 @@ export interface InsertLuckySpinLogInput {
   debitLedgerId: string | null;
   rewardLedgerId: string | null;
   rewardSnapshot: Record<string, unknown>;
+}
+
+export interface ReferralRewardConfigRow {
+  id: number | string;
+  version: number | string;
+  status: string;
+  enabled: boolean;
+  eligible_stage: string;
+  referrer_reward_coin: number | string;
+  referee_reward_coin: number | string;
+  effective_at: Date | string;
+  updated_by_admin_id: number | string | null;
+  change_reason: string | null;
+  audit_metadata?: Record<string, unknown> | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+export interface ReferralCodeMappingRow {
+  user_id: number | string;
+  referral_code: string;
+  is_active: boolean;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+export interface ReferralRewardRecordRow {
+  id: string;
+  referrer_user_id: number | string;
+  referred_user_id: number | string;
+  referral_code: string;
+  reward_stage: string;
+  event_id: string | null;
+  source_service: string;
+  config_version: number | string;
+  reward_snapshot: Record<string, unknown> | null;
+  status: string;
+  referrer_coins_rewarded: number | string;
+  referee_coins_rewarded: number | string;
+  referrer_ledger_id: number | string | null;
+  referee_ledger_id: number | string | null;
+  idempotency_key: string | null;
+  qualified_at: Date | string | null;
+  rewarded_at: Date | string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+export interface InsertReferralRewardRecordInput {
+  id: string;
+  referrerUserId: number;
+  referredUserId: number;
+  referralCode: string;
+  rewardStage: string;
+  eventId: string | null;
+  sourceService: string;
+  configVersion: number;
+  rewardSnapshot: Record<string, unknown>;
+  status: string;
+  referrerCoinsRewarded: number;
+  refereeCoinsRewarded: number;
+  referrerLedgerId: string | null;
+  refereeLedgerId: string | null;
+  idempotencyKey: string | null;
+  qualifiedAt: Date | null;
+  rewardedAt: Date | null;
+  now: Date;
 }

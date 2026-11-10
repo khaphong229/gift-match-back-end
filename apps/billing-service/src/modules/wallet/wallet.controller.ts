@@ -37,6 +37,10 @@ import {
   StartProductViewSessionResponseDto,
 } from './dto/product-view.dto';
 import {
+  GetVideoRewardStatusQueryDto,
+  VideoRewardStatusResponseDto,
+} from './dto/reward-video.dto';
+import {
   CheckinResponseDto,
   CheckinStatusQueryDto,
   CheckinStatusResponseDto,
@@ -314,6 +318,23 @@ export class WalletController {
       idempotencyKeyHeader,
       rawBody,
     );
+  }
+
+  @Get('video-rewards/status')
+  @UserAuth({
+    ownership: [{ in: 'query', field: 'userId' }],
+    allowAdmin: false,
+  })
+  @ApiOperation({
+    summary:
+      'M10: Truy vấn hạn mức thưởng xem video trong ngày (earnedToday, dailyLimit, remaining, balance theo Asia/Ho_Chi_Minh)',
+  })
+  @ApiOkResponse({ type: VideoRewardStatusResponseDto })
+  getVideoRewardStatus(
+    @Query() _query: GetVideoRewardStatusQueryDto,
+    @EffectiveUserId() userId: number,
+  ): Promise<VideoRewardStatusResponseDto> {
+    return this.walletService.getVideoRewardStatus(userId);
   }
 
   @Post('deduct')
