@@ -6,6 +6,12 @@ import {
   SWAGGER_TAG_WALLET,
 } from './common/swagger-tags';
 
+// Bảo vệ cổng mặc định 3005 của SVC-5 khi file .env dùng chung có APP_PORT=3001 (của SVC-1)
+// nhưng chưa khai báo tường minh BILLING_SERVICE_PORT.
+if (!process.env.BILLING_SERVICE_PORT?.trim()) {
+  process.env.BILLING_SERVICE_PORT = '3005';
+}
+
 void bootstrapMicroservice(BillingModule, {
   serviceName: 'BillingService-SVC5',
   title: 'GiftMatch — SVC-5: Billing & Gift Coin Service API',

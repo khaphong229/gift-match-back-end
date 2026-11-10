@@ -88,6 +88,8 @@ describe('Billing migrations (static safety checks)', () => {
       'BillingSupportedBank1794096000006',
       'BillingDirectDebitMandate1794096000007',
       'BillingSubscriptionRenewalAttempt1794096000008',
+      'BillingLuckySpinConfigAndIdempotency1794096000009',
+      'BillingProductViewSessionIndexes1794096000010',
     ]);
   });
 

@@ -81,6 +81,31 @@ import {
   TriggerSubscriptionRenewalResponseDto,
 } from './dto/subscription-renewal.dto';
 import {
+  CancelSubscriptionDto,
+  CancelSubscriptionResponseDto,
+  ChangeSubscriptionPlanDto,
+  ChangeSubscriptionPlanResponseDto,
+  StartSubscriptionTrialDto,
+  SubscriptionPlanChangeQuoteDto,
+  SubscriptionTrialResponseDto,
+  UpdateSubscriptionAutoRenewDto,
+  UpdateSubscriptionAutoRenewResponseDto,
+  UpdateSubscriptionPaymentMethodDto,
+  UpdateSubscriptionPaymentMethodResponseDto,
+} from './dto/subscription-self-service.dto';
+import {
+  AdminOutboxEventSummaryDto,
+  AdminPaymentDetailResponseDto,
+  AdminRenewalAttemptSummaryDto,
+  AdminSignedCallbackSummaryDto,
+  GetPaymentHistoryQueryDto,
+  PaymentHistoryItemDto,
+  PaymentHistoryResponseDto,
+  PaymentReceiptResponseDto,
+  PaymentStatusQueryDto,
+  PaymentStatusResponseDto,
+} from './dto/payment-history-receipt.dto';
+import {
   BillingPaymentProviderAdapter,
   CheckoutPaymentMethod,
   normalizePaymentMethod,
@@ -5358,5 +5383,1947 @@ export class SubscriptionService {
         `Optional SVC-4 renewal notify failed for subscriptionId=${payload.subscriptionId}: ${msg}`,
       );
     }
+  }
+
+  // ===========================================================================
+  // PROMPT 19: SUBSCRIPTION SELF-SERVICE
+  // - POST /api/v1/subscriptions/trial
+  // - POST /api/v1/subscriptions/change-plan
+  // - POST /api/v1/subscriptions/cancel
+  // - PATCH /api/v1/subscriptions/auto-renew
+  // - PATCH /api/v1/subscriptions/payment-method
+  // ===========================================================================
+
+  private assertValidPositiveUserId(userId: number): void {
+    if (!Number.isInteger(userId) || userId <= 0) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'INVALID_USER_ID',
+        message: 'userId không hợp lệ.',
+      });
+    }
+  }
+
+  private buildMaskedMandateDtoFromRow(
+    mandate: DirectDebitMandateRow,
+  ): MaskedMandateDto {
+    return {
+      mandateIdMasked: maskSensitiveIdentifier(mandate.id) ?? '********',
+      provider: String(mandate.provider ?? 'TINGEE').toUpperCase(),
+      status: String(mandate.status).toUpperCase(),
+      authorizedAt: toIsoOrNull(mandate.activated_at ?? mandate.created_at),
+    };
+  }
+
+  private async resolveActiveOwnedDirectDebitMandate(
+    manager: EntityManager,
+    userId: number,
+    requestedMandateId?: string | null,
+    errorCodeIfMissing: string = 'ACTIVE_DIRECT_DEBIT_MANDATE_REQUIRED',
+  ): Promise<DirectDebitMandateRow> {
+    const trimmedMandateId = requestedMandateId?.trim() || null;
+    if (trimmedMandateId) {
+      const byId = await this.subscriptionRepository.findDirectDebitMandateById(
+        manager,
+        trimmedMandateId,
+      );
+      if (byId && Number(byId.user_id) !== userId) {
+        throw new ForbiddenException({
+          statusCode: 403,
+          errorCode: 'FORBIDDEN_MANDATE_OWNER',
+          message:
+            'Bạn không có quyền sử dụng mandate Direct Debit của tài khoản khác.',
+        });
+      }
+      if (
+        !byId ||
+        byId.status !== 'ACTIVE' ||
+        !byId.subscription_id ||
+        !byId.encrypted_token_ref ||
+        !isEncryptedMandateSecret(byId.encrypted_token_ref)
+      ) {
+        throw new BadRequestException({
+          statusCode: 400,
+          errorCode: errorCodeIfMissing,
+          message:
+            'Mandate Direct Debit được chỉ định không tồn tại hoặc chưa ở trạng thái ACTIVE hợp lệ.',
+        });
+      }
+      await this.assertSupportedDirectDebitBank(String(byId.bank_bin));
+      return byId;
+    }
+
+    const userMandates =
+      await this.subscriptionRepository.findUserDirectDebitMandates(
+        manager,
+        userId,
+      );
+    const activeMandate =
+      userMandates.find(
+        (m) =>
+          m.status === 'ACTIVE' &&
+          Boolean(m.subscription_id) &&
+          Boolean(m.encrypted_token_ref) &&
+          isEncryptedMandateSecret(String(m.encrypted_token_ref)),
+      ) ?? null;
+
+    if (!activeMandate) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: errorCodeIfMissing,
+        message:
+          'Không tìm thấy mandate Direct Debit ở trạng thái ACTIVE của tài khoản này.',
+      });
+    }
+
+    await this.assertSupportedDirectDebitBank(String(activeMandate.bank_bin));
+    return activeMandate;
+  }
+
+  /**
+   * `POST /api/v1/subscriptions/trial`
+   * Kích hoạt gói dùng thử theo cấu hình chính sách:
+   * - Fail-closed (`403 TRIAL_POLICY_NOT_ENABLED`) nếu `BILLING_TRIAL_ENABLED !== 'true'`.
+   * - Mỗi user chỉ được dùng thử tối đa 1 lần và không được có gói trả phí đang active hoặc lịch sử trả phí (`403 TRIAL_NOT_ELIGIBLE`).
+   * - Mặc định `auto_renew = false`, `next_billing_at = null` (không tự động thu phí khi hết hạn trial nếu không có consent tường minh + mandate ACTIVE).
+   * - Đồng bộ hạn mức sang `SVC-1` qua `ResilientHttpService` + `outbox_event`.
+   */
+  async startTrial(
+    userId: number,
+    dto: StartSubscriptionTrialDto = {},
+    idempotencyKeyHeader?: string,
+  ): Promise<SubscriptionTrialResponseDto> {
+    this.assertValidPositiveUserId(userId);
+
+    const trialEnabled =
+      process.env.BILLING_TRIAL_ENABLED?.trim().toLowerCase() === 'true';
+    if (!trialEnabled) {
+      throw new ForbiddenException({
+        statusCode: 403,
+        errorCode: 'TRIAL_POLICY_NOT_ENABLED',
+        message:
+          'Chính sách gói dùng thử (trial) hiện không được kích hoạt trên hệ thống.',
+      });
+    }
+
+    const rawDurationDays = Number(
+      process.env.BILLING_TRIAL_DURATION_DAYS ?? 7,
+    );
+    const trialDays =
+      Number.isFinite(rawDurationDays) && rawDurationDays >= 1
+        ? Math.min(90, Math.trunc(rawDurationDays))
+        : 7;
+
+    const configuredPlansRaw =
+      process.env.BILLING_TRIAL_PLAN_CODE?.trim() || 'PLUS_MONTHLY';
+    const allowedPlanCodes = configuredPlansRaw
+      .split(',')
+      .map((c) => c.trim().toUpperCase())
+      .filter((c) => c.length > 0 && c !== 'FREE');
+    const targetPlanCode = (
+      dto.planCode?.trim() ||
+      allowedPlanCodes[0] ||
+      'PLUS_MONTHLY'
+    ).toUpperCase();
+
+    if (
+      allowedPlanCodes.length > 0 &&
+      !allowedPlanCodes.includes(targetPlanCode)
+    ) {
+      throw new ForbiddenException({
+        statusCode: 403,
+        errorCode: 'TRIAL_NOT_ELIGIBLE',
+        reasonCode: 'PLAN_NOT_ELIGIBLE_FOR_TRIAL',
+        message: `Gói '${targetPlanCode}' không nằm trong danh sách được phép dùng thử theo chính sách hiện hành.`,
+      });
+    }
+
+    const idempotencyKey =
+      (dto.idempotencyKey ?? idempotencyKeyHeader ?? '').trim() || null;
+    const autoRenewAfterTrial = Boolean(dto.autoRenewAfterTrial);
+    const trialAutoRenewConsent = Boolean(dto.trialAutoRenewConsent);
+
+    if (autoRenewAfterTrial && !trialAutoRenewConsent) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'TRIAL_AUTO_RENEW_REQUIRES_CONSENT_AND_MANDATE',
+        message:
+          'Bật tự động gia hạn sau thời gian dùng thử bắt buộc phải có trialAutoRenewConsent=true và mandate Direct Debit đang ACTIVE.',
+      });
+    }
+
+    const now = new Date();
+    const preflight = await this.inTransaction(
+      async (
+        manager,
+      ): Promise<
+        | { kind: 'REPLAY'; response: SubscriptionTrialResponseDto }
+        | {
+            kind: 'PROCEED';
+            plan: SubscriptionPlanCatalogItem;
+            mandate: DirectDebitMandateRow | null;
+          }
+      > => {
+        const plan = await this.subscriptionRepository.findActivePlanByCode(
+          manager,
+          targetPlanCode,
+        );
+        if (!plan || plan.code.toUpperCase() === 'FREE') {
+          throw new BadRequestException({
+            statusCode: 400,
+            errorCode: 'INVALID_SUBSCRIPTION_PLAN',
+            message: `Gói '${targetPlanCode}' không tồn tại hoặc không hỗ trợ kích hoạt dùng thử.`,
+          });
+        }
+
+        const userSubs =
+          await this.subscriptionRepository.findUserSubscriptions(
+            manager,
+            userId,
+          );
+
+        if (idempotencyKey) {
+          const replayRow = userSubs.find((row) => {
+            const meta =
+              row.renewal_metadata && typeof row.renewal_metadata === 'object'
+                ? row.renewal_metadata
+                : null;
+            return (
+              meta?.isTrial === true &&
+              meta?.trialIdempotencyKey === idempotencyKey
+            );
+          });
+          if (replayRow) {
+            const replayMeta =
+              replayRow.renewal_metadata &&
+              typeof replayRow.renewal_metadata === 'object'
+                ? replayRow.renewal_metadata
+                : {};
+            const replayTier = mapPlanCodeToTier(replayRow.plan_code);
+            const replayFeatures = mapPlanFeaturesToCamelCase(
+              replayRow.plan_features,
+              replayTier,
+            );
+            return {
+              kind: 'REPLAY',
+              response: {
+                userId,
+                subscriptionId: Number(replayRow.id),
+                planCode: replayRow.plan_code.trim().toUpperCase(),
+                tier: replayTier,
+                status:
+                  String(replayRow.status).toUpperCase() === 'PAID_PENDING_SYNC'
+                    ? 'PAID_PENDING_SYNC'
+                    : 'ACTIVE',
+                isTrial: true,
+                trialDays:
+                  typeof replayMeta.trialDays === 'number'
+                    ? Number(replayMeta.trialDays)
+                    : trialDays,
+                startedAt:
+                  toIsoOrNull(replayRow.started_at) ?? now.toISOString(),
+                expiresAt:
+                  toIsoOrNull(replayRow.expires_at) ?? now.toISOString(),
+                autoRenew: Boolean(replayRow.auto_renew),
+                trialAutoRenewConsent: Boolean(
+                  replayMeta.trialAutoRenewConsent,
+                ),
+                nextBillingAt: toIsoOrNull(replayRow.next_billing_at),
+                paymentMethod: replayRow.auto_renew ? 'DIRECT_DEBIT' : 'NONE',
+                mandate: null,
+                entitlement: replayFeatures,
+                tierSyncStatus:
+                  replayMeta.syncStatus === 'PENDING_SYNC'
+                    ? 'PENDING_SYNC'
+                    : 'SYNCED',
+                idempotentReplay: true,
+              },
+            };
+          }
+        }
+
+        const hasUsedTrial = userSubs.some((row) => {
+          const meta =
+            row.renewal_metadata && typeof row.renewal_metadata === 'object'
+              ? row.renewal_metadata
+              : null;
+          return meta?.isTrial === true;
+        });
+        if (hasUsedTrial) {
+          throw new ForbiddenException({
+            statusCode: 403,
+            errorCode: 'TRIAL_NOT_ELIGIBLE',
+            reasonCode: 'ALREADY_USED_TRIAL',
+            message:
+              'Tài khoản này đã sử dụng quyền dùng thử miễn phí trước đó (mỗi tài khoản chỉ được dùng thử 1 lần).',
+          });
+        }
+
+        const activeSub = userSubs.find((row) =>
+          isSubscriptionRowCurrentlyActive(row, now),
+        );
+        if (activeSub) {
+          throw new ForbiddenException({
+            statusCode: 403,
+            errorCode: 'TRIAL_NOT_ELIGIBLE',
+            reasonCode: 'ACTIVE_SUBSCRIPTION_EXISTS',
+            message:
+              'Tài khoản đang có gói dịch vụ còn hiệu lực, không đủ điều kiện đăng ký dùng thử.',
+          });
+        }
+
+        const hasHistoricalPaidSub = userSubs.some(
+          (row) => row.plan_code.trim().toUpperCase() !== 'FREE',
+        );
+        const userPayments =
+          await this.subscriptionRepository.findUserPaymentTransactions(
+            manager,
+            userId,
+          );
+        const hasPaidTransaction = userPayments.some((pt) => {
+          const st = String(pt.status).toUpperCase();
+          return st === 'PAID' || st === 'PAID_PENDING_SYNC';
+        });
+
+        if (hasHistoricalPaidSub || hasPaidTransaction) {
+          throw new ForbiddenException({
+            statusCode: 403,
+            errorCode: 'TRIAL_NOT_ELIGIBLE',
+            reasonCode: 'HISTORICAL_PAID_SUBSCRIPTION_EXISTS',
+            message:
+              'Tài khoản đã từng sử dụng gói trả phí nên không thuộc đối tượng dùng thử miễn phí.',
+          });
+        }
+
+        let mandate: DirectDebitMandateRow | null = null;
+        if (autoRenewAfterTrial) {
+          mandate = await this.resolveActiveOwnedDirectDebitMandate(
+            manager,
+            userId,
+            dto.mandateId ?? null,
+            'TRIAL_AUTO_RENEW_REQUIRES_CONSENT_AND_MANDATE',
+          );
+        }
+
+        return {
+          kind: 'PROCEED',
+          plan,
+          mandate,
+        };
+      },
+    );
+
+    if (preflight.kind === 'REPLAY') {
+      return preflight.response;
+    }
+
+    const { plan, mandate } = preflight;
+    const expiresAt = new Date(now.getTime() + trialDays * 86_400_000);
+    const nextBillingAt = autoRenewAfterTrial ? expiresAt : null;
+
+    const syncRes = await this.syncUserTierToSvc1(
+      userId,
+      plan.tier,
+      plan.features.maxRecipients,
+    );
+    const subStatus: 'ACTIVE' | 'PAID_PENDING_SYNC' = syncRes.ok
+      ? 'ACTIVE'
+      : 'PAID_PENDING_SYNC';
+    const tierSyncStatus: TierSyncStatus = syncRes.ok
+      ? 'SYNCED'
+      : 'PENDING_SYNC';
+
+    const entitlementSnapshot = buildPlanEntitlementSnapshot(
+      plan,
+      now,
+      plan.version ?? 1,
+    );
+    const renewalMetadata: Record<string, unknown> = {
+      isTrial: true,
+      trialDays,
+      trialStartedAt: now.toISOString(),
+      trialExpiresAt: expiresAt.toISOString(),
+      trialAutoRenewConsent: autoRenewAfterTrial && trialAutoRenewConsent,
+      autoRenewConsent: autoRenewAfterTrial && trialAutoRenewConsent,
+      trialIdempotencyKey: idempotencyKey,
+      nextPaymentMethod: autoRenewAfterTrial ? 'DIRECT_DEBIT' : 'NONE',
+      mandateId: mandate ? mandate.id : null,
+      consentedAmount: plan.price,
+      priceSnapshot: plan.price,
+      syncStatus: tierSyncStatus,
+      entitlementSnapshot,
+    };
+
+    let subscriptionId = 0;
+    const dedupeKey = `svc1-tier-sync:trial:${userId}:${plan.code}:${now.toISOString().slice(0, 10)}`;
+
+    await this.inTransaction(async (manager) => {
+      subscriptionId =
+        await this.subscriptionRepository.insertTrialSubscription(manager, {
+          userId,
+          planId: plan.id,
+          status: subStatus,
+          startedAt: now,
+          expiresAt,
+          autoRenew: autoRenewAfterTrial,
+          nextBillingAt,
+          preferredProvider: 'TINGEE',
+          renewalMetadata,
+        });
+
+      await this.subscriptionRepository.insertOutboxEvent(manager, {
+        aggregateType: 'USER_SUBSCRIPTION',
+        aggregateId: String(subscriptionId),
+        eventType: 'SVC1_SUBSCRIPTION_TIER_SYNC',
+        destination: 'user-service',
+        dedupeKey,
+        status: syncRes.ok ? 'PUBLISHED' : 'FAILED',
+        lastError: syncRes.ok ? null : syncRes.errorMessage,
+        publishedAt: syncRes.ok ? now : null,
+        createdAt: now,
+        payload: {
+          subscriptionId,
+          userId,
+          tier: plan.tier,
+          maxRecipientsQuota: plan.features.maxRecipients,
+          isTrial: true,
+          trialDays,
+          source: 'TRIAL_ACTIVATION',
+        },
+      });
+    });
+
+    return {
+      userId,
+      subscriptionId,
+      planCode: plan.code,
+      tier: plan.tier,
+      status: subStatus,
+      isTrial: true,
+      trialDays,
+      startedAt: now.toISOString(),
+      expiresAt: expiresAt.toISOString(),
+      autoRenew: autoRenewAfterTrial,
+      trialAutoRenewConsent: autoRenewAfterTrial && trialAutoRenewConsent,
+      nextBillingAt: nextBillingAt ? nextBillingAt.toISOString() : null,
+      paymentMethod: autoRenewAfterTrial ? 'DIRECT_DEBIT' : 'NONE',
+      mandate: mandate ? this.buildMaskedMandateDtoFromRow(mandate) : null,
+      entitlement: plan.features,
+      tierSyncStatus,
+      idempotentReplay: false,
+    };
+  }
+
+  /**
+   * `POST /api/v1/subscriptions/change-plan`
+   * Báo giá (`QUOTE`) hoặc áp dụng/lên lịch (`APPLY`) nâng/hạ gói dịch vụ:
+   * - Kiểm tra `targetPlanCode` tồn tại trong catalog (`400 INVALID_SUBSCRIPTION_PLAN`).
+   * - Kiểm tra chủ sở hữu đang có gói trả phí active (`404 ACTIVE_SUBSCRIPTION_NOT_FOUND`).
+   * - Nếu trùng gói đang active -> `409 PLAN_ALREADY_ACTIVE`.
+   * - Tính quote & snapshot rõ ràng; nếu `IMMEDIATE` trên luồng nâng cấp có phát sinh chênh lệch giá mà chưa cấu hình `BILLING_CHANGE_PLAN_PRORATION_POLICY` thì fail-closed `422 CHANGE_PLAN_POLICY_NOT_CONFIGURED` (không tự đoán phí).
+   * - Khi `NEXT_BILLING_CYCLE`, lưu `pendingPlanChange` vào `renewal_metadata` và bảo toàn quyền lợi gói hiện tại đến hết `expires_at`.
+   */
+  async changePlan(
+    userId: number,
+    dto: ChangeSubscriptionPlanDto,
+    idempotencyKeyHeader?: string,
+  ): Promise<ChangeSubscriptionPlanResponseDto> {
+    this.assertValidPositiveUserId(userId);
+    const targetPlanCode = String(dto.targetPlanCode ?? '')
+      .trim()
+      .toUpperCase();
+    if (!targetPlanCode || targetPlanCode === 'FREE') {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'INVALID_SUBSCRIPTION_PLAN',
+        message: `Gói đích '${targetPlanCode || 'EMPTY'}' không hợp lệ. Để ngừng gia hạn về gói FREE vui lòng dùng POST /api/v1/subscriptions/cancel.`,
+      });
+    }
+
+    const mode: 'QUOTE' | 'APPLY' = dto.mode === 'QUOTE' ? 'QUOTE' : 'APPLY';
+    const idempotencyKey =
+      (dto.idempotencyKey ?? idempotencyKeyHeader ?? '').trim() || null;
+    const now = new Date();
+
+    return this.inTransaction(async (manager) => {
+      const targetPlan = await this.subscriptionRepository.findActivePlanByCode(
+        manager,
+        targetPlanCode,
+      );
+      if (!targetPlan || targetPlan.code.toUpperCase() === 'FREE') {
+        throw new BadRequestException({
+          statusCode: 400,
+          errorCode: 'INVALID_SUBSCRIPTION_PLAN',
+          message: `Gói '${targetPlanCode}' không tồn tại hoặc đã ngừng cung cấp.`,
+        });
+      }
+
+      const userSubs = await this.subscriptionRepository.findUserSubscriptions(
+        manager,
+        userId,
+      );
+      const activeSub =
+        userSubs.find((row) => isSubscriptionRowCurrentlyActive(row, now)) ??
+        null;
+
+      if (!activeSub) {
+        throw new NotFoundException({
+          statusCode: 404,
+          errorCode: 'ACTIVE_SUBSCRIPTION_NOT_FOUND',
+          message:
+            'Không tìm thấy gói dịch vụ đang hiệu lực để thực hiện đổi gói.',
+        });
+      }
+
+      const currentPlanCode = activeSub.plan_code.trim().toUpperCase();
+      if (currentPlanCode === targetPlan.code.toUpperCase()) {
+        throw new ConflictException({
+          statusCode: 409,
+          errorCode: 'PLAN_ALREADY_ACTIVE',
+          message: `Gói '${targetPlan.code}' đang là gói hiệu lực hiện tại của bạn.`,
+        });
+      }
+
+      const currentTier = mapPlanCodeToTier(currentPlanCode);
+      const currentEntitlement = mapPlanFeaturesToCamelCase(
+        activeSub.plan_features,
+        currentTier,
+      );
+      const currentPrice = Math.round(Number(activeSub.plan_price));
+      const targetPrice = Math.round(Number(targetPlan.price));
+      const priceDelta = targetPrice - currentPrice;
+
+      const tierRank: Record<SubscriptionTier, number> = {
+        FREE: 0,
+        PLUS: 1,
+        PRO: 2,
+      };
+      const changeDirection: 'UPGRADE' | 'DOWNGRADE' =
+        tierRank[targetPlan.tier] > tierRank[currentTier] ||
+        (tierRank[targetPlan.tier] === tierRank[currentTier] &&
+          targetPrice > currentPrice)
+          ? 'UPGRADE'
+          : 'DOWNGRADE';
+
+      const effectiveMode: 'IMMEDIATE' | 'NEXT_BILLING_CYCLE' =
+        dto.effectiveMode ??
+        (changeDirection === 'UPGRADE' ? 'IMMEDIATE' : 'NEXT_BILLING_CYCLE');
+
+      const expiresAtIso = toIsoOrNull(activeSub.expires_at);
+      const expiresAtMs = activeSub.expires_at
+        ? new Date(activeSub.expires_at).getTime()
+        : now.getTime();
+      const remainingDays = Math.max(
+        0,
+        Math.ceil((expiresAtMs - now.getTime()) / 86_400_000),
+      );
+
+      const prorationPolicyRaw =
+        process.env.BILLING_CHANGE_PLAN_PRORATION_POLICY?.trim().toUpperCase() ||
+        '';
+      const prorationPolicyConfigured =
+        prorationPolicyRaw === 'FULL_DIFFERENCE' ||
+        prorationPolicyRaw === 'PRORATED_DAILY' ||
+        prorationPolicyRaw === 'WAIVE_PRORATION';
+      const requiresProrationCharge =
+        effectiveMode === 'IMMEDIATE' &&
+        targetPrice > currentPrice &&
+        remainingDays > 0;
+
+      const effectiveAt =
+        effectiveMode === 'IMMEDIATE'
+          ? now.toISOString()
+          : (expiresAtIso ?? now.toISOString());
+
+      const quote: SubscriptionPlanChangeQuoteDto = {
+        currentPlanCode,
+        currentTier,
+        targetPlanCode: targetPlan.code,
+        targetTier: targetPlan.tier,
+        changeDirection,
+        currentPrice,
+        targetPrice,
+        priceDelta,
+        currency: 'VND',
+        remainingDays,
+        effectiveMode,
+        effectiveAt,
+        requiresProrationCharge,
+        prorationPolicyConfigured,
+        currentEntitlement,
+        targetEntitlement: targetPlan.features,
+      };
+
+      if (mode === 'QUOTE') {
+        return {
+          userId,
+          subscriptionId: Number(activeSub.id),
+          status: 'QUOTE_ONLY',
+          quote,
+          currentExpiresAt: expiresAtIso,
+          entitlementPreservedUntil: expiresAtIso,
+          idempotentReplay: false,
+        };
+      }
+
+      if (
+        effectiveMode === 'IMMEDIATE' &&
+        (!prorationPolicyConfigured || requiresProrationCharge)
+      ) {
+        throw new HttpException(
+          {
+            statusCode: 422,
+            errorCode: 'CHANGE_PLAN_POLICY_NOT_CONFIGURED',
+            message:
+              'Chính sách tính phí chênh lệch/proration khi đổi gói tức thời (IMMEDIATE) chưa được cấu hình. Vui lòng chọn effectiveMode=NEXT_BILLING_CYCLE hoặc dùng mode=QUOTE để xem báo giá.',
+            quote,
+          },
+          422,
+        );
+      }
+
+      const existingMeta =
+        activeSub.renewal_metadata &&
+        typeof activeSub.renewal_metadata === 'object'
+          ? { ...activeSub.renewal_metadata }
+          : {};
+      const existingPending =
+        existingMeta.pendingPlanChange &&
+        typeof existingMeta.pendingPlanChange === 'object'
+          ? (existingMeta.pendingPlanChange as Record<string, unknown>)
+          : null;
+
+      if (
+        existingPending &&
+        String(existingPending.targetPlanCode ?? '').toUpperCase() ===
+          targetPlan.code.toUpperCase() &&
+        String(existingPending.effectiveMode ?? '') === effectiveMode &&
+        (!idempotencyKey ||
+          existingPending.idempotencyKey === idempotencyKey ||
+          existingPending.idempotencyKey === null)
+      ) {
+        return {
+          userId,
+          subscriptionId: Number(activeSub.id),
+          status: 'SCHEDULED_AT_PERIOD_END',
+          quote,
+          currentExpiresAt: expiresAtIso,
+          entitlementPreservedUntil: expiresAtIso,
+          idempotentReplay: true,
+        };
+      }
+
+      const updatedMeta: Record<string, unknown> = {
+        ...existingMeta,
+        pendingPlanChange: {
+          targetPlanId: targetPlan.id,
+          targetPlanCode: targetPlan.code,
+          targetTier: targetPlan.tier,
+          targetPrice,
+          changeDirection,
+          effectiveMode,
+          effectiveAt,
+          scheduledAt: now.toISOString(),
+          idempotencyKey,
+          autoRenewConsent: Boolean(dto.autoRenewConsent),
+          quoteSnapshot: quote,
+        },
+      };
+
+      if (dto.autoRenewConsent === true && targetPrice > currentPrice) {
+        updatedMeta.priceIncreaseReconsented = true;
+        updatedMeta.reconsentedAmount = targetPrice;
+      }
+
+      await this.subscriptionRepository.updateSubscriptionSelfService(manager, {
+        subscriptionId: Number(activeSub.id),
+        userId,
+        status: String(activeSub.status),
+        autoRenew: Boolean(activeSub.auto_renew),
+        nextBillingAt: activeSub.next_billing_at
+          ? new Date(activeSub.next_billing_at)
+          : null,
+        preferredProvider: activeSub.preferred_provider ?? 'TINGEE',
+        cancelledAt: activeSub.cancelled_at
+          ? new Date(activeSub.cancelled_at)
+          : null,
+        renewalMetadata: updatedMeta,
+        updatedAt: now,
+      });
+
+      return {
+        userId,
+        subscriptionId: Number(activeSub.id),
+        status: 'SCHEDULED_AT_PERIOD_END',
+        quote,
+        currentExpiresAt: expiresAtIso,
+        entitlementPreservedUntil: expiresAtIso,
+        idempotentReplay: false,
+      };
+    });
+  }
+
+  /**
+   * `POST /api/v1/subscriptions/cancel`
+   * Huỷ gia hạn cuối kỳ (`cancelAtPeriodEnd = true`):
+   * - Giữ nguyên quyền lợi gói đã thanh toán cho đến hết `expires_at` (`status` vẫn là `ACTIVE` / `PAID_PENDING_SYNC`, `expires_at` giữ nguyên).
+   * - Đặt `auto_renew = false`, `next_billing_at = null`, `cancelled_at = now`.
+   * - TUYỆT ĐỐI KHÔNG tự động unlink hoặc thu hồi `direct_debit_mandate`.
+   */
+  async cancelSubscription(
+    userId: number,
+    dto: CancelSubscriptionDto = {},
+  ): Promise<CancelSubscriptionResponseDto> {
+    this.assertValidPositiveUserId(userId);
+    const now = new Date();
+    const cancelAtPeriodEnd = dto.cancelAtPeriodEnd !== false;
+
+    if (!cancelAtPeriodEnd) {
+      throw new HttpException(
+        {
+          statusCode: 422,
+          errorCode: 'IMMEDIATE_CANCEL_REFUND_POLICY_NOT_CONFIGURED',
+          message:
+            'Chính sách huỷ gói cắt quyền lợi ngay lập tức (cancelAtPeriodEnd=false) không được phép để bảo vệ quyền lợi kỳ đã thanh toán của người dùng.',
+        },
+        422,
+      );
+    }
+
+    return this.inTransaction(async (manager) => {
+      const userSubs = await this.subscriptionRepository.findUserSubscriptions(
+        manager,
+        userId,
+      );
+      const activeSub =
+        userSubs.find((row) => isSubscriptionRowCurrentlyActive(row, now)) ??
+        null;
+
+      if (!activeSub) {
+        throw new NotFoundException({
+          statusCode: 404,
+          errorCode: 'ACTIVE_SUBSCRIPTION_NOT_FOUND',
+          message: 'Không tìm thấy gói dịch vụ đang hiệu lực để thực hiện huỷ.',
+        });
+      }
+
+      const planCode = activeSub.plan_code.trim().toUpperCase();
+      const tier = mapPlanCodeToTier(planCode);
+      const entitlement = mapPlanFeaturesToCamelCase(
+        activeSub.plan_features,
+        tier,
+      );
+      const expiresAtIso = toIsoOrNull(activeSub.expires_at);
+      const existingMeta =
+        activeSub.renewal_metadata &&
+        typeof activeSub.renewal_metadata === 'object'
+          ? { ...activeSub.renewal_metadata }
+          : {};
+
+      if (activeSub.cancelled_at !== null && !activeSub.auto_renew) {
+        const existingCancelledIso =
+          toIsoOrNull(activeSub.cancelled_at) ?? now.toISOString();
+        return {
+          userId,
+          subscriptionId: Number(activeSub.id),
+          planCode,
+          tier,
+          status: String(activeSub.status),
+          cancelAtPeriodEnd: true,
+          cancelledAt: existingCancelledIso,
+          expiresAt: expiresAtIso,
+          entitlementPreservedUntil: expiresAtIso,
+          hasActiveEntitlement: true,
+          autoRenew: false,
+          nextBillingAt: null,
+          mandateUnlinked: false,
+          entitlement,
+          idempotentReplay: true,
+        };
+      }
+
+      const updatedMeta: Record<string, unknown> = {
+        ...existingMeta,
+        cancelAtPeriodEnd: true,
+        cancelledAt: now.toISOString(),
+        cancelReason: dto.reason?.trim() || null,
+      };
+
+      await this.subscriptionRepository.updateSubscriptionSelfService(manager, {
+        subscriptionId: Number(activeSub.id),
+        userId,
+        status: String(activeSub.status),
+        autoRenew: false,
+        nextBillingAt: null,
+        preferredProvider: activeSub.preferred_provider ?? 'TINGEE',
+        cancelledAt: now,
+        renewalMetadata: updatedMeta,
+        updatedAt: now,
+      });
+
+      return {
+        userId,
+        subscriptionId: Number(activeSub.id),
+        planCode,
+        tier,
+        status: String(activeSub.status),
+        cancelAtPeriodEnd: true,
+        cancelledAt: now.toISOString(),
+        expiresAt: expiresAtIso,
+        entitlementPreservedUntil: expiresAtIso,
+        hasActiveEntitlement: true,
+        autoRenew: false,
+        nextBillingAt: null,
+        mandateUnlinked: false,
+        entitlement,
+        idempotentReplay: false,
+      };
+    });
+  }
+
+  /**
+   * `PATCH /api/v1/subscriptions/auto-renew`
+   * Bật/tắt tự động gia hạn:
+   * - Chỉ cho phép bật `autoRenew = true` khi phương thức thanh toán là `DIRECT_DEBIT` có mandate `ACTIVE` của chính user và có `autoRenewConsent = true`.
+   * - Gói dùng `BANK_TRANSFER` không bao giờ bật được `autoRenew = true`.
+   * - Tắt `autoRenew = false` không làm mất quyền lợi hiện tại và KHÔNG tự động unlink mandate.
+   */
+  async updateAutoRenew(
+    userId: number,
+    dto: UpdateSubscriptionAutoRenewDto,
+  ): Promise<UpdateSubscriptionAutoRenewResponseDto> {
+    this.assertValidPositiveUserId(userId);
+    const now = new Date();
+    const targetAutoRenew = Boolean(dto.autoRenew);
+
+    return this.inTransaction(async (manager) => {
+      const userSubs = await this.subscriptionRepository.findUserSubscriptions(
+        manager,
+        userId,
+      );
+      const activeSub =
+        userSubs.find((row) => isSubscriptionRowCurrentlyActive(row, now)) ??
+        null;
+
+      if (!activeSub) {
+        throw new NotFoundException({
+          statusCode: 404,
+          errorCode: 'ACTIVE_SUBSCRIPTION_NOT_FOUND',
+          message:
+            'Không tìm thấy gói dịch vụ đang hiệu lực để cập nhật cấu hình tự động gia hạn.',
+        });
+      }
+
+      const planCode = activeSub.plan_code.trim().toUpperCase();
+      const tier = mapPlanCodeToTier(planCode);
+      const expiresAtIso = toIsoOrNull(activeSub.expires_at);
+      const existingMeta =
+        activeSub.renewal_metadata &&
+        typeof activeSub.renewal_metadata === 'object'
+          ? { ...activeSub.renewal_metadata }
+          : {};
+
+      const configuredMethodRaw = String(
+        existingMeta.nextPaymentMethod ?? existingMeta.paymentMethod ?? '',
+      )
+        .trim()
+        .toUpperCase();
+
+      if (!targetAutoRenew) {
+        const effectiveMethod: 'BANK_TRANSFER' | 'DIRECT_DEBIT' =
+          configuredMethodRaw === 'DIRECT_DEBIT'
+            ? 'DIRECT_DEBIT'
+            : 'BANK_TRANSFER';
+
+        if (!activeSub.auto_renew && activeSub.next_billing_at === null) {
+          return {
+            userId,
+            subscriptionId: Number(activeSub.id),
+            planCode,
+            tier,
+            status: String(activeSub.status),
+            autoRenew: false,
+            autoRenewConsent: Boolean(existingMeta.autoRenewConsent),
+            paymentMethod: effectiveMethod,
+            nextBillingAt: null,
+            expiresAt: expiresAtIso,
+            mandate: null,
+            mandateUnlinked: false,
+            idempotentReplay: true,
+          };
+        }
+
+        const updatedMeta: Record<string, unknown> = {
+          ...existingMeta,
+          autoRenewToggledAt: now.toISOString(),
+        };
+
+        await this.subscriptionRepository.updateSubscriptionSelfService(
+          manager,
+          {
+            subscriptionId: Number(activeSub.id),
+            userId,
+            status: String(activeSub.status),
+            autoRenew: false,
+            nextBillingAt: null,
+            preferredProvider: activeSub.preferred_provider ?? 'TINGEE',
+            cancelledAt: activeSub.cancelled_at
+              ? new Date(activeSub.cancelled_at)
+              : null,
+            renewalMetadata: updatedMeta,
+            updatedAt: now,
+          },
+        );
+
+        return {
+          userId,
+          subscriptionId: Number(activeSub.id),
+          planCode,
+          tier,
+          status: String(activeSub.status),
+          autoRenew: false,
+          autoRenewConsent: Boolean(existingMeta.autoRenewConsent),
+          paymentMethod: effectiveMethod,
+          nextBillingAt: null,
+          expiresAt: expiresAtIso,
+          mandate: null,
+          mandateUnlinked: false,
+          idempotentReplay: false,
+        };
+      }
+
+      // Luồng bật `autoRenew = true`:
+      if (configuredMethodRaw === 'BANK_TRANSFER' && !dto.mandateId) {
+        const userMandates =
+          await this.subscriptionRepository.findUserDirectDebitMandates(
+            manager,
+            userId,
+          );
+        const hasAnyActiveMandate = userMandates.some(
+          (m) => m.status === 'ACTIVE',
+        );
+        if (!hasAnyActiveMandate) {
+          throw new BadRequestException({
+            statusCode: 400,
+            errorCode: 'ACTIVE_DIRECT_DEBIT_MANDATE_REQUIRED',
+            message:
+              'Không thể bật tự động gia hạn (auto-renew) khi chưa có mandate Direct Debit ở trạng thái ACTIVE. Phương thức BANK_TRANSFER không hỗ trợ tự động thu phí.',
+          });
+        }
+        throw new BadRequestException({
+          statusCode: 400,
+          errorCode: 'BANK_TRANSFER_CANNOT_AUTO_RENEW',
+          message:
+            'Phương thức thanh toán kỳ tới đang là BANK_TRANSFER nên không thể bật auto-renew. Vui lòng chuyển phương thức thanh toán sang DIRECT_DEBIT trước.',
+        });
+      }
+
+      const preferredMandateId =
+        dto.mandateId?.trim() ||
+        (typeof existingMeta.mandateId === 'string' &&
+        existingMeta.mandateId.trim().length > 0
+          ? existingMeta.mandateId.trim()
+          : null);
+
+      const activeMandate = await this.resolveActiveOwnedDirectDebitMandate(
+        manager,
+        userId,
+        preferredMandateId,
+        'ACTIVE_DIRECT_DEBIT_MANDATE_REQUIRED',
+      );
+
+      const hasConsent =
+        dto.autoRenewConsent === true ||
+        (dto.autoRenewConsent === undefined &&
+          (existingMeta.autoRenewConsent === true ||
+            existingMeta.trialAutoRenewConsent === true));
+
+      if (!hasConsent) {
+        throw new BadRequestException({
+          statusCode: 400,
+          errorCode: 'AUTO_RENEW_CONSENT_REQUIRED',
+          message:
+            'Bật tự động gia hạn (auto-renew) bắt buộc phải có autoRenewConsent=true.',
+        });
+      }
+
+      const nextBillingDate = activeSub.expires_at
+        ? new Date(activeSub.expires_at)
+        : null;
+      const maskedMandate = this.buildMaskedMandateDtoFromRow(activeMandate);
+
+      if (
+        activeSub.auto_renew &&
+        activeSub.cancelled_at === null &&
+        existingMeta.mandateId === activeMandate.id &&
+        existingMeta.nextPaymentMethod === 'DIRECT_DEBIT'
+      ) {
+        return {
+          userId,
+          subscriptionId: Number(activeSub.id),
+          planCode,
+          tier,
+          status: String(activeSub.status),
+          autoRenew: true,
+          autoRenewConsent: true,
+          paymentMethod: 'DIRECT_DEBIT',
+          nextBillingAt: toIsoOrNull(nextBillingDate),
+          expiresAt: expiresAtIso,
+          mandate: maskedMandate,
+          mandateUnlinked: false,
+          idempotentReplay: true,
+        };
+      }
+
+      const currentPrice = Math.round(Number(activeSub.plan_price));
+      const updatedMeta: Record<string, unknown> = {
+        ...existingMeta,
+        nextPaymentMethod: 'DIRECT_DEBIT',
+        mandateId: activeMandate.id,
+        autoRenewConsent: true,
+        consentedAmount: currentPrice,
+        cancelAtPeriodEnd: false,
+        cancelledAt: null,
+        autoRenewToggledAt: now.toISOString(),
+      };
+
+      await this.subscriptionRepository.updateSubscriptionSelfService(manager, {
+        subscriptionId: Number(activeSub.id),
+        userId,
+        status: String(activeSub.status),
+        autoRenew: true,
+        nextBillingAt: nextBillingDate,
+        preferredProvider: 'TINGEE',
+        cancelledAt: null,
+        renewalMetadata: updatedMeta,
+        updatedAt: now,
+      });
+
+      return {
+        userId,
+        subscriptionId: Number(activeSub.id),
+        planCode,
+        tier,
+        status: String(activeSub.status),
+        autoRenew: true,
+        autoRenewConsent: true,
+        paymentMethod: 'DIRECT_DEBIT',
+        nextBillingAt: toIsoOrNull(nextBillingDate),
+        expiresAt: expiresAtIso,
+        mandate: maskedMandate,
+        mandateUnlinked: false,
+        idempotentReplay: false,
+      };
+    });
+  }
+
+  /**
+   * `PATCH /api/v1/subscriptions/payment-method`
+   * Đổi phương thức thanh toán kỳ tới:
+   * - Chỉ chấp nhận `BANK_TRANSFER` hoặc `DIRECT_DEBIT` (`400 UNSUPPORTED_PAYMENT_METHOD` nếu khác).
+   * - Chọn `BANK_TRANSFER`: luôn buộc `auto_renew = false`, `next_billing_at = null`, KHÔNG tự động unlink mandate.
+   * - Chọn `DIRECT_DEBIT`: bắt buộc có `direct_debit_mandate` trạng thái `ACTIVE` thuộc chính `userId`.
+   */
+  async updatePaymentMethod(
+    userId: number,
+    dto: UpdateSubscriptionPaymentMethodDto,
+  ): Promise<UpdateSubscriptionPaymentMethodResponseDto> {
+    this.assertValidPositiveUserId(userId);
+    const normalizedMethod = String(dto.paymentMethod ?? '')
+      .trim()
+      .toUpperCase();
+
+    if (
+      normalizedMethod !== 'BANK_TRANSFER' &&
+      normalizedMethod !== 'DIRECT_DEBIT'
+    ) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'UNSUPPORTED_PAYMENT_METHOD',
+        message: `Phương thức thanh toán '${dto.paymentMethod}' không được hỗ trợ. Chỉ chấp nhận BANK_TRANSFER hoặc DIRECT_DEBIT.`,
+      });
+    }
+
+    if (normalizedMethod === 'BANK_TRANSFER' && dto.autoRenew === true) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'BANK_TRANSFER_CANNOT_AUTO_RENEW',
+        message:
+          'Phương thức BANK_TRANSFER không hỗ trợ tự động gia hạn (auto-renew=true).',
+      });
+    }
+
+    const now = new Date();
+
+    return this.inTransaction(async (manager) => {
+      const userSubs = await this.subscriptionRepository.findUserSubscriptions(
+        manager,
+        userId,
+      );
+      const activeSub =
+        userSubs.find((row) => isSubscriptionRowCurrentlyActive(row, now)) ??
+        null;
+
+      if (!activeSub) {
+        throw new NotFoundException({
+          statusCode: 404,
+          errorCode: 'ACTIVE_SUBSCRIPTION_NOT_FOUND',
+          message:
+            'Không tìm thấy gói dịch vụ đang hiệu lực để cập nhật phương thức thanh toán.',
+        });
+      }
+
+      const planCode = activeSub.plan_code.trim().toUpperCase();
+      const tier = mapPlanCodeToTier(planCode);
+      const expiresAtIso = toIsoOrNull(activeSub.expires_at);
+      const existingMeta =
+        activeSub.renewal_metadata &&
+        typeof activeSub.renewal_metadata === 'object'
+          ? { ...activeSub.renewal_metadata }
+          : {};
+
+      if (normalizedMethod === 'BANK_TRANSFER') {
+        if (
+          existingMeta.nextPaymentMethod === 'BANK_TRANSFER' &&
+          !activeSub.auto_renew &&
+          activeSub.next_billing_at === null
+        ) {
+          return {
+            userId,
+            subscriptionId: Number(activeSub.id),
+            planCode,
+            tier,
+            paymentMethod: 'BANK_TRANSFER',
+            preferredProvider: activeSub.preferred_provider ?? 'TINGEE',
+            autoRenew: false,
+            nextBillingAt: null,
+            expiresAt: expiresAtIso,
+            mandate: null,
+            mandateUnlinked: false,
+            idempotentReplay: true,
+          };
+        }
+
+        const updatedMeta: Record<string, unknown> = {
+          ...existingMeta,
+          nextPaymentMethod: 'BANK_TRANSFER',
+          paymentMethodUpdatedAt: now.toISOString(),
+        };
+
+        await this.subscriptionRepository.updateSubscriptionSelfService(
+          manager,
+          {
+            subscriptionId: Number(activeSub.id),
+            userId,
+            status: String(activeSub.status),
+            autoRenew: false,
+            nextBillingAt: null,
+            preferredProvider: activeSub.preferred_provider ?? 'TINGEE',
+            cancelledAt: activeSub.cancelled_at
+              ? new Date(activeSub.cancelled_at)
+              : null,
+            renewalMetadata: updatedMeta,
+            updatedAt: now,
+          },
+        );
+
+        return {
+          userId,
+          subscriptionId: Number(activeSub.id),
+          planCode,
+          tier,
+          paymentMethod: 'BANK_TRANSFER',
+          preferredProvider: activeSub.preferred_provider ?? 'TINGEE',
+          autoRenew: false,
+          nextBillingAt: null,
+          expiresAt: expiresAtIso,
+          mandate: null,
+          mandateUnlinked: false,
+          idempotentReplay: false,
+        };
+      }
+
+      // normalizedMethod === 'DIRECT_DEBIT'
+      const activeMandate = await this.resolveActiveOwnedDirectDebitMandate(
+        manager,
+        userId,
+        dto.mandateId ?? null,
+        'ACTIVE_DIRECT_DEBIT_MANDATE_REQUIRED',
+      );
+      const maskedMandate = this.buildMaskedMandateDtoFromRow(activeMandate);
+
+      const nextAutoRenew =
+        dto.autoRenew !== undefined
+          ? Boolean(dto.autoRenew)
+          : Boolean(activeSub.auto_renew);
+
+      if (nextAutoRenew) {
+        const hasConsent =
+          dto.autoRenewConsent === true ||
+          existingMeta.autoRenewConsent === true ||
+          existingMeta.trialAutoRenewConsent === true;
+        if (!hasConsent) {
+          throw new BadRequestException({
+            statusCode: 400,
+            errorCode: 'AUTO_RENEW_CONSENT_REQUIRED',
+            message:
+              'Bật tự động gia hạn với DIRECT_DEBIT bắt buộc phải có autoRenewConsent=true.',
+          });
+        }
+      }
+
+      const nextBillingDate =
+        nextAutoRenew && activeSub.expires_at
+          ? new Date(activeSub.expires_at)
+          : null;
+
+      if (
+        existingMeta.nextPaymentMethod === 'DIRECT_DEBIT' &&
+        existingMeta.mandateId === activeMandate.id &&
+        Boolean(activeSub.auto_renew) === nextAutoRenew
+      ) {
+        return {
+          userId,
+          subscriptionId: Number(activeSub.id),
+          planCode,
+          tier,
+          paymentMethod: 'DIRECT_DEBIT',
+          preferredProvider: 'TINGEE',
+          autoRenew: nextAutoRenew,
+          nextBillingAt: toIsoOrNull(nextBillingDate),
+          expiresAt: expiresAtIso,
+          mandate: maskedMandate,
+          mandateUnlinked: false,
+          idempotentReplay: true,
+        };
+      }
+
+      const updatedMeta: Record<string, unknown> = {
+        ...existingMeta,
+        nextPaymentMethod: 'DIRECT_DEBIT',
+        mandateId: activeMandate.id,
+        autoRenewConsent: nextAutoRenew
+          ? true
+          : Boolean(existingMeta.autoRenewConsent),
+        consentedAmount: Math.round(Number(activeSub.plan_price)),
+        paymentMethodUpdatedAt: now.toISOString(),
+      };
+
+      await this.subscriptionRepository.updateSubscriptionSelfService(manager, {
+        subscriptionId: Number(activeSub.id),
+        userId,
+        status: String(activeSub.status),
+        autoRenew: nextAutoRenew,
+        nextBillingAt: nextBillingDate,
+        preferredProvider: 'TINGEE',
+        cancelledAt: nextAutoRenew
+          ? null
+          : activeSub.cancelled_at
+            ? new Date(activeSub.cancelled_at)
+            : null,
+        renewalMetadata: updatedMeta,
+        updatedAt: now,
+      });
+
+      return {
+        userId,
+        subscriptionId: Number(activeSub.id),
+        planCode,
+        tier,
+        paymentMethod: 'DIRECT_DEBIT',
+        preferredProvider: 'TINGEE',
+        autoRenew: nextAutoRenew,
+        nextBillingAt: toIsoOrNull(nextBillingDate),
+        expiresAt: expiresAtIso,
+        mandate: maskedMandate,
+        mandateUnlinked: false,
+        idempotentReplay: false,
+      };
+    });
+  }
+
+  // ===========================================================================
+  // PROMPT 20: PAYMENT HISTORY, RECEIPT, STATUS, ADMIN PAYMENT DETAILS
+  // - GET /api/v1/payments/history
+  // - GET /api/v1/payments/:paymentId/receipt
+  // - GET /api/v1/payments/:paymentId/status
+  // - GET /api/v1/admin/payments/:paymentId
+  // ===========================================================================
+
+  private parseFilterDateOrThrow(
+    raw: string | undefined,
+    endOfDayIfDateOnly: boolean,
+  ): Date | null {
+    if (!raw || raw.trim().length === 0) {
+      return null;
+    }
+    const trimmed = raw.trim();
+    const isDateOnly = /^\d{4}-\d{2}-\d{2}$/.test(trimmed);
+    const normalizedIso = isDateOnly
+      ? `${trimmed}${endOfDayIfDateOnly ? 'T23:59:59.999Z' : 'T00:00:00.000Z'}`
+      : trimmed;
+    const parsed = new Date(normalizedIso);
+    if (Number.isNaN(parsed.getTime())) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'INVALID_DATE_FILTER',
+        message: `Giá trị lọc ngày '${raw}' không hợp lệ (cần định dạng ISO 8601 hoặc YYYY-MM-DD).`,
+      });
+    }
+    return parsed;
+  }
+
+  private extractSafeMaskedMandateFromPaymentData(
+    paymentData: Record<string, unknown>,
+    defaultProvider: string,
+  ): MaskedMandateDto | null {
+    if (
+      paymentData.mandate &&
+      typeof paymentData.mandate === 'object' &&
+      paymentData.mandate !== null
+    ) {
+      const m = paymentData.mandate as Record<string, unknown>;
+      const rawId =
+        typeof m.mandateIdMasked === 'string'
+          ? m.mandateIdMasked
+          : typeof m.mandateId === 'string'
+            ? (maskSensitiveIdentifier(m.mandateId) ?? '********')
+            : '********';
+      return {
+        mandateIdMasked: rawId,
+        provider:
+          typeof m.provider === 'string'
+            ? m.provider.toUpperCase()
+            : defaultProvider.toUpperCase(),
+        status:
+          typeof m.status === 'string' ? m.status.toUpperCase() : 'ACTIVE',
+        authorizedAt:
+          typeof m.authorizedAt === 'string' ? m.authorizedAt : null,
+      };
+    }
+
+    if (
+      typeof paymentData.mandateId === 'string' &&
+      paymentData.mandateId.trim().length > 0
+    ) {
+      return {
+        mandateIdMasked:
+          maskSensitiveIdentifier(paymentData.mandateId.trim()) ?? '********',
+        provider: defaultProvider.toUpperCase(),
+        status: 'ACTIVE',
+        authorizedAt: null,
+      };
+    }
+
+    return null;
+  }
+
+  private maskObjectForAudit(
+    input: Record<string, unknown>,
+  ): Record<string, unknown> {
+    const SENSITIVE_KEY_PATTERN =
+      /token|secret|password|signature|authorization|encrypted|raw_webhook/i;
+    const ACCOUNT_KEY_PATTERN = /accountnumber|bankaccount|vaaccountnumber/i;
+    const PHONE_KEY_PATTERN = /phone|mobile/i;
+
+    const sanitizeValue = (key: string, val: unknown): unknown => {
+      if (val === null || val === undefined) {
+        return val;
+      }
+      if (SENSITIVE_KEY_PATTERN.test(key)) {
+        return typeof val === 'string'
+          ? (maskSensitiveIdentifier(val) ?? '***REDACTED***')
+          : '***REDACTED***';
+      }
+      if (ACCOUNT_KEY_PATTERN.test(key) && typeof val === 'string') {
+        return maskBankAccount(val);
+      }
+      if (PHONE_KEY_PATTERN.test(key) && typeof val === 'string') {
+        return maskPhoneNumber(val);
+      }
+      if (Array.isArray(val)) {
+        return val.map((item) =>
+          typeof item === 'object' && item !== null
+            ? this.maskObjectForAudit(item as Record<string, unknown>)
+            : item,
+        );
+      }
+      if (typeof val === 'object') {
+        return this.maskObjectForAudit(val as Record<string, unknown>);
+      }
+      return val;
+    };
+
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(input)) {
+      out[k] = sanitizeValue(k, v);
+    }
+    return out;
+  }
+
+  /**
+   * `GET /api/v1/payments/history`
+   * Lịch sử giao dịch thanh toán của chủ tài khoản:
+   * - Owner-only từ JWT (`userId`).
+   * - Bao gồm cả `BANK_TRANSFER` và `DIRECT_DEBIT` (`INITIAL` & `RENEWAL`).
+   * - Hỗ trợ phân trang (`page`, `limit`), lọc (`status`, `paymentMethod`, `transactionType`, `fromDate`, `toDate`) và sort whitelist (`createdAt`, `paidAt`, `amount`).
+   * - Phản ánh `planSnapshot` bất biến tại thời điểm giao dịch, không leak provider secret.
+   */
+  async getPaymentHistory(
+    userId: number,
+    query: GetPaymentHistoryQueryDto = {},
+  ): Promise<PaymentHistoryResponseDto> {
+    this.assertValidPositiveUserId(userId);
+
+    const fromDate = this.parseFilterDateOrThrow(query.fromDate, false);
+    const toDate = this.parseFilterDateOrThrow(query.toDate, true);
+    if (fromDate && toDate && fromDate.getTime() > toDate.getTime()) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'INVALID_DATE_RANGE',
+        message: 'fromDate không được lớn hơn toDate.',
+      });
+    }
+
+    const page = Math.max(1, Math.trunc(Number(query.page ?? 1)));
+    const limit = Math.min(
+      100,
+      Math.max(1, Math.trunc(Number(query.limit ?? 20))),
+    );
+    const sortBy: 'createdAt' | 'paidAt' | 'amount' =
+      query.sortBy === 'paidAt' || query.sortBy === 'amount'
+        ? query.sortBy
+        : 'createdAt';
+    const sortOrder: 'ASC' | 'DESC' =
+      query.sortOrder === 'ASC' ? 'ASC' : 'DESC';
+
+    const statusFilter = query.status
+      ? query.status.trim().toUpperCase()
+      : null;
+    const methodFilter = query.paymentMethod
+      ? query.paymentMethod.trim().toUpperCase()
+      : null;
+    const typeFilter = query.transactionType
+      ? query.transactionType.trim().toUpperCase()
+      : null;
+
+    const rows =
+      await this.subscriptionRepository.findAllUserPaymentTransactions(
+        this.dataSource.manager,
+        userId,
+      );
+
+    const mappedItems: PaymentHistoryItemDto[] = rows.map((row) => {
+      const paymentData =
+        row.payment_data && typeof row.payment_data === 'object'
+          ? row.payment_data
+          : {};
+      const snapshot = extractSnapshotFromRow(row);
+      const paymentMethod: 'BANK_TRANSFER' | 'DIRECT_DEBIT' =
+        paymentData.paymentMethod === 'DIRECT_DEBIT' ||
+        String(row.transaction_type).toUpperCase() === 'RENEWAL'
+          ? 'DIRECT_DEBIT'
+          : 'BANK_TRANSFER';
+      const status = String(row.status).trim().toUpperCase();
+      const isVerifiedPaid =
+        status === 'PAID' || status === 'PAID_PENDING_SYNC';
+      const tierSyncStatus: TierSyncStatus =
+        status === 'PAID_PENDING_SYNC'
+          ? 'PENDING_SYNC'
+          : status === 'PAID'
+            ? 'SYNCED'
+            : 'NOT_APPLICABLE';
+
+      return {
+        paymentId: row.id,
+        orderCode: row.order_code,
+        userId: Number(row.user_id),
+        subscriptionId:
+          row.subscription_id !== null && row.subscription_id !== undefined
+            ? Number(row.subscription_id)
+            : null,
+        planId: Number(row.plan_id),
+        planCode: snapshot.planCode,
+        planName: snapshot.planName,
+        tier: snapshot.tier,
+        transactionType: String(row.transaction_type ?? 'INITIAL')
+          .trim()
+          .toUpperCase(),
+        paymentMethod,
+        provider: String(row.provider ?? 'TINGEE').toUpperCase(),
+        providerTxId: row.provider_tx_id ?? null,
+        amount: Math.round(Number(row.amount)),
+        amountPaid: Math.round(Number(row.amount_paid)),
+        currency: 'VND',
+        status,
+        isVerifiedPaid,
+        tierSyncStatus,
+        planSnapshot: snapshot,
+        mandate: this.extractSafeMaskedMandateFromPaymentData(
+          paymentData,
+          String(row.provider ?? 'TINGEE'),
+        ),
+        createdAt: toIsoOrNull(row.created_at) ?? new Date().toISOString(),
+        paidAt: toIsoOrNull(row.paid_at),
+        expiresAt:
+          toIsoOrNull(row.expires_at) ??
+          (typeof paymentData.expiresAt === 'string'
+            ? paymentData.expiresAt
+            : null),
+      };
+    });
+
+    const filtered = mappedItems.filter((item) => {
+      if (statusFilter && item.status !== statusFilter) {
+        return false;
+      }
+      if (methodFilter && item.paymentMethod !== methodFilter) {
+        return false;
+      }
+      if (typeFilter && item.transactionType !== typeFilter) {
+        return false;
+      }
+      if (fromDate) {
+        const createdMs = new Date(item.createdAt).getTime();
+        if (createdMs < fromDate.getTime()) {
+          return false;
+        }
+      }
+      if (toDate) {
+        const createdMs = new Date(item.createdAt).getTime();
+        if (createdMs > toDate.getTime()) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    const dir = sortOrder === 'ASC' ? 1 : -1;
+    filtered.sort((a, b) => {
+      if (sortBy === 'amount') {
+        const diff = (a.amount - b.amount) * dir;
+        if (diff !== 0) {
+          return diff;
+        }
+      } else if (sortBy === 'paidAt') {
+        const aMs = a.paidAt ? new Date(a.paidAt).getTime() : 0;
+        const bMs = b.paidAt ? new Date(b.paidAt).getTime() : 0;
+        const diff = (aMs - bMs) * dir;
+        if (diff !== 0) {
+          return diff;
+        }
+      } else {
+        const aMs = new Date(a.createdAt).getTime();
+        const bMs = new Date(b.createdAt).getTime();
+        const diff = (aMs - bMs) * dir;
+        if (diff !== 0) {
+          return diff;
+        }
+      }
+      return a.paymentId.localeCompare(b.paymentId) * dir;
+    });
+
+    const total = filtered.length;
+    const totalPages = total === 0 ? 0 : Math.ceil(total / limit);
+    const offset = (page - 1) * limit;
+    const items = filtered.slice(offset, offset + limit);
+
+    return {
+      userId,
+      page,
+      limit,
+      total,
+      totalPages,
+      sortBy,
+      sortOrder,
+      items,
+    };
+  }
+
+  /**
+   * `GET /api/v1/payments/:paymentId/receipt`
+   * Xuất biên nhận xác nhận thanh toán nội bộ GiftMatch cho giao dịch đã xác minh (`PAID` / `PAID_PENDING_SYNC`):
+   * - Chỉ chủ sở hữu giao dịch được phép truy cập (`403 FORBIDDEN_PAYMENT_OWNER` nếu khác chủ).
+   * - Không tự nhận là hóa đơn điện tử hợp pháp (`isLegalElectronicInvoice: false`, kèm `legalDisclaimer`).
+   * - Luôn hiển thị `planSnapshot` bất biến tại thời điểm thanh toán, không bị ảnh hưởng khi Admin đổi giá catalog.
+   */
+  async getPaymentReceipt(
+    userId: number,
+    paymentIdOrOrderCode: string,
+  ): Promise<PaymentReceiptResponseDto> {
+    this.assertValidPositiveUserId(userId);
+    const trimmed = String(paymentIdOrOrderCode ?? '').trim();
+    if (!trimmed) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'INVALID_PAYMENT_ID',
+        message: 'Mã giao dịch thanh toán (paymentId) không được để trống.',
+      });
+    }
+
+    const tx = await this.subscriptionRepository.findPaymentByOrderIdOrCode(
+      this.dataSource.manager,
+      trimmed,
+    );
+    if (!tx) {
+      throw new NotFoundException({
+        statusCode: 404,
+        errorCode: 'PAYMENT_NOT_FOUND',
+        message: `Không tìm thấy giao dịch thanh toán '${trimmed}'.`,
+      });
+    }
+
+    if (Number(tx.user_id) !== userId) {
+      throw new ForbiddenException({
+        statusCode: 403,
+        errorCode: 'FORBIDDEN_PAYMENT_OWNER',
+        message:
+          'Bạn không có quyền truy cập biên nhận thanh toán của người dùng khác.',
+      });
+    }
+
+    const normalizedStatus = String(tx.status).trim().toUpperCase();
+    if (
+      normalizedStatus !== 'PAID' &&
+      normalizedStatus !== 'PAID_PENDING_SYNC'
+    ) {
+      throw new ConflictException({
+        statusCode: 409,
+        errorCode: 'PAYMENT_NOT_PAID_FOR_RECEIPT',
+        message: `Giao dịch '${tx.order_code}' đang ở trạng thái '${normalizedStatus}', chưa được xác nhận thanh toán thành công nên chưa thể xuất biên nhận.`,
+      });
+    }
+
+    const paymentData =
+      tx.payment_data && typeof tx.payment_data === 'object'
+        ? tx.payment_data
+        : {};
+    const snapshot = extractSnapshotFromRow(tx);
+    const paymentMethod: 'BANK_TRANSFER' | 'DIRECT_DEBIT' =
+      paymentData.paymentMethod === 'DIRECT_DEBIT' ||
+      String(tx.transaction_type).toUpperCase() === 'RENEWAL'
+        ? 'DIRECT_DEBIT'
+        : 'BANK_TRANSFER';
+
+    const rawBankCode =
+      typeof paymentData.bankCode === 'string' ? paymentData.bankCode : null;
+    const rawAccount =
+      typeof paymentData.maskedAccount === 'string'
+        ? paymentData.maskedAccount
+        : typeof paymentData.accountNumber === 'string'
+          ? maskBankAccount(paymentData.accountNumber)
+          : null;
+    const paidAtIso =
+      toIsoOrNull(tx.paid_at) ??
+      toIsoOrNull(tx.created_at) ??
+      new Date().toISOString();
+
+    return {
+      receiptNumber: `GMRCPT-${tx.order_code}`,
+      documentType: 'PAYMENT_CONFIRMATION_RECEIPT',
+      isLegalElectronicInvoice: false,
+      legalDisclaimer:
+        'Biên nhận xác nhận thanh toán dịch vụ nội bộ trên hệ thống GiftMatch, KHÔNG phải hóa đơn điện tử GTGT hợp pháp theo quy định thuế.',
+      issuer: {
+        name: 'GiftMatch Platform',
+        service: 'SVC-5 Billing Service',
+      },
+      paymentId: tx.id,
+      orderCode: tx.order_code,
+      userId: Number(tx.user_id),
+      subscriptionId:
+        tx.subscription_id !== null && tx.subscription_id !== undefined
+          ? Number(tx.subscription_id)
+          : null,
+      transactionType: String(tx.transaction_type ?? 'INITIAL')
+        .trim()
+        .toUpperCase(),
+      paymentMethod,
+      provider: String(tx.provider ?? 'TINGEE').toUpperCase(),
+      providerTxId: tx.provider_tx_id ?? null,
+      maskedBankCode: rawBankCode,
+      maskedAccount: rawAccount,
+      status:
+        normalizedStatus === 'PAID_PENDING_SYNC' ? 'PAID_PENDING_SYNC' : 'PAID',
+      amount: Math.round(Number(tx.amount)),
+      amountPaid: Math.round(Number(tx.amount_paid)),
+      currency: 'VND',
+      paidAt: paidAtIso,
+      issuedAt: paidAtIso,
+      planSnapshot: {
+        planId: snapshot.planId,
+        planCode: snapshot.planCode,
+        planName: snapshot.planName,
+        tier: snapshot.tier,
+        price: snapshot.price,
+        billingCycleDays: snapshot.billingCycleDays,
+        version: snapshot.version,
+        features: snapshot.features,
+      },
+    };
+  }
+
+  /**
+   * `GET /api/v1/payments/:paymentId/status`
+   * Kiểm tra trạng thái giao dịch thanh toán của chủ tài khoản:
+   * - Chỉ dựa trên trạng thái DB đã xác minh + đối soát provider an toàn (`reconcile`).
+   * - `returnUrl` hoặc query trình duyệt không bao giờ cấp quyền `PAID` (`returnUrlGrantsEntitlement: false`).
+   */
+  async getPaymentStatus(
+    userId: number,
+    paymentIdOrOrderCode: string,
+    query: PaymentStatusQueryDto = {},
+  ): Promise<PaymentStatusResponseDto> {
+    const checkoutDetail = await this.getCheckoutOrder(
+      userId,
+      paymentIdOrOrderCode,
+      {
+        userId: query.userId,
+        reconcile: query.reconcile,
+        returnUrl: query.returnUrl,
+      },
+    );
+
+    const status = checkoutDetail.status;
+    const tierSyncStatus: TierSyncStatus =
+      status === 'PAID_PENDING_SYNC'
+        ? 'PENDING_SYNC'
+        : status === 'PAID'
+          ? 'SYNCED'
+          : 'NOT_APPLICABLE';
+
+    return {
+      paymentId: checkoutDetail.orderId,
+      orderCode: checkoutDetail.orderCode,
+      userId: checkoutDetail.userId,
+      subscriptionId: checkoutDetail.subscriptionId,
+      planCode: checkoutDetail.planSnapshot.planCode,
+      planName: checkoutDetail.planSnapshot.planName,
+      tier: checkoutDetail.planSnapshot.tier,
+      transactionType: checkoutDetail.transactionType,
+      paymentMethod: checkoutDetail.paymentMethod,
+      provider: checkoutDetail.provider,
+      providerTxId: null,
+      amount: checkoutDetail.amount,
+      amountPaid: checkoutDetail.amountPaid,
+      currency: 'VND',
+      status,
+      isVerifiedPaid: checkoutDetail.isVerifiedPaid,
+      entitlementGranted: checkoutDetail.subscriptionActivated,
+      returnUrlGrantsEntitlement: false,
+      tierSyncStatus,
+      reconciliation: checkoutDetail.reconciliation,
+      planSnapshot: checkoutDetail.planSnapshot,
+      createdAt: checkoutDetail.createdAt,
+      paidAt: checkoutDetail.paidAt,
+      expiresAt: checkoutDetail.expiresAt,
+    };
+  }
+
+  /**
+   * `GET /api/v1/admin/payments/:paymentId`
+   * Tra cứu chi tiết vận hành/đối soát dành riêng cho `ADMIN` (RBAC):
+   * - Hiển thị `planSnapshot` bất biến kèm so sánh với giá catalog hiện hành (`liveCatalogPlan`).
+   * - Hiển thị danh sách callback đã xác minh chữ ký (`signedCallbacks` từ `inbox_message`), lịch sử retry (`renewalAttempts`), trạng thái đồng bộ `SVC-1` (`outbox_event`), và `reconciliationConflicts`.
+   * - Toàn bộ thông tin nhạy cảm (`tokenRef`, `signature`, số tài khoản, số điện thoại) đều được che (`auditMetadataMasked`).
+   */
+  async getAdminPaymentDetail(
+    paymentIdOrOrderCode: string,
+  ): Promise<AdminPaymentDetailResponseDto> {
+    const trimmed = String(paymentIdOrOrderCode ?? '').trim();
+    if (!trimmed) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'INVALID_PAYMENT_ID',
+        message: 'paymentId không được để trống.',
+      });
+    }
+
+    const manager = this.dataSource.manager;
+    const tx = await this.subscriptionRepository.findPaymentByOrderIdOrCode(
+      manager,
+      trimmed,
+    );
+    if (!tx) {
+      throw new NotFoundException({
+        statusCode: 404,
+        errorCode: 'PAYMENT_NOT_FOUND',
+        message: `Không tìm thấy giao dịch thanh toán '${trimmed}'.`,
+      });
+    }
+
+    const paymentData =
+      tx.payment_data && typeof tx.payment_data === 'object'
+        ? tx.payment_data
+        : {};
+    const snapshot = extractSnapshotFromRow(tx);
+    const paymentMethod: 'BANK_TRANSFER' | 'DIRECT_DEBIT' =
+      paymentData.paymentMethod === 'DIRECT_DEBIT' ||
+      String(tx.transaction_type).toUpperCase() === 'RENEWAL'
+        ? 'DIRECT_DEBIT'
+        : 'BANK_TRANSFER';
+    const status = String(tx.status).trim().toUpperCase();
+    const isVerifiedPaid = status === 'PAID' || status === 'PAID_PENDING_SYNC';
+    const tierSyncStatus: TierSyncStatus =
+      status === 'PAID_PENDING_SYNC'
+        ? 'PENDING_SYNC'
+        : status === 'PAID'
+          ? 'SYNCED'
+          : 'NOT_APPLICABLE';
+
+    const currentCatalogPrice = Math.round(Number(tx.plan_price));
+    const snapshotPrice = Math.round(Number(snapshot.price));
+
+    const [allInbox, allOutbox, subRenewalAttempts] = await Promise.all([
+      this.subscriptionRepository.findAllInboxMessages(manager),
+      this.subscriptionRepository.findOutboxEvents(manager),
+      tx.subscription_id !== null && tx.subscription_id !== undefined
+        ? this.subscriptionRepository.findAllRenewalAttemptsForSubscription(
+            manager,
+            Number(tx.subscription_id),
+          )
+        : Promise.resolve([]),
+    ]);
+
+    const relatedInbox = allInbox.filter((msg) => {
+      if (msg.message_id.includes(tx.order_code)) {
+        return true;
+      }
+      if (tx.provider_tx_id && msg.message_id.includes(tx.provider_tx_id)) {
+        return true;
+      }
+      const p = msg.payload ?? {};
+      return (
+        p.orderCode === tx.order_code ||
+        p.requestId === tx.order_code ||
+        (tx.provider_tx_id !== null && p.transactionId === tx.provider_tx_id)
+      );
+    });
+
+    const signedCallbacks: AdminSignedCallbackSummaryDto[] = relatedInbox.map(
+      (msg) => ({
+        id: Number(msg.id),
+        source: msg.source,
+        messageId: msg.message_id,
+        messageType: msg.message_type,
+        signatureVerified: Boolean(msg.signature_verified),
+        status: msg.status,
+        attempts: Number(msg.attempts),
+        lastError: msg.last_error,
+        receivedAt: toIsoOrNull(msg.received_at) ?? new Date().toISOString(),
+        processedAt: toIsoOrNull(msg.processed_at),
+        maskedPayload: this.maskObjectForAudit(msg.payload ?? {}),
+      }),
+    );
+
+    const relatedOutbox = allOutbox.filter((ev) => {
+      if (ev.aggregate_id === tx.id) {
+        return true;
+      }
+      if (ev.dedupe_key === `svc1-tier-sync:${tx.order_code}`) {
+        return true;
+      }
+      const p = ev.payload ?? {};
+      return p.orderCode === tx.order_code || p.paymentId === tx.id;
+    });
+
+    const outboxEvents: AdminOutboxEventSummaryDto[] = relatedOutbox.map(
+      (ev) => ({
+        id: ev.id,
+        eventType: ev.event_type,
+        destination: ev.destination,
+        dedupeKey: ev.dedupe_key,
+        status: ev.status,
+        attempts: Number(ev.attempts),
+        lastError: ev.last_error,
+        nextRetryAt: toIsoOrNull(ev.available_at),
+        publishedAt: toIsoOrNull(ev.published_at),
+        createdAt: toIsoOrNull(ev.created_at) ?? new Date().toISOString(),
+      }),
+    );
+
+    const renewalAttempts: AdminRenewalAttemptSummaryDto[] = subRenewalAttempts
+      .filter(
+        (att) =>
+          att.payment_transaction_id === tx.id ||
+          att.provider_request_id === tx.order_code ||
+          Number(att.subscription_id) === Number(tx.subscription_id),
+      )
+      .map((att) => ({
+        id: att.id,
+        billingPeriodKey: att.billing_period_key,
+        attempt: Number(att.attempt),
+        providerRequestId: att.provider_request_id,
+        providerTxId: att.provider_tx_id,
+        amount: Math.round(Number(att.amount)),
+        status: att.status,
+        failureCode: att.failure_code,
+        failureMessage: att.failure_message,
+        nextRetryAt: toIsoOrNull(att.next_retry_at),
+        completedAt: toIsoOrNull(att.completed_at),
+      }));
+
+    const reconciliationConflicts = Array.isArray(
+      paymentData.reconciliationConflicts,
+    )
+      ? (paymentData.reconciliationConflicts as unknown[])
+      : [];
+
+    const subscriptionId =
+      tx.subscription_id !== null && tx.subscription_id !== undefined
+        ? Number(tx.subscription_id)
+        : null;
+
+    return {
+      paymentId: tx.id,
+      orderCode: tx.order_code,
+      userId: Number(tx.user_id),
+      subscriptionId,
+      transactionType: String(tx.transaction_type ?? 'INITIAL')
+        .trim()
+        .toUpperCase(),
+      paymentMethod,
+      provider: String(tx.provider ?? 'TINGEE').toUpperCase(),
+      providerTxId: tx.provider_tx_id ?? null,
+      status,
+      isVerifiedPaid,
+      amount: Math.round(Number(tx.amount)),
+      amountPaid: Math.round(Number(tx.amount_paid)),
+      currency: 'VND',
+      idempotencyKey:
+        tx.idempotency_key ??
+        (typeof paymentData.idempotencyKey === 'string'
+          ? paymentData.idempotencyKey
+          : null),
+      requestFingerprint:
+        tx.request_fingerprint ??
+        (typeof paymentData.requestFingerprint === 'string'
+          ? paymentData.requestFingerprint
+          : null),
+      planSnapshot: snapshot,
+      liveCatalogPlan: {
+        planId: Number(tx.plan_id),
+        planCode: tx.plan_code.trim().toUpperCase(),
+        planName: tx.plan_name,
+        currentCatalogPrice,
+        snapshotPrice,
+        priceChangedSinceSnapshot: currentCatalogPrice !== snapshotPrice,
+      },
+      svc1Sync: {
+        tierSyncStatus,
+        outboxEvents,
+      },
+      signedCallbacks,
+      renewalAttempts,
+      reconciliationConflicts,
+      auditMetadataMasked: this.maskObjectForAudit(paymentData),
+      createdAt: toIsoOrNull(tx.created_at) ?? new Date().toISOString(),
+      paidAt: toIsoOrNull(tx.paid_at),
+      expiresAt:
+        toIsoOrNull(tx.expires_at) ??
+        (typeof paymentData.expiresAt === 'string'
+          ? paymentData.expiresAt
+          : null),
+    };
   }
 }

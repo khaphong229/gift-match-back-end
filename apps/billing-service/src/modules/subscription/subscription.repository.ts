@@ -743,6 +743,79 @@ export class SubscriptionRepository {
   }
 
   /**
+   * Đọc toàn bộ giao dịch thanh toán của người dùng để phục vụ phân trang, lọc và sắp xếp lịch sử (`GET /api/v1/payments/history`).
+   */
+  async findAllUserPaymentTransactions(
+    manager: EntityManager,
+    userId: number,
+  ): Promise<PaymentTransactionJoinedRow[]> {
+    try {
+      return await manager.query(
+        `SELECT pt.id,
+                pt.user_id,
+                pt.subscription_id,
+                pt.plan_id,
+                pt.order_code,
+                pt.transaction_type,
+                pt.amount,
+                pt.amount_paid,
+                pt.provider,
+                pt.provider_tx_id,
+                pt.payment_data,
+                pt.plan_snapshot,
+                pt.idempotency_key,
+                pt.request_fingerprint,
+                pt.version,
+                pt.expires_at,
+                pt.status,
+                pt.paid_at,
+                pt.created_at,
+                sp.code AS plan_code,
+                sp.name AS plan_name,
+                sp.price AS plan_price,
+                sp.billing_cycle_days AS plan_billing_cycle_days,
+                sp.features AS plan_features
+           FROM payment_transaction pt
+           JOIN subscription_plan sp ON sp.id = pt.plan_id
+          WHERE pt.user_id = $1
+            AND pt.deleted_at IS NULL
+          ORDER BY pt.created_at DESC, pt.id DESC`,
+        [userId],
+      );
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      return manager.query(
+        `SELECT pt.id,
+                pt.user_id,
+                pt.subscription_id,
+                pt.plan_id,
+                pt.order_code,
+                pt.transaction_type,
+                pt.amount,
+                pt.amount_paid,
+                pt.provider,
+                pt.provider_tx_id,
+                pt.payment_data,
+                pt.status,
+                pt.paid_at,
+                pt.created_at,
+                sp.code AS plan_code,
+                sp.name AS plan_name,
+                sp.price AS plan_price,
+                sp.billing_cycle_days AS plan_billing_cycle_days,
+                sp.features AS plan_features
+           FROM payment_transaction pt
+           JOIN subscription_plan sp ON sp.id = pt.plan_id
+          WHERE pt.user_id = $1
+          ORDER BY pt.created_at DESC, pt.id DESC`,
+        [userId],
+      );
+    }
+  }
+
+  /**
    * Tìm giao dịch checkout theo `(user_id, idempotency_key)` để chống tạo đơn trùng lặp.
    */
   async findPaymentByIdempotencyKey(
@@ -2703,6 +2776,85 @@ export class SubscriptionRepository {
         patch.nextBillingAt,
         JSON.stringify(patch.renewalMetadata),
         patch.updatedAt,
+      ],
+    );
+  }
+
+  /**
+   * Tạo bản ghi `user_subscription` cho gói dùng thử (trial) đã qua kiểm tra chính sách & điều kiện.
+   */
+  async insertTrialSubscription(
+    manager: EntityManager,
+    params: {
+      userId: number;
+      planId: number;
+      status: 'ACTIVE' | 'PAID_PENDING_SYNC';
+      startedAt: Date;
+      expiresAt: Date;
+      autoRenew: boolean;
+      nextBillingAt: Date | null;
+      preferredProvider: string;
+      renewalMetadata: Record<string, unknown>;
+    },
+  ): Promise<number> {
+    const insertedSubs: Array<{ id: number | string }> = await manager.query(
+      `INSERT INTO user_subscription
+         (user_id, plan_id, status, started_at, expires_at, auto_renew, next_billing_at, preferred_provider, renewal_metadata, created_at, updated_at)
+       VALUES ($1, $2, $9, $3, $4, $7, $8, $5, $6::jsonb, $3, $3)
+       RETURNING id`,
+      [
+        params.userId,
+        params.planId,
+        params.startedAt,
+        params.expiresAt,
+        params.preferredProvider,
+        JSON.stringify(params.renewalMetadata),
+        params.autoRenew,
+        params.nextBillingAt,
+        params.status,
+      ],
+    );
+    return Number(insertedSubs[0]?.id ?? 0);
+  }
+
+  /**
+   * Cập nhật cấu hình self-service (`status`, `auto_renew`, `next_billing_at`, `preferred_provider`, `cancelled_at`, `renewal_metadata`)
+   * của gói `user_subscription` thuộc đúng chủ tài khoản (`user_id`).
+   */
+  async updateSubscriptionSelfService(
+    manager: EntityManager,
+    params: {
+      subscriptionId: number;
+      userId: number;
+      status: string;
+      autoRenew: boolean;
+      nextBillingAt: Date | null;
+      preferredProvider: string | null;
+      cancelledAt: Date | null;
+      renewalMetadata: Record<string, unknown>;
+      updatedAt: Date;
+    },
+  ): Promise<void> {
+    await manager.query(
+      `UPDATE user_subscription
+          SET status = $2,
+              auto_renew = $3,
+              next_billing_at = $4,
+              preferred_provider = $5,
+              cancelled_at = $6,
+              renewal_metadata = $7::jsonb,
+              updated_at = $8
+        WHERE id = $1 AND user_id = $9`,
+      [
+        params.subscriptionId,
+        params.status,
+        params.autoRenew,
+        params.nextBillingAt,
+        params.preferredProvider,
+        params.cancelledAt,
+        JSON.stringify(params.renewalMetadata),
+        params.updatedAt,
+        params.userId,
       ],
     );
   }

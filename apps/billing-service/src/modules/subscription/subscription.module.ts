@@ -6,6 +6,7 @@ import { PaymentAdaptersModule } from '../payments/adapters/payment-adapters.mod
 import { TingeeModule } from '../tingee/tingee.module';
 import { BillingPaymentProviderAdapter } from './payment-provider.adapter';
 import {
+  AdminPaymentController,
   InternalSubscriptionController,
   PaymentWebhookController,
   SubscriptionController,
@@ -20,6 +21,7 @@ import { SubscriptionService } from './subscription.service';
     SubscriptionController,
     PaymentWebhookController,
     InternalSubscriptionController,
+    AdminPaymentController,
   ],
   providers: [
     SubscriptionService,

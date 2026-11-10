@@ -295,6 +295,127 @@ export interface SimSubscriptionRenewalAttemptRow {
   updated_at: Date;
 }
 
+export interface SimLuckySpinConfigRow {
+  id: number;
+  version: number;
+  name: string;
+  status: string;
+  free_spin_enabled: boolean;
+  paid_spin_enabled: boolean;
+  paid_spin_cost_coin: number;
+  daily_paid_spin_limit: number;
+  expose_weights_publicly: boolean;
+  slots_snapshot: unknown;
+}
+
+export interface SimLuckySpinRewardRow {
+  id: number;
+  config_version: number;
+  name: string;
+  reward_type: string;
+  coin_amount: number;
+  extra_spins: number;
+  voucher_campaign_code: string | null;
+  probability_weight: number;
+  is_active: boolean;
+  slot_metadata: Record<string, unknown> | null;
+}
+
+export interface SimLuckySpinLogRow {
+  id: number;
+  user_id: number;
+  spin_date: string;
+  spin_mode: string;
+  config_version: number;
+  reward_id: number | null;
+  reward_type: string;
+  paid_cost_coin: number;
+  coins_won: number;
+  extra_spins_won: number;
+  idempotency_key: string | null;
+  request_fingerprint: string | null;
+  debit_ledger_id: string | null;
+  reward_ledger_id: string | null;
+  reward_snapshot: Record<string, unknown> | null;
+  created_at: Date;
+}
+
+export interface SimProductViewSessionRow {
+  id: string;
+  user_id: number;
+  product_id: number;
+  view_date: string;
+  started_at: Date;
+  completed_at: Date | null;
+  is_rewarded: boolean;
+}
+
+const DEFAULT_SIM_SPIN_CONFIGS: SimLuckySpinConfigRow[] = [
+  {
+    id: 1,
+    version: 1,
+    name: 'Vòng quay may mắn GiftMatch v1',
+    status: 'PUBLISHED',
+    free_spin_enabled: true,
+    paid_spin_enabled: false,
+    paid_spin_cost_coin: 20,
+    daily_paid_spin_limit: 10,
+    expose_weights_publicly: false,
+    slots_snapshot: [],
+  },
+];
+
+const DEFAULT_SIM_SPIN_REWARDS: SimLuckySpinRewardRow[] = [
+  {
+    id: 1,
+    config_version: 1,
+    name: '+10 Gift Coin',
+    reward_type: 'COIN',
+    coin_amount: 10,
+    extra_spins: 0,
+    voucher_campaign_code: null,
+    probability_weight: 45,
+    is_active: true,
+    slot_metadata: null,
+  },
+  {
+    id: 2,
+    config_version: 1,
+    name: '+20 Gift Coin',
+    reward_type: 'COIN',
+    coin_amount: 20,
+    extra_spins: 0,
+    voucher_campaign_code: null,
+    probability_weight: 25,
+    is_active: true,
+    slot_metadata: null,
+  },
+  {
+    id: 3,
+    config_version: 1,
+    name: '+50 Gift Coin',
+    reward_type: 'COIN',
+    coin_amount: 50,
+    extra_spins: 0,
+    voucher_campaign_code: null,
+    probability_weight: 10,
+    is_active: true,
+    slot_metadata: null,
+  },
+  {
+    id: 4,
+    config_version: 1,
+    name: 'Chúc bạn may mắn lần sau',
+    reward_type: 'EMPTY',
+    coin_amount: 0,
+    extra_spins: 0,
+    voucher_campaign_code: null,
+    probability_weight: 20,
+    is_active: true,
+    slot_metadata: null,
+  },
+];
+
 interface SimState {
   wallets: Map<number, SimWalletRow>;
   ledgers: SimLedgerRow[];
@@ -307,6 +428,10 @@ interface SimState {
   supportedBanks: SimSupportedBankRow[];
   directDebitMandates: SimDirectDebitMandateRow[];
   renewalAttempts: SimSubscriptionRenewalAttemptRow[];
+  spinConfigs: SimLuckySpinConfigRow[];
+  spinRewards: SimLuckySpinRewardRow[];
+  spinLogs: SimLuckySpinLogRow[];
+  productViewSessions: SimProductViewSessionRow[];
   nextLedgerId: number;
   nextCheckinId: number;
   nextSubscriptionId: number;
@@ -314,6 +439,7 @@ interface SimState {
   nextInboxId: number;
   nextOutboxSeq: number;
   nextSupportedBankId: number;
+  nextSpinLogId: number;
 }
 
 function cloneState(state: SimState): SimState {
@@ -359,6 +485,16 @@ function cloneState(state: SimState): SimState {
       ...ra,
       price_snapshot: ra.price_snapshot ? { ...ra.price_snapshot } : null,
     })),
+    spinConfigs: state.spinConfigs.map((sc) => ({ ...sc })),
+    spinRewards: state.spinRewards.map((sr) => ({
+      ...sr,
+      slot_metadata: sr.slot_metadata ? { ...sr.slot_metadata } : null,
+    })),
+    spinLogs: state.spinLogs.map((sl) => ({
+      ...sl,
+      reward_snapshot: sl.reward_snapshot ? { ...sl.reward_snapshot } : null,
+    })),
+    productViewSessions: state.productViewSessions.map((pvs) => ({ ...pvs })),
     nextLedgerId: state.nextLedgerId,
     nextCheckinId: state.nextCheckinId,
     nextSubscriptionId: state.nextSubscriptionId,
@@ -366,6 +502,7 @@ function cloneState(state: SimState): SimState {
     nextInboxId: state.nextInboxId,
     nextOutboxSeq: state.nextOutboxSeq,
     nextSupportedBankId: state.nextSupportedBankId,
+    nextSpinLogId: state.nextSpinLogId,
   };
 }
 
@@ -505,6 +642,13 @@ export function createInMemoryWalletDataSource(
       audit_metadata: ddm.audit_metadata ? { ...ddm.audit_metadata } : null,
     })),
     renewalAttempts: [],
+    spinConfigs: DEFAULT_SIM_SPIN_CONFIGS.map((sc) => ({ ...sc })),
+    spinRewards: DEFAULT_SIM_SPIN_REWARDS.map((sr) => ({
+      ...sr,
+      slot_metadata: sr.slot_metadata ? { ...sr.slot_metadata } : null,
+    })),
+    spinLogs: [],
+    productViewSessions: [],
     nextLedgerId: initialLedgers.length + 1,
     nextCheckinId: initialCheckins.length + 1,
     nextSubscriptionId: initialSubscriptions.length + 1,
@@ -512,9 +656,43 @@ export function createInMemoryWalletDataSource(
     nextInboxId: 1,
     nextOutboxSeq: 1,
     nextSupportedBankId: initialSupportedBanks.length + 1,
+    nextSpinLogId: 1,
   };
 
   let txLock: Promise<void> = Promise.resolve();
+
+  const computeBaseDailyFreeSpins = (
+    state: SimState,
+    userId: number,
+  ): number => {
+    const nowMs = Date.now();
+    const activeSubs = state.subscriptions
+      .filter(
+        (s) =>
+          s.user_id === userId &&
+          s.status === 'ACTIVE' &&
+          (s.expires_at === null || s.expires_at.getTime() > nowMs),
+      )
+      .map((s) => ({
+        sub: s,
+        plan: state.plans.find((p) => p.id === s.plan_id),
+      }))
+      .filter((item) => item.plan !== undefined)
+      .sort(
+        (a, b) =>
+          (b.plan?.price ?? 0) - (a.plan?.price ?? 0) || b.sub.id - a.sub.id,
+      );
+
+    if (activeSubs.length > 0 && activeSubs[0].plan) {
+      const val = Number(activeSubs[0].plan.features.daily_free_spins);
+      if (Number.isFinite(val) && val >= 0) {
+        return val;
+      }
+    }
+    const freePlan = state.plans.find((p) => p.code === 'FREE');
+    const fallbackVal = Number(freePlan?.features.daily_free_spins ?? 1);
+    return Number.isFinite(fallbackVal) && fallbackVal >= 0 ? fallbackVal : 1;
+  };
 
   const buildManager = (
     state: SimState,
@@ -562,7 +740,486 @@ export function createInMemoryWalletDataSource(
         normalized.includes('AS daily_free_spins') &&
         normalized.includes('AS used_spins')
       ) {
-        return Promise.resolve([{ daily_free_spins: 1, used_spins: 0 }]);
+        const userId = Number(params[0]);
+        const spinDate = String(params[1]);
+        const baseFreeSpins = computeBaseDailyFreeSpins(state, userId);
+        const extraWonToday = state.spinLogs
+          .filter((l) => l.user_id === userId && l.spin_date === spinDate)
+          .reduce((sum, l) => sum + (l.extra_spins_won ?? 0), 0);
+        const usedFreeToday = state.spinLogs.filter(
+          (l) =>
+            l.user_id === userId &&
+            l.spin_date === spinDate &&
+            (l.spin_mode ?? 'FREE') === 'FREE',
+        ).length;
+        return Promise.resolve([
+          {
+            daily_free_spins: baseFreeSpins + extraWonToday,
+            used_spins: usedFreeToday,
+          },
+        ]);
+      }
+
+      if (
+        normalized.includes('AS base_daily_free_spins') &&
+        normalized.includes('AS extra_free_spins_won_today')
+      ) {
+        const userId = Number(params[0]);
+        const spinDate = String(params[1]);
+        const baseDailyFreeSpins = computeBaseDailyFreeSpins(state, userId);
+        const extraFreeSpinsWonToday = state.spinLogs
+          .filter((l) => l.user_id === userId && l.spin_date === spinDate)
+          .reduce((sum, l) => sum + (l.extra_spins_won ?? 0), 0);
+        const usedFreeSpinsToday = state.spinLogs.filter(
+          (l) =>
+            l.user_id === userId &&
+            l.spin_date === spinDate &&
+            (l.spin_mode ?? 'FREE') === 'FREE',
+        ).length;
+        const usedPaidSpinsToday = state.spinLogs.filter(
+          (l) =>
+            l.user_id === userId &&
+            l.spin_date === spinDate &&
+            l.spin_mode === 'PAID',
+        ).length;
+        return Promise.resolve([
+          {
+            base_daily_free_spins: baseDailyFreeSpins,
+            extra_free_spins_won_today: extraFreeSpinsWonToday,
+            used_free_spins_today: usedFreeSpinsToday,
+            used_paid_spins_today: usedPaidSpinsToday,
+          },
+        ]);
+      }
+
+      if (
+        normalized.startsWith('SELECT') &&
+        normalized.includes('FROM lucky_spin_config') &&
+        normalized.includes("WHERE status = 'PUBLISHED'")
+      ) {
+        const published = state.spinConfigs
+          .filter((sc) => sc.status === 'PUBLISHED')
+          .sort((a, b) => b.version - a.version);
+        return Promise.resolve(published[0] ? [{ ...published[0] }] : []);
+      }
+
+      if (normalized.startsWith('UPDATE lucky_spin_config')) {
+        for (const sc of state.spinConfigs) {
+          if (normalized.includes('SET paid_spin_enabled = $1')) {
+            sc.paid_spin_enabled = Boolean(params[0]);
+            if (params[1] !== undefined) {
+              sc.paid_spin_cost_coin = Number(params[1]);
+            }
+            if (params[2] !== undefined) {
+              sc.daily_paid_spin_limit = Number(params[2]);
+            }
+          }
+          if (normalized.includes('SET expose_weights_publicly = $1')) {
+            sc.expose_weights_publicly = Boolean(params[0]);
+          }
+          if (normalized.includes('SET free_spin_enabled = $1')) {
+            sc.free_spin_enabled = Boolean(params[0]);
+          }
+        }
+        return Promise.resolve([]);
+      }
+
+      if (
+        normalized.startsWith('SELECT') &&
+        normalized.includes('FROM lucky_spin_reward') &&
+        normalized.includes('WHERE is_active = TRUE')
+      ) {
+        let rows = state.spinRewards.filter((sr) => sr.is_active);
+        if (normalized.includes('AND config_version = $1')) {
+          const ver = Number(params[0]);
+          rows = rows.filter((sr) => sr.config_version === ver);
+        }
+        rows = rows.slice().sort((a, b) => a.id - b.id);
+        return Promise.resolve(rows.map((r) => ({ ...r })));
+      }
+
+      if (normalized.startsWith('UPDATE lucky_spin_reward')) {
+        if (normalized.includes('SET is_active = FALSE')) {
+          for (const sr of state.spinRewards) {
+            sr.is_active = false;
+          }
+        }
+        return Promise.resolve([]);
+      }
+
+      if (normalized.startsWith('INSERT INTO lucky_spin_reward')) {
+        const nextId =
+          state.spinRewards.reduce((max, r) => Math.max(max, r.id), 0) + 1;
+        const row: SimLuckySpinRewardRow = {
+          id: nextId,
+          config_version: Number(params[0] ?? 1),
+          name: String(params[1]),
+          reward_type: String(params[2]),
+          coin_amount: Number(params[3] ?? 0),
+          extra_spins: Number(params[4] ?? 0),
+          voucher_campaign_code: (params[5] as string | null) ?? null,
+          probability_weight: Number(params[6] ?? 100),
+          is_active: params[7] !== undefined ? Boolean(params[7]) : true,
+          slot_metadata: null,
+        };
+        state.spinRewards.push(row);
+        return Promise.resolve([{ ...row }]);
+      }
+
+      if (
+        normalized.startsWith('SELECT') &&
+        normalized.includes('FROM lucky_spin_log lsl') &&
+        normalized.includes(
+          'WHERE lsl.user_id = $1 AND lsl.idempotency_key = $2',
+        )
+      ) {
+        const userId = Number(params[0]);
+        const key = String(params[1]);
+        const found = state.spinLogs.find(
+          (l) => l.user_id === userId && l.idempotency_key === key,
+        );
+        if (!found) {
+          return Promise.resolve([]);
+        }
+        const reward = state.spinRewards.find((r) => r.id === found.reward_id);
+        return Promise.resolve([
+          {
+            ...found,
+            reward_name: reward?.name ?? null,
+          },
+        ]);
+      }
+
+      if (normalized.startsWith('INSERT INTO lucky_spin_log')) {
+        const userId = Number(params[0]);
+        const spinDate = String(params[1]);
+        const spinMode = String(params[2]);
+        const configVersion = Number(params[3]);
+        const rewardId = params[4] !== null ? Number(params[4]) : null;
+        const rewardType = String(params[5]);
+        const paidCostCoin = Number(params[6]);
+        const coinsWon = Number(params[7]);
+        const extraSpinsWon = Number(params[8]);
+        const idempotencyKey = (params[9] as string | null) ?? null;
+        const requestFingerprint = (params[10] as string | null) ?? null;
+        const debitLedgerId = (params[11] as string | null) ?? null;
+        const rewardLedgerId = (params[12] as string | null) ?? null;
+        const rewardSnapshot =
+          typeof params[13] === 'string'
+            ? (JSON.parse(params[13]) as Record<string, unknown>)
+            : ((params[13] as Record<string, unknown> | null) ?? null);
+
+        if (
+          idempotencyKey &&
+          state.spinLogs.some(
+            (l) => l.user_id === userId && l.idempotency_key === idempotencyKey,
+          )
+        ) {
+          const dupErr = new Error(
+            'duplicate key value violates unique constraint "uq_lucky_spin_log_user_idempotency"',
+          ) as Error & { code?: string };
+          dupErr.code = '23505';
+          return Promise.reject(dupErr);
+        }
+
+        const row: SimLuckySpinLogRow = {
+          id: state.nextSpinLogId,
+          user_id: userId,
+          spin_date: spinDate,
+          spin_mode: spinMode,
+          config_version: configVersion,
+          reward_id: rewardId,
+          reward_type: rewardType,
+          paid_cost_coin: paidCostCoin,
+          coins_won: coinsWon,
+          extra_spins_won: extraSpinsWon,
+          idempotency_key: idempotencyKey,
+          request_fingerprint: requestFingerprint,
+          debit_ledger_id: debitLedgerId,
+          reward_ledger_id: rewardLedgerId,
+          reward_snapshot: rewardSnapshot,
+          created_at: new Date(),
+        };
+        state.nextSpinLogId += 1;
+        state.spinLogs.push(row);
+        return Promise.resolve([{ id: row.id, created_at: row.created_at }]);
+      }
+
+      if (
+        normalized.startsWith(
+          'SELECT COUNT(*)::int AS total FROM lucky_spin_log lsl',
+        ) ||
+        (normalized.startsWith('SELECT lsl.id, lsl.user_id') &&
+          normalized.includes('FROM lucky_spin_log lsl'))
+      ) {
+        const userId = Number(params[0]);
+        let rows = state.spinLogs.filter((l) => l.user_id === userId);
+
+        const modeMatch = /COALESCE\(lsl\.spin_mode, 'FREE'\) = \$(\d+)/.exec(
+          normalized,
+        );
+        if (modeMatch) {
+          const modeVal = String(params[Number(modeMatch[1]) - 1]);
+          rows = rows.filter((l) => (l.spin_mode ?? 'FREE') === modeVal);
+        }
+
+        const typeMatch = /COALESCE\(lsl\.reward_type, 'COIN'\) = \$(\d+)/.exec(
+          normalized,
+        );
+        if (typeMatch) {
+          const typeVal = String(params[Number(typeMatch[1]) - 1]);
+          rows = rows.filter((l) => (l.reward_type ?? 'COIN') === typeVal);
+        }
+
+        const fromMatch = /lsl\.spin_date >= \$(\d+)/.exec(normalized);
+        if (fromMatch) {
+          const fromVal = String(params[Number(fromMatch[1]) - 1]);
+          rows = rows.filter((l) => l.spin_date >= fromVal);
+        }
+
+        const toMatch = /lsl\.spin_date <= \$(\d+)/.exec(normalized);
+        if (toMatch) {
+          const toVal = String(params[Number(toMatch[1]) - 1]);
+          rows = rows.filter((l) => l.spin_date <= toVal);
+        }
+
+        if (normalized.startsWith('SELECT COUNT(*)::int AS total')) {
+          return Promise.resolve([{ total: rows.length }]);
+        }
+
+        const sorted = rows
+          .slice()
+          .sort(
+            (a, b) =>
+              b.created_at.getTime() - a.created_at.getTime() || b.id - a.id,
+          );
+        const limit = Number(params[params.length - 2] ?? 20);
+        const offset = Number(params[params.length - 1] ?? 0);
+        const paged = sorted.slice(offset, offset + limit).map((l) => {
+          const reward = state.spinRewards.find((r) => r.id === l.reward_id);
+          return {
+            ...l,
+            reward_name: reward?.name ?? null,
+          };
+        });
+        return Promise.resolve(paged);
+      }
+
+      if (normalized.startsWith('INSERT INTO product_view_session')) {
+        const row: SimProductViewSessionRow = {
+          id: String(params[0]),
+          user_id: Number(params[1]),
+          product_id: Number(params[2]),
+          view_date: String(params[3]),
+          started_at:
+            params[4] instanceof Date
+              ? params[4]
+              : new Date(String(params[4] ?? Date.now())),
+          completed_at: null,
+          is_rewarded: false,
+        };
+        state.productViewSessions.push(row);
+        return Promise.resolve([{ ...row }]);
+      }
+
+      if (
+        normalized.startsWith('SELECT') &&
+        normalized.includes('FROM product_view_session') &&
+        normalized.includes('WHERE id = $1')
+      ) {
+        const sessionId = String(params[0]);
+        const found = state.productViewSessions.find((s) => s.id === sessionId);
+        return Promise.resolve(found ? [{ ...found }] : []);
+      }
+
+      if (
+        normalized.includes('AS rewarded_today_count') &&
+        normalized.includes('AS product_rewarded_today_count')
+      ) {
+        const userId = Number(params[0]);
+        const productId = Number(params[1]);
+        const viewDate = String(params[2]);
+        const rewardedTodayCount = state.productViewSessions.filter(
+          (s) =>
+            s.user_id === userId && s.view_date === viewDate && s.is_rewarded,
+        ).length;
+        const productRewardedTodayCount = state.productViewSessions.filter(
+          (s) =>
+            s.user_id === userId &&
+            s.product_id === productId &&
+            s.view_date === viewDate &&
+            s.is_rewarded,
+        ).length;
+        return Promise.resolve([
+          {
+            rewarded_today_count: rewardedTodayCount,
+            product_rewarded_today_count: productRewardedTodayCount,
+          },
+        ]);
+      }
+
+      if (normalized.startsWith('UPDATE product_view_session')) {
+        if (
+          normalized.includes('SET completed_at = $2') &&
+          normalized.includes('is_rewarded = TRUE')
+        ) {
+          const sessionId = String(params[0]);
+          const completedAt =
+            params[1] instanceof Date
+              ? params[1]
+              : new Date(String(params[1] ?? Date.now()));
+          const target = state.productViewSessions.find(
+            (s) => s.id === sessionId && !s.is_rewarded,
+          );
+          if (!target) {
+            return Promise.resolve([]);
+          }
+          // Mô phỏng partial unique index uq_product_view_session_rewarded_once_per_day
+          if (
+            state.productViewSessions.some(
+              (s) =>
+                s.id !== target.id &&
+                s.user_id === target.user_id &&
+                s.product_id === target.product_id &&
+                s.view_date === target.view_date &&
+                s.is_rewarded,
+            )
+          ) {
+            const dupErr = new Error(
+              'duplicate key value violates unique constraint "uq_product_view_session_rewarded_once_per_day"',
+            ) as Error & { code?: string };
+            dupErr.code = '23505';
+            return Promise.reject(dupErr);
+          }
+          target.completed_at = completedAt;
+          target.is_rewarded = true;
+          return Promise.resolve([{ id: target.id }]);
+        }
+
+        if (normalized.includes('SET started_at = $1')) {
+          const startedAt =
+            params[0] instanceof Date ? params[0] : new Date(String(params[0]));
+          if (normalized.includes('view_date = $2')) {
+            const viewDate = String(params[1]);
+            const sessionId = String(params[2]);
+            const target = state.productViewSessions.find(
+              (s) => s.id === sessionId,
+            );
+            if (target) {
+              target.started_at = startedAt;
+              target.view_date = viewDate;
+            }
+          } else {
+            const sessionId = String(params[1]);
+            const target = state.productViewSessions.find(
+              (s) => s.id === sessionId,
+            );
+            if (target) {
+              target.started_at = startedAt;
+            }
+          }
+          return Promise.resolve([]);
+        }
+      }
+
+      if (
+        normalized.startsWith('SELECT') &&
+        normalized.includes('FROM product_view_session') &&
+        normalized.includes('WHERE id = $1')
+      ) {
+        const sessionId = String(params[0]);
+        const found = state.productViewSessions.find((s) => s.id === sessionId);
+        return Promise.resolve(found ? [{ ...found }] : []);
+      }
+
+      if (
+        normalized.includes('AS rewarded_today_count') &&
+        normalized.includes('AS product_rewarded_today_count')
+      ) {
+        const userId = Number(params[0]);
+        const productId = Number(params[1]);
+        const viewDate = String(params[2]);
+        const rewardedTodayCount = state.productViewSessions.filter(
+          (s) =>
+            s.user_id === userId && s.view_date === viewDate && s.is_rewarded,
+        ).length;
+        const productRewardedTodayCount = state.productViewSessions.filter(
+          (s) =>
+            s.user_id === userId &&
+            s.product_id === productId &&
+            s.view_date === viewDate &&
+            s.is_rewarded,
+        ).length;
+        return Promise.resolve([
+          {
+            rewarded_today_count: rewardedTodayCount,
+            product_rewarded_today_count: productRewardedTodayCount,
+          },
+        ]);
+      }
+
+      if (normalized.startsWith('UPDATE product_view_session')) {
+        if (
+          normalized.includes('SET completed_at = $2') &&
+          normalized.includes('is_rewarded = TRUE')
+        ) {
+          const sessionId = String(params[0]);
+          const completedAt =
+            params[1] instanceof Date
+              ? params[1]
+              : new Date(String(params[1] ?? Date.now()));
+          const target = state.productViewSessions.find(
+            (s) => s.id === sessionId && !s.is_rewarded,
+          );
+          if (!target) {
+            return Promise.resolve([]);
+          }
+          // Mô phỏng partial unique index uq_product_view_session_rewarded_once_per_day
+          if (
+            state.productViewSessions.some(
+              (s) =>
+                s.id !== target.id &&
+                s.user_id === target.user_id &&
+                s.product_id === target.product_id &&
+                s.view_date === target.view_date &&
+                s.is_rewarded,
+            )
+          ) {
+            const dupErr = new Error(
+              'duplicate key value violates unique constraint "uq_product_view_session_rewarded_once_per_day"',
+            ) as Error & { code?: string };
+            dupErr.code = '23505';
+            return Promise.reject(dupErr);
+          }
+          target.completed_at = completedAt;
+          target.is_rewarded = true;
+          return Promise.resolve([{ id: target.id }]);
+        }
+
+        if (normalized.includes('SET started_at = $1')) {
+          const startedAt =
+            params[0] instanceof Date ? params[0] : new Date(String(params[0]));
+          if (normalized.includes('view_date = $2')) {
+            const viewDate = String(params[1]);
+            const sessionId = String(params[2]);
+            const target = state.productViewSessions.find(
+              (s) => s.id === sessionId,
+            );
+            if (target) {
+              target.started_at = startedAt;
+              target.view_date = viewDate;
+            }
+          } else {
+            const sessionId = String(params[1]);
+            const target = state.productViewSessions.find(
+              (s) => s.id === sessionId,
+            );
+            if (target) {
+              target.started_at = startedAt;
+            }
+          }
+          return Promise.resolve([]);
+        }
       }
 
       if (
@@ -799,6 +1456,31 @@ export function createInMemoryWalletDataSource(
         return Promise.resolve(activeRows);
       }
 
+      if (normalized.startsWith('UPDATE subscription_plan')) {
+        const codeOrId = params[0];
+        const found = state.plans.find(
+          (p) =>
+            p.code.toUpperCase() === String(codeOrId).trim().toUpperCase() ||
+            p.id === Number(codeOrId),
+        );
+        if (found) {
+          if (params[1] !== undefined && params[1] !== null) {
+            found.price = Number(params[1]);
+          }
+          if (params[2] !== undefined && params[2] !== null) {
+            found.features =
+              typeof params[2] === 'string'
+                ? (JSON.parse(params[2]) as Record<string, unknown>)
+                : { ...(params[2] as Record<string, unknown>) };
+          }
+          if (params[3] !== undefined && params[3] !== null) {
+            found.name = String(params[3]);
+          }
+          found.version = (found.version ?? 1) + 1;
+        }
+        return Promise.resolve([]);
+      }
+
       // --- user_subscription JOIN subscription_plan ---
       if (
         normalized.includes('FROM user_subscription us') &&
@@ -906,7 +1588,10 @@ export function createInMemoryWalletDataSource(
           id,
           user_id: Number(params[0]),
           plan_id: Number(params[1]),
-          status: 'ACTIVE',
+          status:
+            params.length >= 9 && typeof params[8] === 'string'
+              ? String(params[8])
+              : 'ACTIVE',
           started_at: startedAt,
           expires_at: expiresAt,
           auto_renew: autoRenew,
@@ -919,6 +1604,48 @@ export function createInMemoryWalletDataSource(
         };
         state.subscriptions.push(row);
         return Promise.resolve([{ id }]);
+      }
+
+      if (
+        normalized.startsWith(
+          'UPDATE user_subscription SET status = $2, auto_renew = $3, next_billing_at = $4, preferred_provider = $5, cancelled_at = $6, renewal_metadata = $7::jsonb, updated_at = $8 WHERE id = $1 AND user_id = $9',
+        )
+      ) {
+        const subId = Number(params[0]);
+        const userId = Number(params[8]);
+        const target = state.subscriptions.find(
+          (s) => s.id === subId && s.user_id === userId,
+        );
+        if (target) {
+          target.status = String(params[1]);
+          target.auto_renew = Boolean(params[2]);
+          target.next_billing_at =
+            params[3] instanceof Date
+              ? params[3]
+              : params[3]
+                ? new Date(String(params[3]))
+                : null;
+          target.preferred_provider =
+            params[4] !== null && params[4] !== undefined
+              ? String(params[4])
+              : null;
+          target.cancelled_at =
+            params[5] instanceof Date
+              ? params[5]
+              : params[5]
+                ? new Date(String(params[5]))
+                : null;
+          const rawMeta = params[6];
+          target.renewal_metadata =
+            typeof rawMeta === 'string'
+              ? (JSON.parse(rawMeta) as Record<string, unknown>)
+              : ((rawMeta as Record<string, unknown> | null) ?? null);
+          target.updated_at =
+            params[7] instanceof Date
+              ? params[7]
+              : new Date(String(params[7] ?? Date.now()));
+        }
+        return Promise.resolve([]);
       }
 
       if (

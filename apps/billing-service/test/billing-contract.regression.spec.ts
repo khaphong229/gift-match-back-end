@@ -28,7 +28,16 @@ const EXPECTED_ROUTES = [
   'GET /api/v1/subscriptions/me',
   'POST /api/v1/subscriptions/checkout',
   'GET /api/v1/subscriptions/checkout/:orderId',
+  'POST /api/v1/subscriptions/trial',
+  'POST /api/v1/subscriptions/change-plan',
+  'POST /api/v1/subscriptions/cancel',
+  'PATCH /api/v1/subscriptions/auto-renew',
+  'PATCH /api/v1/subscriptions/payment-method',
   'POST /api/v1/internal/subscriptions/renew',
+  'GET /api/v1/payments/history',
+  'GET /api/v1/payments/:paymentId/receipt',
+  'GET /api/v1/payments/:paymentId/status',
+  'GET /api/v1/admin/payments/:paymentId',
   'POST /api/v1/payments/tingee/gateway-webhook',
   'POST /api/v1/payments/tingee/direct-debit-webhook',
   'POST /api/v1/payments/webhook',
@@ -36,6 +45,12 @@ const EXPECTED_ROUTES = [
   'GET /api/v1/wallet/ledger',
   'GET /api/v1/wallet/checkin/status',
   'POST /api/v1/wallet/checkin',
+  'GET /api/v1/wallet/lucky-spin/config',
+  'GET /api/v1/wallet/lucky-spin/rewards',
+  'POST /api/v1/wallet/lucky-spin',
+  'GET /api/v1/wallet/lucky-spin/history',
+  'POST /api/v1/wallet/product-views/start',
+  'POST /api/v1/wallet/product-views/:sessionId/complete',
   'POST /api/v1/wallet/deduct',
   'POST /api/v1/wallet/refund',
   'POST /api/v1/wallet/events/recipient-completed',
@@ -287,7 +302,9 @@ describe('Billing contract regression (modular controllers)', () => {
       const operations = Object.entries(document.paths).flatMap(
         ([path, item]) =>
           Object.entries(item)
-            .filter(([method]) => ['get', 'post'].includes(method))
+            .filter(([method]) =>
+              ['get', 'post', 'patch', 'put', 'delete'].includes(method),
+            )
             .map(([method, op]) => ({
               path,
               method,
