@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="vi">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{title}}</title>
+    <!-- Google Email Markup -->
+    <script type="application/ld+json">
+    {
+      "@context": "http://schema.org",
+      "@type": "EmailMessage",
+      "description": "Mã xác thực GiftMatch: {{otp}}"
+    }
+    </script>
+    <style>
+        .otp-box:hover {
+            border-color: #0550ae !important;
+            background-color: #f0f6fc !important;
+        }
+    </style>
+</head>
+
+<body style="margin:0;padding:24px 12px;background-color:#ffffff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif;color:#1f2328;">
+    <!-- Preheader ẩn giúp Gmail AI / Parser nhận diện mã OTP và hiển thị thẻ "Dựa trên email này" -->
+    <div style="display:none;font-size:1px;color:#ffffff;line-height:1px;max-height:0px;max-width:0px;opacity:0;overflow:hidden;mso-hide:all;">
+        Mã xác thực GiftMatch của bạn là: {{otp}}. Mã này có hiệu lực trong vòng {{minutes}} phút.
+    </div>
+
+    <table align="center" border="0" cellpadding="0" cellspacing="0" width="100%" style="max-width:520px;background-color:#ffffff;border:1px solid #d0d7de;border-radius:12px;overflow:hidden;">
+        
+        <!-- Header với Logo Web -->
+        <tr>
+            <td style="padding:28px 24px 16px 24px;text-align:center;border-bottom:1px solid #f0f2f4;">
+                <img src="https://res.cloudinary.com/dzsb088f4/image/upload/v1794281269/app-icon-512_ebbsrw.png" alt="GiftMatch Logo" width="60" height="60" style="display:block;margin:0 auto 10px auto;border-radius:14px;box-shadow:0 3px 8px rgba(0,0,0,0.06);" />
+                <h1 style="margin:0;font-size:22px;font-weight:700;color:#1f2328;letter-spacing:-0.4px;">{{app_name}}</h1>
+            </td>
+        </tr>
+
+        <!-- Nội dung chính -->
+        <tr>
+            <td style="padding:24px 28px;">
+                <p style="margin:0 0 16px 0;font-size:14px;line-height:1.5;color:#1f2328;">
+                    Chào bạn, đây là mã xác thực tài khoản <strong>{{app_name}}</strong> của bạn:
+                </p>
+
+                <!-- KHỐI MÃ OTP ĐƯỢC TỐI ƯU ĐỂ SAO CHÉP DỄ DÀNG NHẤT -->
+                <div style="background-color:#f6f8fa;border:1px solid #d0d7de;border-radius:10px;margin:20px 0;padding:24px 20px;text-align:center;">
+                    <div style="font-size:13px;font-weight:600;color:#656d76;margin-bottom:12px;text-transform:uppercase;letter-spacing:0.5px;">
+                        Mã xác thực của bạn
+                    </div>
+
+                    <!-- Khối số liền mạch với letter-spacing: Nhấp 1 click là bôi đen toàn bộ 6 số ngay lập tức -->
+                    <div class="otp-box" style="display:inline-block;background-color:#ffffff;border:2px solid #0969da;border-radius:8px;padding:12px 24px;margin-bottom:14px;box-shadow:0 2px 6px rgba(9,105,218,0.08);cursor:pointer;-webkit-user-select:all;user-select:all;" title="Nhấp để bôi đen toàn bộ mã">
+                        <span style="font-family:'SF Mono',Menlo,Monaco,Consolas,'Courier New',monospace;font-size:32px;font-weight:700;letter-spacing:10px;color:#0969da;display:inline-block;padding-left:10px;-webkit-user-select:all;user-select:all;">{{otp}}</span>
+                    </div>
+
+                 
+                </div>
+
+                <p style="margin:0 0 16px 0;font-size:13px;color:#656d76;line-height:1.5;">
+                    Mã xác thực này có hiệu lực trong vòng <strong>{{minutes}} phút</strong> và chỉ có thể sử dụng một lần.
+                </p>
+
+                <p style="margin:0;font-size:12px;color:#656d76;line-height:1.5;">
+                    Lưu ý bảo mật: Tuyệt đối không chia sẻ mã này cho bất kỳ ai để bảo vệ tài khoản của bạn.
+                </p>
+            </td>
+        </tr>
+
+        <!-- Footer -->
+        <tr style="background-color:#f6f8fa;border-top:1px solid #d0d7de;">
+            <td style="padding:16px 24px;text-align:center;color:#656d76;font-size:12px;">
+                © 2026 {{app_name}} • giftmatch.io.vn
+            </td>
+        </tr>
+    </table>
+</body>
+
+</html>

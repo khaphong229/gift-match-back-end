@@ -116,6 +116,11 @@ export class UsersService {
       status,
       provider: createUserDto.provider ?? AuthProvidersEnum.email,
       socialId: createUserDto.socialId,
+      phone: createUserDto.phone,
+      birthDate: createUserDto.birthDate,
+      gender: createUserDto.gender,
+      otpCode: createUserDto.otpCode,
+      otpExpiresAt: createUserDto.otpExpiresAt,
     });
 
     return this.usersRepository.save(entity);
@@ -277,6 +282,21 @@ export class UsersService {
     }
     if (updateUserDto.socialId !== undefined) {
       entity.socialId = updateUserDto.socialId;
+    }
+    if (updateUserDto.phone !== undefined) {
+      entity.phone = updateUserDto.phone;
+    }
+    if (updateUserDto.birthDate !== undefined) {
+      entity.birthDate = updateUserDto.birthDate;
+    }
+    if (updateUserDto.gender !== undefined) {
+      entity.gender = updateUserDto.gender;
+    }
+    if (updateUserDto.otpCode !== undefined) {
+      entity.otpCode = updateUserDto.otpCode;
+    }
+    if (updateUserDto.otpExpiresAt !== undefined) {
+      entity.otpExpiresAt = updateUserDto.otpExpiresAt;
     }
 
     return this.usersRepository.save(entity);
