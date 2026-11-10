@@ -45,6 +45,9 @@ const NEW_RELATIONS = [
   'inbox_message',
   'outbox_event',
   'billing_audit_log',
+  'supported_bank',
+  'direct_debit_mandate',
+  'subscription_renewal_attempt',
   'v_billing_wallet_reconciliation',
   'v_billing_payment_reconciliation',
 ];
@@ -211,6 +214,9 @@ describeDb('Billing migrations up/down on disposable DB', () => {
       'BillingInboxOutbox1794096000003',
       'BillingAuditLog1794096000004',
       'BillingReconciliationViews1794096000005',
+      'BillingSupportedBank1794096000006',
+      'BillingDirectDebitMandate1794096000007',
+      'BillingSubscriptionRenewalAttempt1794096000008',
     ]);
     for (const relation of NEW_RELATIONS) {
       expect({ relation, exists: await relationExists(relation) }).toEqual({
@@ -265,7 +271,7 @@ describeDb('Billing migrations up/down on disposable DB', () => {
   });
 
   it('should roll back every migration cleanly on empty new tables and re-apply', async () => {
-    for (let i = 0; i < 6; i += 1) {
+    for (let i = 0; i < 9; i += 1) {
       await db.undoLastMigration({ transaction: 'each' });
     }
     for (const relation of NEW_RELATIONS) {
@@ -284,7 +290,7 @@ describeDb('Billing migrations up/down on disposable DB', () => {
     expect(await snapshot()).toEqual(before);
 
     const reapplied = await db.runMigrations({ transaction: 'each' });
-    expect(reapplied).toHaveLength(6);
+    expect(reapplied).toHaveLength(9);
     expect(await snapshot()).toEqual(before);
   }, 60000);
 
@@ -480,6 +486,18 @@ describeDb('Billing migrations up/down on disposable DB', () => {
   });
 
   it('should refuse a destructive rollback when new tables contain data', async () => {
+    // Bảng subscription_renewal_attempt đang rỗng => rollback M009 an toàn.
+    await db.undoLastMigration({ transaction: 'each' });
+    expect(await relationExists('subscription_renewal_attempt')).toBe(false);
+
+    // Bảng direct_debit_mandate đang rỗng => rollback M007 an toàn.
+    await db.undoLastMigration({ transaction: 'each' });
+    expect(await relationExists('direct_debit_mandate')).toBe(false);
+
+    // Bảng supported_bank đang rỗng => rollback M006 an toàn.
+    await db.undoLastMigration({ transaction: 'each' });
+    expect(await relationExists('supported_bank')).toBe(false);
+
     // View rollback an toàn.
     await db.undoLastMigration({ transaction: 'each' });
     expect(await relationExists('v_billing_wallet_reconciliation')).toBe(false);

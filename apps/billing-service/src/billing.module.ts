@@ -1,8 +1,10 @@
-import { Module } from '@nestjs/common';
+import { Module, OnModuleInit, Optional } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
+import { HttpAdapterHost } from '@nestjs/core';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { BillingHealthController } from './billing-health.controller';
 import { BillingHttpModule } from './common/http/billing-http.module';
+import { enableExpressRawBodyCapture } from './common/http/raw-body.util';
 import appConfig from './config/app.config';
 import databaseConfig from './config/database.config';
 import securityConfig from './config/security.config';
@@ -14,7 +16,7 @@ import { WalletModule } from './modules/wallet/wallet.module';
 
 /**
  * Root module SVC-5. Route nghiệp vụ nằm trong feature module:
- * - SubscriptionModule: /api/v1/subscriptions/*, /api/v1/payments/webhook
+ * - SubscriptionModule: /api/v1/subscriptions/*, /api/v1/payments/tingee/gateway-webhook, /api/v1/payments/webhook
  * - WalletModule: /api/v1/wallet/*
  * Health (/health, ngoài /api/v1) đăng ký riêng ở root.
  * PaymentAdaptersModule (Tingee) là module nội bộ, không có controller.
@@ -36,4 +38,10 @@ import { WalletModule } from './modules/wallet/wallet.module';
   ],
   controllers: [BillingHealthController],
 })
-export class BillingModule {}
+export class BillingModule implements OnModuleInit {
+  constructor(@Optional() private readonly httpAdapterHost?: HttpAdapterHost) {}
+
+  onModuleInit(): void {
+    enableExpressRawBodyCapture(this.httpAdapterHost?.httpAdapter);
+  }
+}

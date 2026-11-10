@@ -6,13 +6,23 @@ Tài liệu này mô tả hợp đồng xác thực của Billing. Những mục
 
 | Endpoint | Loại | Yêu cầu |
 |---|---|---|
-| `GET /health`, `GET /api/v1/subscriptions/plans` | Public | Không |
-| `POST /api/v1/subscriptions/checkout` | USER | Bearer JWT. `userId` trong body (nếu gửi) phải trùng với JWT |
-| `GET /api/v1/wallet` | USER | Bearer JWT. `?userId` khác chính mình chỉ ADMIN được xem |
-| `POST /api/v1/wallet/checkin` | USER | Bearer JWT. `userId` trong body (nếu gửi) phải trùng với JWT |
-| `POST /api/v1/wallet/deduct`, `POST /api/v1/wallet/refund` | SERVICE | Chỉ `matching-service` |
-| `POST /api/v1/wallet/events/recipient-completed` | SERVICE | Chỉ `user-service` |
-| `POST /api/v1/payments/webhook` | WEBHOOK | Chữ ký hoặc khoá của provider. **Không dùng JWT** |
+| `GET /health`, `GET /api/v1/subscriptions/plans`, `GET /api/v1/subscriptions/direct-debit/banks` | Public | Không |
+| `GET /api/v1/subscriptions/me` | USER | Bearer JWT (`@UserOwned()`). `userId` query (nếu gửi) phải trùng với JWT `sub` |
+| `POST /api/v1/subscriptions/direct-debit/authorize` | USER | Bearer JWT (`@UserAuth({ allowAdmin: false })`). Chỉ chủ tài khoản từ JWT được khởi tạo mandate; mã hoá `phone` & `tokenRef` `AES-256-GCM` (`enc:v1:...`), không trả `tokenRef`/`subscriptionId` |
+| `GET /api/v1/subscriptions/direct-debit/status` | USER | Bearer JWT (`@UserAuth({ allowAdmin: false })`). Chỉ chủ sở hữu mandate được xem (`403 FORBIDDEN_MANDATE_OWNER`); bỏ qua query redirect trình duyệt |
+| `POST /api/v1/subscriptions/direct-debit/unlink` | USER | Bearer JWT (`@UserAuth({ allowAdmin: false })`). Chỉ chủ sở hữu mandate được huỷ liên kết (`403 FORBIDDEN_MANDATE_OWNER`); bảo toàn gói thuê bao đã thanh toán |
+| `POST /api/v1/subscriptions/checkout` | USER | Bearer JWT (`@UserOwned()`). `userId` trong body (nếu gửi) phải trùng với JWT `sub` |
+| `GET /api/v1/subscriptions/checkout/:orderId` | USER | Bearer JWT (`@UserOwned()`). Chỉ chủ đơn hàng (`tx.user_id === principal.userId`) được truy cập |
+| `GET /api/v1/wallet` | USER / ADMIN | Bearer JWT (`@UserOwned({ allowAdmin: true })`). `?userId` khác chính mình chỉ ADMIN được xem |
+| `GET /api/v1/wallet/ledger` | USER | Bearer JWT (`@UserOwned({ allowAdmin: false })`). Chỉ chủ ví được đọc lịch sử biến động Coin |
+| `GET /api/v1/wallet/checkin/status` | USER | Bearer JWT (`@UserOwned({ allowAdmin: false })`). Chỉ chủ ví được xem trạng thái chuỗi điểm danh |
+| `POST /api/v1/wallet/checkin` | USER | Bearer JWT (`@UserOwned()`). `userId` trong body (nếu gửi) phải trùng với JWT `sub` |
+| `POST /api/v1/wallet/deduct`, `POST /api/v1/wallet/refund` | SERVICE | Chỉ `matching-service` (`x-internal-service-name` + `x-internal-service-token`) |
+| `POST /api/v1/wallet/events/recipient-completed` | SERVICE | Chỉ `user-service` (`x-internal-service-name` + `x-internal-service-token`) |
+| `POST /api/v1/internal/subscriptions/renew` | SERVICE | Chỉ `billing-service`, `user-service`, `reminder-service` (`@ServiceAuth(['billing-service', 'user-service', 'reminder-service'])`). Cấm `BILLING_TEST_RENEWAL_HOURS` trên Production (`PRODUCTION_TEST_RENEWAL_HOURS_FORBIDDEN`) |
+| `POST /api/v1/payments/tingee/gateway-webhook` | WEBHOOK | `@SignedWebhook('TINGEE')`: HMAC-SHA512 trên `rawBody` (`${x-request-timestamp}:${rawBody}`). **Không dùng JWT** |
+| `POST /api/v1/payments/tingee/direct-debit-webhook` | WEBHOOK | `@SignedWebhook('TINGEE')`: HMAC-SHA512 trên `rawBody` (`${x-request-timestamp}:${rawBody}`), phân luồng `type=register\|transaction` qua `TingeeWebhookRouter` đơn nhất. **Không dùng JWT** |
+| `POST /api/v1/payments/webhook` | WEBHOOK | `@SignedWebhook('ANY')`: chữ ký hoặc khoá của provider (SePay / PayOS / Tingee). **Không dùng JWT** |
 
 ## 2. JWT (USER/ADMIN)
 

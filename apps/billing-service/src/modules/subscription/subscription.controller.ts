@@ -8,6 +8,7 @@ import {
   Param,
   Post,
   Query,
+  Req,
 } from '@nestjs/common';
 import {
   ApiCreatedResponse,
@@ -19,10 +20,12 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import {
+  ServiceAuth,
   SignedWebhook,
   UserAuth,
 } from '../../common/decorators/auth.decorators';
 import { EffectiveUserId } from '../../common/decorators/principal.decorator';
+import { BillingRequest } from '../../common/guards/billing-request.type';
 import { SWAGGER_TAG_SUBSCRIPTION } from '../../common/swagger-tags';
 import {
   CheckoutOrderDetailResponseDto,
@@ -30,12 +33,30 @@ import {
   CheckoutSubscriptionResponseDto,
   GetCheckoutOrderQueryDto,
 } from './dto/checkout-subscription.dto';
+import { DirectDebitSupportedBanksResponseDto } from './dto/direct-debit-bank.dto';
+import {
+  AuthorizeDirectDebitMandateDto,
+  AuthorizeDirectDebitMandateResponseDto,
+  DirectDebitMandateStatusResponseDto,
+  GetDirectDebitMandateStatusQueryDto,
+  TingeeDirectDebitWebhookDto,
+  UnlinkDirectDebitMandateDto,
+  UnlinkDirectDebitMandateResponseDto,
+} from './dto/direct-debit-mandate.dto';
 import { LegacyPaymentWebhookDto } from './dto/legacy-payment-webhook.dto';
 import {
   SubscriptionMeQueryDto,
   SubscriptionMeResponseDto,
   SubscriptionPlanResponseDto,
 } from './dto/subscription.dto';
+import {
+  TingeeGatewayWebhookDto,
+  TingeeGatewayWebhookResponseDto,
+} from './dto/tingee-gateway-webhook.dto';
+import {
+  TriggerSubscriptionRenewalDto,
+  TriggerSubscriptionRenewalResponseDto,
+} from './dto/subscription-renewal.dto';
 import {
   CheckoutResult,
   LegacyWebhookResult,
@@ -56,6 +77,96 @@ export class SubscriptionController {
   @ApiOkResponse({ type: [SubscriptionPlanResponseDto] })
   getPlans(): Promise<SubscriptionPlanView[]> {
     return this.subscriptionService.getPlans();
+  }
+
+  @Get('direct-debit/banks')
+  @ApiOperation({
+    summary:
+      'M09: Danh sách ngân hàng hỗ trợ Direct Debit đã được Tingee chứng nhận cho merchant & admin bật (giữ số 0 đầu của BIN, không suy từ /v1/get-banks)',
+  })
+  @ApiOkResponse({ type: DirectDebitSupportedBanksResponseDto })
+  getDirectDebitSupportedBanks(): Promise<DirectDebitSupportedBanksResponseDto> {
+    return this.subscriptionService.getDirectDebitSupportedBanks();
+  }
+
+  @Post('direct-debit/authorize')
+  @HttpCode(HttpStatus.CREATED)
+  @UserAuth({ allowAdmin: false })
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: false,
+    description: 'Khoá chống tạo trùng yêu cầu khởi tạo uỷ quyền Direct Debit',
+  })
+  @ApiOperation({
+    summary:
+      'M09: Khởi tạo uỷ quyền thu hộ tự động Direct Debit (kiểm tra ngân hàng đã chứng nhận, mã hoá số điện thoại AES-256-GCM, lưu trạng thái PENDING, trả authorizationUrl; không lộ tokenRef)',
+  })
+  @ApiCreatedResponse({ type: AuthorizeDirectDebitMandateResponseDto })
+  @ApiResponse({
+    status: 400,
+    description:
+      'UNSUPPORTED_DIRECT_DEBIT_BANK, INVALID_BANK_BIN, INVALID_PHONE_NUMBER hoặc INVALID_RETURN_URL',
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'MANDATE_ALREADY_ACTIVE hoặc IDEMPOTENCY_KEY_PAYLOAD_CONFLICT',
+  })
+  authorizeDirectDebitMandate(
+    @Body() dto: AuthorizeDirectDebitMandateDto,
+    @EffectiveUserId() userId: number,
+    @Headers('idempotency-key') idempotencyKeyHeader?: string,
+    @Headers('x-idempotency-key') xIdempotencyKeyHeader?: string,
+  ): Promise<AuthorizeDirectDebitMandateResponseDto> {
+    return this.subscriptionService.authorizeDirectDebitMandate(
+      userId,
+      dto,
+      idempotencyKeyHeader ?? xIdempotencyKeyHeader,
+    );
+  }
+
+  @Get('direct-debit/status')
+  @UserAuth({ allowAdmin: false })
+  @ApiOperation({
+    summary:
+      'M09: Kiểm tra trạng thái uỷ quyền Direct Debit của chủ tài khoản (bỏ qua query redirect trình duyệt, chỉ trả dữ liệu đã che và phản ánh trạng thái xác nhận trừ tiền từng kỳ)',
+  })
+  @ApiOkResponse({ type: DirectDebitMandateStatusResponseDto })
+  @ApiResponse({
+    status: 403,
+    description: 'FORBIDDEN_MANDATE_OWNER (không phải chủ sở hữu mandate)',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'MANDATE_NOT_FOUND',
+  })
+  getDirectDebitMandateStatus(
+    @Query() query: GetDirectDebitMandateStatusQueryDto,
+    @EffectiveUserId() userId: number,
+  ): Promise<DirectDebitMandateStatusResponseDto> {
+    return this.subscriptionService.getDirectDebitMandateStatus(userId, query);
+  }
+
+  @Post('direct-debit/unlink')
+  @HttpCode(HttpStatus.OK)
+  @UserAuth({ allowAdmin: false })
+  @ApiOperation({
+    summary:
+      'M09: Huỷ liên kết uỷ quyền Direct Debit của chủ tài khoản (gọi delete-subscription, xử lý UNLINK_UNKNOWN khi timeout, tắt auto_renew nhưng bảo toàn nguyên vẹn thời hạn gói đã trả tiền)',
+  })
+  @ApiOkResponse({ type: UnlinkDirectDebitMandateResponseDto })
+  @ApiResponse({
+    status: 403,
+    description: 'FORBIDDEN_MANDATE_OWNER (không phải chủ sở hữu mandate)',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'MANDATE_NOT_FOUND',
+  })
+  unlinkDirectDebitMandate(
+    @Body() dto: UnlinkDirectDebitMandateDto,
+    @EffectiveUserId() userId: number,
+  ): Promise<UnlinkDirectDebitMandateResponseDto> {
+    return this.subscriptionService.unlinkDirectDebitMandate(userId, dto);
   }
 
   @Get('me')
@@ -155,17 +266,110 @@ export class SubscriptionController {
 export class PaymentWebhookController {
   constructor(private readonly subscriptionService: SubscriptionService) {}
 
+  @Post('tingee/gateway-webhook')
+  @HttpCode(HttpStatus.OK)
+  @SignedWebhook('TINGEE')
+  @ApiOperation({
+    summary:
+      'M09: Webhook Tingee Payment Gateway đã ký (HMAC-SHA512 trên raw body + timestamp UTC+7, không dùng JWT) -> lưu Inbox, khoá DB, kích hoạt gói 1 lần, ghi Outbox & đồng bộ SVC-1',
+  })
+  @ApiOkResponse({ type: TingeeGatewayWebhookResponseDto })
+  @ApiResponse({
+    status: 400,
+    description:
+      'ORDER_CODE_NOT_FOUND, WEBHOOK_AMOUNT_MISMATCH, WEBHOOK_MERCHANT_MISMATCH, WEBHOOK_CURRENCY_MISMATCH hoặc dữ liệu không hợp lệ',
+  })
+  @ApiResponse({
+    status: 401,
+    description:
+      'INVALID_WEBHOOK_SIGNATURE, WEBHOOK_TIMESTAMP_EXPIRED hoặc WEBHOOK_JWT_FORBIDDEN',
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'DUPLICATE_PROVIDER_TX_ID (providerTxId đã gắn với đơn khác)',
+  })
+  handleTingeeGatewayWebhook(
+    @Body() body: TingeeGatewayWebhookDto,
+    @Req() req: BillingRequest,
+  ): Promise<TingeeGatewayWebhookResponseDto> {
+    return this.subscriptionService.handleTingeeGatewayWebhook(
+      body,
+      req.billingWebhook,
+    );
+  }
+
+  @Post('tingee/direct-debit-webhook')
+  @HttpCode(HttpStatus.OK)
+  @SignedWebhook('TINGEE')
+  @ApiOperation({
+    summary:
+      'M09: Webhook Tingee Direct Debit đã ký (HMAC-SHA512 trên raw body + timestamp UTC+7, phân luồng sự kiện register/transaction qua router đơn nhất, mã hoá tokenRef AES-256-GCM at-rest)',
+  })
+  @ApiOkResponse({ type: TingeeGatewayWebhookResponseDto })
+  @ApiResponse({
+    status: 400,
+    description:
+      'MANDATE_IDENTIFIER_REQUIRED, MANDATE_REQUEST_NOT_FOUND, MANDATE_TOKEN_REF_REQUIRED, MANDATE_PROVIDER_STATUS_NOT_ACTIVE hoặc WEBHOOK_MERCHANT_MISMATCH',
+  })
+  @ApiResponse({
+    status: 401,
+    description:
+      'INVALID_WEBHOOK_SIGNATURE, WEBHOOK_TIMESTAMP_EXPIRED hoặc WEBHOOK_JWT_FORBIDDEN',
+  })
+  handleTingeeDirectDebitWebhook(
+    @Body() body: TingeeDirectDebitWebhookDto,
+    @Req() req: BillingRequest,
+  ): Promise<TingeeGatewayWebhookResponseDto> {
+    return this.subscriptionService.handleTingeeDirectDebitWebhook(
+      body,
+      req.billingWebhook,
+    );
+  }
+
   @Post('webhook')
   @HttpCode(HttpStatus.OK)
   @SignedWebhook('AUTO')
   @ApiOperation({
     summary:
-      'M09: Webhook SePay/PayOS (chỉ chấp nhận callback có chữ ký/khoá provider hợp lệ, không dùng JWT) -> kích hoạt gói & đồng bộ sang SVC-1',
+      'M09: Webhook thanh toán alias có kiểm soát (SePay/PayOS/Tingee đã ký hoặc mock nội bộ local/test; không dùng JWT) -> kích hoạt gói & đồng bộ sang SVC-1',
   })
   @ApiResponse({ status: 400, description: 'ORDER_CODE_NOT_FOUND' })
   handlePaymentWebhook(
     @Body() body: LegacyPaymentWebhookDto,
+    @Req() req: BillingRequest,
   ): Promise<LegacyWebhookResult> {
-    return this.subscriptionService.handleLegacyWebhook(body);
+    return this.subscriptionService.handleLegacyWebhook(
+      body,
+      req.billingWebhook,
+    );
+  }
+}
+
+@ApiTags(SWAGGER_TAG_SUBSCRIPTION)
+@Controller({ path: 'internal/subscriptions', version: '1' })
+export class InternalSubscriptionController {
+  constructor(private readonly subscriptionService: SubscriptionService) {}
+
+  @Post('renew')
+  @HttpCode(HttpStatus.OK)
+  @ServiceAuth(['billing-service', 'user-service', 'reminder-service'])
+  @ApiOperation({
+    summary:
+      'M09: Thực thi chu kỳ gia hạn tự động Subscription (nội bộ, multi-instance DB lock/lease, đối soát UNCERTAIN_PENDING_RECONCILE trước khi retry, tối đa 3 lần thử, outbox & đồng bộ SVC-1)',
+  })
+  @ApiOkResponse({ type: TriggerSubscriptionRenewalResponseDto })
+  @ApiResponse({
+    status: 400,
+    description: 'INVALID_RENEWAL_TIMESTAMP hoặc INVALID_TEST_RENEWAL_HOURS',
+  })
+  @ApiResponse({
+    status: 403,
+    description:
+      'PRODUCTION_TEST_RENEWAL_HOURS_FORBIDDEN, UAT_SHORT_RENEWAL_NOT_ENABLED hoặc thiếu xác thực internal service',
+  })
+  renewSubscriptions(
+    @Body() dto: TriggerSubscriptionRenewalDto,
+  ): Promise<TriggerSubscriptionRenewalResponseDto> {
+    return this.subscriptionService.runAutoRenewCycle(dto);
   }
 }

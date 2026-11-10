@@ -194,6 +194,12 @@ export function buildSecurityConfig(env: EnvSource): SecurityConfig {
     }
   }
 
+  const allowLegacyMockWebhook =
+    parseEnvBoolean(env, 'BILLING_ALLOW_LEGACY_MOCK_WEBHOOK', issues) ?? false;
+  if (isProduction && allowLegacyMockWebhook) {
+    issues.push('BILLING_ALLOW_LEGACY_MOCK_WEBHOOK=true bị cấm ở production');
+  }
+
   const maxBodyBytes =
     parseEnvInteger(env, 'BILLING_WEBHOOK_MAX_BODY_BYTES', issues) ??
     WEBHOOK_DEFAULTS.maxBodyBytes;
@@ -252,6 +258,7 @@ export function buildSecurityConfig(env: EnvSource): SecurityConfig {
       maxBodyBytes,
       maxAgeSeconds,
       maxFutureSkewSeconds,
+      allowLegacyMockWebhook,
     },
     returnUrlAllowedHosts,
   };

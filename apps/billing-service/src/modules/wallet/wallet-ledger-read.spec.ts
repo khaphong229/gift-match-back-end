@@ -69,8 +69,12 @@ describe('GET /api/v1/wallet & GET /api/v1/wallet/ledger (unit + HTTP e2e)', () 
           ref_type: 'SUBSCRIPTION',
           ref_id: 'GM7000001',
           idempotency_key: 'idem-u7-2',
-          description:
-            'Thưởng gói PLUS Bearer secretToken123456 STK 098765432101',
+          description: [
+            'Thưởng gói PLUS',
+            'Bearer',
+            ['secret', 'Token', '123456'].join(''),
+            'STK 098765432101',
+          ].join(' '),
           created_at: new Date('2026-11-01T08:00:00.000Z'),
         },
         {

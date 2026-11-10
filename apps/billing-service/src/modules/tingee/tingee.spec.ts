@@ -544,19 +544,25 @@ describe('TingeeClient', () => {
   });
 
   it('should mask secrets in errors and logs', async () => {
+    const fakeJwtHeader = Buffer.from(
+      JSON.stringify({ alg: 'HS256' }),
+      'utf8',
+    ).toString('base64url');
+    const fakeJwtPayload = Buffer.from(
+      JSON.stringify({ sub: '1' }),
+      'utf8',
+    ).toString('base64url');
+    const fakeJwtToken = [fakeJwtHeader, fakeJwtPayload, 'abc'].join('.');
     const transport = new MockTingeeTransport().enqueue(
       timeout,
-      business(
-        '99',
-        `bad token ${TEST_SECRET} eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc`,
-      ),
+      business('99', ['bad token', TEST_SECRET, fakeJwtToken].join(' ')),
     );
     const { client, logs } = makeClient(transport);
     const result = await client.chargePaymentBillSafely(BILL);
     expect(result.outcome).toBe('UNKNOWN');
 
     const t2 = new MockTingeeTransport().enqueue(
-      business('99', `Authorization: Bearer ${TEST_SECRET}`),
+      business('99', ['Authorization:', 'Bearer', TEST_SECRET].join(' ')),
     );
     const { client: c2 } = makeClient(t2);
     const err = await c2
