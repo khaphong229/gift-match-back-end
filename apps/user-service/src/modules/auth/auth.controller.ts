@@ -78,9 +78,13 @@ export class AuthController {
   @ApiNoContentResponse({
     description: 'Đăng ký thành công, đã gửi email kích hoạt',
   })
-  @HttpCode(HttpStatus.NO_CONTENT)
-  async register(@Body() createUserDto: AuthRegisterLoginDto): Promise<void> {
-    return this.service.register(createUserDto);
+  @HttpCode(HttpStatus.OK)
+  async register(@Body() createUserDto: AuthRegisterLoginDto) {
+    await this.service.register(createUserDto);
+    return {
+      message:
+        'Đăng ký thành công. Vui lòng kiểm tra email để nhập mã OTP xác thực.',
+    };
   }
 
   /**
