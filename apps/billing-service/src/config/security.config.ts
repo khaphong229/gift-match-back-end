@@ -1,0 +1,269 @@
+import { createHash } from 'node:crypto';
+import { Logger } from '@nestjs/common';
+import { registerAs } from '@nestjs/config';
+import {
+  BillingConfigValidationError,
+  EnvSource,
+  parseEnvBoolean,
+  parseEnvInteger,
+  readEnvSecret,
+  readEnvString,
+  resolveNodeEnv,
+} from '../common/utils/env.util';
+import { SecurityConfig, ServiceTokenConfig } from './security-config.type';
+
+export const JWT_SECRET_MIN_LENGTH = 32;
+export const SERVICE_TOKEN_MIN_LENGTH = 32;
+export const WEBHOOK_SECRET_MIN_LENGTH = 24;
+
+/** Service được phép gọi endpoint nội bộ của Billing (theo SERVICE_REGISTRY của repo). */
+export const KNOWN_CALLER_SERVICES: readonly string[] = [
+  'user-service',
+  'catalog-service',
+  'matching-service',
+  'reminder-service',
+];
+
+/**
+ * [ĐỀ XUẤT] Cửa sổ 24h: timestamp của SePay/PayOS là thời điểm GIAO DỊCH (không phải lúc gửi),
+ * provider có thể gửi trễ/retry => cửa sổ quá ngắn sẽ từ chối callback hợp lệ. Cấu hình được qua env.
+ */
+export const WEBHOOK_DEFAULTS = {
+  maxBodyBytes: 64 * 1024,
+  maxAgeSeconds: 86400,
+  maxFutureSkewSeconds: 300,
+} as const;
+
+/** Placeholder đang tồn tại trong repo (env-example, fallback Gateway/compose). */
+const KNOWN_PLACEHOLDER_SECRETS = new Set([
+  'secret',
+  'secret_jwt_giftmatch_mvp',
+  'secret_for_refresh',
+  'secret_for_forgot',
+  'secret_for_confirm_email',
+  'changeme',
+  'change_me',
+]);
+
+const HOST_PATTERN = /^[a-z0-9.-]+(:\d{1,5})?$/;
+
+function isWeakSecret(secret: string, minLength: number): boolean {
+  return (
+    KNOWN_PLACEHOLDER_SECRETS.has(secret.toLowerCase()) ||
+    secret.length < minLength
+  );
+}
+
+export function sha256Digest(value: string): Buffer {
+  return createHash('sha256').update(value, 'utf8').digest();
+}
+
+/**
+ * BILLING_INTERNAL_SERVICE_TOKENS="matching-service:<token>,user-service:<token>"
+ */
+function parseServiceTokens(
+  env: EnvSource,
+  isProduction: boolean,
+  issues: string[],
+): ServiceTokenConfig[] {
+  const raw = readEnvSecret(env, 'BILLING_INTERNAL_SERVICE_TOKENS');
+  if (raw === undefined) {
+    return [];
+  }
+  const result: ServiceTokenConfig[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw.split(',')) {
+    const trimmed = entry.trim();
+    if (trimmed === '') {
+      continue;
+    }
+    const separator = trimmed.indexOf(':');
+    const serviceName = separator > 0 ? trimmed.slice(0, separator) : '';
+    const token = separator > 0 ? trimmed.slice(separator + 1) : '';
+    if (!KNOWN_CALLER_SERVICES.includes(serviceName)) {
+      issues.push(
+        'BILLING_INTERNAL_SERVICE_TOKENS chứa tên service không hợp lệ (định dạng service:token)',
+      );
+      continue;
+    }
+    if (seen.has(serviceName)) {
+      issues.push(
+        `BILLING_INTERNAL_SERVICE_TOKENS khai báo trùng ${serviceName}`,
+      );
+      continue;
+    }
+    if (
+      token === '' ||
+      (isProduction && isWeakSecret(token, SERVICE_TOKEN_MIN_LENGTH))
+    ) {
+      issues.push(
+        `Token nội bộ của ${serviceName} rỗng hoặc quá yếu (production tối thiểu ${SERVICE_TOKEN_MIN_LENGTH} ký tự)`,
+      );
+      continue;
+    }
+    seen.add(serviceName);
+    result.push({ serviceName, tokenDigest: sha256Digest(token) });
+  }
+  return result;
+}
+
+function parseAllowedHosts(
+  env: EnvSource,
+  isProduction: boolean,
+  issues: string[],
+): string[] {
+  const raw = readEnvString(env, 'BILLING_RETURN_URL_ALLOWED_HOSTS');
+  if (raw === undefined) {
+    return [];
+  }
+  const hosts: string[] = [];
+  for (const entry of raw.split(',')) {
+    const host = entry.trim().toLowerCase();
+    if (host === '') {
+      continue;
+    }
+    if (!HOST_PATTERN.test(host)) {
+      issues.push(
+        'BILLING_RETURN_URL_ALLOWED_HOSTS chỉ chứa hostname[:port], không có scheme/path/wildcard',
+      );
+      continue;
+    }
+    if (isProduction && /^(localhost|127\.|0\.0\.0\.0)/.test(host)) {
+      issues.push(
+        'BILLING_RETURN_URL_ALLOWED_HOSTS không được chứa localhost ở production',
+      );
+      continue;
+    }
+    hosts.push(host);
+  }
+  return hosts;
+}
+
+/**
+ * Cấu hình bảo mật: production fail-closed (thiếu/yếu/cờ legacy -> không khởi động).
+ * Không bao giờ fallback sang secret mặc định của Gateway.
+ */
+export function buildSecurityConfig(env: EnvSource): SecurityConfig {
+  const nodeEnv = resolveNodeEnv(env);
+  const isProduction = nodeEnv === 'production';
+  const logger = new Logger('BillingSecurityConfig');
+  const issues: string[] = [];
+
+  const jwtSecret = readEnvSecret(env, 'AUTH_JWT_SECRET') ?? null;
+  const jwtSecretIsWeak =
+    jwtSecret === null || isWeakSecret(jwtSecret, JWT_SECRET_MIN_LENGTH);
+
+  if (isProduction) {
+    if (jwtSecret === null) {
+      issues.push('AUTH_JWT_SECRET bắt buộc khai báo ở production');
+    } else if (jwtSecretIsWeak) {
+      issues.push(
+        `AUTH_JWT_SECRET quá yếu cho production (tối thiểu ${JWT_SECRET_MIN_LENGTH} ký tự, không dùng placeholder)`,
+      );
+    }
+  }
+
+  const serviceTokens = parseServiceTokens(env, isProduction, issues);
+
+  const allowLegacyUnauthenticatedServiceCalls =
+    parseEnvBoolean(
+      env,
+      'BILLING_ALLOW_LEGACY_UNAUTHENTICATED_SERVICE_CALLS',
+      issues,
+    ) ?? false;
+  if (isProduction && allowLegacyUnauthenticatedServiceCalls) {
+    issues.push(
+      'BILLING_ALLOW_LEGACY_UNAUTHENTICATED_SERVICE_CALLS=true bị cấm ở production',
+    );
+  }
+
+  const sepayApiKey = readEnvSecret(env, 'SEPAY_WEBHOOK_API_KEY');
+  const payosChecksumKey = readEnvSecret(env, 'PAYOS_CHECKSUM_KEY') ?? null;
+  for (const [key, value] of [
+    ['SEPAY_WEBHOOK_API_KEY', sepayApiKey],
+    ['PAYOS_CHECKSUM_KEY', payosChecksumKey ?? undefined],
+  ] as const) {
+    if (
+      value !== undefined &&
+      isProduction &&
+      isWeakSecret(value, WEBHOOK_SECRET_MIN_LENGTH)
+    ) {
+      issues.push(
+        `${key} quá yếu cho production (tối thiểu ${WEBHOOK_SECRET_MIN_LENGTH} ký tự)`,
+      );
+    }
+  }
+
+  const allowLegacyMockWebhook =
+    parseEnvBoolean(env, 'BILLING_ALLOW_LEGACY_MOCK_WEBHOOK', issues) ?? false;
+  if (isProduction && allowLegacyMockWebhook) {
+    issues.push('BILLING_ALLOW_LEGACY_MOCK_WEBHOOK=true bị cấm ở production');
+  }
+
+  const maxBodyBytes =
+    parseEnvInteger(env, 'BILLING_WEBHOOK_MAX_BODY_BYTES', issues) ??
+    WEBHOOK_DEFAULTS.maxBodyBytes;
+  const maxAgeSeconds =
+    parseEnvInteger(env, 'BILLING_WEBHOOK_MAX_AGE_SECONDS', issues) ??
+    WEBHOOK_DEFAULTS.maxAgeSeconds;
+  const maxFutureSkewSeconds =
+    parseEnvInteger(env, 'BILLING_WEBHOOK_MAX_FUTURE_SKEW_SECONDS', issues) ??
+    WEBHOOK_DEFAULTS.maxFutureSkewSeconds;
+  if (maxBodyBytes < 1024 || maxBodyBytes > 1024 * 1024) {
+    issues.push(
+      'BILLING_WEBHOOK_MAX_BODY_BYTES phải trong khoảng 1024..1048576',
+    );
+  }
+  if (maxAgeSeconds < 30 || maxAgeSeconds > 7 * 24 * 3600) {
+    issues.push('BILLING_WEBHOOK_MAX_AGE_SECONDS phải trong khoảng 30..604800');
+  }
+  if (maxFutureSkewSeconds < 0 || maxFutureSkewSeconds > 3600) {
+    issues.push(
+      'BILLING_WEBHOOK_MAX_FUTURE_SKEW_SECONDS phải trong khoảng 0..3600',
+    );
+  }
+
+  const returnUrlAllowedHosts = parseAllowedHosts(env, isProduction, issues);
+
+  if (issues.length > 0) {
+    throw new BillingConfigValidationError('security', issues);
+  }
+
+  if (!isProduction) {
+    if (jwtSecret === null) {
+      logger.warn(
+        'AUTH_JWT_SECRET chưa cấu hình: mọi endpoint yêu cầu JWT sẽ bị từ chối (fail closed).',
+      );
+    } else if (jwtSecretIsWeak) {
+      logger.warn(
+        'AUTH_JWT_SECRET đang là placeholder/yếu — chỉ chấp nhận cho môi trường local/dev.',
+      );
+    }
+    if (allowLegacyUnauthenticatedServiceCalls) {
+      logger.warn(
+        'Đang bật chế độ legacy cho endpoint SERVICE (chỉ loopback, chỉ local). Không dùng cho môi trường chia sẻ.',
+      );
+    }
+  }
+
+  return {
+    jwtSecret,
+    jwtSecretIsWeak,
+    serviceTokens,
+    allowLegacyUnauthenticatedServiceCalls,
+    webhook: {
+      sepayApiKeyDigest:
+        sepayApiKey === undefined ? null : sha256Digest(sepayApiKey),
+      payosChecksumKey,
+      maxBodyBytes,
+      maxAgeSeconds,
+      maxFutureSkewSeconds,
+      allowLegacyMockWebhook,
+    },
+    returnUrlAllowedHosts,
+  };
+}
+
+export default registerAs<SecurityConfig>('security', () =>
+  buildSecurityConfig(process.env),
+);

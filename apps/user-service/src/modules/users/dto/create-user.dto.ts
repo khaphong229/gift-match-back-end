@@ -52,4 +52,20 @@ export class CreateUserDto {
   @IsOptional()
   @Type(() => StatusDto)
   status?: StatusDto;
+
+  @ApiPropertyOptional({ example: '0901234567', type: String })
+  @IsOptional()
+  phone?: string | null;
+
+  @ApiPropertyOptional({ example: '1995-10-25', type: String })
+  @IsOptional()
+  birthDate?: Date | null;
+
+  @ApiPropertyOptional({ example: 'male', type: String })
+  @IsOptional()
+  gender?: string | null;
+
+  otpCode?: string | null;
+
+  otpExpiresAt?: Date | null;
 }

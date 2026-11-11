@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import fs from 'fs';
 import path from 'path';
 import { MailData } from './interfaces/mail-data.interface';
 import { MailerService } from './mailer.service';
@@ -11,6 +12,83 @@ export class MailService {
     private readonly mailerService: MailerService,
     private readonly configService: ConfigService<AllConfigType>,
   ) {}
+
+  private getTemplatePath(templateFileName: string): string {
+    const candidates = [
+      path.join(__dirname, 'mail-templates', templateFileName),
+      path.join(
+        this.configService.getOrThrow('app.workingDirectory', { infer: true }),
+        'apps',
+        'user-service',
+        'src',
+        'modules',
+        'mail',
+        'mail-templates',
+        templateFileName,
+      ),
+      path.join(
+        this.configService.getOrThrow('app.workingDirectory', { infer: true }),
+        'src',
+        'modules',
+        'mail',
+        'mail-templates',
+        templateFileName,
+      ),
+    ];
+
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    }
+
+    return candidates[0];
+  }
+
+  private getImagePath(imageFileName: string): string {
+    const candidates = [
+      path.join(__dirname, 'images', imageFileName),
+      path.join(
+        this.configService.getOrThrow('app.workingDirectory', { infer: true }),
+        'apps',
+        'user-service',
+        'src',
+        'modules',
+        'mail',
+        'images',
+        imageFileName,
+      ),
+    ];
+
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    }
+
+    return candidates[0];
+  }
+
+  async sendSignUpOtp(
+    mailData: MailData<{ otp: string; minutes: number }>,
+  ): Promise<void> {
+    const emailTitle = '[GiftMatch] Mã xác thực OTP';
+
+    await this.mailerService.sendMail({
+      to: mailData.to,
+      subject: emailTitle,
+      text: `Mã xác thực GiftMatch của bạn là: ${mailData.data.otp}. Mã này có hiệu lực trong vòng ${mailData.data.minutes} phút và chỉ có thể sử dụng một lần.`,
+      templatePath: this.getTemplatePath('activation-otp.hbs'),
+      context: {
+        title: emailTitle,
+        otp: mailData.data.otp,
+        digits: mailData.data.otp.split(''),
+        minutes: mailData.data.minutes,
+        app_name:
+          this.configService.get('app.name', { infer: true }) ?? 'GiftMatch',
+      },
+    });
+  }
 
   async userSignUp(mailData: MailData<{ hash: string }>): Promise<void> {
     const emailConfirmTitle = 'Xác nhận địa chỉ Email — GiftMatch';
@@ -30,16 +108,7 @@ export class MailService {
       to: mailData.to,
       subject: emailConfirmTitle,
       text: `${url.toString()} ${emailConfirmTitle}`,
-      templatePath: path.join(
-        this.configService.getOrThrow('app.workingDirectory', {
-          infer: true,
-        }),
-        'src',
-        'modules',
-        'mail',
-        'mail-templates',
-        'activation.hbs',
-      ),
+      templatePath: this.getTemplatePath('activation.hbs'),
       context: {
         title: emailConfirmTitle,
         url: url.toString(),
@@ -74,16 +143,7 @@ export class MailService {
       to: mailData.to,
       subject: resetPasswordTitle,
       text: `${url.toString()} ${resetPasswordTitle}`,
-      templatePath: path.join(
-        this.configService.getOrThrow('app.workingDirectory', {
-          infer: true,
-        }),
-        'src',
-        'modules',
-        'mail',
-        'mail-templates',
-        'reset-password.hbs',
-      ),
+      templatePath: this.getTemplatePath('reset-password.hbs'),
       context: {
         title: resetPasswordTitle,
         url: url.toString(),
@@ -117,16 +177,7 @@ export class MailService {
       to: mailData.to,
       subject: emailConfirmTitle,
       text: `${url.toString()} ${emailConfirmTitle}`,
-      templatePath: path.join(
-        this.configService.getOrThrow('app.workingDirectory', {
-          infer: true,
-        }),
-        'src',
-        'modules',
-        'mail',
-        'mail-templates',
-        'confirm-new-email.hbs',
-      ),
+      templatePath: this.getTemplatePath('confirm-new-email.hbs'),
       context: {
         title: emailConfirmTitle,
         url: url.toString(),
