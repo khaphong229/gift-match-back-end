@@ -106,6 +106,14 @@ import {
   PaymentStatusResponseDto,
 } from './dto/payment-history-receipt.dto';
 import {
+  AdminCreateSubscriptionPlanDto,
+  AdminListSubscriptionPlansQueryDto,
+  AdminSubscriptionPlanAuditEntryDto,
+  AdminSubscriptionPlanItemDto,
+  AdminSubscriptionPlanListResponseDto,
+  AdminUpdateSubscriptionPlanDto,
+} from './dto/admin-subscription-plan.dto';
+import {
   BillingPaymentProviderAdapter,
   CheckoutPaymentMethod,
   normalizePaymentMethod,
@@ -122,6 +130,7 @@ import {
   mapPlanCodeToTier,
   mapPlanFeaturesToCamelCase,
   maskSensitiveIdentifier,
+  PLAN_CODE_TO_TIER_MAP,
   SubscriptionEntitlementSnapshot,
   SubscriptionPlanCatalogItem,
   SubscriptionTier,
@@ -130,6 +139,7 @@ import {
   DirectDebitMandateRecord,
   DirectDebitMandateRow,
   PaymentTransactionJoinedRow,
+  PlanRow,
   SubscriptionRenewalAttemptRow,
   SubscriptionRepository,
   SupportedBankRow,
@@ -1993,13 +2003,24 @@ export class SubscriptionService {
       const nextBillingAt = autoRenew
         ? toIsoOrNull(activeSub.next_billing_at ?? activeSub.expires_at)
         : null;
-      const billingCycleDays = Number(activeSub.plan_billing_cycle_days);
+      const snapshotPlanName =
+        rawSnapshot &&
+        typeof rawSnapshot.planName === 'string' &&
+        rawSnapshot.planName.trim().length > 0
+          ? rawSnapshot.planName.trim()
+          : activeSub.plan_name;
+      const billingCycleDays =
+        rawSnapshot &&
+        typeof rawSnapshot.billingCycleDays === 'number' &&
+        rawSnapshot.billingCycleDays > 0
+          ? rawSnapshot.billingCycleDays
+          : Number(activeSub.plan_billing_cycle_days);
 
       return {
         userId,
         subscriptionId: Number(activeSub.id),
         planCode,
-        planName: activeSub.plan_name,
+        planName: snapshotPlanName,
         tier,
         status,
         isDefaultFree: false,
@@ -2028,7 +2049,7 @@ export class SubscriptionService {
         entitlement: {
           tier,
           planCode,
-          planName: activeSub.plan_name,
+          planName: snapshotPlanName,
           maxRecipients: snapshotFeatures.maxRecipients,
           dailyFreeSpins: snapshotFeatures.dailyFreeSpins,
           bonusCoins: snapshotFeatures.bonusCoins,
@@ -7325,5 +7346,1130 @@ export class SubscriptionService {
           ? paymentData.expiresAt
           : null),
     };
+  }
+
+  // ===========================================================================
+  // PROMPT 33: ADMIN SUBSCRIPTION PLANS CRUD, PRICING / VERSION / EFFECTIVEAT
+  // - GET /api/v1/admin/subscription-plans
+  // - POST /api/v1/admin/subscription-plans
+  // - PATCH /api/v1/admin/subscription-plans/:id
+  // ===========================================================================
+
+  private validateAdminPlanCode(rawCode: unknown): string {
+    const code =
+      typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
+    if (!/^[A-Z][A-Z0-9_]{1,49}$/.test(code)) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'INVALID_SUBSCRIPTION_PLAN_CODE',
+        message:
+          'code phải là chuỗi UPPER_SNAKE_CASE từ 2 đến 50 ký tự (chữ cái in hoa, chữ số và dấu gạch dưới).',
+      });
+    }
+    return code;
+  }
+
+  private resolveAndValidateAdminPlanTier(
+    code: string,
+    requestedTier?: string | null,
+    existingTier?: string | null,
+  ): SubscriptionTier {
+    const canonicalTier = PLAN_CODE_TO_TIER_MAP[code];
+    const normalizedRequested =
+      typeof requestedTier === 'string' && requestedTier.trim().length > 0
+        ? requestedTier.trim().toUpperCase()
+        : null;
+
+    if (canonicalTier) {
+      if (normalizedRequested && normalizedRequested !== canonicalTier) {
+        throw new BadRequestException({
+          statusCode: 400,
+          errorCode: 'INVALID_PLAN_TIER_MAPPING',
+          message: `Mã gói chuẩn '${code}' bắt buộc giữ nguyên ánh xạ tier '${canonicalTier}' để tương thích với SVC-1 (không được đổi thành '${normalizedRequested}').`,
+        });
+      }
+      return canonicalTier;
+    }
+
+    let prefixTier: SubscriptionTier | null = null;
+    if (code === 'FREE' || code.startsWith('FREE_')) {
+      prefixTier = 'FREE';
+    } else if (code === 'PLUS' || code.startsWith('PLUS_')) {
+      prefixTier = 'PLUS';
+    } else if (code === 'PRO' || code.startsWith('PRO_')) {
+      prefixTier = 'PRO';
+    }
+
+    if (
+      prefixTier &&
+      normalizedRequested &&
+      normalizedRequested !== prefixTier
+    ) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'INVALID_PLAN_TIER_MAPPING',
+        message: `Mã gói '${code}' có tiền tố cấp '${prefixTier}', không khớp với tier '${normalizedRequested}'.`,
+      });
+    }
+
+    const candidate =
+      normalizedRequested ??
+      (typeof existingTier === 'string' && existingTier.trim().length > 0
+        ? existingTier.trim().toUpperCase()
+        : null) ??
+      prefixTier;
+
+    if (candidate !== 'FREE' && candidate !== 'PLUS' && candidate !== 'PRO') {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'INVALID_SUBSCRIPTION_PLAN_TIER',
+        message:
+          'tier bắt buộc là một trong các giá trị: FREE, PLUS, PRO để ánh xạ sang SVC-1.',
+      });
+    }
+
+    return candidate;
+  }
+
+  private resolveAndValidateAdminPlanPriceVnd(params: {
+    tier: SubscriptionTier;
+    priceVnd?: number;
+    price?: number;
+    fallbackPrice?: number;
+  }): number {
+    if (
+      params.priceVnd !== undefined &&
+      params.price !== undefined &&
+      params.priceVnd !== params.price
+    ) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'CONFLICTING_PLAN_PRICE',
+        message: 'priceVnd và price không khớp nhau.',
+      });
+    }
+
+    const rawPrice =
+      params.priceVnd ??
+      params.price ??
+      params.fallbackPrice ??
+      (params.tier === 'FREE' ? 0 : undefined);
+
+    if (
+      rawPrice === undefined ||
+      typeof rawPrice !== 'number' ||
+      !Number.isInteger(rawPrice) ||
+      rawPrice < 0 ||
+      rawPrice > 100_000_000
+    ) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'INVALID_PLAN_PRICE_VND',
+        message:
+          'Giá gói (priceVnd / price) bắt buộc là số nguyên VND chính xác trong khoảng 0..100,000,000.',
+      });
+    }
+
+    if (params.tier === 'FREE' && rawPrice !== 0) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'FREE_PLAN_PRICE_MUST_BE_ZERO',
+        message: 'Gói thuộc cấp FREE bắt buộc có priceVnd = 0.',
+      });
+    }
+
+    if (params.tier !== 'FREE' && rawPrice <= 0) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'PAID_PLAN_PRICE_MUST_BE_POSITIVE',
+        message: `Gói trả phí thuộc cấp '${params.tier}' bắt buộc có priceVnd > 0 (số nguyên VND).`,
+      });
+    }
+
+    return rawPrice;
+  }
+
+  private resolveAndValidateAdminPlanPeriodDays(params: {
+    billingCycleDays?: number;
+    periodDays?: number;
+    period?: number;
+    fallbackDays?: number;
+  }): number {
+    const provided = [
+      params.billingCycleDays,
+      params.periodDays,
+      params.period,
+    ].filter((v): v is number => v !== undefined);
+
+    if (provided.length > 1 && new Set(provided).size > 1) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'CONFLICTING_PLAN_PERIOD',
+        message:
+          'Các trường billingCycleDays / periodDays / period không khớp nhau.',
+      });
+    }
+
+    const resolved = provided[0] ?? params.fallbackDays;
+    if (
+      resolved === undefined ||
+      typeof resolved !== 'number' ||
+      !Number.isInteger(resolved) ||
+      resolved < 1 ||
+      resolved > 3650
+    ) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'INVALID_PLAN_PERIOD',
+        message:
+          'Chu kỳ gói (billingCycleDays / period) bắt buộc là số nguyên dương trong khoảng 1..3650 ngày.',
+      });
+    }
+
+    return resolved;
+  }
+
+  private resolveAndValidateAdminPlanTrialDays(params: {
+    tier: SubscriptionTier;
+    trialDays?: number;
+    fallbackTrialDays?: number;
+  }): number {
+    const resolved = params.trialDays ?? params.fallbackTrialDays ?? 0;
+    if (
+      typeof resolved !== 'number' ||
+      !Number.isInteger(resolved) ||
+      resolved < 0 ||
+      resolved > 365
+    ) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'INVALID_TRIAL_DAYS',
+        message: 'trialDays bắt buộc là số nguyên trong khoảng 0..365 ngày.',
+      });
+    }
+    if (params.tier === 'FREE' && resolved !== 0) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'FREE_PLAN_TRIAL_NOT_APPLICABLE',
+        message: 'Gói FREE không áp dụng trialDays > 0.',
+      });
+    }
+    return resolved;
+  }
+
+  private resolveAndValidateAdminPlanBenefits(params: {
+    tier: SubscriptionTier;
+    benefits?: Record<string, unknown>;
+    features?: Record<string, unknown>;
+    fallbackFeatures?: Record<string, unknown> | null;
+  }): {
+    maxRecipients: number;
+    dailyFreeSpins: number;
+    bonusCoins: number;
+    [key: string]: unknown;
+  } {
+    if (params.benefits !== undefined && params.features !== undefined) {
+      const bStr = JSON.stringify(
+        mapPlanFeaturesToCamelCase(params.benefits, params.tier),
+      );
+      const fStr = JSON.stringify(
+        mapPlanFeaturesToCamelCase(params.features, params.tier),
+      );
+      if (bStr !== fStr) {
+        throw new BadRequestException({
+          statusCode: 400,
+          errorCode: 'CONFLICTING_PLAN_BENEFITS',
+          message:
+            'benefits và features truyền đồng thời nhưng không khớp nhau.',
+        });
+      }
+    }
+
+    const rawSource =
+      params.benefits ?? params.features ?? params.fallbackFeatures ?? null;
+    if (rawSource !== null && typeof rawSource === 'object') {
+      const rawObj = rawSource;
+      const checkKeys: Array<{
+        keys: string[];
+        min: number;
+        max: number;
+        label: string;
+      }> = [
+        {
+          keys: ['maxRecipients', 'max_recipients'],
+          min: 1,
+          max: 10000,
+          label: 'maxRecipients',
+        },
+        {
+          keys: ['dailyFreeSpins', 'daily_free_spins'],
+          min: 0,
+          max: 1000,
+          label: 'dailyFreeSpins',
+        },
+        {
+          keys: ['bonusCoins', 'bonus_coins'],
+          min: 0,
+          max: 1_000_000,
+          label: 'bonusCoins',
+        },
+      ];
+      for (const spec of checkKeys) {
+        for (const k of spec.keys) {
+          if (k in rawObj && rawObj[k] !== undefined) {
+            const val = rawObj[k];
+            if (
+              typeof val !== 'number' ||
+              !Number.isInteger(val) ||
+              val < spec.min ||
+              val > spec.max
+            ) {
+              throw new BadRequestException({
+                statusCode: 400,
+                errorCode: 'INVALID_PLAN_BENEFITS',
+                message: `Quyền lợi '${spec.label}' bắt buộc là số nguyên trong khoảng ${spec.min}..${spec.max}.`,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    return mapPlanFeaturesToCamelCase(rawSource, params.tier);
+  }
+
+  private resolveAndValidateEffectiveAt(
+    rawEffectiveAt: string | undefined,
+    fallbackDate: Date,
+  ): Date {
+    if (rawEffectiveAt === undefined || rawEffectiveAt.trim().length === 0) {
+      return fallbackDate;
+    }
+    const parsed = new Date(rawEffectiveAt.trim());
+    if (Number.isNaN(parsed.getTime())) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'INVALID_EFFECTIVE_AT',
+        message: 'effectiveAt phải là chuỗi thời gian ISO 8601 hợp lệ.',
+      });
+    }
+    return parsed;
+  }
+
+  private parsePlanAuditTrail(
+    rawTrail: unknown[] | null | undefined,
+  ): AdminSubscriptionPlanAuditEntryDto[] {
+    if (!Array.isArray(rawTrail)) {
+      return [];
+    }
+    const entries: AdminSubscriptionPlanAuditEntryDto[] = [];
+    for (const item of rawTrail) {
+      if (typeof item === 'object' && item !== null) {
+        const obj = item as Record<string, unknown>;
+        const actionRaw = String(obj.action ?? 'UPDATE').toUpperCase();
+        const action: 'CREATE' | 'UPDATE' | 'ROLLBACK' =
+          actionRaw === 'CREATE'
+            ? 'CREATE'
+            : actionRaw === 'ROLLBACK'
+              ? 'ROLLBACK'
+              : 'UPDATE';
+        entries.push({
+          action,
+          fromVersion:
+            typeof obj.fromVersion === 'number' ? obj.fromVersion : null,
+          toVersion: typeof obj.toVersion === 'number' ? obj.toVersion : 1,
+          actorAdminId:
+            typeof obj.actorAdminId === 'number' ? obj.actorAdminId : 0,
+          at: typeof obj.at === 'string' ? obj.at : new Date().toISOString(),
+          effectiveAt:
+            typeof obj.effectiveAt === 'string'
+              ? obj.effectiveAt
+              : new Date().toISOString(),
+          reason: typeof obj.reason === 'string' ? obj.reason : null,
+          changedFields: Array.isArray(obj.changedFields)
+            ? obj.changedFields.map((f) => String(f))
+            : [],
+          before:
+            typeof obj.before === 'object' && obj.before !== null
+              ? (obj.before as Record<string, unknown>)
+              : null,
+          after:
+            typeof obj.after === 'object' && obj.after !== null
+              ? (obj.after as Record<string, unknown>)
+              : {},
+          autoRenewConsentPolicy:
+            typeof obj.autoRenewConsentPolicy === 'string'
+              ? obj.autoRenewConsentPolicy
+              : 'PRESERVE_EXISTING_SNAPSHOT_AND_REQUIRE_RECONSENT_ON_PRICE_INCREASE',
+        });
+      }
+    }
+    return entries;
+  }
+
+  private buildAdminPlanStateSnapshot(params: {
+    code: string;
+    tier: SubscriptionTier;
+    name: string;
+    description: string | null;
+    priceVnd: number;
+    billingCycleDays: number;
+    trialDays: number;
+    benefits: Record<string, unknown>;
+    isActive: boolean;
+    effectiveAt: string;
+    version: number;
+  }): Record<string, unknown> {
+    return {
+      code: params.code,
+      tier: params.tier,
+      name: params.name,
+      description: params.description,
+      priceVnd: params.priceVnd,
+      price: params.priceVnd,
+      billingCycleDays: params.billingCycleDays,
+      trialDays: params.trialDays,
+      benefits: { ...params.benefits },
+      features: { ...params.benefits },
+      isActive: params.isActive,
+      effectiveAt: params.effectiveAt,
+      version: params.version,
+    };
+  }
+
+  private mapPlanRowToAdminItemDto(row: PlanRow): AdminSubscriptionPlanItemDto {
+    const code = row.code.trim().toUpperCase();
+    const tier = mapPlanCodeToTier(code, row.tier ?? null);
+    const priceVnd = Math.round(Number(row.price));
+    const billingCycleDays = Math.max(
+      1,
+      Math.round(Number(row.billing_cycle_days)),
+    );
+    const trialDays = Math.max(0, Math.round(Number(row.trial_days ?? 0)));
+    const features = mapPlanFeaturesToCamelCase(row.features, tier);
+    const version = Math.max(1, Math.round(Number(row.version ?? 1)));
+    const nowIso = new Date().toISOString();
+    const createdAtIso = toIsoOrNull(row.created_at) ?? nowIso;
+    const updatedAtIso =
+      toIsoOrNull(row.updated_at ?? row.created_at) ?? createdAtIso;
+    const effectiveAtIso =
+      toIsoOrNull(row.effective_at ?? row.updated_at ?? row.created_at) ??
+      createdAtIso;
+    const auditTrail = this.parsePlanAuditTrail(row.audit_trail);
+
+    return {
+      id: Number(row.id),
+      code,
+      tier,
+      name: row.name,
+      description: row.description ?? null,
+      price: priceVnd,
+      priceVnd,
+      currency: 'VND',
+      billingCycleDays,
+      periodDays: billingCycleDays,
+      trialDays,
+      benefits: { ...features },
+      features: { ...features },
+      isActive: Boolean(row.is_active),
+      effectiveAt: effectiveAtIso,
+      version,
+      svc1TierMapping: {
+        planCode: code,
+        svc1Tier: tier,
+        maxRecipientsQuota: features.maxRecipients,
+        canonicalSeedCode: code in PLAN_CODE_TO_TIER_MAP,
+      },
+      autoRenewPriceProtection: {
+        historicalSnapshotsImmutable: true,
+        requiresUserConsentOnPriceIncrease: true,
+      },
+      createdByAdminId:
+        row.created_by_admin_id !== null &&
+        row.created_by_admin_id !== undefined
+          ? Number(row.created_by_admin_id)
+          : null,
+      updatedByAdminId:
+        row.updated_by_admin_id !== null &&
+        row.updated_by_admin_id !== undefined
+          ? Number(row.updated_by_admin_id)
+          : null,
+      auditTrail,
+      createdAt: createdAtIso,
+      updatedAt: updatedAtIso,
+    };
+  }
+
+  /**
+   * `GET /api/v1/admin/subscription-plans`
+   * Danh sách toàn bộ các gói dịch vụ Subscription phục vụ quản trị viên (`ADMIN`),
+   * bao gồm cả gói đang tắt (`isActive=false`), kèm `version`, `effectiveAt`, `trialDays`, `auditTrail` và ánh xạ `SVC-1`.
+   */
+  async listAdminSubscriptionPlans(
+    query: AdminListSubscriptionPlansQueryDto = {},
+  ): Promise<AdminSubscriptionPlanListResponseDto> {
+    const allRows = await this.subscriptionRepository.findAllAdminPlans(
+      this.dataSource.manager,
+    );
+    const mapped = allRows.map((row) => this.mapPlanRowToAdminItemDto(row));
+
+    const includeInactive = query.includeInactive ?? true;
+    const searchNorm = query.search ? query.search.trim().toUpperCase() : null;
+
+    const filtered = mapped.filter((item) => {
+      if (query.isActive !== undefined && item.isActive !== query.isActive) {
+        return false;
+      }
+      if (query.isActive === undefined && !includeInactive && !item.isActive) {
+        return false;
+      }
+      if (query.tier && item.tier !== query.tier) {
+        return false;
+      }
+      if (searchNorm) {
+        const hitCode = item.code.toUpperCase().includes(searchNorm);
+        const hitName = item.name.toUpperCase().includes(searchNorm);
+        if (!hitCode && !hitName) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    const activeCount = filtered.filter((item) => item.isActive).length;
+    const inactiveCount = filtered.length - activeCount;
+
+    return {
+      items: filtered,
+      total: filtered.length,
+      activeCount,
+      inactiveCount,
+    };
+  }
+
+  /**
+   * `POST /api/v1/admin/subscription-plans`
+   * Tạo gói dịch vụ Subscription mới bởi Admin:
+   * - Kiểm tra `code`, `tier` (`FREE`/`PLUS`/`PRO`), `billingCycleDays` (`period` > 0), `priceVnd` (số nguyên VND), `benefits` (`maxRecipients`, `dailyFreeSpins`, `bonusCoins`), `trialDays`, `effectiveAt`.
+   * - Chống trùng mã gói (`409 DUPLICATE_SUBSCRIPTION_PLAN_CODE`) và chống trùng danh tính gói đang active cùng `(tier, billingCycleDays)` (`409 DUPLICATE_ACTIVE_PLAN_IDENTITY`).
+   * - Lưu `version = 1` và ghi đầy đủ `auditTrail` + `billing_audit_log`.
+   */
+  async createAdminSubscriptionPlan(
+    adminId: number,
+    dto: AdminCreateSubscriptionPlanDto,
+    idempotencyKeyHeader?: string,
+  ): Promise<AdminSubscriptionPlanItemDto> {
+    this.assertValidPositiveUserId(adminId);
+    const resolvedIdempotencyKey = this.resolveIdempotencyKey(
+      dto.idempotencyKey,
+      idempotencyKeyHeader,
+    );
+
+    const code = this.validateAdminPlanCode(dto.code);
+    const tier = this.resolveAndValidateAdminPlanTier(code, dto.tier, null);
+    const name = typeof dto.name === 'string' ? dto.name.trim() : '';
+    if (name.length < 3 || name.length > 100) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'INVALID_SUBSCRIPTION_PLAN_NAME',
+        message: 'Tên gói (name) phải từ 3 đến 100 ký tự.',
+      });
+    }
+    const description =
+      typeof dto.description === 'string' && dto.description.trim().length > 0
+        ? dto.description.trim()
+        : null;
+
+    const priceVnd = this.resolveAndValidateAdminPlanPriceVnd({
+      tier,
+      priceVnd: dto.priceVnd,
+      price: dto.price,
+    });
+    const billingCycleDays = this.resolveAndValidateAdminPlanPeriodDays({
+      billingCycleDays: dto.billingCycleDays,
+      periodDays: dto.periodDays,
+      period: dto.period,
+    });
+    const trialDays = this.resolveAndValidateAdminPlanTrialDays({
+      tier,
+      trialDays: dto.trialDays,
+    });
+    const benefits = this.resolveAndValidateAdminPlanBenefits({
+      tier,
+      benefits: dto.benefits,
+      features: dto.features,
+    });
+    const now = new Date();
+    const effectiveAtDate = this.resolveAndValidateEffectiveAt(
+      dto.effectiveAt,
+      now,
+    );
+    const effectiveAtIso = effectiveAtDate.toISOString();
+    const isActive = dto.isActive ?? true;
+    const reason =
+      typeof dto.reason === 'string' && dto.reason.trim().length > 0
+        ? dto.reason.trim()
+        : null;
+
+    return this.inTransaction(async (manager) => {
+      const existingPlans =
+        await this.subscriptionRepository.findAllAdminPlans(manager);
+
+      const sameCodePlan = existingPlans.find(
+        (p) => p.code.trim().toUpperCase() === code,
+      );
+      if (sameCodePlan) {
+        const mappedExisting = this.mapPlanRowToAdminItemDto(sameCodePlan);
+        const firstAudit = mappedExisting.auditTrail[0];
+        if (
+          resolvedIdempotencyKey &&
+          firstAudit &&
+          firstAudit.after.idempotencyKey === resolvedIdempotencyKey &&
+          mappedExisting.tier === tier &&
+          mappedExisting.priceVnd === priceVnd &&
+          mappedExisting.billingCycleDays === billingCycleDays
+        ) {
+          return mappedExisting;
+        }
+        throw new ConflictException({
+          statusCode: 409,
+          errorCode: 'DUPLICATE_SUBSCRIPTION_PLAN_CODE',
+          message: `Mã gói dịch vụ '${code}' đã tồn tại (planId=${sameCodePlan.id}).`,
+        });
+      }
+
+      if (isActive) {
+        const duplicateActiveIdentity = existingPlans.find((p) => {
+          if (!p.is_active) {
+            return false;
+          }
+          const pTier = mapPlanCodeToTier(p.code, p.tier ?? null);
+          const pCycle = Math.round(Number(p.billing_cycle_days));
+          const sameTierAndCycle =
+            pTier === tier && pCycle === billingCycleDays;
+          const sameNormalizedName =
+            p.name.trim().toLowerCase() === name.toLowerCase();
+          return sameTierAndCycle || sameNormalizedName;
+        });
+
+        if (duplicateActiveIdentity) {
+          throw new ConflictException({
+            statusCode: 409,
+            errorCode: 'DUPLICATE_ACTIVE_PLAN_IDENTITY',
+            conflictingPlanId: Number(duplicateActiveIdentity.id),
+            conflictingPlanCode: duplicateActiveIdentity.code,
+            message: `Đã có gói đang active trùng danh tính (tier='${tier}', billingCycleDays=${billingCycleDays} hoặc trùng tên với '${duplicateActiveIdentity.code}').`,
+          });
+        }
+      }
+
+      const afterSnapshot = {
+        ...this.buildAdminPlanStateSnapshot({
+          code,
+          tier,
+          name,
+          description,
+          priceVnd,
+          billingCycleDays,
+          trialDays,
+          benefits,
+          isActive,
+          effectiveAt: effectiveAtIso,
+          version: 1,
+        }),
+        ...(resolvedIdempotencyKey
+          ? { idempotencyKey: resolvedIdempotencyKey }
+          : {}),
+      };
+
+      const auditEntry: AdminSubscriptionPlanAuditEntryDto = {
+        action: 'CREATE',
+        fromVersion: null,
+        toVersion: 1,
+        actorAdminId: adminId,
+        at: now.toISOString(),
+        effectiveAt: effectiveAtIso,
+        reason,
+        changedFields: [
+          'code',
+          'tier',
+          'name',
+          'description',
+          'priceVnd',
+          'billingCycleDays',
+          'trialDays',
+          'benefits',
+          'isActive',
+          'effectiveAt',
+        ],
+        before: null,
+        after: afterSnapshot,
+        autoRenewConsentPolicy:
+          'PRESERVE_EXISTING_SNAPSHOT_AND_REQUIRE_RECONSENT_ON_PRICE_INCREASE',
+      };
+
+      let inserted: PlanRow;
+      try {
+        inserted =
+          await this.subscriptionRepository.insertAdminSubscriptionPlan(
+            manager,
+            {
+              code,
+              tier,
+              name,
+              description,
+              priceVnd,
+              billingCycleDays,
+              trialDays,
+              features: benefits,
+              isActive,
+              effectiveAt: effectiveAtDate,
+              createdByAdminId: adminId,
+              auditTrail: [auditEntry],
+              now,
+            },
+          );
+      } catch (error: unknown) {
+        if (pgErrorCode(error) === '23505') {
+          throw new ConflictException({
+            statusCode: 409,
+            errorCode: 'DUPLICATE_ACTIVE_PLAN_IDENTITY',
+            message:
+              'Mã gói hoặc danh tính gói active (tier + billingCycleDays) bị trùng.',
+          });
+        }
+        throw error;
+      }
+
+      await this.subscriptionRepository.insertBillingAuditLog(manager, {
+        actorType: 'ADMIN',
+        actorId: String(adminId),
+        action: 'SUBSCRIPTION_PLAN_CREATED',
+        entityType: 'SUBSCRIPTION_PLAN',
+        entityId: String(inserted.id),
+        beforeData: null,
+        afterData: afterSnapshot,
+        metadata: {
+          version: 1,
+          effectiveAt: effectiveAtIso,
+          reason,
+        },
+        now,
+      });
+
+      return this.mapPlanRowToAdminItemDto(inserted);
+    });
+  }
+
+  /**
+   * `PATCH /api/v1/admin/subscription-plans/:id`
+   * Cập nhật cấu hình gói dịch vụ Subscription hoặc rollback về phiên bản lịch sử:
+   * - Bắt buộc kiểm tra khóa lạc quan (`expectedVersion` / `version`); nếu lệch hoặc đụng độ đồng thời trả `409 SUBSCRIPTION_PLAN_VERSION_CONFLICT`.
+   * - Giữ nguyên ánh xạ `SVC-1` cho `FREE`, `PLUS_MONTHLY`, `PRO_YEARLY`, không cho phép tắt gói `FREE` mặc định.
+   * - Không bao giờ sửa `payment_transaction.plan_snapshot`, `payment_transaction.amount` hay `user_subscription.renewal_metadata` đã tạo.
+   * - Khi tăng giá gói, các thuê bao `auto_renew` hiện hữu giữ nguyên bảo vệ consent (`SKIPPED_PRICE_INCREASE_RECONSENT_REQUIRED`), tuyệt đối không tự thu mức giá mới chưa được user đồng ý.
+   * - Lưu đầy đủ `before`/`after` trong `auditTrail` và hỗ trợ `rollbackToVersion` an toàn.
+   */
+  async updateAdminSubscriptionPlan(
+    adminId: number,
+    planIdRaw: string | number,
+    dto: AdminUpdateSubscriptionPlanDto,
+  ): Promise<AdminSubscriptionPlanItemDto> {
+    this.assertValidPositiveUserId(adminId);
+    const planId = Number(planIdRaw);
+    if (!Number.isInteger(planId) || planId < 1) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'INVALID_SUBSCRIPTION_PLAN_ID',
+        message: 'ID gói dịch vụ không hợp lệ.',
+      });
+    }
+
+    if (
+      dto.expectedVersion !== undefined &&
+      dto.version !== undefined &&
+      dto.expectedVersion !== dto.version
+    ) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'CONFLICTING_EXPECTED_VERSION',
+        message: 'expectedVersion và version không khớp nhau.',
+      });
+    }
+
+    const expectedVersion = dto.expectedVersion ?? dto.version;
+    if (
+      expectedVersion === undefined ||
+      typeof expectedVersion !== 'number' ||
+      !Number.isInteger(expectedVersion) ||
+      expectedVersion < 1
+    ) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'EXPECTED_VERSION_REQUIRED',
+        message:
+          'Bắt buộc truyền expectedVersion (số nguyên >= 1) để kiểm soát khóa lạc quan (optimistic locking).',
+      });
+    }
+
+    return this.inTransaction(async (manager) => {
+      const existingRow = await this.subscriptionRepository.findAdminPlanById(
+        manager,
+        planId,
+      );
+      if (!existingRow) {
+        throw new NotFoundException({
+          statusCode: 404,
+          errorCode: 'SUBSCRIPTION_PLAN_NOT_FOUND',
+          message: `Không tìm thấy gói dịch vụ Subscription với id=${planId}.`,
+        });
+      }
+
+      const currentItem = this.mapPlanRowToAdminItemDto(existingRow);
+      if (currentItem.version !== expectedVersion) {
+        throw new ConflictException({
+          statusCode: 409,
+          errorCode: 'SUBSCRIPTION_PLAN_VERSION_CONFLICT',
+          planId,
+          expectedVersion,
+          currentVersion: currentItem.version,
+          message: `Phiên bản gói dịch vụ đã thay đổi (expectedVersion=${expectedVersion}, currentVersion=${currentItem.version}). Vui lòng tải lại trước khi cập nhật.`,
+        });
+      }
+
+      const now = new Date();
+      const beforeSnapshot = this.buildAdminPlanStateSnapshot({
+        code: currentItem.code,
+        tier: currentItem.tier,
+        name: currentItem.name,
+        description: currentItem.description,
+        priceVnd: currentItem.priceVnd,
+        billingCycleDays: currentItem.billingCycleDays,
+        trialDays: currentItem.trialDays,
+        benefits: currentItem.benefits,
+        isActive: currentItem.isActive,
+        effectiveAt: currentItem.effectiveAt,
+        version: currentItem.version,
+      });
+
+      let targetTier: SubscriptionTier;
+      let targetName: string;
+      let targetDescription: string | null;
+      let targetPriceVnd: number;
+      let targetBillingCycleDays: number;
+      let targetTrialDays: number;
+      let targetBenefits: {
+        maxRecipients: number;
+        dailyFreeSpins: number;
+        bonusCoins: number;
+        [key: string]: unknown;
+      };
+      let targetIsActive: boolean;
+      let targetEffectiveAtDate: Date;
+      let auditAction: 'UPDATE' | 'ROLLBACK' = 'UPDATE';
+
+      if (dto.rollbackToVersion !== undefined) {
+        const targetVer = dto.rollbackToVersion;
+        if (
+          !Number.isInteger(targetVer) ||
+          targetVer < 1 ||
+          targetVer >= currentItem.version
+        ) {
+          throw new BadRequestException({
+            statusCode: 400,
+            errorCode: 'INVALID_ROLLBACK_VERSION',
+            message: `rollbackToVersion (${targetVer}) phải nhỏ hơn version hiện tại (${currentItem.version}).`,
+          });
+        }
+
+        const matchedSnapshot =
+          currentItem.auditTrail.find((e) => e.toVersion === targetVer)
+            ?.after ??
+          currentItem.auditTrail.find((e) => e.fromVersion === targetVer)
+            ?.before ??
+          null;
+
+        if (!matchedSnapshot) {
+          throw new BadRequestException({
+            statusCode: 400,
+            errorCode: 'ROLLBACK_VERSION_SNAPSHOT_NOT_FOUND',
+            message: `Không tìm thấy snapshot lịch sử cho version=${targetVer} trong auditTrail.`,
+          });
+        }
+
+        auditAction = 'ROLLBACK';
+        targetTier = this.resolveAndValidateAdminPlanTier(
+          currentItem.code,
+          typeof matchedSnapshot.tier === 'string'
+            ? matchedSnapshot.tier
+            : currentItem.tier,
+          currentItem.tier,
+        );
+        targetName =
+          typeof matchedSnapshot.name === 'string' &&
+          matchedSnapshot.name.trim().length >= 3
+            ? matchedSnapshot.name.trim()
+            : currentItem.name;
+        targetDescription =
+          matchedSnapshot.description === null ||
+          typeof matchedSnapshot.description === 'string'
+            ? (matchedSnapshot.description as string | null)
+            : currentItem.description;
+        targetPriceVnd = this.resolveAndValidateAdminPlanPriceVnd({
+          tier: targetTier,
+          priceVnd:
+            typeof matchedSnapshot.priceVnd === 'number'
+              ? matchedSnapshot.priceVnd
+              : typeof matchedSnapshot.price === 'number'
+                ? matchedSnapshot.price
+                : currentItem.priceVnd,
+        });
+        targetBillingCycleDays = this.resolveAndValidateAdminPlanPeriodDays({
+          billingCycleDays:
+            typeof matchedSnapshot.billingCycleDays === 'number'
+              ? matchedSnapshot.billingCycleDays
+              : currentItem.billingCycleDays,
+        });
+        targetTrialDays = this.resolveAndValidateAdminPlanTrialDays({
+          tier: targetTier,
+          trialDays:
+            typeof matchedSnapshot.trialDays === 'number'
+              ? matchedSnapshot.trialDays
+              : currentItem.trialDays,
+        });
+        targetBenefits = this.resolveAndValidateAdminPlanBenefits({
+          tier: targetTier,
+          benefits:
+            typeof matchedSnapshot.benefits === 'object' &&
+            matchedSnapshot.benefits !== null
+              ? (matchedSnapshot.benefits as Record<string, unknown>)
+              : typeof matchedSnapshot.features === 'object' &&
+                  matchedSnapshot.features !== null
+                ? (matchedSnapshot.features as Record<string, unknown>)
+                : currentItem.benefits,
+        });
+        targetIsActive =
+          typeof matchedSnapshot.isActive === 'boolean'
+            ? matchedSnapshot.isActive
+            : currentItem.isActive;
+        targetEffectiveAtDate = this.resolveAndValidateEffectiveAt(
+          dto.effectiveAt,
+          now,
+        );
+      } else {
+        targetTier = this.resolveAndValidateAdminPlanTier(
+          currentItem.code,
+          dto.tier,
+          currentItem.tier,
+        );
+        targetName =
+          dto.name !== undefined ? dto.name.trim() : currentItem.name;
+        if (targetName.length < 3 || targetName.length > 100) {
+          throw new BadRequestException({
+            statusCode: 400,
+            errorCode: 'INVALID_SUBSCRIPTION_PLAN_NAME',
+            message: 'Tên gói (name) phải từ 3 đến 100 ký tự.',
+          });
+        }
+        targetDescription =
+          dto.description !== undefined
+            ? dto.description && dto.description.trim().length > 0
+              ? dto.description.trim()
+              : null
+            : currentItem.description;
+        targetPriceVnd = this.resolveAndValidateAdminPlanPriceVnd({
+          tier: targetTier,
+          priceVnd: dto.priceVnd,
+          price: dto.price,
+          fallbackPrice: currentItem.priceVnd,
+        });
+        targetBillingCycleDays = this.resolveAndValidateAdminPlanPeriodDays({
+          billingCycleDays: dto.billingCycleDays,
+          periodDays: dto.periodDays,
+          period: dto.period,
+          fallbackDays: currentItem.billingCycleDays,
+        });
+        targetTrialDays = this.resolveAndValidateAdminPlanTrialDays({
+          tier: targetTier,
+          trialDays: dto.trialDays,
+          fallbackTrialDays: currentItem.trialDays,
+        });
+        targetBenefits = this.resolveAndValidateAdminPlanBenefits({
+          tier: targetTier,
+          benefits: dto.benefits,
+          features: dto.features,
+          fallbackFeatures: currentItem.benefits,
+        });
+        targetIsActive =
+          dto.isActive !== undefined ? dto.isActive : currentItem.isActive;
+        targetEffectiveAtDate = this.resolveAndValidateEffectiveAt(
+          dto.effectiveAt,
+          now,
+        );
+      }
+
+      if (currentItem.code === 'FREE' && !targetIsActive) {
+        throw new BadRequestException({
+          statusCode: 400,
+          errorCode: 'CANNOT_DEACTIVATE_DEFAULT_FREE_PLAN',
+          message: 'Không được phép tắt gói FREE mặc định của hệ thống.',
+        });
+      }
+
+      if (targetIsActive) {
+        const allPlans =
+          await this.subscriptionRepository.findAllAdminPlans(manager);
+        const duplicateActiveIdentity = allPlans.find((other) => {
+          if (Number(other.id) === planId || !other.is_active) {
+            return false;
+          }
+          const otherTier = mapPlanCodeToTier(other.code, other.tier ?? null);
+          const otherCycle = Math.round(Number(other.billing_cycle_days));
+          const sameTierAndCycle =
+            otherTier === targetTier && otherCycle === targetBillingCycleDays;
+          const sameNormalizedName =
+            other.name.trim().toLowerCase() === targetName.toLowerCase();
+          return sameTierAndCycle || sameNormalizedName;
+        });
+
+        if (duplicateActiveIdentity) {
+          throw new ConflictException({
+            statusCode: 409,
+            errorCode: 'DUPLICATE_ACTIVE_PLAN_IDENTITY',
+            conflictingPlanId: Number(duplicateActiveIdentity.id),
+            conflictingPlanCode: duplicateActiveIdentity.code,
+            message: `Không thể cập nhật/kích hoạt gói vì trùng danh tính active với gói '${duplicateActiveIdentity.code}' (id=${duplicateActiveIdentity.id}).`,
+          });
+        }
+      }
+
+      const nextVersion = currentItem.version + 1;
+      const targetEffectiveAtIso = targetEffectiveAtDate.toISOString();
+      const afterSnapshot = this.buildAdminPlanStateSnapshot({
+        code: currentItem.code,
+        tier: targetTier,
+        name: targetName,
+        description: targetDescription,
+        priceVnd: targetPriceVnd,
+        billingCycleDays: targetBillingCycleDays,
+        trialDays: targetTrialDays,
+        benefits: targetBenefits,
+        isActive: targetIsActive,
+        effectiveAt: targetEffectiveAtIso,
+        version: nextVersion,
+      });
+
+      const changedFields: string[] = [];
+      if (targetTier !== currentItem.tier) changedFields.push('tier');
+      if (targetName !== currentItem.name) changedFields.push('name');
+      if (targetDescription !== currentItem.description)
+        changedFields.push('description');
+      if (targetPriceVnd !== currentItem.priceVnd)
+        changedFields.push('priceVnd');
+      if (targetBillingCycleDays !== currentItem.billingCycleDays)
+        changedFields.push('billingCycleDays');
+      if (targetTrialDays !== currentItem.trialDays)
+        changedFields.push('trialDays');
+      if (
+        JSON.stringify(targetBenefits) !== JSON.stringify(currentItem.benefits)
+      )
+        changedFields.push('benefits');
+      if (targetIsActive !== currentItem.isActive)
+        changedFields.push('isActive');
+      if (dto.effectiveAt !== undefined) changedFields.push('effectiveAt');
+      if (auditAction === 'ROLLBACK') changedFields.push('rollbackToVersion');
+
+      const reason =
+        typeof dto.reason === 'string' && dto.reason.trim().length > 0
+          ? dto.reason.trim()
+          : auditAction === 'ROLLBACK'
+            ? `Rollback to version ${dto.rollbackToVersion}`
+            : null;
+
+      const newAuditEntry: AdminSubscriptionPlanAuditEntryDto = {
+        action: auditAction,
+        fromVersion: currentItem.version,
+        toVersion: nextVersion,
+        actorAdminId: adminId,
+        at: now.toISOString(),
+        effectiveAt: targetEffectiveAtIso,
+        reason,
+        changedFields,
+        before: beforeSnapshot,
+        after: afterSnapshot,
+        autoRenewConsentPolicy:
+          'PRESERVE_EXISTING_SNAPSHOT_AND_REQUIRE_RECONSENT_ON_PRICE_INCREASE',
+      };
+
+      const nextAuditTrail = [...currentItem.auditTrail, newAuditEntry];
+
+      let updatedRow: PlanRow | null;
+      try {
+        updatedRow =
+          await this.subscriptionRepository.updateAdminSubscriptionPlanWithVersion(
+            manager,
+            {
+              id: planId,
+              expectedVersion,
+              tier: targetTier,
+              name: targetName,
+              description: targetDescription,
+              priceVnd: targetPriceVnd,
+              billingCycleDays: targetBillingCycleDays,
+              trialDays: targetTrialDays,
+              features: targetBenefits,
+              isActive: targetIsActive,
+              effectiveAt: targetEffectiveAtDate,
+              updatedByAdminId: adminId,
+              auditTrail: nextAuditTrail,
+              now,
+            },
+          );
+      } catch (error: unknown) {
+        if (pgErrorCode(error) === '23505') {
+          throw new ConflictException({
+            statusCode: 409,
+            errorCode: 'DUPLICATE_ACTIVE_PLAN_IDENTITY',
+            message:
+              'Danh tính gói active (tier + billingCycleDays) trùng với một gói đang hoạt động khác.',
+          });
+        }
+        throw error;
+      }
+
+      if (!updatedRow) {
+        throw new ConflictException({
+          statusCode: 409,
+          errorCode: 'SUBSCRIPTION_PLAN_VERSION_CONFLICT',
+          planId,
+          expectedVersion,
+          message:
+            'Xung đột phiên bản (optimistic locking) khi cập nhật gói dịch vụ đồng thời.',
+        });
+      }
+
+      await this.subscriptionRepository.insertBillingAuditLog(manager, {
+        actorType: 'ADMIN',
+        actorId: String(adminId),
+        action:
+          auditAction === 'ROLLBACK'
+            ? 'SUBSCRIPTION_PLAN_ROLLED_BACK'
+            : 'SUBSCRIPTION_PLAN_UPDATED',
+        entityType: 'SUBSCRIPTION_PLAN',
+        entityId: String(planId),
+        beforeData: beforeSnapshot,
+        afterData: afterSnapshot,
+        metadata: {
+          fromVersion: currentItem.version,
+          toVersion: nextVersion,
+          changedFields,
+          effectiveAt: targetEffectiveAtIso,
+          reason,
+        },
+        now,
+      });
+
+      return this.mapPlanRowToAdminItemDto(updatedRow);
+    });
   }
 }

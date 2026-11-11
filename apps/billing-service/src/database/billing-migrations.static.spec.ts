@@ -92,6 +92,11 @@ describe('Billing migrations (static safety checks)', () => {
       'BillingProductViewSessionIndexes1794096000010',
       'BillingRewardVideoAndSettings1794096000011',
       'BillingReferralAndRewardRecord1794096000012',
+      'BillingCoinConversionRuleAndQuote1794096000013',
+      'BillingUserBankAccount1794096000014',
+      'BillingCoinWithdrawalAndPayout1794096000015',
+      'BillingVoucherAndRedemption1794096000016',
+      'BillingSubscriptionPlanAdminConfig1794096000017',
     ]);
   });
 

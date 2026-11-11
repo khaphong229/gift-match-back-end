@@ -26,13 +26,22 @@ import {
 export interface PlanRow {
   id: number | string;
   code: string;
+  tier?: string | null;
   name: string;
   description: string | null;
   price: number | string;
   billing_cycle_days: number | string;
+  trial_days?: number | string | null;
   features: Record<string, unknown> | null;
   is_active: boolean;
+  effective_at?: Date | string | null;
+  created_by_admin_id?: number | string | null;
+  updated_by_admin_id?: number | string | null;
+  audit_trail?: unknown[] | null;
   version?: number | string;
+  deleted_at?: Date | string | null;
+  created_at?: Date | string | null;
+  updated_at?: Date | string | null;
 }
 
 export interface UserSubscriptionJoinedRow {
@@ -351,7 +360,7 @@ export function mapPlanRowToCatalogItem(
   row: PlanRow,
 ): SubscriptionPlanCatalogItem {
   const code = row.code.trim().toUpperCase();
-  const tier = mapPlanCodeToTier(code);
+  const tier = mapPlanCodeToTier(code, row.tier ?? null);
   const price = Number(row.price);
   const billingCycleDays = Number(row.billing_cycle_days);
   return {
@@ -2919,12 +2928,305 @@ export class SubscriptionRepository {
           params.amount,
           params.provider,
           params.providerTxId,
-          JSON.stringify({ ...params.paymentData, planSnapshot: snapshot }),
+          JSON.stringify(
+            params.paymentData
+              ? { ...params.paymentData, planSnapshot: snapshot }
+              : { planSnapshot: snapshot },
+          ),
           params.status,
           params.paidAt,
         ],
       );
       return rows[0]?.id ?? params.orderCode;
+    }
+  }
+
+  /**
+   * Đọc toàn bộ danh mục gói Subscription phục vụ Admin (`GET /api/v1/admin/subscription-plans`),
+   * bao gồm cả gói đang tắt (`is_active = false`), kèm `version`, `effective_at`, `trial_days`, `audit_trail`.
+   */
+  async findAllAdminPlans(manager: EntityManager): Promise<PlanRow[]> {
+    try {
+      return await manager.query(
+        `SELECT id, code, tier, name, description, price, billing_cycle_days,
+                trial_days, features, is_active, effective_at,
+                created_by_admin_id, updated_by_admin_id, audit_trail,
+                version, deleted_at, created_at, updated_at
+           FROM subscription_plan
+          WHERE deleted_at IS NULL
+          ORDER BY price ASC, id ASC`,
+      );
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      return manager.query(
+        `SELECT id, code, name, description, price, billing_cycle_days, features, is_active, created_at
+           FROM subscription_plan
+          ORDER BY price ASC, id ASC`,
+      );
+    }
+  }
+
+  /**
+   * Tìm gói Subscription theo `id` phục vụ Admin (`PATCH /api/v1/admin/subscription-plans/:id`).
+   */
+  async findAdminPlanById(
+    manager: EntityManager,
+    planId: number,
+  ): Promise<PlanRow | null> {
+    try {
+      const rows: PlanRow[] = await manager.query(
+        `SELECT id, code, tier, name, description, price, billing_cycle_days,
+                trial_days, features, is_active, effective_at,
+                created_by_admin_id, updated_by_admin_id, audit_trail,
+                version, deleted_at, created_at, updated_at
+           FROM subscription_plan
+          WHERE id = $1
+            AND deleted_at IS NULL
+          LIMIT 1`,
+        [planId],
+      );
+      return rows[0] ?? null;
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      const rows: PlanRow[] = await manager.query(
+        `SELECT id, code, name, description, price, billing_cycle_days, features, is_active, created_at
+           FROM subscription_plan
+          WHERE id = $1
+          LIMIT 1`,
+        [planId],
+      );
+      return rows[0] ?? null;
+    }
+  }
+
+  /**
+   * Tìm gói Subscription theo `code` (không phân biệt hoa/thường) phục vụ Admin chống trùng mã.
+   */
+  async findAdminPlanByCode(
+    manager: EntityManager,
+    code: string,
+  ): Promise<PlanRow | null> {
+    const normalizedCode = code.trim().toUpperCase();
+    try {
+      const rows: PlanRow[] = await manager.query(
+        `SELECT id, code, tier, name, description, price, billing_cycle_days,
+                trial_days, features, is_active, effective_at,
+                created_by_admin_id, updated_by_admin_id, audit_trail,
+                version, deleted_at, created_at, updated_at
+           FROM subscription_plan
+          WHERE UPPER(btrim(code)) = $1
+            AND deleted_at IS NULL
+          LIMIT 1`,
+        [normalizedCode],
+      );
+      return rows[0] ?? null;
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      const rows: PlanRow[] = await manager.query(
+        `SELECT id, code, name, description, price, billing_cycle_days, features, is_active, created_at
+           FROM subscription_plan
+          WHERE UPPER(btrim(code)) = $1
+          LIMIT 1`,
+        [normalizedCode],
+      );
+      return rows[0] ?? null;
+    }
+  }
+
+  /**
+   * Thêm mới gói Subscription bởi Admin (`POST /api/v1/admin/subscription-plans`).
+   */
+  async insertAdminSubscriptionPlan(
+    manager: EntityManager,
+    params: {
+      code: string;
+      tier: string;
+      name: string;
+      description: string | null;
+      priceVnd: number;
+      billingCycleDays: number;
+      trialDays: number;
+      features: Record<string, unknown>;
+      isActive: boolean;
+      effectiveAt: Date;
+      createdByAdminId: number;
+      auditTrail: unknown[];
+      now: Date;
+    },
+  ): Promise<PlanRow> {
+    try {
+      const rows: PlanRow[] = await manager.query(
+        `INSERT INTO subscription_plan
+           (code, tier, name, description, price, billing_cycle_days, trial_days,
+            features, is_active, effective_at, created_by_admin_id, updated_by_admin_id,
+            audit_trail, version, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $11, $12::jsonb, 1, $13, $13)
+         RETURNING id, code, tier, name, description, price, billing_cycle_days,
+                   trial_days, features, is_active, effective_at,
+                   created_by_admin_id, updated_by_admin_id, audit_trail,
+                   version, deleted_at, created_at, updated_at`,
+        [
+          params.code,
+          params.tier,
+          params.name,
+          params.description,
+          params.priceVnd,
+          params.billingCycleDays,
+          params.trialDays,
+          JSON.stringify(params.features),
+          params.isActive,
+          params.effectiveAt,
+          params.createdByAdminId,
+          JSON.stringify(params.auditTrail),
+          params.now,
+        ],
+      );
+      return rows[0];
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      const rows: PlanRow[] = await manager.query(
+        `INSERT INTO subscription_plan
+           (code, name, description, price, billing_cycle_days, features, is_active, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
+         RETURNING id, code, name, description, price, billing_cycle_days, features, is_active, created_at`,
+        [
+          params.code,
+          params.name,
+          params.description,
+          params.priceVnd,
+          params.billingCycleDays,
+          JSON.stringify(params.features),
+          params.isActive,
+          params.now,
+        ],
+      );
+      return {
+        ...rows[0],
+        tier: params.tier,
+        trial_days: params.trialDays,
+        effective_at: params.effectiveAt,
+        created_by_admin_id: params.createdByAdminId,
+        updated_by_admin_id: params.createdByAdminId,
+        audit_trail: params.auditTrail,
+        version: 1,
+        updated_at: params.now,
+      };
+    }
+  }
+
+  /**
+   * Cập nhật gói Subscription có khóa lạc quan (`WHERE id = $1 AND version = $2`)
+   * phục vụ `PATCH /api/v1/admin/subscription-plans/:id`.
+   */
+  async updateAdminSubscriptionPlanWithVersion(
+    manager: EntityManager,
+    params: {
+      id: number;
+      expectedVersion: number;
+      tier: string;
+      name: string;
+      description: string | null;
+      priceVnd: number;
+      billingCycleDays: number;
+      trialDays: number;
+      features: Record<string, unknown>;
+      isActive: boolean;
+      effectiveAt: Date;
+      updatedByAdminId: number;
+      auditTrail: unknown[];
+      now: Date;
+    },
+  ): Promise<PlanRow | null> {
+    const rows: PlanRow[] = await manager.query(
+      `UPDATE subscription_plan
+          SET tier = $3,
+              name = $4,
+              description = $5,
+              price = $6,
+              billing_cycle_days = $7,
+              trial_days = $8,
+              features = $9::jsonb,
+              is_active = $10,
+              effective_at = $11,
+              updated_by_admin_id = $12,
+              audit_trail = $13::jsonb,
+              version = version + 1,
+              updated_at = $14
+        WHERE id = $1
+          AND version = $2
+          AND deleted_at IS NULL
+        RETURNING id, code, tier, name, description, price, billing_cycle_days,
+                  trial_days, features, is_active, effective_at,
+                  created_by_admin_id, updated_by_admin_id, audit_trail,
+                  version, deleted_at, created_at, updated_at`,
+      [
+        params.id,
+        params.expectedVersion,
+        params.tier,
+        params.name,
+        params.description,
+        params.priceVnd,
+        params.billingCycleDays,
+        params.trialDays,
+        JSON.stringify(params.features),
+        params.isActive,
+        params.effectiveAt,
+        params.updatedByAdminId,
+        JSON.stringify(params.auditTrail),
+        params.now,
+      ],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Ghi log kiểm toán bất biến vào bảng `billing_audit_log` (M005) khi Admin thay đổi gói Subscription.
+   */
+  async insertBillingAuditLog(
+    manager: EntityManager,
+    params: {
+      actorType: string;
+      actorId: string;
+      action: string;
+      entityType: string;
+      entityId: string;
+      beforeData: Record<string, unknown> | null;
+      afterData: Record<string, unknown>;
+      metadata: Record<string, unknown>;
+      now: Date;
+    },
+  ): Promise<void> {
+    try {
+      await manager.query(
+        `INSERT INTO billing_audit_log
+           (actor_type, actor_id, action, entity_type, entity_id, before_data, after_data, metadata, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9)`,
+        [
+          params.actorType,
+          params.actorId,
+          params.action,
+          params.entityType,
+          params.entityId,
+          params.beforeData ? JSON.stringify(params.beforeData) : null,
+          JSON.stringify(params.afterData),
+          JSON.stringify(params.metadata),
+          params.now,
+        ],
+      );
+    } catch (error: unknown) {
+      const code = pgErrorCode(error);
+      if (code === '42P01' || code === '42703') {
+        return;
+      }
+      throw error;
     }
   }
 }

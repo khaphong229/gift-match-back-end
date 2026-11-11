@@ -2114,6 +2114,3079 @@ export class WalletRepository {
       total: Math.max(0, Number(countRows[0]?.total ?? 0)),
     };
   }
+
+  /**
+   * Đọc phiên bản quy tắc tỷ giá quy đổi Coin -> VNĐ (`coin_conversion_rule`) đang `ACTIVE`.
+   * Nếu bảng chưa được migrate (`42P01`), trả `null` để service fallback an toàn.
+   */
+  async findActiveCoinConversionRule(
+    manager: EntityManager,
+  ): Promise<CoinConversionRuleRow | null> {
+    try {
+      const rows: CoinConversionRuleRow[] = await manager.query(
+        `SELECT id,
+                version,
+                status,
+                enabled,
+                withdrawable_policy_enabled,
+                allowed_withdrawable_sources,
+                coin_unit,
+                vnd_unit,
+                rounding_mode,
+                min_coin_amount,
+                max_coin_amount,
+                fee_type,
+                flat_fee_vnd,
+                fee_bps,
+                min_net_vnd,
+                quote_ttl_seconds,
+                auto_reject_enabled,
+                pending_auto_reject_after_hours,
+                effective_at,
+                expires_at,
+                updated_by_admin_id,
+                change_reason,
+                audit_metadata,
+                created_at,
+                updated_at
+           FROM coin_conversion_rule
+          WHERE status = 'ACTIVE'
+          ORDER BY version DESC
+          LIMIT 1`,
+      );
+      return rows[0] ?? null;
+    } catch (error: unknown) {
+      const code = pgErrorCode(error);
+      if (code === '42P01' || code === '42703') {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Tính tổng số Coin được cộng từ các nguồn `allowedSources` đã được phê duyệt rút tiền.
+   */
+  async sumWithdrawableCoinCreditsBySources(
+    manager: EntityManager,
+    userId: number,
+    allowedSources: string[],
+  ): Promise<number> {
+    if (allowedSources.length === 0) {
+      return 0;
+    }
+    const rows: Array<{ eligible_credits: number | string | null }> =
+      await manager.query(
+        `SELECT COALESCE(SUM(cl.amount), 0)::bigint AS eligible_credits
+           FROM coin_ledger cl
+          WHERE cl.user_id = $1
+            AND cl.amount > 0
+            AND cl.reason_code = ANY($2::varchar[])`,
+        [userId, allowedSources],
+      );
+    return Math.max(0, Number(rows[0]?.eligible_credits ?? 0));
+  }
+
+  /**
+   * Tra cứu báo giá quy đổi theo `quoteId` (`id`).
+   */
+  async findCoinConversionQuoteById(
+    manager: EntityManager,
+    quoteId: string,
+  ): Promise<CoinConversionQuoteRow | null> {
+    const rows: CoinConversionQuoteRow[] = await manager.query(
+      `SELECT id,
+              user_id,
+              rate_version,
+              coin_amount,
+              coin_unit,
+              vnd_unit,
+              rounding_mode,
+              gross_vnd,
+              fee_vnd,
+              net_vnd,
+              withdrawable_eligible,
+              withdrawable_coin_balance,
+              rule_effective_at,
+              rule_snapshot,
+              status,
+              idempotency_key,
+              request_fingerprint,
+              used_at,
+              used_by_withdrawal_id,
+              expires_at,
+              created_at,
+              updated_at
+         FROM coin_conversion_quote
+        WHERE id = $1
+        LIMIT 1`,
+      [quoteId],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Tra cứu báo giá quy đổi theo `(user_id, idempotency_key)` để đảm bảo cô lập chủ sở hữu và chống tạo trùng.
+   */
+  async findCoinConversionQuoteByUserAndIdempotencyKey(
+    manager: EntityManager,
+    userId: number,
+    idempotencyKey: string,
+  ): Promise<CoinConversionQuoteRow | null> {
+    const rows: CoinConversionQuoteRow[] = await manager.query(
+      `SELECT id,
+              user_id,
+              rate_version,
+              coin_amount,
+              coin_unit,
+              vnd_unit,
+              rounding_mode,
+              gross_vnd,
+              fee_vnd,
+              net_vnd,
+              withdrawable_eligible,
+              withdrawable_coin_balance,
+              rule_effective_at,
+              rule_snapshot,
+              status,
+              idempotency_key,
+              request_fingerprint,
+              used_at,
+              used_by_withdrawal_id,
+              expires_at,
+              created_at,
+              updated_at
+         FROM coin_conversion_quote
+        WHERE user_id = $1
+          AND idempotency_key = $2
+        LIMIT 1`,
+      [userId, idempotencyKey],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Lưu báo giá quy đổi mới vào `coin_conversion_quote` (KHÔNG khóa Coin trong `user_wallet`).
+   */
+  async insertCoinConversionQuote(
+    manager: EntityManager,
+    input: InsertCoinConversionQuoteInput,
+  ): Promise<CoinConversionQuoteRow> {
+    const rows: CoinConversionQuoteRow[] = await manager.query(
+      `INSERT INTO coin_conversion_quote (
+         id,
+         user_id,
+         rate_version,
+         coin_amount,
+         coin_unit,
+         vnd_unit,
+         rounding_mode,
+         gross_vnd,
+         fee_vnd,
+         net_vnd,
+         withdrawable_eligible,
+         withdrawable_coin_balance,
+         rule_effective_at,
+         rule_snapshot,
+         status,
+         idempotency_key,
+         request_fingerprint,
+         used_at,
+         used_by_withdrawal_id,
+         expires_at,
+         created_at,
+         updated_at
+       )
+       VALUES (
+         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15, $16, $17, NULL, NULL, $18, $19, $19
+       )
+       RETURNING id,
+                 user_id,
+                 rate_version,
+                 coin_amount,
+                 coin_unit,
+                 vnd_unit,
+                 rounding_mode,
+                 gross_vnd,
+                 fee_vnd,
+                 net_vnd,
+                 withdrawable_eligible,
+                 withdrawable_coin_balance,
+                 rule_effective_at,
+                 rule_snapshot,
+                 status,
+                 idempotency_key,
+                 request_fingerprint,
+                 used_at,
+                 used_by_withdrawal_id,
+                 expires_at,
+                 created_at,
+                 updated_at`,
+      [
+        input.id,
+        input.userId,
+        input.rateVersion,
+        input.coinAmount,
+        input.coinUnit,
+        input.vndUnit,
+        input.roundingMode,
+        input.grossVnd,
+        input.feeVnd,
+        input.netVnd,
+        input.withdrawableEligible,
+        input.withdrawableCoinBalance,
+        input.ruleEffectiveAt,
+        JSON.stringify(input.ruleSnapshot),
+        input.status,
+        input.idempotencyKey,
+        input.requestFingerprint,
+        input.expiresAt,
+        input.now,
+      ],
+    );
+    return rows[0];
+  }
+
+  /**
+   * Danh sách tài khoản ngân hàng của người dùng (`user_bank_account`).
+   */
+  async findUserBankAccounts(
+    manager: EntityManager,
+    userId: number,
+    includeDisabled = false,
+  ): Promise<UserBankAccountRow[]> {
+    const rows: UserBankAccountRow[] = await manager.query(
+      `SELECT id,
+              user_id,
+              bank_bin,
+              bank_name,
+              account_name,
+              account_number_encrypted,
+              account_number_hash,
+              account_last4,
+              masked_account,
+              is_verified,
+              verification_status,
+              verified_at,
+              status,
+              disabled_at,
+              disable_reason,
+              idempotency_key,
+              audit_metadata,
+              created_at,
+              updated_at
+         FROM user_bank_account
+        WHERE user_id = $1
+          AND ($2::boolean = TRUE OR disabled_at IS NULL)
+        ORDER BY created_at DESC, id DESC`,
+      [userId, includeDisabled],
+    );
+    return rows;
+  }
+
+  /**
+   * Đếm số tài khoản ngân hàng đang `ACTIVE` (`disabled_at IS NULL`) của người dùng.
+   */
+  async countActiveUserBankAccounts(
+    manager: EntityManager,
+    userId: number,
+  ): Promise<number> {
+    const rows: Array<{ total: number | string }> = await manager.query(
+      `SELECT COUNT(*)::int AS total
+         FROM user_bank_account
+        WHERE user_id = $1
+          AND disabled_at IS NULL`,
+      [userId],
+    );
+    return Math.max(0, Number(rows[0]?.total ?? 0));
+  }
+
+  /**
+   * Tra cứu tài khoản ngân hàng theo `id` (`UUID`).
+   */
+  async findUserBankAccountById(
+    manager: EntityManager,
+    id: string,
+  ): Promise<UserBankAccountRow | null> {
+    const rows: UserBankAccountRow[] = await manager.query(
+      `SELECT id,
+              user_id,
+              bank_bin,
+              bank_name,
+              account_name,
+              account_number_encrypted,
+              account_number_hash,
+              account_last4,
+              masked_account,
+              is_verified,
+              verification_status,
+              verified_at,
+              status,
+              disabled_at,
+              disable_reason,
+              idempotency_key,
+              audit_metadata,
+              created_at,
+              updated_at
+         FROM user_bank_account
+        WHERE id = $1
+        LIMIT 1`,
+      [id],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Đọc và khóa dòng `user_bank_account` (`FOR UPDATE`).
+   */
+  async findUserBankAccountByIdForUpdate(
+    manager: EntityManager,
+    id: string,
+  ): Promise<UserBankAccountRow | null> {
+    const rows: UserBankAccountRow[] = await manager.query(
+      `SELECT id,
+              user_id,
+              bank_bin,
+              bank_name,
+              account_name,
+              account_number_encrypted,
+              account_number_hash,
+              account_last4,
+              masked_account,
+              is_verified,
+              verification_status,
+              verified_at,
+              status,
+              disabled_at,
+              disable_reason,
+              idempotency_key,
+              audit_metadata,
+              created_at,
+              updated_at
+         FROM user_bank_account
+        WHERE id = $1
+          FOR UPDATE`,
+      [id],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Kiểm tra trùng tài khoản ngân hàng đang `ACTIVE` theo `(user_id, bank_bin, account_number_hash)`.
+   */
+  async findActiveUserBankAccountByDedupe(
+    manager: EntityManager,
+    userId: number,
+    bankBin: string,
+    accountNumberHash: string,
+  ): Promise<UserBankAccountRow | null> {
+    const rows: UserBankAccountRow[] = await manager.query(
+      `SELECT id,
+              user_id,
+              bank_bin,
+              bank_name,
+              account_name,
+              account_number_encrypted,
+              account_number_hash,
+              account_last4,
+              masked_account,
+              is_verified,
+              verification_status,
+              verified_at,
+              status,
+              disabled_at,
+              disable_reason,
+              idempotency_key,
+              audit_metadata,
+              created_at,
+              updated_at
+         FROM user_bank_account
+        WHERE user_id = $1
+          AND bank_bin = $2
+          AND account_number_hash = $3
+          AND disabled_at IS NULL
+        LIMIT 1`,
+      [userId, bankBin, accountNumberHash],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Tra cứu tài khoản ngân hàng theo `(user_id, idempotency_key)`.
+   */
+  async findUserBankAccountByUserAndIdempotencyKey(
+    manager: EntityManager,
+    userId: number,
+    idempotencyKey: string,
+  ): Promise<UserBankAccountRow | null> {
+    const rows: UserBankAccountRow[] = await manager.query(
+      `SELECT id,
+              user_id,
+              bank_bin,
+              bank_name,
+              account_name,
+              account_number_encrypted,
+              account_number_hash,
+              account_last4,
+              masked_account,
+              is_verified,
+              verification_status,
+              verified_at,
+              status,
+              disabled_at,
+              disable_reason,
+              idempotency_key,
+              audit_metadata,
+              created_at,
+              updated_at
+         FROM user_bank_account
+        WHERE user_id = $1
+          AND idempotency_key = $2
+        LIMIT 1`,
+      [userId, idempotencyKey],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Thêm mới tài khoản ngân hàng đã mã hóa `AES-256-GCM` (`enc:v1:...`) vào `user_bank_account`.
+   */
+  async insertUserBankAccount(
+    manager: EntityManager,
+    input: InsertUserBankAccountInput,
+  ): Promise<UserBankAccountRow> {
+    const rows: UserBankAccountRow[] = await manager.query(
+      `INSERT INTO user_bank_account (
+         id,
+         user_id,
+         bank_bin,
+         bank_name,
+         account_name,
+         account_number_encrypted,
+         account_number_hash,
+         account_last4,
+         masked_account,
+         is_verified,
+         verification_status,
+         verified_at,
+         status,
+         disabled_at,
+         disable_reason,
+         idempotency_key,
+         audit_metadata,
+         created_at,
+         updated_at
+       )
+       VALUES (
+         $1, $2, $3, $4, $5, $6, $7, $8, $9, FALSE, 'UNVERIFIED', NULL, 'ACTIVE', NULL, NULL, $10, $11::jsonb, $12, $12
+       )
+       RETURNING id,
+                 user_id,
+                 bank_bin,
+                 bank_name,
+                 account_name,
+                 account_number_encrypted,
+                 account_number_hash,
+                 account_last4,
+                 masked_account,
+                 is_verified,
+                 verification_status,
+                 verified_at,
+                 status,
+                 disabled_at,
+                 disable_reason,
+                 idempotency_key,
+                 audit_metadata,
+                 created_at,
+                 updated_at`,
+      [
+        input.id,
+        input.userId,
+        input.bankBin,
+        input.bankName,
+        input.accountName,
+        input.accountNumberEncrypted,
+        input.accountNumberHash,
+        input.accountLast4,
+        input.maskedAccount,
+        input.idempotencyKey,
+        JSON.stringify(input.auditMetadata),
+        input.now,
+      ],
+    );
+    return rows[0];
+  }
+
+  /**
+   * Vô hiệu hóa mềm (`soft disable`) tài khoản ngân hàng: đặt `status = 'DISABLED'`, `disabled_at = $3`,
+   * tuyệt đối KHÔNG xóa dòng vật lý để bảo toàn bằng chứng đối soát cho các lệnh rút tiền lịch sử.
+   */
+  async softDisableUserBankAccount(
+    manager: EntityManager,
+    input: {
+      id: string;
+      userId: number;
+      disableReason: string | null;
+      now: Date;
+    },
+  ): Promise<UserBankAccountRow | null> {
+    const rows: UserBankAccountRow[] = await manager.query(
+      `UPDATE user_bank_account
+          SET status = 'DISABLED',
+              disabled_at = COALESCE(disabled_at, $3),
+              disable_reason = COALESCE($4, disable_reason),
+              updated_at = $3
+        WHERE id = $1
+          AND user_id = $2
+      RETURNING id,
+                user_id,
+                bank_bin,
+                bank_name,
+                account_name,
+                account_number_encrypted,
+                account_number_hash,
+                account_last4,
+                masked_account,
+                is_verified,
+                verification_status,
+                verified_at,
+                status,
+                disabled_at,
+                disable_reason,
+                idempotency_key,
+                audit_metadata,
+                created_at,
+                updated_at`,
+      [input.id, input.userId, input.now, input.disableReason],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Đọc và khóa dòng `coin_conversion_quote` (`FOR UPDATE`) khi tạo lệnh rút tiền.
+   */
+  async findCoinConversionQuoteByIdForUpdate(
+    manager: EntityManager,
+    quoteId: string,
+  ): Promise<CoinConversionQuoteRow | null> {
+    const rows: CoinConversionQuoteRow[] = await manager.query(
+      `SELECT id,
+              user_id,
+              rate_version,
+              coin_amount,
+              coin_unit,
+              vnd_unit,
+              rounding_mode,
+              gross_vnd,
+              fee_vnd,
+              net_vnd,
+              withdrawable_eligible,
+              withdrawable_coin_balance,
+              rule_effective_at,
+              rule_snapshot,
+              status,
+              idempotency_key,
+              request_fingerprint,
+              used_at,
+              used_by_withdrawal_id,
+              expires_at,
+              created_at,
+              updated_at
+         FROM coin_conversion_quote
+        WHERE id = $1
+          FOR UPDATE`,
+      [quoteId],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Đánh dấu báo giá quy đổi đã được sử dụng (`status = 'USED'`) bởi lệnh rút tiền `withdrawalId`.
+   */
+  async markCoinConversionQuoteUsed(
+    manager: EntityManager,
+    input: {
+      quoteId: string;
+      withdrawalId: string;
+      now: Date;
+    },
+  ): Promise<CoinConversionQuoteRow | null> {
+    const rows: CoinConversionQuoteRow[] = await manager.query(
+      `UPDATE coin_conversion_quote
+          SET status = 'USED',
+              used_at = $2,
+              used_by_withdrawal_id = $3,
+              updated_at = $2
+        WHERE id = $1
+          AND status = 'ACTIVE'
+      RETURNING id,
+                user_id,
+                rate_version,
+                coin_amount,
+                coin_unit,
+                vnd_unit,
+                rounding_mode,
+                gross_vnd,
+                fee_vnd,
+                net_vnd,
+                withdrawable_eligible,
+                withdrawable_coin_balance,
+                rule_effective_at,
+                rule_snapshot,
+                status,
+                idempotency_key,
+                request_fingerprint,
+                used_at,
+                used_by_withdrawal_id,
+                expires_at,
+                created_at,
+                updated_at`,
+      [input.quoteId, input.now, input.withdrawalId],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Khóa số lượng Coin (`available_coin -> locked_coin`) nguyên tử trên `user_wallet` và tạo bản ghi
+   * giữ chỗ `coin_reservation` (`status = 'ACTIVE'`, `purpose = 'COIN_WITHDRAWAL'`).
+   * Tuyệt đối KHÔNG ghi `coin_ledger` với `amount = 0`.
+   */
+  async lockWalletCoinsForWithdrawal(
+    manager: EntityManager,
+    input: {
+      reservationId: string;
+      userId: number;
+      coinAmount: number;
+      withdrawalId: string;
+      idempotencyKey: string;
+      requestFingerprint: string;
+      now: Date;
+    },
+  ): Promise<{
+    coinBalance: number;
+    lockedCoin: number;
+    availableCoin: number;
+  } | null> {
+    const walletRows: Array<{
+      coin_balance: number | string;
+      locked_coin: number | string;
+      available_coin: number | string;
+    }> = await manager.query(
+      `UPDATE user_wallet
+          SET locked_coin = locked_coin + $2,
+              version = version + 1,
+              updated_at = $3
+        WHERE user_id = $1
+          AND coin_balance - locked_coin >= $2
+      RETURNING coin_balance,
+                locked_coin,
+                (coin_balance - locked_coin) AS available_coin`,
+      [input.userId, input.coinAmount, input.now],
+    );
+    if (!walletRows[0]) {
+      return null;
+    }
+
+    await manager.query(
+      `INSERT INTO coin_reservation (
+         id,
+         user_id,
+         amount,
+         status,
+         purpose,
+         ref_type,
+         ref_id,
+         idempotency_key,
+         request_fingerprint,
+         version,
+         created_at,
+         updated_at
+       )
+       VALUES ($1, $2, $3, 'ACTIVE', 'COIN_WITHDRAWAL', 'WITHDRAWAL_REQUEST', $4, $5, $6, 1, $7, $7)`,
+      [
+        input.reservationId,
+        input.userId,
+        input.coinAmount,
+        input.withdrawalId,
+        input.idempotencyKey,
+        input.requestFingerprint,
+        input.now,
+      ],
+    );
+
+    const coinBalance = Number(walletRows[0].coin_balance);
+    const lockedCoin = Number(walletRows[0].locked_coin);
+    return {
+      coinBalance,
+      lockedCoin,
+      availableCoin: Math.max(0, coinBalance - lockedCoin),
+    };
+  }
+
+  /**
+   * Tổng số Coin đã được giữ chỗ hoặc chi trả trong các yêu cầu rút tiền (`PENDING`, `APPROVED`, `PROCESSING_PAYOUT`, `PAID`)
+   * của người dùng để trừ khỏi tổng `eligibleCredits` từ nguồn được phép rút.
+   */
+  async sumCommittedWithdrawalCoins(
+    manager: EntityManager,
+    userId: number,
+  ): Promise<number> {
+    try {
+      const rows: Array<{ committed_coins: number | string | null }> =
+        await manager.query(
+          `SELECT COALESCE(SUM(cwr.coin_amount), 0)::bigint AS committed_coins
+             FROM coin_withdrawal_request cwr
+            WHERE cwr.user_id = $1
+              AND cwr.status IN ('PENDING', 'APPROVED', 'PROCESSING_PAYOUT', 'PAID')`,
+          [userId],
+        );
+      return Math.max(0, Number(rows[0]?.committed_coins ?? 0));
+    } catch (error: unknown) {
+      const code = pgErrorCode(error);
+      if (code === '42P01' || code === '42703') {
+        return 0;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Thống kê hạn mức rút tiền trong ngày và thời điểm tạo lệnh rút tiền gần nhất của `userId`.
+   */
+  async getWithdrawalDailyStats(
+    manager: EntityManager,
+    userId: number,
+    dayStartUtc: Date,
+  ): Promise<{
+    totalCoinToday: number;
+    countToday: number;
+    lastWithdrawalCreatedAt: Date | null;
+  }> {
+    const rows: Array<{
+      total_coin_today: number | string | null;
+      count_today: number | string | null;
+      last_created_at: Date | string | null;
+    }> = await manager.query(
+      `SELECT COALESCE(
+                SUM(CASE WHEN cwr.created_at >= $2 AND cwr.status NOT IN ('REJECTED', 'AUTO_REJECTED', 'FAILED', 'CANCELLED') THEN cwr.coin_amount ELSE 0 END),
+                0
+              )::bigint AS total_coin_today,
+              COUNT(CASE WHEN cwr.created_at >= $2 AND cwr.status NOT IN ('REJECTED', 'AUTO_REJECTED', 'FAILED', 'CANCELLED') THEN 1 END)::int AS count_today,
+              MAX(cwr.created_at) AS last_created_at
+         FROM coin_withdrawal_request cwr
+        WHERE cwr.user_id = $1`,
+      [userId, dayStartUtc],
+    );
+    return {
+      totalCoinToday: Math.max(0, Number(rows[0]?.total_coin_today ?? 0)),
+      countToday: Math.max(0, Number(rows[0]?.count_today ?? 0)),
+      lastWithdrawalCreatedAt: rows[0]?.last_created_at
+        ? new Date(rows[0].last_created_at)
+        : null,
+    };
+  }
+
+  /**
+   * Tìm yêu cầu rút tiền theo `(user_id, idempotency_key)` để phục vụ Idempotent Replay.
+   */
+  async findCoinWithdrawalByUserAndIdempotencyKey(
+    manager: EntityManager,
+    userId: number,
+    idempotencyKey: string,
+  ): Promise<CoinWithdrawalRequestRow | null> {
+    const rows: CoinWithdrawalRequestRow[] = await manager.query(
+      `SELECT id,
+              user_id,
+              quote_id,
+              bank_account_id,
+              reservation_id,
+              coin_amount,
+              rate_version,
+              coin_unit,
+              vnd_unit,
+              gross_vnd,
+              fee_vnd,
+              net_vnd,
+              status,
+              bank_account_snapshot,
+              quote_snapshot,
+              timeline,
+              reject_reason,
+              reviewed_by_admin_id,
+              reviewed_at,
+              completed_at,
+              paid_at,
+              pending_expire_at,
+              bank_transfer_reference,
+              payout_evidence,
+              capture_ledger_id,
+              idempotency_key,
+              request_fingerprint,
+              version,
+              created_at,
+              updated_at
+         FROM coin_withdrawal_request
+        WHERE user_id = $1
+          AND idempotency_key = $2
+        LIMIT 1`,
+      [userId, idempotencyKey],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Tìm yêu cầu rút tiền theo `quote_id`.
+   */
+  async findCoinWithdrawalByQuoteId(
+    manager: EntityManager,
+    quoteId: string,
+  ): Promise<CoinWithdrawalRequestRow | null> {
+    const rows: CoinWithdrawalRequestRow[] = await manager.query(
+      `SELECT id,
+              user_id,
+              quote_id,
+              bank_account_id,
+              reservation_id,
+              coin_amount,
+              rate_version,
+              coin_unit,
+              vnd_unit,
+              gross_vnd,
+              fee_vnd,
+              net_vnd,
+              status,
+              bank_account_snapshot,
+              quote_snapshot,
+              timeline,
+              reject_reason,
+              reviewed_by_admin_id,
+              reviewed_at,
+              completed_at,
+              paid_at,
+              pending_expire_at,
+              bank_transfer_reference,
+              payout_evidence,
+              capture_ledger_id,
+              idempotency_key,
+              request_fingerprint,
+              version,
+              created_at,
+              updated_at
+         FROM coin_withdrawal_request
+        WHERE quote_id = $1
+        LIMIT 1`,
+      [quoteId],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Tìm yêu cầu rút tiền theo `id` (`UUID`).
+   */
+  async findCoinWithdrawalById(
+    manager: EntityManager,
+    id: string,
+  ): Promise<CoinWithdrawalRequestRow | null> {
+    const rows: CoinWithdrawalRequestRow[] = await manager.query(
+      `SELECT id,
+              user_id,
+              quote_id,
+              bank_account_id,
+              reservation_id,
+              coin_amount,
+              rate_version,
+              coin_unit,
+              vnd_unit,
+              gross_vnd,
+              fee_vnd,
+              net_vnd,
+              status,
+              bank_account_snapshot,
+              quote_snapshot,
+              timeline,
+              reject_reason,
+              reviewed_by_admin_id,
+              reviewed_at,
+              completed_at,
+              paid_at,
+              pending_expire_at,
+              bank_transfer_reference,
+              payout_evidence,
+              capture_ledger_id,
+              idempotency_key,
+              request_fingerprint,
+              version,
+              created_at,
+              updated_at
+         FROM coin_withdrawal_request
+        WHERE id = $1
+        LIMIT 1`,
+      [id],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Đọc và khóa dòng `coin_withdrawal_request` (`FOR UPDATE`) để chuyển trạng thái nguyên tử.
+   */
+  async findCoinWithdrawalByIdForUpdate(
+    manager: EntityManager,
+    id: string,
+  ): Promise<CoinWithdrawalRequestRow | null> {
+    const rows: CoinWithdrawalRequestRow[] = await manager.query(
+      `SELECT id,
+              user_id,
+              quote_id,
+              bank_account_id,
+              reservation_id,
+              coin_amount,
+              rate_version,
+              coin_unit,
+              vnd_unit,
+              gross_vnd,
+              fee_vnd,
+              net_vnd,
+              status,
+              bank_account_snapshot,
+              quote_snapshot,
+              timeline,
+              reject_reason,
+              reviewed_by_admin_id,
+              reviewed_at,
+              completed_at,
+              paid_at,
+              pending_expire_at,
+              bank_transfer_reference,
+              payout_evidence,
+              capture_ledger_id,
+              idempotency_key,
+              request_fingerprint,
+              version,
+              created_at,
+              updated_at
+         FROM coin_withdrawal_request
+        WHERE id = $1
+          FOR UPDATE`,
+      [id],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Tạo bản ghi yêu cầu rút tiền (`coin_withdrawal_request`) ở trạng thái `PENDING`.
+   */
+  async insertCoinWithdrawalRequest(
+    manager: EntityManager,
+    input: InsertCoinWithdrawalRequestInput,
+  ): Promise<CoinWithdrawalRequestRow> {
+    const rows: CoinWithdrawalRequestRow[] = await manager.query(
+      `INSERT INTO coin_withdrawal_request (
+         id,
+         user_id,
+         quote_id,
+         bank_account_id,
+         reservation_id,
+         coin_amount,
+         rate_version,
+         coin_unit,
+         vnd_unit,
+         gross_vnd,
+         fee_vnd,
+         net_vnd,
+         status,
+         bank_account_snapshot,
+         quote_snapshot,
+         timeline,
+         reject_reason,
+         reviewed_by_admin_id,
+         reviewed_at,
+         completed_at,
+         paid_at,
+         pending_expire_at,
+         bank_transfer_reference,
+         payout_evidence,
+         capture_ledger_id,
+         idempotency_key,
+         request_fingerprint,
+         version,
+         created_at,
+         updated_at
+       )
+       VALUES (
+         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'PENDING',
+         $13::jsonb, $14::jsonb, $15::jsonb, NULL, NULL, NULL, NULL, NULL, $16, NULL, NULL, NULL, $17, $18, 1, $19, $19
+       )
+       RETURNING id,
+                 user_id,
+                 quote_id,
+                 bank_account_id,
+                 reservation_id,
+                 coin_amount,
+                 rate_version,
+                 coin_unit,
+                 vnd_unit,
+                 gross_vnd,
+                 fee_vnd,
+                 net_vnd,
+                 status,
+                 bank_account_snapshot,
+                 quote_snapshot,
+                 timeline,
+                 reject_reason,
+                 reviewed_by_admin_id,
+                 reviewed_at,
+                 completed_at,
+                 paid_at,
+                 pending_expire_at,
+                 bank_transfer_reference,
+                 payout_evidence,
+                 capture_ledger_id,
+                 idempotency_key,
+                 request_fingerprint,
+                 version,
+                 created_at,
+                 updated_at`,
+      [
+        input.id,
+        input.userId,
+        input.quoteId,
+        input.bankAccountId,
+        input.reservationId,
+        input.coinAmount,
+        input.rateVersion,
+        input.coinUnit,
+        input.vndUnit,
+        input.grossVnd,
+        input.feeVnd,
+        input.netVnd,
+        JSON.stringify(input.bankAccountSnapshot),
+        JSON.stringify(input.quoteSnapshot),
+        JSON.stringify(input.timeline),
+        input.pendingExpireAt ?? null,
+        input.idempotencyKey,
+        input.requestFingerprint,
+        input.now,
+      ],
+    );
+    return rows[0];
+  }
+
+  /**
+   * Danh sách yêu cầu rút tiền của chính chủ (`userId`) có phân trang và lọc `status`.
+   */
+  async findOwnerCoinWithdrawalsPage(
+    manager: EntityManager,
+    input: {
+      userId: number;
+      page: number;
+      limit: number;
+      status?: string;
+    },
+  ): Promise<{ rows: CoinWithdrawalRequestRow[]; total: number }> {
+    const offset = (input.page - 1) * input.limit;
+    const statusParam = input.status ?? null;
+
+    const countRows: Array<{ total: number | string }> = await manager.query(
+      `SELECT COUNT(*)::int AS total
+         FROM coin_withdrawal_request cwr
+        WHERE cwr.user_id = $1
+          AND ($2::varchar IS NULL OR cwr.status = $2::varchar)`,
+      [input.userId, statusParam],
+    );
+
+    const rows: CoinWithdrawalRequestRow[] = await manager.query(
+      `SELECT cwr.id,
+              cwr.user_id,
+              cwr.quote_id,
+              cwr.bank_account_id,
+              cwr.reservation_id,
+              cwr.coin_amount,
+              cwr.rate_version,
+              cwr.coin_unit,
+              cwr.vnd_unit,
+              cwr.gross_vnd,
+              cwr.fee_vnd,
+              cwr.net_vnd,
+              cwr.status,
+              cwr.bank_account_snapshot,
+              cwr.quote_snapshot,
+              cwr.timeline,
+              cwr.reject_reason,
+              cwr.reviewed_by_admin_id,
+              cwr.reviewed_at,
+              cwr.completed_at,
+              cwr.paid_at,
+              cwr.pending_expire_at,
+              cwr.bank_transfer_reference,
+              cwr.payout_evidence,
+              cwr.capture_ledger_id,
+              cwr.idempotency_key,
+              cwr.request_fingerprint,
+              cwr.version,
+              cwr.created_at,
+              cwr.updated_at
+         FROM coin_withdrawal_request cwr
+        WHERE cwr.user_id = $1
+          AND ($2::varchar IS NULL OR cwr.status = $2::varchar)
+        ORDER BY cwr.created_at DESC, cwr.id DESC
+        LIMIT $3 OFFSET $4`,
+      [input.userId, statusParam, input.limit, offset],
+    );
+
+    return {
+      rows,
+      total: Math.max(0, Number(countRows[0]?.total ?? 0)),
+    };
+  }
+
+  /**
+   * Danh sách yêu cầu rút tiền cho Admin (`GET /api/v1/admin/withdrawals`) có phân trang và lọc `status`, `userId`, `search`.
+   */
+  async findAdminCoinWithdrawalsPage(
+    manager: EntityManager,
+    input: {
+      page: number;
+      limit: number;
+      status?: string;
+      userId?: number;
+      search?: string;
+    },
+  ): Promise<{ rows: CoinWithdrawalRequestRow[]; total: number }> {
+    const offset = (input.page - 1) * input.limit;
+    const statusParam = input.status ?? null;
+    const userIdParam = input.userId !== undefined ? input.userId : null;
+    const searchParam =
+      input.search && input.search.trim().length > 0
+        ? input.search.trim()
+        : null;
+
+    const countRows: Array<{ total: number | string }> = await manager.query(
+      `SELECT COUNT(*)::int AS total
+         FROM coin_withdrawal_request cwr
+        WHERE ($1::varchar IS NULL OR cwr.status = $1::varchar)
+          AND ($2::bigint IS NULL OR cwr.user_id = $2::bigint)
+          AND (
+            $3::varchar IS NULL
+            OR cwr.id::text ILIKE '%' || $3::varchar || '%'
+            OR COALESCE(cwr.bank_transfer_reference, '') ILIKE '%' || $3::varchar || '%'
+          )`,
+      [statusParam, userIdParam, searchParam],
+    );
+
+    const rows: CoinWithdrawalRequestRow[] = await manager.query(
+      `SELECT cwr.id,
+              cwr.user_id,
+              cwr.quote_id,
+              cwr.bank_account_id,
+              cwr.reservation_id,
+              cwr.coin_amount,
+              cwr.rate_version,
+              cwr.coin_unit,
+              cwr.vnd_unit,
+              cwr.gross_vnd,
+              cwr.fee_vnd,
+              cwr.net_vnd,
+              cwr.status,
+              cwr.bank_account_snapshot,
+              cwr.quote_snapshot,
+              cwr.timeline,
+              cwr.reject_reason,
+              cwr.reviewed_by_admin_id,
+              cwr.reviewed_at,
+              cwr.completed_at,
+              cwr.paid_at,
+              cwr.pending_expire_at,
+              cwr.bank_transfer_reference,
+              cwr.payout_evidence,
+              cwr.capture_ledger_id,
+              cwr.idempotency_key,
+              cwr.request_fingerprint,
+              cwr.version,
+              cwr.created_at,
+              cwr.updated_at
+         FROM coin_withdrawal_request cwr
+        WHERE ($1::varchar IS NULL OR cwr.status = $1::varchar)
+          AND ($2::bigint IS NULL OR cwr.user_id = $2::bigint)
+          AND (
+            $3::varchar IS NULL
+            OR cwr.id::text ILIKE '%' || $3::varchar || '%'
+            OR COALESCE(cwr.bank_transfer_reference, '') ILIKE '%' || $3::varchar || '%'
+          )
+        ORDER BY cwr.created_at DESC, cwr.id DESC
+        LIMIT $4 OFFSET $5`,
+      [statusParam, userIdParam, searchParam, input.limit, offset],
+    );
+
+    return {
+      rows,
+      total: Math.max(0, Number(countRows[0]?.total ?? 0)),
+    };
+  }
+
+  /**
+   * Tra cứu yêu cầu rút tiền theo mã tham chiếu chuyển khoản ngân hàng (`bank_transfer_reference`)
+   * để đảm bảo tính duy nhất toàn cục chống gắn trùng mã chuyển khoản cho 2 lệnh rút tiền.
+   */
+  async findCoinWithdrawalByTransferReference(
+    manager: EntityManager,
+    bankTransferReference: string,
+  ): Promise<CoinWithdrawalRequestRow | null> {
+    const rows: CoinWithdrawalRequestRow[] = await manager.query(
+      `SELECT id,
+              user_id,
+              quote_id,
+              bank_account_id,
+              reservation_id,
+              coin_amount,
+              rate_version,
+              coin_unit,
+              vnd_unit,
+              gross_vnd,
+              fee_vnd,
+              net_vnd,
+              status,
+              bank_account_snapshot,
+              quote_snapshot,
+              timeline,
+              reject_reason,
+              reviewed_by_admin_id,
+              reviewed_at,
+              completed_at,
+              paid_at,
+              pending_expire_at,
+              bank_transfer_reference,
+              payout_evidence,
+              capture_ledger_id,
+              idempotency_key,
+              request_fingerprint,
+              version,
+              created_at,
+              updated_at
+         FROM coin_withdrawal_request
+        WHERE bank_transfer_reference = $1
+        LIMIT 1`,
+      [bankTransferReference],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Mở khóa (`locked_coin -> available_coin`) đúng 1 lần khi Admin từ chối yêu cầu rút tiền (`PENDING -> REJECTED`).
+   * Bảo vệ bằng CAS trạng thái `coin_reservation.status = 'ACTIVE' -> 'RELEASED'`.
+   */
+  async unlockWalletCoinsForRejectedWithdrawal(
+    manager: EntityManager,
+    input: {
+      userId: number;
+      reservationId: string;
+      coinAmount: number;
+      now: Date;
+    },
+  ): Promise<{
+    coinBalance: number;
+    lockedCoin: number;
+    availableCoin: number;
+  } | null> {
+    const reservationRows: Array<{
+      id: string;
+      status: string;
+      amount: number | string;
+    }> = await manager.query(
+      `UPDATE coin_reservation
+          SET status = 'RELEASED',
+              released_at = $2,
+              version = version + 1,
+              updated_at = $2
+        WHERE id = $1
+          AND status = 'ACTIVE'
+      RETURNING id, status, amount`,
+      [input.reservationId, input.now],
+    );
+    if (!reservationRows[0]) {
+      return null;
+    }
+
+    const walletRows: Array<{
+      coin_balance: number | string;
+      locked_coin: number | string;
+      available_coin: number | string;
+    }> = await manager.query(
+      `UPDATE user_wallet
+          SET locked_coin = locked_coin - $2,
+              version = version + 1,
+              updated_at = $3
+        WHERE user_id = $1
+          AND locked_coin >= $2
+      RETURNING coin_balance,
+                locked_coin,
+                (coin_balance - locked_coin) AS available_coin`,
+      [input.userId, input.coinAmount, input.now],
+    );
+    if (!walletRows[0]) {
+      return null;
+    }
+
+    const coinBalance = Number(walletRows[0].coin_balance);
+    const lockedCoin = Number(walletRows[0].locked_coin);
+    return {
+      coinBalance,
+      lockedCoin,
+      availableCoin: Math.max(0, coinBalance - lockedCoin),
+    };
+  }
+
+  /**
+   * Trừ dứt điểm (`capture`) số Coin đã khóa khi Admin xác nhận đã chuyển khoản thành công (`PROCESSING_PAYOUT -> PAID`):
+   * - Giảm đồng thời `coin_balance` (tổng) và `locked_coin` đúng 1 lần (KHÔNG hoàn ngược về `available_coin`).
+   * - Ghi 1 dòng sổ cái âm (`amount = -coinAmount`, `reason_code = 'COIN_WITHDRAWAL'`).
+   * - Đánh dấu `coin_reservation.status = 'CAPTURED'` kèm `capture_ledger_id`.
+   */
+  async captureWalletCoinsForPaidWithdrawal(
+    manager: EntityManager,
+    input: {
+      userId: number;
+      reservationId: string;
+      withdrawalId: string;
+      coinAmount: number;
+      bankTransferReference: string;
+      now: Date;
+    },
+  ): Promise<{
+    coinBalance: number;
+    lockedCoin: number;
+    availableCoin: number;
+    captureLedgerId: string;
+  } | null> {
+    const reservationLockRows: Array<{
+      id: string;
+      status: string;
+    }> = await manager.query(
+      `SELECT id, status
+         FROM coin_reservation
+        WHERE id = $1
+          FOR UPDATE`,
+      [input.reservationId],
+    );
+    if (!reservationLockRows[0] || reservationLockRows[0].status !== 'ACTIVE') {
+      return null;
+    }
+
+    const walletRows: Array<{
+      coin_balance: number | string;
+      locked_coin: number | string;
+      available_coin: number | string;
+    }> = await manager.query(
+      `UPDATE user_wallet
+          SET coin_balance = coin_balance - $2,
+              locked_coin = locked_coin - $2,
+              version = version + 1,
+              updated_at = $3
+        WHERE user_id = $1
+          AND locked_coin >= $2
+          AND coin_balance >= $2
+      RETURNING coin_balance,
+                locked_coin,
+                (coin_balance - locked_coin) AS available_coin`,
+      [input.userId, input.coinAmount, input.now],
+    );
+    if (!walletRows[0]) {
+      return null;
+    }
+
+    const coinBalance = Number(walletRows[0].coin_balance);
+    const lockedCoin = Number(walletRows[0].locked_coin);
+    const availableCoin = Math.max(0, coinBalance - lockedCoin);
+
+    const ledgerIdempotencyKey = `withdrawal-paid:${input.withdrawalId}`;
+    const ledgerRows: Array<{ id: number | string }> = await manager.query(
+      `INSERT INTO coin_ledger (
+         user_id,
+         amount,
+         balance_after,
+         reason_code,
+         ref_type,
+         ref_id,
+         idempotency_key,
+         description,
+         metadata,
+         created_at
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10)
+       RETURNING id`,
+      [
+        input.userId,
+        -Math.abs(input.coinAmount),
+        coinBalance,
+        'COIN_WITHDRAWAL',
+        'WITHDRAWAL',
+        input.withdrawalId,
+        ledgerIdempotencyKey,
+        `Chi trả rút tiền hoàn tất (${input.coinAmount} Gift Coin)`,
+        JSON.stringify({
+          withdrawalId: input.withdrawalId,
+          reservationId: input.reservationId,
+          bankTransferReference: input.bankTransferReference,
+        }),
+        input.now,
+      ],
+    );
+    const captureLedgerId = String(ledgerRows[0].id);
+
+    const updatedReservationRows: Array<{ id: string }> = await manager.query(
+      `UPDATE coin_reservation
+          SET status = 'CAPTURED',
+              capture_ledger_id = $2,
+              captured_at = $3,
+              version = version + 1,
+              updated_at = $3
+        WHERE id = $1
+          AND status = 'ACTIVE'
+      RETURNING id`,
+      [input.reservationId, Number(captureLedgerId), input.now],
+    );
+    if (!updatedReservationRows[0]) {
+      return null;
+    }
+
+    return {
+      coinBalance,
+      lockedCoin,
+      availableCoin,
+      captureLedgerId,
+    };
+  }
+
+  /**
+   * Cập nhật trạng thái yêu cầu rút tiền bằng CAS (`WHERE id = $1 AND status = $2 AND version = $3`).
+   */
+  async updateCoinWithdrawalStateCas(
+    manager: EntityManager,
+    input: UpdateCoinWithdrawalStateCasInput,
+  ): Promise<CoinWithdrawalRequestRow | null> {
+    const rows: CoinWithdrawalRequestRow[] = await manager.query(
+      `UPDATE coin_withdrawal_request
+          SET status = $4,
+              timeline = $5::jsonb,
+              reject_reason = $6,
+              reviewed_by_admin_id = $7,
+              reviewed_at = $8,
+              completed_at = $9,
+              paid_at = $10,
+              bank_transfer_reference = $11,
+              payout_evidence = $12::jsonb,
+              capture_ledger_id = $13,
+              version = version + 1,
+              updated_at = $14
+        WHERE id = $1
+          AND status = $2
+          AND version = $3
+      RETURNING id,
+                user_id,
+                quote_id,
+                bank_account_id,
+                reservation_id,
+                coin_amount,
+                rate_version,
+                coin_unit,
+                vnd_unit,
+                gross_vnd,
+                fee_vnd,
+                net_vnd,
+                status,
+                bank_account_snapshot,
+                quote_snapshot,
+                timeline,
+                reject_reason,
+                reviewed_by_admin_id,
+                reviewed_at,
+                completed_at,
+                paid_at,
+                pending_expire_at,
+                bank_transfer_reference,
+                payout_evidence,
+                capture_ledger_id,
+                idempotency_key,
+                request_fingerprint,
+                version,
+                created_at,
+                updated_at`,
+      [
+        input.id,
+        input.fromStatus,
+        input.expectedVersion,
+        input.toStatus,
+        JSON.stringify(input.timeline),
+        input.rejectReason,
+        input.reviewedByAdminId,
+        input.reviewedAt,
+        input.completedAt,
+        input.paidAt,
+        input.bankTransferReference,
+        input.payoutEvidence ? JSON.stringify(input.payoutEvidence) : null,
+        input.captureLedgerId !== null ? Number(input.captureLedgerId) : null,
+        input.now,
+      ],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Đọc giao dịch chi trả ngân hàng (`coin_payout_transaction`) mới nhất gắn với `withdrawalId`.
+   */
+  async findCoinPayoutTransactionByWithdrawalId(
+    manager: EntityManager,
+    withdrawalId: string,
+  ): Promise<CoinPayoutTransactionRow | null> {
+    const rows: CoinPayoutTransactionRow[] = await manager.query(
+      `SELECT id,
+              withdrawal_id,
+              user_id,
+              provider,
+              provider_tx_id,
+              amount_vnd,
+              status,
+              beneficiary_snapshot,
+              provider_payload,
+              error_code,
+              error_message,
+              idempotency_key,
+              initiated_at,
+              completed_at,
+              created_at,
+              updated_at
+         FROM coin_payout_transaction
+        WHERE withdrawal_id = $1
+        ORDER BY created_at DESC, id DESC
+        LIMIT 1`,
+      [withdrawalId],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Tạo mới hoặc cập nhật giao dịch chi trả ngân hàng (`coin_payout_transaction`) gắn với `withdrawal_id`.
+   */
+  async upsertCoinPayoutTransaction(
+    manager: EntityManager,
+    input: UpsertCoinPayoutTransactionInput,
+  ): Promise<CoinPayoutTransactionRow> {
+    const existing = await this.findCoinPayoutTransactionByWithdrawalId(
+      manager,
+      input.withdrawalId,
+    );
+    if (!existing) {
+      const rows: CoinPayoutTransactionRow[] = await manager.query(
+        `INSERT INTO coin_payout_transaction (
+           id,
+           withdrawal_id,
+           user_id,
+           provider,
+           provider_tx_id,
+           amount_vnd,
+           status,
+           beneficiary_snapshot,
+           provider_payload,
+           error_code,
+           error_message,
+           idempotency_key,
+           initiated_at,
+           completed_at,
+           created_at,
+           updated_at
+         )
+         VALUES (
+           $1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11, $12, $13, $14, $15, $15
+         )
+         RETURNING id,
+                   withdrawal_id,
+                   user_id,
+                   provider,
+                   provider_tx_id,
+                   amount_vnd,
+                   status,
+                   beneficiary_snapshot,
+                   provider_payload,
+                   error_code,
+                   error_message,
+                   idempotency_key,
+                   initiated_at,
+                   completed_at,
+                   created_at,
+                   updated_at`,
+        [
+          input.id,
+          input.withdrawalId,
+          input.userId,
+          input.provider,
+          input.providerTxId,
+          input.amountVnd,
+          input.status,
+          JSON.stringify(input.beneficiarySnapshot),
+          input.providerPayload ? JSON.stringify(input.providerPayload) : null,
+          input.errorCode,
+          input.errorMessage,
+          input.idempotencyKey,
+          input.initiatedAt,
+          input.completedAt,
+          input.now,
+        ],
+      );
+      return rows[0];
+    }
+
+    const rows: CoinPayoutTransactionRow[] = await manager.query(
+      `UPDATE coin_payout_transaction
+          SET provider = $2,
+              provider_tx_id = $3,
+              status = $4,
+              beneficiary_snapshot = $5::jsonb,
+              provider_payload = $6::jsonb,
+              error_code = $7,
+              error_message = $8,
+              completed_at = $9,
+              updated_at = $10
+        WHERE id = $1
+      RETURNING id,
+                withdrawal_id,
+                user_id,
+                provider,
+                provider_tx_id,
+                amount_vnd,
+                status,
+                beneficiary_snapshot,
+                provider_payload,
+                error_code,
+                error_message,
+                idempotency_key,
+                initiated_at,
+                completed_at,
+                created_at,
+                updated_at`,
+      [
+        existing.id,
+        input.provider,
+        input.providerTxId,
+        input.status,
+        JSON.stringify(input.beneficiarySnapshot),
+        input.providerPayload ? JSON.stringify(input.providerPayload) : null,
+        input.errorCode,
+        input.errorMessage,
+        input.completedAt,
+        input.now,
+      ],
+    );
+    return rows[0];
+  }
+
+  /**
+   * Thuê khóa điều phối (`DB lease`) trong `withdrawal_auto_reject_job_lease` để bảo vệ multi-instance:
+   * Chỉ cho phép 1 worker chiếm lease khi chưa có lease hoặc `lease_until <= now` (hoặc cùng `worker_id`).
+   */
+  async acquireWithdrawalAutoRejectJobLease(
+    manager: EntityManager,
+    input: {
+      jobName: string;
+      workerId: string;
+      now: Date;
+      leaseUntil: Date;
+    },
+  ): Promise<{ acquired: boolean; holderWorkerId: string | null }> {
+    const existingRows: Array<{
+      job_name: string;
+      worker_id: string | null;
+      lease_until: Date | string | null;
+      version: number | string;
+    }> = await manager.query(
+      `SELECT job_name, worker_id, lease_until, version
+         FROM withdrawal_auto_reject_job_lease
+        WHERE job_name = $1
+          FOR UPDATE`,
+      [input.jobName],
+    );
+
+    if (!existingRows[0]) {
+      const insertedRows: Array<{ job_name: string; worker_id: string }> =
+        await manager.query(
+          `INSERT INTO withdrawal_auto_reject_job_lease (
+             job_name,
+             worker_id,
+             lease_until,
+             last_run_at,
+             last_updated_count,
+             last_error_count,
+             version,
+             updated_at
+           )
+           VALUES ($1, $2, $3, $4, 0, 0, 1, $4)
+           ON CONFLICT (job_name) DO NOTHING
+           RETURNING job_name, worker_id`,
+          [input.jobName, input.workerId, input.leaseUntil, input.now],
+        );
+      if (insertedRows[0]) {
+        return { acquired: true, holderWorkerId: input.workerId };
+      }
+      return { acquired: false, holderWorkerId: null };
+    }
+
+    const row = existingRows[0];
+    const currentLeaseUntil = row.lease_until
+      ? new Date(row.lease_until)
+      : null;
+    const isExpired =
+      !currentLeaseUntil || currentLeaseUntil.getTime() <= input.now.getTime();
+    if (!isExpired && row.worker_id && row.worker_id !== input.workerId) {
+      return { acquired: false, holderWorkerId: row.worker_id };
+    }
+
+    const updatedRows: Array<{ job_name: string; worker_id: string }> =
+      await manager.query(
+        `UPDATE withdrawal_auto_reject_job_lease
+            SET worker_id = $2,
+                lease_until = $3,
+                last_run_at = $4,
+                version = version + 1,
+                updated_at = $4
+          WHERE job_name = $1
+            AND version = $5
+        RETURNING job_name, worker_id`,
+        [
+          input.jobName,
+          input.workerId,
+          input.leaseUntil,
+          input.now,
+          Number(row.version),
+        ],
+      );
+    if (!updatedRows[0]) {
+      return { acquired: false, holderWorkerId: row.worker_id ?? null };
+    }
+    return { acquired: true, holderWorkerId: input.workerId };
+  }
+
+  /**
+   * Nhả khóa điều phối (`lease_until = $3`) và ghi nhận số lượng cập nhật/lỗi của lần chạy job.
+   */
+  async releaseWithdrawalAutoRejectJobLease(
+    manager: EntityManager,
+    input: {
+      jobName: string;
+      workerId: string;
+      updatedCount: number;
+      errorCount: number;
+      now: Date;
+    },
+  ): Promise<void> {
+    await manager.query(
+      `UPDATE withdrawal_auto_reject_job_lease
+          SET lease_until = $3,
+              last_run_at = $3,
+              last_updated_count = $4,
+              last_error_count = $5,
+              version = version + 1,
+              updated_at = $3
+        WHERE job_name = $1
+          AND worker_id = $2`,
+      [
+        input.jobName,
+        input.workerId,
+        input.now,
+        input.updatedCount,
+        input.errorCount,
+      ],
+    );
+  }
+
+  /**
+   * Truy vấn danh sách yêu cầu rút tiền đang `PENDING` đã quá hạn (`pending_expire_at <= now` hoặc `created_at <= cutoffAt`).
+   * Tuyệt đối CHỈ chọn `status = 'PENDING'`, không đụng `APPROVED`, `PROCESSING_PAYOUT`, `PAID`, `REJECTED`, `AUTO_REJECTED`.
+   */
+  async findExpiredPendingCoinWithdrawals(
+    manager: EntityManager,
+    input: {
+      now: Date;
+      cutoffAt: Date | null;
+      limit: number;
+    },
+  ): Promise<CoinWithdrawalRequestRow[]> {
+    const rows: CoinWithdrawalRequestRow[] = await manager.query(
+      `SELECT cwr.id,
+              cwr.user_id,
+              cwr.quote_id,
+              cwr.bank_account_id,
+              cwr.reservation_id,
+              cwr.coin_amount,
+              cwr.rate_version,
+              cwr.coin_unit,
+              cwr.vnd_unit,
+              cwr.gross_vnd,
+              cwr.fee_vnd,
+              cwr.net_vnd,
+              cwr.status,
+              cwr.bank_account_snapshot,
+              cwr.quote_snapshot,
+              cwr.timeline,
+              cwr.reject_reason,
+              cwr.reviewed_by_admin_id,
+              cwr.reviewed_at,
+              cwr.completed_at,
+              cwr.paid_at,
+              cwr.pending_expire_at,
+              cwr.bank_transfer_reference,
+              cwr.payout_evidence,
+              cwr.capture_ledger_id,
+              cwr.idempotency_key,
+              cwr.request_fingerprint,
+              cwr.version,
+              cwr.created_at,
+              cwr.updated_at
+         FROM coin_withdrawal_request cwr
+        WHERE cwr.status = 'PENDING'
+          AND (
+            (cwr.pending_expire_at IS NOT NULL AND cwr.pending_expire_at <= $1)
+            OR (cwr.pending_expire_at IS NULL AND $2::timestamptz IS NOT NULL AND cwr.created_at <= $2::timestamptz)
+          )
+        ORDER BY cwr.created_at ASC, cwr.id ASC
+        LIMIT $3`,
+      [input.now, input.cutoffAt, input.limit],
+    );
+    return rows;
+  }
+
+  /**
+   * Danh sách chương trình voucher cho Admin (`GET /api/v1/admin/vouchers`) có phân trang và lọc `status`, `sourceType`, `search`.
+   */
+  async findAdminVouchersPage(
+    manager: EntityManager,
+    input: {
+      page: number;
+      limit: number;
+      status?: string;
+      sourceType?: string;
+      search?: string;
+    },
+  ): Promise<{ rows: VoucherRow[]; total: number }> {
+    const offset = (input.page - 1) * input.limit;
+    const statusParam = input.status ?? null;
+    const sourceTypeParam = input.sourceType ?? null;
+    const searchParam =
+      input.search && input.search.trim().length > 0
+        ? input.search.trim()
+        : null;
+
+    const countRows: Array<{ total: number | string }> = await manager.query(
+      `SELECT COUNT(*)::int AS total
+         FROM voucher v
+        WHERE ($1::varchar IS NULL OR v.status = $1::varchar)
+          AND ($2::varchar IS NULL OR v.source_type = $2::varchar)
+          AND (
+            $3::varchar IS NULL
+            OR v.title ILIKE '%' || $3::varchar || '%'
+            OR v.code_prefix ILIKE '%' || $3::varchar || '%'
+            OR COALESCE(v.partner_name, '') ILIKE '%' || $3::varchar || '%'
+          )`,
+      [statusParam, sourceTypeParam, searchParam],
+    );
+
+    const rows: VoucherRow[] = await manager.query(
+      `SELECT v.id,
+              v.code_prefix,
+              v.title,
+              v.description,
+              v.partner_name,
+              v.source_type,
+              v.partner_license_ref,
+              v.cost_coin,
+              v.benefit_snapshot,
+              v.conditions,
+              v.total_quantity,
+              v.available_quantity,
+              v.issued_count,
+              v.redeemed_count,
+              v.max_per_user,
+              v.valid_from,
+              v.valid_until,
+              v.status,
+              v.created_by_admin_id,
+              v.updated_by_admin_id,
+              v.idempotency_key,
+              v.audit_trail,
+              v.version,
+              v.created_at,
+              v.updated_at
+         FROM voucher v
+        WHERE ($1::varchar IS NULL OR v.status = $1::varchar)
+          AND ($2::varchar IS NULL OR v.source_type = $2::varchar)
+          AND (
+            $3::varchar IS NULL
+            OR v.title ILIKE '%' || $3::varchar || '%'
+            OR v.code_prefix ILIKE '%' || $3::varchar || '%'
+            OR COALESCE(v.partner_name, '') ILIKE '%' || $3::varchar || '%'
+          )
+        ORDER BY v.created_at DESC, v.id DESC
+        LIMIT $4 OFFSET $5`,
+      [statusParam, sourceTypeParam, searchParam, input.limit, offset],
+    );
+
+    return {
+      rows,
+      total: Math.max(0, Number(countRows[0]?.total ?? 0)),
+    };
+  }
+
+  /**
+   * Tra cứu chương trình voucher theo `id`.
+   */
+  async findVoucherById(
+    manager: EntityManager,
+    voucherId: string,
+  ): Promise<VoucherRow | null> {
+    const rows: VoucherRow[] = await manager.query(
+      `SELECT id,
+              code_prefix,
+              title,
+              description,
+              partner_name,
+              source_type,
+              partner_license_ref,
+              cost_coin,
+              benefit_snapshot,
+              conditions,
+              total_quantity,
+              available_quantity,
+              issued_count,
+              redeemed_count,
+              max_per_user,
+              valid_from,
+              valid_until,
+              status,
+              created_by_admin_id,
+              updated_by_admin_id,
+              idempotency_key,
+              audit_trail,
+              version,
+              created_at,
+              updated_at
+         FROM voucher
+        WHERE id = $1
+        LIMIT 1`,
+      [voucherId],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Đọc và khóa dòng `voucher` (`FOR UPDATE`) khi cập nhật hoặc import mã / cấp phát voucher.
+   */
+  async findVoucherByIdForUpdate(
+    manager: EntityManager,
+    voucherId: string,
+  ): Promise<VoucherRow | null> {
+    const rows: VoucherRow[] = await manager.query(
+      `SELECT id,
+              code_prefix,
+              title,
+              description,
+              partner_name,
+              source_type,
+              partner_license_ref,
+              cost_coin,
+              benefit_snapshot,
+              conditions,
+              total_quantity,
+              available_quantity,
+              issued_count,
+              redeemed_count,
+              max_per_user,
+              valid_from,
+              valid_until,
+              status,
+              created_by_admin_id,
+              updated_by_admin_id,
+              idempotency_key,
+              audit_trail,
+              version,
+              created_at,
+              updated_at
+         FROM voucher
+        WHERE id = $1
+          FOR UPDATE`,
+      [voucherId],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Tra cứu chương trình voucher theo `idempotency_key`.
+   */
+  async findVoucherByIdempotencyKey(
+    manager: EntityManager,
+    idempotencyKey: string,
+  ): Promise<VoucherRow | null> {
+    const rows: VoucherRow[] = await manager.query(
+      `SELECT id,
+              code_prefix,
+              title,
+              description,
+              partner_name,
+              source_type,
+              partner_license_ref,
+              cost_coin,
+              benefit_snapshot,
+              conditions,
+              total_quantity,
+              available_quantity,
+              issued_count,
+              redeemed_count,
+              max_per_user,
+              valid_from,
+              valid_until,
+              status,
+              created_by_admin_id,
+              updated_by_admin_id,
+              idempotency_key,
+              audit_trail,
+              version,
+              created_at,
+              updated_at
+         FROM voucher
+        WHERE idempotency_key = $1
+        LIMIT 1`,
+      [idempotencyKey],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Tạo mới chương trình voucher trong bảng `voucher`.
+   */
+  async insertVoucher(
+    manager: EntityManager,
+    input: InsertVoucherInput,
+  ): Promise<VoucherRow> {
+    const rows: VoucherRow[] = await manager.query(
+      `INSERT INTO voucher (
+         id,
+         code_prefix,
+         title,
+         description,
+         partner_name,
+         source_type,
+         partner_license_ref,
+         cost_coin,
+         benefit_snapshot,
+         conditions,
+         total_quantity,
+         available_quantity,
+         issued_count,
+         redeemed_count,
+         max_per_user,
+         valid_from,
+         valid_until,
+         status,
+         created_by_admin_id,
+         updated_by_admin_id,
+         idempotency_key,
+         audit_trail,
+         version,
+         created_at,
+         updated_at
+       )
+       VALUES (
+         $1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb,
+         $11, $12, 0, 0, $13, $14, $15, $16, $17, $17, $18, $19::jsonb, 1, $20, $20
+       )
+       RETURNING id,
+                 code_prefix,
+                 title,
+                 description,
+                 partner_name,
+                 source_type,
+                 partner_license_ref,
+                 cost_coin,
+                 benefit_snapshot,
+                 conditions,
+                 total_quantity,
+                 available_quantity,
+                 issued_count,
+                 redeemed_count,
+                 max_per_user,
+                 valid_from,
+                 valid_until,
+                 status,
+                 created_by_admin_id,
+                 updated_by_admin_id,
+                 idempotency_key,
+                 audit_trail,
+                 version,
+                 created_at,
+                 updated_at`,
+      [
+        input.id,
+        input.codePrefix,
+        input.title,
+        input.description,
+        input.partnerName,
+        input.sourceType,
+        input.partnerLicenseRef,
+        input.costCoin,
+        JSON.stringify(input.benefitSnapshot),
+        JSON.stringify(input.conditions),
+        input.totalQuantity,
+        input.availableQuantity,
+        input.maxPerUser,
+        input.validFrom,
+        input.validUntil,
+        input.status,
+        input.adminId,
+        input.idempotencyKey,
+        JSON.stringify(input.auditTrail),
+        input.now,
+      ],
+    );
+    return rows[0];
+  }
+
+  /**
+   * Cập nhật chương trình voucher có kiểm tra `version` (CAS optimistic locking) và lưu `audit_trail` trước/sau.
+   */
+  async updateVoucherCas(
+    manager: EntityManager,
+    input: UpdateVoucherCasInput,
+  ): Promise<VoucherRow | null> {
+    const rows: VoucherRow[] = await manager.query(
+      `UPDATE voucher
+          SET title = $3,
+              description = $4,
+              partner_name = $5,
+              partner_license_ref = $6,
+              cost_coin = $7,
+              benefit_snapshot = $8::jsonb,
+              conditions = $9::jsonb,
+              total_quantity = $10,
+              available_quantity = $11,
+              max_per_user = $12,
+              valid_from = $13,
+              valid_until = $14,
+              status = $15,
+              updated_by_admin_id = $16,
+              audit_trail = $17::jsonb,
+              version = version + 1,
+              updated_at = $18
+        WHERE id = $1
+          AND version = $2
+      RETURNING id,
+                code_prefix,
+                title,
+                description,
+                partner_name,
+                source_type,
+                partner_license_ref,
+                cost_coin,
+                benefit_snapshot,
+                conditions,
+                total_quantity,
+                available_quantity,
+                issued_count,
+                redeemed_count,
+                max_per_user,
+                valid_from,
+                valid_until,
+                status,
+                created_by_admin_id,
+                updated_by_admin_id,
+                idempotency_key,
+                audit_trail,
+                version,
+                created_at,
+                updated_at`,
+      [
+        input.id,
+        input.expectedVersion,
+        input.title,
+        input.description,
+        input.partnerName,
+        input.partnerLicenseRef,
+        input.costCoin,
+        JSON.stringify(input.benefitSnapshot),
+        JSON.stringify(input.conditions),
+        input.totalQuantity,
+        input.availableQuantity,
+        input.maxPerUser,
+        input.validFrom,
+        input.validUntil,
+        input.status,
+        input.adminId,
+        JSON.stringify(input.auditTrail),
+        input.now,
+      ],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Kiểm tra danh sách `code_fingerprint` đã tồn tại trong bảng `voucher_code` trên toàn hệ thống.
+   */
+  async findExistingVoucherCodesByFingerprints(
+    manager: EntityManager,
+    fingerprints: string[],
+  ): Promise<VoucherCodeRow[]> {
+    if (fingerprints.length === 0) {
+      return [];
+    }
+    const rows: VoucherCodeRow[] = await manager.query(
+      `SELECT id,
+              voucher_id,
+              code_fingerprint,
+              code_encrypted,
+              masked_code,
+              code_last4,
+              source_batch_ref,
+              status,
+              issued_to_user_id,
+              issued_at,
+              redeemed_at,
+              imported_by_admin_id,
+              version,
+              created_at,
+              updated_at
+         FROM voucher_code
+        WHERE code_fingerprint = ANY($1::varchar[])`,
+      [fingerprints],
+    );
+    return rows;
+  }
+
+  /**
+   * Thêm một bản ghi mã voucher đã mã hóa `AES-256-GCM` vào bảng `voucher_code`.
+   */
+  async insertVoucherCode(
+    manager: EntityManager,
+    input: InsertVoucherCodeInput,
+  ): Promise<VoucherCodeRow> {
+    const rows: VoucherCodeRow[] = await manager.query(
+      `INSERT INTO voucher_code (
+         id,
+         voucher_id,
+         code_fingerprint,
+         code_encrypted,
+         masked_code,
+         code_last4,
+         source_batch_ref,
+         status,
+         issued_to_user_id,
+         issued_at,
+         redeemed_at,
+         imported_by_admin_id,
+         version,
+         created_at,
+         updated_at
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'AVAILABLE', NULL, NULL, NULL, $8, 1, $9, $9)
+       RETURNING id,
+                 voucher_id,
+                 code_fingerprint,
+                 code_encrypted,
+                 masked_code,
+                 code_last4,
+                 source_batch_ref,
+                 status,
+                 issued_to_user_id,
+                 issued_at,
+                 redeemed_at,
+                 imported_by_admin_id,
+                 version,
+                 created_at,
+                 updated_at`,
+      [
+        input.id,
+        input.voucherId,
+        input.codeFingerprint,
+        input.codeEncrypted,
+        input.maskedCode,
+        input.codeLast4,
+        input.sourceBatchRef,
+        input.importedByAdminId,
+        input.now,
+      ],
+    );
+    return rows[0];
+  }
+
+  /**
+   * Danh sách lịch sử đổi/sử dụng voucher (`voucher_redemption`) cho Admin có phân trang và lọc `voucherId`, `userId`, `status`, `search`.
+   */
+  async findAdminVoucherRedemptionsPage(
+    manager: EntityManager,
+    input: {
+      page: number;
+      limit: number;
+      voucherId?: string;
+      userId?: number;
+      status?: string;
+      search?: string;
+    },
+  ): Promise<{ rows: VoucherRedemptionRow[]; total: number }> {
+    const offset = (input.page - 1) * input.limit;
+    const voucherIdParam = input.voucherId ?? null;
+    const userIdParam = input.userId !== undefined ? input.userId : null;
+    const statusParam = input.status ?? null;
+    const searchParam =
+      input.search && input.search.trim().length > 0
+        ? input.search.trim()
+        : null;
+
+    const countRows: Array<{ total: number | string }> = await manager.query(
+      `SELECT COUNT(*)::int AS total
+         FROM voucher_redemption vr
+        WHERE ($1::uuid IS NULL OR vr.voucher_id = $1::uuid)
+          AND ($2::int IS NULL OR vr.user_id = $2::int)
+          AND ($3::varchar IS NULL OR vr.status = $3::varchar)
+          AND (
+            $4::varchar IS NULL
+            OR vr.masked_code ILIKE '%' || $4::varchar || '%'
+            OR vr.voucher_title_snapshot ILIKE '%' || $4::varchar || '%'
+            OR COALESCE(vr.order_or_usage_ref, '') ILIKE '%' || $4::varchar || '%'
+          )`,
+      [voucherIdParam, userIdParam, statusParam, searchParam],
+    );
+
+    const rows: VoucherRedemptionRow[] = await manager.query(
+      `SELECT vr.id,
+              vr.user_voucher_id,
+              vr.voucher_id,
+              vr.voucher_code_id,
+              vr.user_id,
+              vr.cost_coin,
+              vr.debit_ledger_id,
+              vr.masked_code,
+              vr.voucher_title_snapshot,
+              vr.benefit_snapshot,
+              vr.conditions_snapshot,
+              vr.status,
+              vr.channel,
+              vr.order_or_usage_ref,
+              vr.redeemed_at,
+              vr.used_at,
+              vr.idempotency_key,
+              vr.audit_metadata,
+              vr.version,
+              vr.created_at,
+              vr.updated_at
+         FROM voucher_redemption vr
+        WHERE ($1::uuid IS NULL OR vr.voucher_id = $1::uuid)
+          AND ($2::int IS NULL OR vr.user_id = $2::int)
+          AND ($3::varchar IS NULL OR vr.status = $3::varchar)
+          AND (
+            $4::varchar IS NULL
+            OR vr.masked_code ILIKE '%' || $4::varchar || '%'
+            OR vr.voucher_title_snapshot ILIKE '%' || $4::varchar || '%'
+            OR COALESCE(vr.order_or_usage_ref, '') ILIKE '%' || $4::varchar || '%'
+          )
+        ORDER BY vr.redeemed_at DESC, vr.id DESC
+        LIMIT $5 OFFSET $6`,
+      [
+        voucherIdParam,
+        userIdParam,
+        statusParam,
+        searchParam,
+        input.limit,
+        offset,
+      ],
+    );
+
+    return {
+      rows,
+      total: Math.max(0, Number(countRows[0]?.total ?? 0)),
+    };
+  }
+
+  /**
+   * M10 (P32): Danh sách voucher đang mở bán (`status = 'ACTIVE'`), trong thời hạn hiệu lực (`valid_from <= now < valid_until`)
+   * và còn tồn kho (`available_quantity > 0` trừ khi `includeOutOfStock = true`).
+   */
+  async findPublicActiveVouchersPage(
+    manager: EntityManager,
+    input: {
+      page: number;
+      limit: number;
+      sourceType?: string;
+      maxCostCoin?: number;
+      search?: string;
+      includeOutOfStock?: boolean;
+      now: Date;
+    },
+  ): Promise<{ rows: VoucherRow[]; total: number }> {
+    const offset = (input.page - 1) * input.limit;
+    const sourceTypeParam = input.sourceType ?? null;
+    const maxCostCoinParam =
+      input.maxCostCoin !== undefined ? input.maxCostCoin : null;
+    const searchParam =
+      input.search && input.search.trim().length > 0
+        ? input.search.trim()
+        : null;
+    const includeOutOfStockParam = Boolean(input.includeOutOfStock);
+
+    const countRows: Array<{ total: number | string }> = await manager.query(
+      `SELECT COUNT(*)::int AS total
+         FROM voucher v
+        WHERE v.status = 'ACTIVE'
+          AND v.valid_from <= $1
+          AND v.valid_until > $1
+          AND ($2::boolean = TRUE OR v.available_quantity > 0)
+          AND ($3::varchar IS NULL OR v.source_type = $3::varchar)
+          AND ($4::int IS NULL OR v.cost_coin <= $4::int)
+          AND (
+            $5::varchar IS NULL
+            OR v.title ILIKE '%' || $5::varchar || '%'
+            OR v.code_prefix ILIKE '%' || $5::varchar || '%'
+            OR COALESCE(v.partner_name, '') ILIKE '%' || $5::varchar || '%'
+          )`,
+      [
+        input.now,
+        includeOutOfStockParam,
+        sourceTypeParam,
+        maxCostCoinParam,
+        searchParam,
+      ],
+    );
+
+    const rows: VoucherRow[] = await manager.query(
+      `SELECT v.id,
+              v.code_prefix,
+              v.title,
+              v.description,
+              v.partner_name,
+              v.source_type,
+              v.partner_license_ref,
+              v.cost_coin,
+              v.benefit_snapshot,
+              v.conditions,
+              v.total_quantity,
+              v.available_quantity,
+              v.issued_count,
+              v.redeemed_count,
+              v.max_per_user,
+              v.valid_from,
+              v.valid_until,
+              v.status,
+              v.created_by_admin_id,
+              v.updated_by_admin_id,
+              v.idempotency_key,
+              v.audit_trail,
+              v.version,
+              v.created_at,
+              v.updated_at
+         FROM voucher v
+        WHERE v.status = 'ACTIVE'
+          AND v.valid_from <= $1
+          AND v.valid_until > $1
+          AND ($2::boolean = TRUE OR v.available_quantity > 0)
+          AND ($3::varchar IS NULL OR v.source_type = $3::varchar)
+          AND ($4::int IS NULL OR v.cost_coin <= $4::int)
+          AND (
+            $5::varchar IS NULL
+            OR v.title ILIKE '%' || $5::varchar || '%'
+            OR v.code_prefix ILIKE '%' || $5::varchar || '%'
+            OR COALESCE(v.partner_name, '') ILIKE '%' || $5::varchar || '%'
+          )
+        ORDER BY v.created_at DESC, v.id DESC
+        LIMIT $6 OFFSET $7`,
+      [
+        input.now,
+        includeOutOfStockParam,
+        sourceTypeParam,
+        maxCostCoinParam,
+        searchParam,
+        input.limit,
+        offset,
+      ],
+    );
+
+    return {
+      rows,
+      total: Math.max(0, Number(countRows[0]?.total ?? 0)),
+    };
+  }
+
+  /**
+   * M10 (P32): Tra cứu và khóa chương trình voucher theo `code_prefix` hoặc `id` (`FOR UPDATE`)
+   * phục vụ tích hợp nguyên tử với Vòng quay may mắn (`rewardType = 'VOUCHER'`).
+   */
+  async findVoucherByCampaignCodeOrIdForUpdate(
+    manager: EntityManager,
+    codeOrId: string,
+  ): Promise<VoucherRow | null> {
+    const rows: VoucherRow[] = await manager.query(
+      `SELECT id,
+              code_prefix,
+              title,
+              description,
+              partner_name,
+              source_type,
+              partner_license_ref,
+              cost_coin,
+              benefit_snapshot,
+              conditions,
+              total_quantity,
+              available_quantity,
+              issued_count,
+              redeemed_count,
+              max_per_user,
+              valid_from,
+              valid_until,
+              status,
+              created_by_admin_id,
+              updated_by_admin_id,
+              idempotency_key,
+              audit_trail,
+              version,
+              created_at,
+              updated_at
+         FROM voucher
+        WHERE UPPER(code_prefix) = UPPER($1)
+           OR id::text = $1
+        ORDER BY CASE WHEN status = 'ACTIVE' THEN 0 ELSE 1 END ASC,
+                 available_quantity DESC,
+                 created_at DESC
+        LIMIT 1
+          FOR UPDATE`,
+      [codeOrId],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Đếm số lượng voucher người dùng `userId` đã nhận/đổi thuộc chương trình `voucherId` (không tính `REVOKED`).
+   */
+  async countUserVouchersForCampaign(
+    manager: EntityManager,
+    userId: number,
+    voucherId: string,
+  ): Promise<number> {
+    const rows: Array<{ count: number | string }> = await manager.query(
+      `SELECT COUNT(*)::int AS count
+         FROM user_voucher
+        WHERE user_id = $1
+          AND voucher_id = $2
+          AND status <> 'REVOKED'`,
+      [userId, voucherId],
+    );
+    return Math.max(0, Number(rows[0]?.count ?? 0));
+  }
+
+  /**
+   * Tìm `user_voucher` theo `(user_id, idempotency_key)` phục vụ Idempotent Replay.
+   */
+  async findUserVoucherByIdempotencyKey(
+    manager: EntityManager,
+    userId: number,
+    idempotencyKey: string,
+  ): Promise<UserVoucherRow | null> {
+    const rows: UserVoucherRow[] = await manager.query(
+      `SELECT id,
+              user_id,
+              voucher_id,
+              voucher_code_id,
+              cost_coin_paid,
+              debit_ledger_id,
+              masked_code,
+              committed_title,
+              committed_benefit,
+              committed_conditions,
+              valid_from,
+              valid_until,
+              status,
+              issued_at,
+              redeemed_at,
+              idempotency_key,
+              version,
+              created_at,
+              updated_at
+         FROM user_voucher
+        WHERE user_id = $1
+          AND idempotency_key = $2
+        LIMIT 1`,
+      [userId, idempotencyKey],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Tìm `user_voucher` theo `id`.
+   */
+  async findUserVoucherById(
+    manager: EntityManager,
+    id: string,
+  ): Promise<UserVoucherRow | null> {
+    const rows: UserVoucherRow[] = await manager.query(
+      `SELECT id,
+              user_id,
+              voucher_id,
+              voucher_code_id,
+              cost_coin_paid,
+              debit_ledger_id,
+              masked_code,
+              committed_title,
+              committed_benefit,
+              committed_conditions,
+              valid_from,
+              valid_until,
+              status,
+              issued_at,
+              redeemed_at,
+              idempotency_key,
+              version,
+              created_at,
+              updated_at
+         FROM user_voucher
+        WHERE id = $1
+        LIMIT 1`,
+      [id],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Danh sách `user_voucher` của `userId` thuộc chương trình `voucherId`.
+   */
+  async findUserVouchersByUserAndVoucher(
+    manager: EntityManager,
+    userId: number,
+    voucherId: string,
+  ): Promise<UserVoucherRow[]> {
+    const rows: UserVoucherRow[] = await manager.query(
+      `SELECT id,
+              user_id,
+              voucher_id,
+              voucher_code_id,
+              cost_coin_paid,
+              debit_ledger_id,
+              masked_code,
+              committed_title,
+              committed_benefit,
+              committed_conditions,
+              valid_from,
+              valid_until,
+              status,
+              issued_at,
+              redeemed_at,
+              idempotency_key,
+              version,
+              created_at,
+              updated_at
+         FROM user_voucher
+        WHERE user_id = $1
+          AND voucher_id = $2
+        ORDER BY created_at DESC, id DESC`,
+      [userId, voucherId],
+    );
+    return rows;
+  }
+
+  /**
+   * Danh sách voucher của chính chủ (`GET /api/v1/vouchers/me`) có phân trang và lọc `status`, `voucherId`.
+   */
+  async findOwnerUserVouchersPage(
+    manager: EntityManager,
+    input: {
+      userId: number;
+      page: number;
+      limit: number;
+      status?: string;
+      voucherId?: string;
+    },
+  ): Promise<{ rows: UserVoucherRow[]; total: number }> {
+    const offset = (input.page - 1) * input.limit;
+    const statusParam = input.status ?? null;
+    const voucherIdParam = input.voucherId ?? null;
+
+    const countRows: Array<{ total: number | string }> = await manager.query(
+      `SELECT COUNT(*)::int AS total
+         FROM user_voucher uv
+        WHERE uv.user_id = $1
+          AND ($2::varchar IS NULL OR uv.status = $2::varchar)
+          AND ($3::uuid IS NULL OR uv.voucher_id = $3::uuid)`,
+      [input.userId, statusParam, voucherIdParam],
+    );
+
+    const rows: UserVoucherRow[] = await manager.query(
+      `SELECT uv.id,
+              uv.user_id,
+              uv.voucher_id,
+              uv.voucher_code_id,
+              uv.cost_coin_paid,
+              uv.debit_ledger_id,
+              uv.masked_code,
+              uv.committed_title,
+              uv.committed_benefit,
+              uv.committed_conditions,
+              uv.valid_from,
+              uv.valid_until,
+              uv.status,
+              uv.issued_at,
+              uv.redeemed_at,
+              uv.idempotency_key,
+              uv.version,
+              uv.created_at,
+              uv.updated_at
+         FROM user_voucher uv
+        WHERE uv.user_id = $1
+          AND ($2::varchar IS NULL OR uv.status = $2::varchar)
+          AND ($3::uuid IS NULL OR uv.voucher_id = $3::uuid)
+        ORDER BY uv.created_at DESC, uv.id DESC
+        LIMIT $4 OFFSET $5`,
+      [input.userId, statusParam, voucherIdParam, input.limit, offset],
+    );
+
+    return {
+      rows,
+      total: Math.max(0, Number(countRows[0]?.total ?? 0)),
+    };
+  }
+
+  /**
+   * Khóa 1 mã voucher đang `AVAILABLE` (`FOR UPDATE`) của chương trình `voucherId` để cấp phát nguyên tử chống oversell.
+   */
+  async lockNextAvailableVoucherCodeForUpdate(
+    manager: EntityManager,
+    voucherId: string,
+  ): Promise<VoucherCodeRow | null> {
+    const rows: VoucherCodeRow[] = await manager.query(
+      `SELECT id,
+              voucher_id,
+              code_fingerprint,
+              code_encrypted,
+              masked_code,
+              code_last4,
+              source_batch_ref,
+              status,
+              issued_to_user_id,
+              issued_at,
+              redeemed_at,
+              imported_by_admin_id,
+              version,
+              created_at,
+              updated_at
+         FROM voucher_code
+        WHERE voucher_id = $1
+          AND status = 'AVAILABLE'
+        ORDER BY created_at ASC, id ASC
+        LIMIT 1
+          FOR UPDATE`,
+      [voucherId],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Tìm `voucher_code` theo `id`.
+   */
+  async findVoucherCodeById(
+    manager: EntityManager,
+    id: string,
+  ): Promise<VoucherCodeRow | null> {
+    const rows: VoucherCodeRow[] = await manager.query(
+      `SELECT id,
+              voucher_id,
+              code_fingerprint,
+              code_encrypted,
+              masked_code,
+              code_last4,
+              source_batch_ref,
+              status,
+              issued_to_user_id,
+              issued_at,
+              redeemed_at,
+              imported_by_admin_id,
+              version,
+              created_at,
+              updated_at
+         FROM voucher_code
+        WHERE id = $1
+        LIMIT 1`,
+      [id],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Đánh dấu `voucher_code` từ `AVAILABLE -> ISSUED` kèm CAS `version`.
+   */
+  async markVoucherCodeIssuedCas(
+    manager: EntityManager,
+    input: {
+      id: string;
+      expectedVersion: number;
+      userId: number;
+      now: Date;
+    },
+  ): Promise<VoucherCodeRow | null> {
+    const rows: VoucherCodeRow[] = await manager.query(
+      `UPDATE voucher_code
+          SET status = 'ISSUED',
+              issued_to_user_id = $3,
+              issued_at = $4,
+              version = version + 1,
+              updated_at = $4
+        WHERE id = $1
+          AND status = 'AVAILABLE'
+          AND version = $2
+      RETURNING id,
+                voucher_id,
+                code_fingerprint,
+                code_encrypted,
+                masked_code,
+                code_last4,
+                source_batch_ref,
+                status,
+                issued_to_user_id,
+                issued_at,
+                redeemed_at,
+                imported_by_admin_id,
+                version,
+                created_at,
+                updated_at`,
+      [input.id, input.expectedVersion, input.userId, input.now],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Giảm `available_quantity` đi 1 và tăng `issued_count` lên 1 nguyên tử (với điều kiện `available_quantity > 0` và `version = expectedVersion`).
+   */
+  async decrementVoucherAvailableStockCas(
+    manager: EntityManager,
+    input: {
+      id: string;
+      expectedVersion: number;
+      now: Date;
+    },
+  ): Promise<VoucherRow | null> {
+    const rows: VoucherRow[] = await manager.query(
+      `UPDATE voucher
+          SET available_quantity = available_quantity - 1,
+              issued_count = issued_count + 1,
+              version = version + 1,
+              updated_at = $3
+        WHERE id = $1
+          AND version = $2
+          AND available_quantity > 0
+      RETURNING id,
+                code_prefix,
+                title,
+                description,
+                partner_name,
+                source_type,
+                partner_license_ref,
+                cost_coin,
+                benefit_snapshot,
+                conditions,
+                total_quantity,
+                available_quantity,
+                issued_count,
+                redeemed_count,
+                max_per_user,
+                valid_from,
+                valid_until,
+                status,
+                created_by_admin_id,
+                updated_by_admin_id,
+                idempotency_key,
+                audit_trail,
+                version,
+                created_at,
+                updated_at`,
+      [input.id, input.expectedVersion, input.now],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Tạo bản ghi `user_voucher` khi cấp phát mã voucher cho người dùng.
+   */
+  async insertUserVoucher(
+    manager: EntityManager,
+    input: InsertUserVoucherInput,
+  ): Promise<UserVoucherRow> {
+    const rows: UserVoucherRow[] = await manager.query(
+      `INSERT INTO user_voucher (
+         id,
+         user_id,
+         voucher_id,
+         voucher_code_id,
+         cost_coin_paid,
+         debit_ledger_id,
+         masked_code,
+         committed_title,
+         committed_benefit,
+         committed_conditions,
+         valid_from,
+         valid_until,
+         status,
+         issued_at,
+         redeemed_at,
+         idempotency_key,
+         version,
+         created_at,
+         updated_at
+       )
+       VALUES (
+         $1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11, $12, $13, $14, NULL, $15, 1, $14, $14
+       )
+       RETURNING id,
+                 user_id,
+                 voucher_id,
+                 voucher_code_id,
+                 cost_coin_paid,
+                 debit_ledger_id,
+                 masked_code,
+                 committed_title,
+                 committed_benefit,
+                 committed_conditions,
+                 valid_from,
+                 valid_until,
+                 status,
+                 issued_at,
+                 redeemed_at,
+                 idempotency_key,
+                 version,
+                 created_at,
+                 updated_at`,
+      [
+        input.id,
+        input.userId,
+        input.voucherId,
+        input.voucherCodeId,
+        input.costCoinPaid,
+        input.debitLedgerId,
+        input.maskedCode,
+        input.committedTitle,
+        JSON.stringify(input.committedBenefit),
+        JSON.stringify(input.committedConditions),
+        input.validFrom,
+        input.validUntil,
+        input.status,
+        input.now,
+        input.idempotencyKey,
+      ],
+    );
+    return rows[0];
+  }
+
+  /**
+   * Tạo bản ghi `voucher_redemption` ghi nhận lịch sử đổi/nhận voucher.
+   */
+  async insertVoucherRedemption(
+    manager: EntityManager,
+    input: InsertVoucherRedemptionInput,
+  ): Promise<VoucherRedemptionRow> {
+    const rows: VoucherRedemptionRow[] = await manager.query(
+      `INSERT INTO voucher_redemption (
+         id,
+         user_voucher_id,
+         voucher_id,
+         voucher_code_id,
+         user_id,
+         cost_coin,
+         debit_ledger_id,
+         masked_code,
+         voucher_title_snapshot,
+         benefit_snapshot,
+         conditions_snapshot,
+         status,
+         channel,
+         order_or_usage_ref,
+         redeemed_at,
+         used_at,
+         idempotency_key,
+         audit_metadata,
+         version,
+         created_at,
+         updated_at
+       )
+       VALUES (
+         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12, $13, $14, $15, NULL, $16, $17::jsonb, 1, $15, $15
+       )
+       RETURNING id,
+                 user_voucher_id,
+                 voucher_id,
+                 voucher_code_id,
+                 user_id,
+                 cost_coin,
+                 debit_ledger_id,
+                 masked_code,
+                 voucher_title_snapshot,
+                 benefit_snapshot,
+                 conditions_snapshot,
+                 status,
+                 channel,
+                 order_or_usage_ref,
+                 redeemed_at,
+                 used_at,
+                 idempotency_key,
+                 audit_metadata,
+                 version,
+                 created_at,
+                 updated_at`,
+      [
+        input.id,
+        input.userVoucherId,
+        input.voucherId,
+        input.voucherCodeId,
+        input.userId,
+        input.costCoin,
+        input.debitLedgerId,
+        input.maskedCode,
+        input.voucherTitleSnapshot,
+        JSON.stringify(input.benefitSnapshot),
+        JSON.stringify(input.conditionsSnapshot),
+        input.status,
+        input.channel,
+        input.orderOrUsageRef,
+        input.now,
+        input.idempotencyKey,
+        JSON.stringify(input.auditMetadata ?? {}),
+      ],
+    );
+    return rows[0];
+  }
+
+  /**
+   * Tra cứu `voucher_redemption` theo `user_voucher_id`.
+   */
+  async findVoucherRedemptionByUserVoucherId(
+    manager: EntityManager,
+    userVoucherId: string,
+  ): Promise<VoucherRedemptionRow | null> {
+    const rows: VoucherRedemptionRow[] = await manager.query(
+      `SELECT id,
+              user_voucher_id,
+              voucher_id,
+              voucher_code_id,
+              user_id,
+              cost_coin,
+              debit_ledger_id,
+              masked_code,
+              voucher_title_snapshot,
+              benefit_snapshot,
+              conditions_snapshot,
+              status,
+              channel,
+              order_or_usage_ref,
+              redeemed_at,
+              used_at,
+              idempotency_key,
+              audit_metadata,
+              version,
+              created_at,
+              updated_at
+         FROM voucher_redemption
+        WHERE user_voucher_id = $1
+        LIMIT 1`,
+      [userVoucherId],
+    );
+    return rows[0] ?? null;
+  }
 }
 
 export interface RewardVideoRow {
@@ -2396,5 +5469,412 @@ export interface InsertReferralRewardRecordInput {
   idempotencyKey: string | null;
   qualifiedAt: Date | null;
   rewardedAt: Date | null;
+  now: Date;
+}
+
+export interface CoinConversionRuleRow {
+  id: number | string;
+  version: number | string;
+  status: string;
+  enabled: boolean;
+  withdrawable_policy_enabled: boolean;
+  allowed_withdrawable_sources: unknown;
+  coin_unit: number | string;
+  vnd_unit: number | string;
+  rounding_mode: string;
+  min_coin_amount: number | string;
+  max_coin_amount: number | string;
+  fee_type: string;
+  flat_fee_vnd: number | string;
+  fee_bps: number | string;
+  min_net_vnd: number | string;
+  quote_ttl_seconds: number | string;
+  auto_reject_enabled?: boolean;
+  pending_auto_reject_after_hours?: number | string | null;
+  effective_at: Date | string;
+  expires_at: Date | string | null;
+  updated_by_admin_id: number | string | null;
+  change_reason: string | null;
+  audit_metadata?: Record<string, unknown> | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+export interface CoinConversionQuoteRow {
+  id: string;
+  user_id: number | string;
+  rate_version: number | string;
+  coin_amount: number | string;
+  coin_unit: number | string;
+  vnd_unit: number | string;
+  rounding_mode: string;
+  gross_vnd: number | string;
+  fee_vnd: number | string;
+  net_vnd: number | string;
+  withdrawable_eligible: boolean;
+  withdrawable_coin_balance: number | string;
+  rule_effective_at: Date | string;
+  rule_snapshot: Record<string, unknown> | null;
+  status: string;
+  idempotency_key: string | null;
+  request_fingerprint: string | null;
+  used_at: Date | string | null;
+  used_by_withdrawal_id: string | null;
+  expires_at: Date | string;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+export interface InsertCoinConversionQuoteInput {
+  id: string;
+  userId: number;
+  rateVersion: number;
+  coinAmount: number;
+  coinUnit: number;
+  vndUnit: number;
+  roundingMode: string;
+  grossVnd: number;
+  feeVnd: number;
+  netVnd: number;
+  withdrawableEligible: boolean;
+  withdrawableCoinBalance: number;
+  ruleEffectiveAt: Date;
+  ruleSnapshot: Record<string, unknown>;
+  status: string;
+  idempotencyKey: string | null;
+  requestFingerprint: string | null;
+  expiresAt: Date;
+  now: Date;
+}
+
+export interface UserBankAccountRow {
+  id: string;
+  user_id: number | string;
+  bank_bin: string;
+  bank_name: string;
+  account_name: string;
+  account_number_encrypted: string;
+  account_number_hash: string;
+  account_last4: string;
+  masked_account: string;
+  is_verified: boolean;
+  verification_status: string;
+  verified_at: Date | string | null;
+  status: string;
+  disabled_at: Date | string | null;
+  disable_reason: string | null;
+  idempotency_key: string | null;
+  audit_metadata?: Record<string, unknown> | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+export interface InsertUserBankAccountInput {
+  id: string;
+  userId: number;
+  bankBin: string;
+  bankName: string;
+  accountName: string;
+  accountNumberEncrypted: string;
+  accountNumberHash: string;
+  accountLast4: string;
+  maskedAccount: string;
+  idempotencyKey: string | null;
+  auditMetadata: Record<string, unknown>;
+  now: Date;
+}
+
+export interface CoinWithdrawalRequestRow {
+  id: string;
+  user_id: number | string;
+  quote_id: string;
+  bank_account_id: string;
+  reservation_id: string;
+  coin_amount: number | string;
+  rate_version: number | string;
+  coin_unit: number | string;
+  vnd_unit: number | string;
+  gross_vnd: number | string;
+  fee_vnd: number | string;
+  net_vnd: number | string;
+  status: string;
+  bank_account_snapshot: Record<string, unknown> | null;
+  quote_snapshot: Record<string, unknown> | null;
+  timeline: unknown;
+  reject_reason: string | null;
+  reviewed_by_admin_id: number | string | null;
+  reviewed_at: Date | string | null;
+  completed_at: Date | string | null;
+  paid_at?: Date | string | null;
+  pending_expire_at?: Date | string | null;
+  bank_transfer_reference?: string | null;
+  payout_evidence?: Record<string, unknown> | null;
+  capture_ledger_id: number | string | null;
+  idempotency_key: string | null;
+  request_fingerprint: string | null;
+  version: number | string;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+export interface InsertCoinWithdrawalRequestInput {
+  id: string;
+  userId: number;
+  quoteId: string;
+  bankAccountId: string;
+  reservationId: string;
+  coinAmount: number;
+  rateVersion: number;
+  coinUnit: number;
+  vndUnit: number;
+  grossVnd: number;
+  feeVnd: number;
+  netVnd: number;
+  bankAccountSnapshot: Record<string, unknown>;
+  quoteSnapshot: Record<string, unknown>;
+  timeline: Array<Record<string, unknown>>;
+  pendingExpireAt?: Date | null;
+  idempotencyKey: string | null;
+  requestFingerprint: string | null;
+  now: Date;
+}
+
+export interface UpdateCoinWithdrawalStateCasInput {
+  id: string;
+  fromStatus: string;
+  expectedVersion: number;
+  toStatus: string;
+  timeline: Array<Record<string, unknown>>;
+  rejectReason: string | null;
+  reviewedByAdminId: number | null;
+  reviewedAt: Date | null;
+  completedAt: Date | null;
+  paidAt: Date | null;
+  bankTransferReference: string | null;
+  payoutEvidence: Record<string, unknown> | null;
+  captureLedgerId: string | null;
+  now: Date;
+}
+
+export interface CoinPayoutTransactionRow {
+  id: string;
+  withdrawal_id: string;
+  user_id: number | string;
+  provider: string;
+  provider_tx_id: string | null;
+  amount_vnd: number | string;
+  status: string;
+  beneficiary_snapshot: Record<string, unknown> | null;
+  provider_payload: Record<string, unknown> | null;
+  error_code: string | null;
+  error_message: string | null;
+  idempotency_key: string | null;
+  initiated_at: Date | string | null;
+  completed_at: Date | string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+export interface UpsertCoinPayoutTransactionInput {
+  id: string;
+  withdrawalId: string;
+  userId: number;
+  provider: string;
+  providerTxId: string | null;
+  amountVnd: number;
+  status: string;
+  beneficiarySnapshot: Record<string, unknown>;
+  providerPayload: Record<string, unknown> | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  idempotencyKey: string | null;
+  initiatedAt: Date | null;
+  completedAt: Date | null;
+  now: Date;
+}
+
+export interface VoucherRow {
+  id: string;
+  code_prefix: string;
+  title: string;
+  description: string | null;
+  partner_name: string | null;
+  source_type: string;
+  partner_license_ref: string | null;
+  cost_coin: number | string;
+  benefit_snapshot: Record<string, unknown> | null;
+  conditions: Record<string, unknown> | null;
+  total_quantity: number | string;
+  available_quantity: number | string;
+  issued_count: number | string;
+  redeemed_count: number | string;
+  max_per_user: number | string;
+  valid_from: Date | string;
+  valid_until: Date | string;
+  status: string;
+  created_by_admin_id: number | string | null;
+  updated_by_admin_id: number | string | null;
+  idempotency_key: string | null;
+  audit_trail: unknown;
+  version: number | string;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+export interface InsertVoucherInput {
+  id: string;
+  codePrefix: string;
+  title: string;
+  description: string | null;
+  partnerName: string | null;
+  sourceType: string;
+  partnerLicenseRef: string | null;
+  costCoin: number;
+  benefitSnapshot: Record<string, unknown>;
+  conditions: Record<string, unknown>;
+  totalQuantity: number;
+  availableQuantity: number;
+  maxPerUser: number;
+  validFrom: Date;
+  validUntil: Date;
+  status: string;
+  adminId: number;
+  idempotencyKey: string | null;
+  auditTrail: Array<Record<string, unknown>>;
+  now: Date;
+}
+
+export interface UpdateVoucherCasInput {
+  id: string;
+  expectedVersion: number;
+  title: string;
+  description: string | null;
+  partnerName: string | null;
+  partnerLicenseRef: string | null;
+  costCoin: number;
+  benefitSnapshot: Record<string, unknown>;
+  conditions: Record<string, unknown>;
+  totalQuantity: number;
+  availableQuantity: number;
+  maxPerUser: number;
+  validFrom: Date;
+  validUntil: Date;
+  status: string;
+  adminId: number;
+  auditTrail: Array<Record<string, unknown>>;
+  now: Date;
+}
+
+export interface VoucherCodeRow {
+  id: string;
+  voucher_id: string;
+  code_fingerprint: string;
+  code_encrypted: string;
+  masked_code: string;
+  code_last4: string;
+  source_batch_ref: string | null;
+  status: string;
+  issued_to_user_id: number | string | null;
+  issued_at: Date | string | null;
+  redeemed_at: Date | string | null;
+  imported_by_admin_id: number | string;
+  version: number | string;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+export interface InsertVoucherCodeInput {
+  id: string;
+  voucherId: string;
+  codeFingerprint: string;
+  codeEncrypted: string;
+  maskedCode: string;
+  codeLast4: string;
+  sourceBatchRef: string | null;
+  importedByAdminId: number;
+  now: Date;
+}
+
+export interface UserVoucherRow {
+  id: string;
+  user_id: number | string;
+  voucher_id: string;
+  voucher_code_id: string;
+  cost_coin_paid: number | string;
+  debit_ledger_id: number | string | null;
+  masked_code: string;
+  committed_title: string;
+  committed_benefit: Record<string, unknown> | null;
+  committed_conditions: Record<string, unknown> | null;
+  valid_from: Date | string;
+  valid_until: Date | string;
+  status: string;
+  issued_at: Date | string;
+  redeemed_at: Date | string | null;
+  idempotency_key: string | null;
+  version: number | string;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+export interface InsertUserVoucherInput {
+  id: string;
+  userId: number;
+  voucherId: string;
+  voucherCodeId: string;
+  costCoinPaid: number;
+  debitLedgerId: string | null;
+  maskedCode: string;
+  committedTitle: string;
+  committedBenefit: Record<string, unknown>;
+  committedConditions: Record<string, unknown>;
+  validFrom: Date;
+  validUntil: Date;
+  status: string;
+  idempotencyKey: string | null;
+  now: Date;
+}
+
+export interface VoucherRedemptionRow {
+  id: string;
+  user_voucher_id: string;
+  voucher_id: string;
+  voucher_code_id: string;
+  user_id: number | string;
+  cost_coin: number | string;
+  debit_ledger_id: number | string | null;
+  masked_code: string;
+  voucher_title_snapshot: string;
+  benefit_snapshot: Record<string, unknown> | null;
+  conditions_snapshot: Record<string, unknown> | null;
+  status: string;
+  channel: string;
+  order_or_usage_ref: string | null;
+  redeemed_at: Date | string;
+  used_at: Date | string | null;
+  idempotency_key: string | null;
+  audit_metadata: Record<string, unknown> | null;
+  version: number | string;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+export interface InsertVoucherRedemptionInput {
+  id: string;
+  userVoucherId: string;
+  voucherId: string;
+  voucherCodeId: string;
+  userId: number;
+  costCoin: number;
+  debitLedgerId: string | null;
+  maskedCode: string;
+  voucherTitleSnapshot: string;
+  benefitSnapshot: Record<string, unknown>;
+  conditionsSnapshot: Record<string, unknown>;
+  status: string;
+  channel: string;
+  orderOrUsageRef: string | null;
+  idempotencyKey: string | null;
+  auditMetadata?: Record<string, unknown>;
   now: Date;
 }

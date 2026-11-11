@@ -80,6 +80,13 @@ import {
   PaymentStatusResponseDto,
 } from './dto/payment-history-receipt.dto';
 import {
+  AdminCreateSubscriptionPlanDto,
+  AdminListSubscriptionPlansQueryDto,
+  AdminSubscriptionPlanItemDto,
+  AdminSubscriptionPlanListResponseDto,
+  AdminUpdateSubscriptionPlanDto,
+} from './dto/admin-subscription-plan.dto';
+import {
   CheckoutResult,
   LegacyWebhookResult,
   SubscriptionPlanView,
@@ -672,5 +679,113 @@ export class AdminPaymentController {
     @Param('paymentId') paymentId: string,
   ): Promise<AdminPaymentDetailResponseDto> {
     return this.subscriptionService.getAdminPaymentDetail(paymentId);
+  }
+}
+
+@ApiTags(SWAGGER_TAG_SUBSCRIPTION)
+@Controller({ path: 'admin/subscription-plans', version: '1' })
+export class AdminSubscriptionPlanController {
+  constructor(private readonly subscriptionService: SubscriptionService) {}
+
+  @Get()
+  @AdminAuth()
+  @ApiOperation({
+    summary:
+      'M09: Danh sách toàn bộ gói Subscription dành cho Admin (RBAC ADMIN, gồm cả gói tắt/bật, version, effectiveAt, trialDays, auditTrail và ánh xạ SVC-1)',
+  })
+  @ApiOkResponse({ type: AdminSubscriptionPlanListResponseDto })
+  @ApiResponse({
+    status: 403,
+    description:
+      'FORBIDDEN_ROLE hoặc SPOOFED_IDENTITY_HEADER (chỉ ADMIN mới được phép truy cập)',
+  })
+  listPlans(
+    @Query() query: AdminListSubscriptionPlansQueryDto,
+  ): Promise<AdminSubscriptionPlanListResponseDto> {
+    return this.subscriptionService.listAdminSubscriptionPlans(query);
+  }
+
+  @Post()
+  @HttpCode(HttpStatus.CREATED)
+  @AdminAuth()
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: false,
+    description: 'Khoá chống tạo trùng gói Subscription bởi Admin',
+  })
+  @ApiOperation({
+    summary:
+      'M09: Tạo gói Subscription mới bởi Admin (RBAC ADMIN, kiểm tra code/tier/period/priceVnd số nguyên/benefits/trialDays/effectiveAt, chống trùng danh tính gói active và ghi auditTrail)',
+  })
+  @ApiCreatedResponse({ type: AdminSubscriptionPlanItemDto })
+  @ApiResponse({
+    status: 400,
+    description:
+      'INVALID_SUBSCRIPTION_PLAN_CODE, INVALID_PLAN_TIER_MAPPING, INVALID_PLAN_PRICE_VND, INVALID_PLAN_PERIOD, INVALID_TRIAL_DAYS, INVALID_PLAN_BENEFITS hoặc INVALID_EFFECTIVE_AT',
+  })
+  @ApiResponse({
+    status: 403,
+    description:
+      'FORBIDDEN_ROLE hoặc SPOOFED_IDENTITY_HEADER (chỉ ADMIN mới được phép truy cập)',
+  })
+  @ApiResponse({
+    status: 409,
+    description:
+      'DUPLICATE_SUBSCRIPTION_PLAN_CODE hoặc DUPLICATE_ACTIVE_PLAN_IDENTITY',
+  })
+  createPlan(
+    @Body() dto: AdminCreateSubscriptionPlanDto,
+    @EffectiveUserId() adminId: number,
+    @Headers('idempotency-key') idempotencyKeyHeader?: string,
+    @Headers('x-idempotency-key') xIdempotencyKeyHeader?: string,
+  ): Promise<AdminSubscriptionPlanItemDto> {
+    return this.subscriptionService.createAdminSubscriptionPlan(
+      adminId,
+      dto,
+      idempotencyKeyHeader ?? xIdempotencyKeyHeader,
+    );
+  }
+
+  @Patch(':id')
+  @HttpCode(HttpStatus.OK)
+  @AdminAuth()
+  @ApiParam({
+    name: 'id',
+    description: 'ID số nguyên của gói Subscription trong billing_db',
+  })
+  @ApiOperation({
+    summary:
+      'M09: Cập nhật cấu hình/giá/quyền lợi/effectiveAt hoặc rollback gói Subscription bởi Admin (optimistic locking expectedVersion, bảo toàn snapshot lịch sử đơn/thuê bao cũ và chặn auto-renew thu giá mới khi chưa có consent)',
+  })
+  @ApiOkResponse({ type: AdminSubscriptionPlanItemDto })
+  @ApiResponse({
+    status: 400,
+    description:
+      'EXPECTED_VERSION_REQUIRED, INVALID_PLAN_PRICE_VND, INVALID_PLAN_TIER_MAPPING, CANNOT_DEACTIVATE_DEFAULT_FREE_PLAN hoặc INVALID_ROLLBACK_VERSION',
+  })
+  @ApiResponse({
+    status: 403,
+    description:
+      'FORBIDDEN_ROLE hoặc SPOOFED_IDENTITY_HEADER (chỉ ADMIN mới được phép truy cập)',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'SUBSCRIPTION_PLAN_NOT_FOUND',
+  })
+  @ApiResponse({
+    status: 409,
+    description:
+      'SUBSCRIPTION_PLAN_VERSION_CONFLICT (stale version / concurrent update) hoặc DUPLICATE_ACTIVE_PLAN_IDENTITY',
+  })
+  updatePlan(
+    @Param('id') id: string,
+    @Body() dto: AdminUpdateSubscriptionPlanDto,
+    @EffectiveUserId() adminId: number,
+  ): Promise<AdminSubscriptionPlanItemDto> {
+    return this.subscriptionService.updateAdminSubscriptionPlan(
+      adminId,
+      id,
+      dto,
+    );
   }
 }

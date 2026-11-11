@@ -1,4 +1,4 @@
-import { createHash, randomInt, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomInt, randomUUID } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
@@ -19,6 +19,11 @@ import {
   BILLING_CALENDAR_TIME_ZONE,
   toCalendarDate,
 } from '../../common/utils/date.util';
+import {
+  decryptMandateSecret,
+  encryptMandateSecret,
+  isEncryptedMandateSecret,
+} from '../../common/utils/mandate-crypto.util';
 import { BillingConfig } from '../../config/billing-config.type';
 import {
   buildCheckinRewardSchedule,
@@ -43,6 +48,7 @@ import {
   LuckySpinMode,
   LuckySpinPublicSlotDto,
   LuckySpinRewardType,
+  LuckySpinVoucherRewardDto,
 } from './dto/lucky-spin.dto';
 import {
   CompleteProductViewSessionDto,
@@ -62,6 +68,80 @@ import {
   ReferralMeResponseDto,
   ReferralPolicySnapshotDto,
 } from './dto/referral.dto';
+import {
+  CONVERSION_FEE_TYPES,
+  ConversionFeeType,
+  ConversionQuoteResponseDto,
+  ConversionQuoteStatus,
+  ConversionRateResponseDto,
+  ConversionRoundingMode,
+  ConversionRuleSnapshotDto,
+  CreateConversionQuoteDto,
+  NON_CASHOUT_PROMO_SOURCES,
+} from './dto/coin-conversion.dto';
+import {
+  BankAccountStatus,
+  BankAccountVerificationStatus,
+  CreateUserBankAccountDto,
+  DeleteUserBankAccountBodyDto,
+  DeleteUserBankAccountResponseDto,
+  ListUserBankAccountsQueryDto,
+  UserBankAccountItemDto,
+  UserBankAccountListResponseDto,
+  WithdrawalBankRecipientSnapshot,
+} from './dto/bank-account.dto';
+import {
+  AdminApproveWithdrawalDto,
+  AdminListWithdrawalsQueryDto,
+  AdminMarkPaidWithdrawalDto,
+  AdminPayoutTransactionSnapshotDto,
+  AdminRejectWithdrawalDto,
+  AdminStartPayoutWithdrawalDto,
+  AdminWithdrawalAuditEntryDto,
+  AdminWithdrawalItemDto,
+  AdminWithdrawalListResponseDto,
+  CreateWithdrawalRequestDto,
+  ListWithdrawalsQueryDto,
+  RunWithdrawalAutoRejectJobDto,
+  WITHDRAWAL_STATUSES,
+  WithdrawalAutoRejectAlertDto,
+  WithdrawalAutoRejectJobResponseDto,
+  WithdrawalBankSnapshotPublicDto,
+  WithdrawalItemDto,
+  WithdrawalListResponseDto,
+  WithdrawalStatus,
+  WithdrawalTimelineEntryDto,
+} from './dto/withdrawal.dto';
+import {
+  AdminCreateVoucherDto,
+  AdminImportVoucherCodesDto,
+  AdminListVoucherRedemptionsQueryDto,
+  AdminListVouchersQueryDto,
+  AdminUpdateVoucherDto,
+  AdminVoucherAuditEntryDto,
+  AdminVoucherCodeImportResponseDto,
+  AdminVoucherItemDto,
+  AdminVoucherListResponseDto,
+  AdminVoucherRedemptionItemDto,
+  AdminVoucherRedemptionListResponseDto,
+  PublicVoucherItemDto,
+  PublicVoucherListResponseDto,
+  USER_VOUCHER_STATUSES,
+  UserGetVoucherDetailQueryDto,
+  UserListMyVouchersQueryDto,
+  UserListVouchersQueryDto,
+  UserMyVoucherListResponseDto,
+  UserOwnedVoucherItemDto,
+  UserRedeemVoucherDto,
+  UserRedeemVoucherResponseDto,
+  UserVoucherStatus,
+  VOUCHER_REDEMPTION_STATUSES,
+  VOUCHER_SOURCE_TYPES,
+  VOUCHER_STATUSES,
+  VoucherRedemptionStatus,
+  VoucherSourceType,
+  VoucherStatus,
+} from './dto/voucher.dto';
 import {
   AdminListRewardVideosQueryDto,
   AdminRewardVideoListResponseDto,
@@ -97,6 +177,9 @@ import {
 } from './dto/wallet.dto';
 import { toLedgerIdContract } from './entities/coin-ledger.entity';
 import {
+  CoinConversionQuoteRow,
+  CoinPayoutTransactionRow,
+  CoinWithdrawalRequestRow,
   LegacyLedgerView,
   LuckySpinLogRow,
   LuckySpinRewardRow,
@@ -104,7 +187,11 @@ import {
   ReferralRewardRecordRow,
   RewardVideoRow,
   RewardVideoSessionRow,
+  UserBankAccountRow,
+  UserVoucherRow,
   VideoRewardSettingsRow,
+  VoucherRedemptionRow,
+  VoucherRow,
   WalletRepository,
 } from './wallet.repository';
 
@@ -165,6 +252,7 @@ export const REASON_PRODUCT_VIEW_REWARD = 'PRODUCT_VIEW_REWARD';
 export const REASON_VIDEO_REWARD = 'VIDEO_REWARD';
 export const REASON_REFERRAL_REWARD_REFERRER = 'REFERRAL_REWARD_REFERRER';
 export const REASON_REFERRAL_REWARD_REFEREE = 'REFERRAL_REWARD_REFEREE';
+export const REASON_VOUCHER_REDEEM = 'VOUCHER_REDEEM';
 export const RECIPIENT_COMPLETE_REWARD = 50;
 
 const REFERRAL_CODE_FORMAT_PATTERN = /^[A-Z0-9_-]{6,32}$/;
@@ -972,15 +1060,26 @@ export class WalletService {
       }
 
       const winningSlot = this.pickWeightedSlot(resolved.slots);
-      if (
-        winningSlot.rewardType === 'VOUCHER' &&
-        process.env.BILLING_VOUCHER_REWARD_ENABLED !== 'true'
-      ) {
-        throw new UnprocessableEntityException({
-          errorCode: 'VOUCHER_REWARD_MODULE_NOT_READY',
-          message:
-            'Ô thưởng Voucher chưa khả dụng khi phân hệ Voucher chưa kích hoạt; lượt quay chưa bị trừ lượt hay trừ Coin.',
-        });
+      let matchedVoucherCampaign: VoucherRow | null = null;
+      if (winningSlot.rewardType === 'VOUCHER') {
+        const campaignCode = winningSlot.voucherCampaignCode?.trim() ?? '';
+        if (campaignCode.length > 0) {
+          matchedVoucherCampaign =
+            await this.walletRepository.findVoucherByCampaignCodeOrIdForUpdate(
+              manager,
+              campaignCode,
+            );
+        }
+        if (
+          !matchedVoucherCampaign &&
+          process.env.BILLING_VOUCHER_REWARD_ENABLED !== 'true'
+        ) {
+          throw new UnprocessableEntityException({
+            errorCode: 'VOUCHER_REWARD_MODULE_NOT_READY',
+            message:
+              'Ô thưởng Voucher chưa khả dụng khi phân hệ Voucher chưa kích hoạt; lượt quay chưa bị trừ lượt hay trừ Coin.',
+          });
+        }
       }
 
       const spinOperationKey =
@@ -1006,6 +1105,7 @@ export class WalletService {
       let coinsWon = 0;
       let extraSpinsWon = 0;
       let rewardLedgerId: string | null = null;
+      let voucherReward: LuckySpinVoucherRewardDto | null = null;
 
       if (winningSlot.rewardType === 'COIN') {
         coinsWon = Math.max(1, winningSlot.coinAmount);
@@ -1021,6 +1121,16 @@ export class WalletService {
         rewardLedgerId = String(rewardLedger.ledgerId);
       } else if (winningSlot.rewardType === 'EXTRA_SPIN') {
         extraSpinsWon = Math.max(1, winningSlot.extraSpins || 1);
+      } else if (winningSlot.rewardType === 'VOUCHER') {
+        voucherReward = await this.issueLuckySpinVoucherRewardAtomically(
+          manager,
+          {
+            userId: dto.userId,
+            slot: winningSlot,
+            spinOperationKey,
+            lockedVoucher: matchedVoucherCampaign,
+          },
+        );
       }
 
       const insertedLog = await this.walletRepository.insertLuckySpinLog(
@@ -1046,6 +1156,7 @@ export class WalletService {
             coinAmount: winningSlot.coinAmount,
             extraSpins: extraSpinsWon,
             voucherCampaignCode: winningSlot.voucherCampaignCode,
+            ...(voucherReward ? { voucherReward } : {}),
           },
         },
       );
@@ -1086,6 +1197,7 @@ export class WalletService {
         coinsWon,
         netCoinDelta: coinsWon - paidCostCoin,
         extraSpinsWon,
+        ...(voucherReward ? { voucherReward } : {}),
         coinBalance: wallet.coinBalance,
         lockedCoin: wallet.lockedCoin,
         availableCoin: wallet.availableCoin,
@@ -1335,6 +1447,12 @@ export class WalletService {
       log.reward_snapshot && typeof log.reward_snapshot.name === 'string'
         ? log.reward_snapshot.name
         : null;
+    const snapshotVoucherReward =
+      log.reward_snapshot &&
+      typeof log.reward_snapshot.voucherReward === 'object' &&
+      log.reward_snapshot.voucherReward !== null
+        ? (log.reward_snapshot.voucherReward as LuckySpinVoucherRewardDto)
+        : null;
     const paidCostCoin = Number(log.paid_cost_coin ?? 0);
     const coinsWon = Number(log.coins_won ?? 0);
 
@@ -1355,6 +1473,9 @@ export class WalletService {
       coinsWon,
       netCoinDelta: coinsWon - paidCostCoin,
       extraSpinsWon: Number(log.extra_spins_won ?? 0),
+      ...(snapshotVoucherReward
+        ? { voucherReward: snapshotVoucherReward }
+        : {}),
       coinBalance: wallet?.coinBalance ?? 0,
       lockedCoin: wallet?.lockedCoin ?? 0,
       availableCoin: wallet?.availableCoin ?? 0,
@@ -3963,4 +4084,5868 @@ export class WalletService {
         : new Date().toISOString(),
     };
   }
+
+  /**
+   * M10 (P26): `GET /api/v1/wallet/conversion-rate`
+   * Trả quy tắc tỷ giá quy đổi hiện hành (`version`, `rateVersion`, `effectiveAt`, `coinUnit`, `vndUnit`, `roundingMode`,
+   * `minCoinAmount`, `maxCoinAmount`, `feeType`, `flatFeeVnd`, `feeBps`, `minNetVnd`, `quoteTtlSeconds`),
+   * kèm thông tin ví và trạng thái đủ điều kiện rút tiền mặt (mặc định fail-closed khi `withdrawablePolicyEnabled = false`
+   * hoặc Coin chỉ đến từ nguồn khuyến mãi `VIDEO_REWARD`/`LUCKY_SPIN`).
+   */
+  async getConversionRate(userId: number): Promise<ConversionRateResponseDto> {
+    const normalizedUserId = Number(userId);
+    if (!Number.isInteger(normalizedUserId) || normalizedUserId <= 0) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_USER_ID',
+        message: 'userId phải là số nguyên dương.',
+      });
+    }
+
+    const [rule, walletRow] = await Promise.all([
+      this.resolveEffectiveCoinConversionRule(this.dataSource.manager),
+      this.walletRepository.findWallet(
+        this.dataSource.manager,
+        normalizedUserId,
+      ),
+    ]);
+
+    const totalCoin = walletRow
+      ? Math.max(0, Number(walletRow.coinBalance ?? 0))
+      : 0;
+    const lockedCoin = walletRow
+      ? Math.max(0, Number(walletRow.lockedCoin ?? 0))
+      : 0;
+    const availableCoin = walletRow
+      ? Math.max(0, Number(walletRow.availableCoin ?? totalCoin - lockedCoin))
+      : 0;
+
+    const withdrawableStats = await this.computeWithdrawableEligibility(
+      this.dataSource.manager,
+      normalizedUserId,
+      availableCoin,
+      rule,
+      rule.minCoinAmount,
+    );
+
+    return {
+      userId: normalizedUserId,
+      version: rule.version,
+      rateVersion: rule.rateVersion,
+      effectiveAt: rule.effectiveAt,
+      expiresAt: rule.expiresAt,
+      enabled: rule.enabled,
+      coinUnit: rule.coinUnit,
+      vndUnit: rule.vndUnit,
+      roundingMode: rule.roundingMode,
+      minCoinAmount: rule.minCoinAmount,
+      maxCoinAmount: rule.maxCoinAmount,
+      feeType: rule.feeType,
+      flatFeeVnd: rule.flatFeeVnd,
+      feeBps: rule.feeBps,
+      minNetVnd: rule.minNetVnd,
+      quoteTtlSeconds: rule.quoteTtlSeconds,
+      withdrawablePolicyEnabled: rule.withdrawablePolicyEnabled,
+      allowedWithdrawableSources: rule.allowedWithdrawableSources,
+      nonCashoutPromoSources: [...NON_CASHOUT_PROMO_SOURCES],
+      availableCoin,
+      lockedCoin,
+      totalCoin,
+      withdrawableCoinBalance: withdrawableStats.withdrawableCoinBalance,
+      withdrawalEligible: withdrawableStats.withdrawalEligible,
+      withdrawalBlockedReason: withdrawableStats.withdrawalBlockedReason,
+      rule,
+    };
+  }
+
+  /**
+   * M10 (P26): `POST /api/v1/wallet/conversion/quote`
+   * Tạo báo giá quy đổi Coin -> VNĐ bằng số học số nguyên `BigInt` (`floor(coinAmount * vndUnit / coinUnit) - fee`),
+   * chụp snapshot bất biến của quy tắc (`ruleSnapshot`, `rateVersion`, `ruleEffectiveAt`, `expiresAt`),
+   * cô lập theo chủ sở hữu (`ownerUserId = userId`) và tuyệt đối KHÔNG khóa Coin trong ví (`coinLocked = false`).
+   */
+  async createConversionQuote(
+    userId: number,
+    dto: CreateConversionQuoteDto,
+    idempotencyKeyHeader?: string,
+    rawBody?: Record<string, unknown>,
+  ): Promise<ConversionQuoteResponseDto> {
+    const normalizedUserId = Number(userId);
+    if (!Number.isInteger(normalizedUserId) || normalizedUserId <= 0) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_USER_ID',
+        message: 'userId phải là số nguyên dương.',
+      });
+    }
+
+    this.assertNoClientConversionOverride(dto, rawBody);
+
+    const rawCoinAmount =
+      rawBody && rawBody.coinAmount !== undefined
+        ? rawBody.coinAmount
+        : dto.coinAmount;
+    const coinAmountBig = parseExactConversionIntegerBigInt(
+      rawCoinAmount,
+      'coinAmount',
+      'INVALID_COIN_PRECISION',
+    );
+    if (coinAmountBig <= 0n) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_COIN_AMOUNT',
+        message: 'Số lượng Coin quy đổi phải là số nguyên dương.',
+      });
+    }
+
+    // Nếu client gửi kèm quoteId để xác minh/đối chiếu lại báo giá đã tạo:
+    // kiểm tra cô lập chủ sở hữu (quote owner isolation) và thời hạn hiệu lực (outdated quote).
+    const requestedQuoteId =
+      typeof dto.quoteId === 'string' && dto.quoteId.trim().length > 0
+        ? dto.quoteId.trim()
+        : null;
+    if (requestedQuoteId) {
+      return this.verifyQuoteForOwner(
+        normalizedUserId,
+        requestedQuoteId,
+        Number(coinAmountBig),
+      );
+    }
+
+    const idempotencyKey = this.resolveConversionQuoteIdempotencyKey(
+      dto.idempotencyKey,
+      idempotencyKeyHeader,
+    );
+    const requestFingerprint = idempotencyKey
+      ? createHash('sha256')
+          .update(`${normalizedUserId}:${coinAmountBig.toString()}`)
+          .digest('hex')
+      : null;
+
+    return this.dataSource.transaction(async (manager) => {
+      const now = new Date();
+
+      if (idempotencyKey) {
+        const existingByKey =
+          await this.walletRepository.findCoinConversionQuoteByUserAndIdempotencyKey(
+            manager,
+            normalizedUserId,
+            idempotencyKey,
+          );
+        if (existingByKey) {
+          if (
+            existingByKey.request_fingerprint &&
+            requestFingerprint &&
+            existingByKey.request_fingerprint !== requestFingerprint
+          ) {
+            throw new ConflictException({
+              errorCode: 'IDEMPOTENCY_KEY_PAYLOAD_CONFLICT',
+              message:
+                'Idempotency-Key đã được sử dụng với số lượng Coin quy đổi khác.',
+            });
+          }
+          const expiresAtDate = new Date(existingByKey.expires_at);
+          if (
+            existingByKey.status === 'EXPIRED' ||
+            now.getTime() >= expiresAtDate.getTime()
+          ) {
+            throw new ConflictException({
+              errorCode: 'CONVERSION_QUOTE_OUTDATED',
+              message:
+                'Báo giá quy đổi ứng với Idempotency-Key này đã hết hạn (outdated quote); vui lòng tạo báo giá mới.',
+            });
+          }
+          return this.mapConversionQuoteResponse(existingByKey, true);
+        }
+      }
+
+      const rule = await this.resolveEffectiveCoinConversionRule(manager);
+      if (!rule.enabled || rule.status !== 'ACTIVE') {
+        throw new ForbiddenException({
+          errorCode: 'CONVERSION_RULE_DISABLED',
+          message:
+            'Tính năng quy đổi Coin sang VNĐ hiện đang tạm khóa theo cấu hình quản trị.',
+        });
+      }
+
+      const effectiveAtDate = new Date(rule.effectiveAt);
+      if (now.getTime() < effectiveAtDate.getTime()) {
+        throw new UnprocessableEntityException({
+          errorCode: 'CONVERSION_RULE_NOT_YET_EFFECTIVE',
+          message:
+            'Phiên bản quy tắc tỷ giá quy đổi chưa tới thời điểm có hiệu lực.',
+        });
+      }
+
+      if (rule.expiresAt) {
+        const ruleExpiresAtDate = new Date(rule.expiresAt);
+        if (now.getTime() >= ruleExpiresAtDate.getTime()) {
+          throw new UnprocessableEntityException({
+            errorCode: 'CONVERSION_RULE_EXPIRED',
+            message:
+              'Phiên bản quy tắc tỷ giá quy đổi đã hết hạn hiệu lực; không thể cấp báo giá mới.',
+          });
+        }
+      }
+
+      const arithmetic = computeExactCoinToVndConversion({
+        coinAmount: coinAmountBig,
+        coinUnit: rule.coinUnit,
+        vndUnit: rule.vndUnit,
+        feeType: rule.feeType,
+        flatFeeVnd: rule.flatFeeVnd,
+        feeBps: rule.feeBps,
+      });
+
+      if (arithmetic.coinAmount < rule.minCoinAmount) {
+        throw new BadRequestException({
+          errorCode: 'CONVERSION_AMOUNT_BELOW_MIN',
+          message: `Số lượng Coin quy đổi (${arithmetic.coinAmount}) nhỏ hơn mức tối thiểu cho phép (${rule.minCoinAmount} Coin).`,
+          minCoinAmount: rule.minCoinAmount,
+        });
+      }
+
+      if (arithmetic.coinAmount > rule.maxCoinAmount) {
+        throw new BadRequestException({
+          errorCode: 'CONVERSION_AMOUNT_ABOVE_MAX',
+          message: `Số lượng Coin quy đổi (${arithmetic.coinAmount}) vượt mức tối đa mỗi lần (${rule.maxCoinAmount} Coin).`,
+          maxCoinAmount: rule.maxCoinAmount,
+        });
+      }
+
+      if (arithmetic.netVnd <= 0 || arithmetic.netVnd < rule.minNetVnd) {
+        throw new UnprocessableEntityException({
+          errorCode: 'CONVERSION_NET_AMOUNT_BELOW_MIN',
+          message: `Số tiền VNĐ thực nhận sau phí (${arithmetic.netVnd} VNĐ) thấp hơn mức tối thiểu cho phép (${rule.minNetVnd} VNĐ).`,
+          netVnd: arithmetic.netVnd,
+          minNetVnd: rule.minNetVnd,
+        });
+      }
+
+      const walletRow = await this.walletRepository.findWallet(
+        manager,
+        normalizedUserId,
+      );
+      const totalCoin = walletRow
+        ? Math.max(0, Number(walletRow.coinBalance ?? 0))
+        : 0;
+      const lockedCoin = walletRow
+        ? Math.max(0, Number(walletRow.lockedCoin ?? 0))
+        : 0;
+      const availableCoin = walletRow
+        ? Math.max(0, Number(walletRow.availableCoin ?? totalCoin - lockedCoin))
+        : 0;
+
+      const withdrawableStats = await this.computeWithdrawableEligibility(
+        manager,
+        normalizedUserId,
+        availableCoin,
+        rule,
+        arithmetic.coinAmount,
+      );
+
+      const quoteId = randomUUID();
+      const expiresAt = new Date(now.getTime() + rule.quoteTtlSeconds * 1000);
+      const ruleSnapshot: ConversionRuleSnapshotDto = {
+        ...rule,
+        allowedWithdrawableSources: [...rule.allowedWithdrawableSources],
+        nonCashoutPromoSources: [...NON_CASHOUT_PROMO_SOURCES],
+      };
+
+      const inserted = await this.walletRepository.insertCoinConversionQuote(
+        manager,
+        {
+          id: quoteId,
+          userId: normalizedUserId,
+          rateVersion: rule.version,
+          coinAmount: arithmetic.coinAmount,
+          coinUnit: arithmetic.coinUnit,
+          vndUnit: arithmetic.vndUnit,
+          roundingMode: rule.roundingMode,
+          grossVnd: arithmetic.grossVnd,
+          feeVnd: arithmetic.feeVnd,
+          netVnd: arithmetic.netVnd,
+          withdrawableEligible: withdrawableStats.withdrawalEligible,
+          withdrawableCoinBalance: withdrawableStats.withdrawableCoinBalance,
+          ruleEffectiveAt: effectiveAtDate,
+          ruleSnapshot: ruleSnapshot as unknown as Record<string, unknown>,
+          status: 'ACTIVE',
+          idempotencyKey,
+          requestFingerprint,
+          expiresAt,
+          now,
+        },
+      );
+
+      return this.mapConversionQuoteResponse(inserted, false);
+    });
+  }
+
+  /**
+   * Kiểm tra một `quoteId` đã cấp cho đúng chủ sở hữu (`userId`), đảm bảo:
+   * - User khác không thể đọc/sử dụng lại báo giá của người khác (`403 FORBIDDEN_CONVERSION_QUOTE_OWNER`).
+   * - Báo giá đã hết hạn (`expiresAt <= now` hoặc `status = 'EXPIRED'`) bị từ chối (`409 CONVERSION_QUOTE_OUTDATED`).
+   * - Báo giá giữ nguyên snapshot quy tắc tỷ giá tại thời điểm tạo dù rule hiện hành đã thay đổi.
+   */
+  async verifyQuoteForOwner(
+    userId: number,
+    quoteId: string,
+    expectedCoinAmount?: number,
+    now: Date = new Date(),
+  ): Promise<ConversionQuoteResponseDto> {
+    const normalizedUserId = Number(userId);
+    if (!Number.isInteger(normalizedUserId) || normalizedUserId <= 0) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_USER_ID',
+        message: 'userId phải là số nguyên dương.',
+      });
+    }
+
+    const row = await this.walletRepository.findCoinConversionQuoteById(
+      this.dataSource.manager,
+      quoteId,
+    );
+    if (!row) {
+      throw new NotFoundException({
+        errorCode: 'CONVERSION_QUOTE_NOT_FOUND',
+        message: `Không tìm thấy báo giá quy đổi #${quoteId}.`,
+      });
+    }
+
+    if (Number(row.user_id) !== normalizedUserId) {
+      throw new ForbiddenException({
+        errorCode: 'FORBIDDEN_CONVERSION_QUOTE_OWNER',
+        message:
+          'Báo giá quy đổi thuộc về người dùng khác; nghiêm cấm truy cập hoặc sử dụng lại chéo tài khoản.',
+      });
+    }
+
+    const expiresAtDate = new Date(row.expires_at);
+    if (row.status === 'EXPIRED' || now.getTime() >= expiresAtDate.getTime()) {
+      throw new ConflictException({
+        errorCode: 'CONVERSION_QUOTE_OUTDATED',
+        message:
+          'Báo giá quy đổi đã hết hạn hiệu lực (outdated quote); vui lòng tạo báo giá mới.',
+      });
+    }
+
+    if (row.status !== 'ACTIVE') {
+      throw new ConflictException({
+        errorCode: 'CONVERSION_QUOTE_INVALID_STATE',
+        message: `Báo giá quy đổi đang ở trạng thái ${row.status}, không thể sử dụng lại.`,
+      });
+    }
+
+    if (
+      expectedCoinAmount !== undefined &&
+      Number(row.coin_amount) !== expectedCoinAmount
+    ) {
+      throw new ConflictException({
+        errorCode: 'CONVERSION_QUOTE_AMOUNT_MISMATCH',
+        message: `Số lượng Coin yêu cầu (${expectedCoinAmount}) không khớp với số lượng trong báo giá (${row.coin_amount}).`,
+      });
+    }
+
+    return this.mapConversionQuoteResponse(row, true);
+  }
+
+  private assertNoClientConversionOverride(
+    dto: CreateConversionQuoteDto,
+    rawBody?: Record<string, unknown>,
+  ): void {
+    const forbiddenFields = [
+      'grossVnd',
+      'feeVnd',
+      'netVnd',
+      'coinUnit',
+      'vndUnit',
+      'rateVersion',
+      'version',
+      'roundingMode',
+      'ruleSnapshot',
+      'withdrawableEligible',
+      'withdrawalEligible',
+      'withdrawableCoinBalance',
+      'expiresAt',
+      'ownerUserId',
+    ];
+    const dtoRecord = dto as unknown as Record<string, unknown>;
+    for (const key of forbiddenFields) {
+      if (
+        (dtoRecord && dtoRecord[key] !== undefined) ||
+        (rawBody && rawBody[key] !== undefined)
+      ) {
+        throw new BadRequestException({
+          errorCode: 'CLIENT_CONVERSION_OVERRIDE_FORBIDDEN',
+          message:
+            'Tỷ giá, phí, số tiền VNĐ và điều kiện rút tiền do server tự tính từ cấu hình quản trị; nghiêm cấm client gửi ghi đè.',
+          forbiddenField: key,
+        });
+      }
+    }
+  }
+
+  private resolveConversionQuoteIdempotencyKey(
+    bodyKey?: string,
+    headerKey?: string,
+  ): string | null {
+    const raw = (headerKey ?? bodyKey ?? '').trim();
+    if (!raw) {
+      return null;
+    }
+    if (raw.length > 120) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_IDEMPOTENCY_KEY',
+        message: 'Idempotency-Key không được vượt quá 120 ký tự.',
+      });
+    }
+    return raw;
+  }
+
+  private async resolveEffectiveCoinConversionRule(
+    manager: EntityManager,
+  ): Promise<ConversionRuleSnapshotDto> {
+    const activeRow =
+      await this.walletRepository.findActiveCoinConversionRule(manager);
+
+    const version = activeRow ? Math.max(1, Number(activeRow.version ?? 1)) : 1;
+    const status = activeRow?.status ?? 'ACTIVE';
+    const enabled =
+      process.env.BILLING_COIN_CONVERSION_ENABLED === 'false'
+        ? false
+        : activeRow
+          ? Boolean(activeRow.enabled)
+          : true;
+
+    const coinUnitBig = parseExactConversionIntegerBigInt(
+      activeRow?.coin_unit ?? process.env.BILLING_CONVERSION_COIN_UNIT ?? 1,
+      'coinUnit',
+      'INVALID_CONVERSION_PRECISION',
+    );
+    const vndUnitBig = parseExactConversionIntegerBigInt(
+      activeRow?.vnd_unit ?? process.env.BILLING_CONVERSION_VND_UNIT ?? 1000,
+      'vndUnit',
+      'INVALID_CONVERSION_PRECISION',
+    );
+    if (coinUnitBig <= 0n) {
+      throw new UnprocessableEntityException({
+        errorCode: 'CONVERSION_RULE_ZERO_DENOMINATOR',
+        message: 'Mẫu số tỷ giá (coinUnit) trong cấu hình phải lớn hơn 0.',
+      });
+    }
+    if (vndUnitBig <= 0n) {
+      throw new UnprocessableEntityException({
+        errorCode: 'CONVERSION_RULE_INVALID_NUMERATOR',
+        message: 'Tử số tỷ giá (vndUnit) trong cấu hình phải lớn hơn 0.',
+      });
+    }
+
+    const minCoinAmount = Math.max(
+      1,
+      Number(
+        activeRow?.min_coin_amount ??
+          process.env.BILLING_CONVERSION_MIN_COIN ??
+          50,
+      ),
+    );
+    const maxCoinAmount = Math.max(
+      minCoinAmount,
+      Number(
+        activeRow?.max_coin_amount ??
+          process.env.BILLING_CONVERSION_MAX_COIN ??
+          10000,
+      ),
+    );
+
+    const rawFeeType = String(
+      activeRow?.fee_type ?? process.env.BILLING_CONVERSION_FEE_TYPE ?? 'FLAT',
+    ).toUpperCase();
+    const feeType: ConversionFeeType = (
+      CONVERSION_FEE_TYPES as readonly string[]
+    ).includes(rawFeeType)
+      ? (rawFeeType as ConversionFeeType)
+      : 'FLAT';
+
+    const flatFeeVnd = Math.max(
+      0,
+      Number(
+        activeRow?.flat_fee_vnd ??
+          process.env.BILLING_CONVERSION_FLAT_FEE_VND ??
+          0,
+      ),
+    );
+    const feeBps = Math.max(
+      0,
+      Math.min(
+        10000,
+        Number(
+          activeRow?.fee_bps ?? process.env.BILLING_CONVERSION_FEE_BPS ?? 0,
+        ),
+      ),
+    );
+    const minNetVnd = Math.max(
+      0,
+      Number(
+        activeRow?.min_net_vnd ??
+          process.env.BILLING_CONVERSION_MIN_NET_VND ??
+          10000,
+      ),
+    );
+    const quoteTtlSeconds = Math.max(
+      30,
+      Math.min(
+        86400,
+        Number(
+          activeRow?.quote_ttl_seconds ??
+            process.env.BILLING_CONVERSION_QUOTE_TTL_SECONDS ??
+            300,
+        ),
+      ),
+    );
+
+    // Policy Coin withdrawable cần bật explicitly, không mặc định cho phép rút tiền từ VIDEO_REWARD/LUCKY_SPIN.
+    const withdrawablePolicyEnabled =
+      process.env.BILLING_WITHDRAWABLE_POLICY_ENABLED === 'true'
+        ? true
+        : activeRow
+          ? Boolean(activeRow.withdrawable_policy_enabled)
+          : false;
+
+    const rawSources = activeRow?.allowed_withdrawable_sources;
+    const parsedSources: string[] = Array.isArray(rawSources)
+      ? rawSources
+          .map((item) => String(item).trim().toUpperCase())
+          .filter((item) => item.length > 0)
+      : typeof rawSources === 'string'
+        ? (() => {
+            try {
+              const arr = JSON.parse(rawSources) as unknown;
+              return Array.isArray(arr)
+                ? arr
+                    .map((item) => String(item).trim().toUpperCase())
+                    .filter((item) => item.length > 0)
+                : [];
+            } catch {
+              return [];
+            }
+          })()
+        : [];
+
+    const envAllowedSources = (
+      process.env.BILLING_ALLOWED_WITHDRAWABLE_SOURCES ?? ''
+    )
+      .split(',')
+      .map((s) => s.trim().toUpperCase())
+      .filter((s) => s.length > 0);
+
+    const baseAllowedSources =
+      parsedSources.length > 0
+        ? parsedSources
+        : envAllowedSources.length > 0
+          ? envAllowedSources
+          : withdrawablePolicyEnabled
+            ? [
+                'REFERRAL_REWARD',
+                'REFERRAL_REWARD_REFERRER',
+                'REFERRAL_REWARD_REFEREE',
+                'WITHDRAWABLE_GRANT',
+                'ADMIN_GRANT',
+                'TOPUP',
+                'CASHBACK',
+              ]
+            : [];
+
+    // Mặc định loại trừ các nguồn khuyến mãi/gamification (VIDEO_REWARD, LUCKY_SPIN, DAILY_CHECKIN, PRODUCT_VIEW)
+    // trừ khi Admin bật cờ cho phép rõ ràng trong audit_metadata.allowPromoCashout = true.
+    const allowPromoCashout = Boolean(
+      activeRow?.audit_metadata &&
+      typeof activeRow.audit_metadata === 'object' &&
+      (activeRow.audit_metadata as Record<string, unknown>)
+        .allowPromoCashout === true,
+    );
+    const allowedWithdrawableSources = baseAllowedSources.filter(
+      (src) =>
+        allowPromoCashout ||
+        !(NON_CASHOUT_PROMO_SOURCES as readonly string[]).includes(src),
+    );
+
+    const effectiveAt = activeRow?.effective_at
+      ? new Date(activeRow.effective_at).toISOString()
+      : new Date('2026-04-20T00:00:00.000Z').toISOString();
+    const expiresAt = activeRow?.expires_at
+      ? new Date(activeRow.expires_at).toISOString()
+      : null;
+
+    return {
+      version,
+      rateVersion: version,
+      status,
+      enabled,
+      withdrawablePolicyEnabled,
+      allowedWithdrawableSources,
+      nonCashoutPromoSources: [...NON_CASHOUT_PROMO_SOURCES],
+      coinUnit: Number(coinUnitBig),
+      vndUnit: Number(vndUnitBig),
+      roundingMode: 'FLOOR',
+      minCoinAmount,
+      maxCoinAmount,
+      feeType,
+      flatFeeVnd,
+      feeBps,
+      minNetVnd,
+      quoteTtlSeconds,
+      effectiveAt,
+      expiresAt,
+    };
+  }
+
+  private async computeWithdrawableEligibility(
+    manager: EntityManager,
+    userId: number,
+    availableCoin: number,
+    rule: ConversionRuleSnapshotDto,
+    requestedCoinAmount: number,
+  ): Promise<{
+    withdrawableCoinBalance: number;
+    withdrawalEligible: boolean;
+    withdrawalBlockedReason: string | null;
+  }> {
+    if (!rule.withdrawablePolicyEnabled) {
+      return {
+        withdrawableCoinBalance: 0,
+        withdrawalEligible: false,
+        withdrawalBlockedReason: 'WITHDRAWABLE_POLICY_NOT_ENABLED',
+      };
+    }
+
+    if (rule.allowedWithdrawableSources.length === 0) {
+      return {
+        withdrawableCoinBalance: 0,
+        withdrawalEligible: false,
+        withdrawalBlockedReason: 'NO_WITHDRAWABLE_COIN_SOURCES_APPROVED',
+      };
+    }
+
+    const [eligibleCredits, committedWithdrawalCoins] = await Promise.all([
+      this.walletRepository.sumWithdrawableCoinCreditsBySources(
+        manager,
+        userId,
+        rule.allowedWithdrawableSources,
+      ),
+      this.walletRepository.sumCommittedWithdrawalCoins(manager, userId),
+    ]);
+    const remainingEligibleCredits = Math.max(
+      0,
+      eligibleCredits - committedWithdrawalCoins,
+    );
+    const withdrawableCoinBalance = Math.max(
+      0,
+      Math.min(availableCoin, remainingEligibleCredits),
+    );
+
+    if (availableCoin < requestedCoinAmount) {
+      return {
+        withdrawableCoinBalance,
+        withdrawalEligible: false,
+        withdrawalBlockedReason: 'INSUFFICIENT_AVAILABLE_COIN',
+      };
+    }
+
+    if (withdrawableCoinBalance < requestedCoinAmount) {
+      return {
+        withdrawableCoinBalance,
+        withdrawalEligible: false,
+        withdrawalBlockedReason:
+          'INSUFFICIENT_WITHDRAWABLE_COIN_FROM_ALLOWED_SOURCES',
+      };
+    }
+
+    return {
+      withdrawableCoinBalance,
+      withdrawalEligible: true,
+      withdrawalBlockedReason: null,
+    };
+  }
+
+  private mapConversionQuoteResponse(
+    row: CoinConversionQuoteRow,
+    idempotentReplay: boolean,
+  ): ConversionQuoteResponseDto {
+    const rawSnapshot =
+      row.rule_snapshot && typeof row.rule_snapshot === 'object'
+        ? row.rule_snapshot
+        : {};
+    const rateVersion = Number(row.rate_version ?? 1);
+    const coinUnit = Number(row.coin_unit ?? 1);
+    const vndUnit = Number(row.vnd_unit ?? 1000);
+    const roundingMode: ConversionRoundingMode = 'FLOOR';
+    const ruleEffectiveAt = row.rule_effective_at
+      ? new Date(row.rule_effective_at).toISOString()
+      : new Date().toISOString();
+
+    const withdrawablePolicyEnabled = Boolean(
+      rawSnapshot.withdrawablePolicyEnabled ?? false,
+    );
+    const withdrawableEligible = Boolean(row.withdrawable_eligible);
+    const withdrawableCoinBalance = Math.max(
+      0,
+      Number(row.withdrawable_coin_balance ?? 0),
+    );
+    const coinAmount = Number(row.coin_amount);
+
+    let withdrawalBlockedReason: string | null = null;
+    if (!withdrawableEligible) {
+      if (!withdrawablePolicyEnabled) {
+        withdrawalBlockedReason = 'WITHDRAWABLE_POLICY_NOT_ENABLED';
+      } else if (withdrawableCoinBalance < coinAmount) {
+        withdrawalBlockedReason =
+          'INSUFFICIENT_WITHDRAWABLE_COIN_FROM_ALLOWED_SOURCES';
+      } else {
+        withdrawalBlockedReason = 'WITHDRAWAL_ELIGIBILITY_BLOCKED';
+      }
+    }
+
+    const ruleSnapshot: ConversionRuleSnapshotDto = {
+      version: Number(rawSnapshot.version ?? rateVersion),
+      rateVersion: Number(rawSnapshot.rateVersion ?? rateVersion),
+      status: String(rawSnapshot.status ?? 'ACTIVE'),
+      enabled:
+        rawSnapshot.enabled !== undefined ? Boolean(rawSnapshot.enabled) : true,
+      withdrawablePolicyEnabled,
+      allowedWithdrawableSources: Array.isArray(
+        rawSnapshot.allowedWithdrawableSources,
+      )
+        ? rawSnapshot.allowedWithdrawableSources.map((s) => String(s))
+        : [],
+      nonCashoutPromoSources: Array.isArray(rawSnapshot.nonCashoutPromoSources)
+        ? rawSnapshot.nonCashoutPromoSources.map((s) => String(s))
+        : [...NON_CASHOUT_PROMO_SOURCES],
+      coinUnit: Number(rawSnapshot.coinUnit ?? coinUnit),
+      vndUnit: Number(rawSnapshot.vndUnit ?? vndUnit),
+      roundingMode,
+      minCoinAmount: Number(rawSnapshot.minCoinAmount ?? 50),
+      maxCoinAmount: Number(rawSnapshot.maxCoinAmount ?? 10000),
+      feeType: (CONVERSION_FEE_TYPES as readonly string[]).includes(
+        String(rawSnapshot.feeType ?? 'FLAT'),
+      )
+        ? (String(rawSnapshot.feeType) as ConversionFeeType)
+        : 'FLAT',
+      flatFeeVnd: Number(rawSnapshot.flatFeeVnd ?? 0),
+      feeBps: Number(rawSnapshot.feeBps ?? 0),
+      minNetVnd: Number(rawSnapshot.minNetVnd ?? 10000),
+      quoteTtlSeconds: Number(rawSnapshot.quoteTtlSeconds ?? 300),
+      effectiveAt: String(rawSnapshot.effectiveAt ?? ruleEffectiveAt),
+      expiresAt:
+        rawSnapshot.expiresAt !== null && rawSnapshot.expiresAt !== undefined
+          ? String(rawSnapshot.expiresAt)
+          : null,
+    };
+
+    const status: ConversionQuoteStatus =
+      row.status === 'USED' ||
+      row.status === 'EXPIRED' ||
+      row.status === 'CANCELLED'
+        ? row.status
+        : 'ACTIVE';
+
+    return {
+      quoteId: row.id,
+      ownerUserId: Number(row.user_id),
+      userId: Number(row.user_id),
+      coinAmount,
+      grossVnd: Number(row.gross_vnd),
+      feeVnd: Number(row.fee_vnd),
+      netVnd: Number(row.net_vnd),
+      coinUnit,
+      vndUnit,
+      roundingMode,
+      rateVersion,
+      version: rateVersion,
+      ruleEffectiveAt,
+      expiresAt: new Date(row.expires_at).toISOString(),
+      status,
+      coinLocked: false,
+      lockedCoinDelta: 0,
+      withdrawablePolicyEnabled,
+      withdrawableCoinBalance,
+      withdrawalEligible: withdrawableEligible,
+      withdrawalBlockedReason,
+      ruleSnapshot,
+      idempotentReplay,
+      createdAt: row.created_at
+        ? new Date(row.created_at).toISOString()
+        : new Date().toISOString(),
+    };
+  }
+
+  /**
+   * M10 (P27): `GET /api/v1/wallet/bank-accounts`
+   * Trả danh sách tài khoản ngân hàng của người dùng (`userId` từ JWT).
+   * - Kiểm tra khóa mã hóa từ biến môi trường (`resolveBankAccountEncryptionKey`); nếu thiếu trên Production
+   *   hoặc bị vô hiệu hóa thì từ chối truy cập dữ liệu nhạy cảm (`503 BANK_ENCRYPTION_KEY_NOT_CONFIGURED`).
+   * - Tuyệt đối chỉ trả `maskedAccount` (`****1234`), `last4`, `accountLast4`; không bao giờ trả số tài khoản gốc
+   *   hoặc bản mã hóa `account_number_encrypted`.
+   */
+  async listUserBankAccounts(
+    userId: number,
+    query: ListUserBankAccountsQueryDto = {},
+  ): Promise<UserBankAccountListResponseDto> {
+    const normalizedUserId = Number(userId);
+    if (!Number.isInteger(normalizedUserId) || normalizedUserId <= 0) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_USER_ID',
+        message: 'userId phải là số nguyên dương.',
+      });
+    }
+
+    // Fail-closed nếu thiếu hoặc sai khóa mã hóa tài khoản ngân hàng
+    this.resolveBankAccountEncryptionKey();
+
+    const includeDisabled = Boolean(query.includeDisabled === true);
+    const maxAllowedActiveAccounts = Math.max(
+      1,
+      Number(process.env.BILLING_MAX_BANK_ACCOUNTS_PER_USER ?? 5),
+    );
+
+    const [rows, activeCount] = await Promise.all([
+      this.walletRepository.findUserBankAccounts(
+        this.dataSource.manager,
+        normalizedUserId,
+        includeDisabled,
+      ),
+      this.walletRepository.countActiveUserBankAccounts(
+        this.dataSource.manager,
+        normalizedUserId,
+      ),
+    ]);
+
+    return {
+      userId: normalizedUserId,
+      activeCount,
+      maxAllowedActiveAccounts,
+      items: rows.map((row) => this.mapUserBankAccountItem(row)),
+    };
+  }
+
+  /**
+   * M10 (P27): `POST /api/v1/wallet/bank-accounts`
+   * Thêm mới tài khoản ngân hàng thụ hưởng cho người dùng (`userId` từ JWT):
+   * - Kiểm tra khóa mã hóa `BILLING_BANK_ACCOUNT_ENCRYPTION_KEY` (fail-closed `503` nếu thiếu/yếu).
+   * - Kiểm tra `bankBIN` dạng chuỗi số 6-12 chữ số (bảo toàn chữ số `0` ở đầu).
+   * - Mã hóa `accountNumber` ở trạng thái lưu trữ (`AES-256-GCM`, định dạng `enc:v1:...`), tính `account_number_hash`
+   *   (`HMAC-SHA256`) để chống trùng lặp mà không lưu plaintext.
+   * - Giới hạn số lượng tài khoản ngân hàng đang `ACTIVE` trên mỗi user (`403 BANK_ACCOUNT_LIMIT_EXCEEDED`).
+   * - Mặc định `isVerified = false`, `verificationStatus = 'UNVERIFIED'`; chặn client tự gán `isVerified = true`.
+   * - Không bao giờ ghi log số tài khoản và chỉ trả về dữ liệu đã che (`maskedAccount`, `last4`).
+   */
+  async createUserBankAccount(
+    userId: number,
+    dto: CreateUserBankAccountDto,
+    idempotencyKeyHeader?: string,
+    rawBody?: Record<string, unknown>,
+  ): Promise<UserBankAccountItemDto> {
+    const normalizedUserId = Number(userId);
+    if (!Number.isInteger(normalizedUserId) || normalizedUserId <= 0) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_USER_ID',
+        message: 'userId phải là số nguyên dương.',
+      });
+    }
+
+    this.assertNoClientBankAccountOverride(dto, rawBody);
+    const encryptionKey = this.resolveBankAccountEncryptionKey();
+
+    // Kiểm tra bankBIN / bankBin phải là chuỗi số 6-12 chữ số (không chấp nhận kiểu number làm mất số 0 đầu)
+    const rawBankBin =
+      rawBody?.bankBIN !== undefined
+        ? rawBody.bankBIN
+        : rawBody?.bankBin !== undefined
+          ? rawBody.bankBin
+          : (dto.bankBIN ?? dto.bankBin);
+    if (typeof rawBankBin !== 'string') {
+      throw new BadRequestException({
+        errorCode: 'INVALID_BANK_BIN',
+        message:
+          'Mã BIN ngân hàng (bankBIN) bắt buộc là chuỗi số 6-12 chữ số để bảo toàn chữ số 0 ở đầu.',
+      });
+    }
+    const bankBin = rawBankBin.trim();
+    if (!/^[0-9]{6,12}$/.test(bankBin)) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_BANK_BIN',
+        message: 'Mã BIN ngân hàng (bankBIN) phải gồm từ 6 đến 12 chữ số.',
+      });
+    }
+    if (
+      dto.bankBIN !== undefined &&
+      dto.bankBin !== undefined &&
+      dto.bankBIN.trim() !== dto.bankBin.trim()
+    ) {
+      throw new BadRequestException({
+        errorCode: 'CONFLICTING_BANK_BIN',
+        message: 'bankBIN và bankBin không khớp nhau.',
+      });
+    }
+
+    const bankName =
+      typeof dto.bankName === 'string' ? dto.bankName.trim() : '';
+    if (bankName.length < 2 || bankName.length > 120) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_BANK_NAME',
+        message: 'Tên ngân hàng (bankName) phải từ 2 đến 120 ký tự.',
+      });
+    }
+
+    const accountName =
+      typeof dto.accountName === 'string'
+        ? dto.accountName.trim().replace(/\s+/g, ' ').toUpperCase()
+        : '';
+    if (
+      accountName.length < 2 ||
+      accountName.length > 120 ||
+      !/^[A-Z0-9 .,'-]+$/.test(accountName)
+    ) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_BANK_ACCOUNT_NAME',
+        message:
+          'Tên chủ tài khoản (accountName) phải viết hoa không dấu, từ 2 đến 120 ký tự.',
+      });
+    }
+
+    const rawAccountNumber =
+      rawBody?.accountNumber !== undefined
+        ? rawBody.accountNumber
+        : dto.accountNumber;
+    if (typeof rawAccountNumber !== 'string') {
+      throw new BadRequestException({
+        errorCode: 'INVALID_BANK_ACCOUNT_NUMBER',
+        message: 'Số tài khoản ngân hàng (accountNumber) phải là chuỗi chữ số.',
+      });
+    }
+    const normalizedAccountNumber = rawAccountNumber
+      .trim()
+      .replace(/[\s-]+/g, '');
+    if (!/^[0-9]{6,24}$/.test(normalizedAccountNumber)) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_BANK_ACCOUNT_NUMBER',
+        message:
+          'Số tài khoản ngân hàng phải gồm từ 6 đến 24 chữ số (không chấp nhận chuỗi đã che hoặc ký tự đặc biệt).',
+      });
+    }
+
+    const accountLast4 = normalizedAccountNumber.slice(-4);
+    const maskedAccount = `****${accountLast4}`;
+    const accountNumberEncrypted = encryptMandateSecret(
+      normalizedAccountNumber,
+      encryptionKey,
+    );
+    const accountNumberHash = createHmac('sha256', encryptionKey)
+      .update(`${bankBin}:${normalizedAccountNumber}`, 'utf8')
+      .digest('hex');
+
+    const idempotencyKey = this.resolveConversionQuoteIdempotencyKey(
+      dto.idempotencyKey,
+      idempotencyKeyHeader,
+    );
+    const maxAllowedActiveAccounts = Math.max(
+      1,
+      Number(process.env.BILLING_MAX_BANK_ACCOUNTS_PER_USER ?? 5),
+    );
+
+    return this.dataSource.transaction(async (manager) => {
+      if (idempotencyKey) {
+        const existingByKey =
+          await this.walletRepository.findUserBankAccountByUserAndIdempotencyKey(
+            manager,
+            normalizedUserId,
+            idempotencyKey,
+          );
+        if (existingByKey) {
+          if (
+            existingByKey.bank_bin !== bankBin ||
+            existingByKey.account_number_hash !== accountNumberHash
+          ) {
+            throw new ConflictException({
+              errorCode: 'IDEMPOTENCY_KEY_PAYLOAD_CONFLICT',
+              message:
+                'Idempotency-Key đã được sử dụng cho một thông tin tài khoản ngân hàng khác.',
+            });
+          }
+          return this.mapUserBankAccountItem(existingByKey);
+        }
+      }
+
+      const duplicateActive =
+        await this.walletRepository.findActiveUserBankAccountByDedupe(
+          manager,
+          normalizedUserId,
+          bankBin,
+          accountNumberHash,
+        );
+      if (duplicateActive) {
+        throw new ConflictException({
+          errorCode: 'DUPLICATE_BANK_ACCOUNT',
+          message:
+            'Tài khoản ngân hàng này đã tồn tại trong danh sách hoạt động của bạn.',
+        });
+      }
+
+      const activeCount =
+        await this.walletRepository.countActiveUserBankAccounts(
+          manager,
+          normalizedUserId,
+        );
+      if (activeCount >= maxAllowedActiveAccounts) {
+        throw new ForbiddenException({
+          errorCode: 'BANK_ACCOUNT_LIMIT_EXCEEDED',
+          message: `Mỗi người dùng chỉ được lưu tối đa ${maxAllowedActiveAccounts} tài khoản ngân hàng đang hoạt động.`,
+          maxAllowedActiveAccounts,
+        });
+      }
+
+      const now = new Date();
+      const inserted = await this.walletRepository.insertUserBankAccount(
+        manager,
+        {
+          id: randomUUID(),
+          userId: normalizedUserId,
+          bankBin,
+          bankName,
+          accountName,
+          accountNumberEncrypted,
+          accountNumberHash,
+          accountLast4,
+          maskedAccount,
+          idempotencyKey,
+          auditMetadata: {
+            encryptionScheme: 'AES-256-GCM:enc:v1',
+            verificationSource: 'NONE_PROVIDER_NOT_VERIFIED',
+            createdAtIso: now.toISOString(),
+          },
+          now,
+        },
+      );
+
+      return this.mapUserBankAccountItem(inserted);
+    });
+  }
+
+  /**
+   * M10 (P27): `DELETE /api/v1/wallet/bank-accounts/:id`
+   * Vô hiệu hóa mềm (`soft disable`) tài khoản ngân hàng của chính chủ sở hữu (`userId` từ JWT):
+   * - Kiểm tra chính chủ (`403 FORBIDDEN_BANK_ACCOUNT_OWNER`).
+   * - Chỉ cập nhật `status = 'DISABLED'`, `disabled_at = NOW()`; tuyệt đối không xóa cứng (`DELETE`)
+   *   để giữ nguyên bằng chứng đối soát và các snapshot rút tiền (`withdrawal_request`) lịch sử.
+   */
+  async deleteUserBankAccount(
+    userId: number,
+    bankAccountId: string,
+    body: DeleteUserBankAccountBodyDto = {},
+  ): Promise<DeleteUserBankAccountResponseDto> {
+    const normalizedUserId = Number(userId);
+    if (!Number.isInteger(normalizedUserId) || normalizedUserId <= 0) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_USER_ID',
+        message: 'userId phải là số nguyên dương.',
+      });
+    }
+
+    const trimmedId =
+      typeof bankAccountId === 'string' ? bankAccountId.trim() : '';
+    if (
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+        trimmedId,
+      )
+    ) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_BANK_ACCOUNT_ID',
+        message: 'ID tài khoản ngân hàng phải là UUID hợp lệ.',
+      });
+    }
+
+    this.resolveBankAccountEncryptionKey();
+
+    return this.dataSource.transaction(async (manager) => {
+      const existing =
+        await this.walletRepository.findUserBankAccountByIdForUpdate(
+          manager,
+          trimmedId,
+        );
+      if (!existing) {
+        throw new NotFoundException({
+          errorCode: 'BANK_ACCOUNT_NOT_FOUND',
+          message: `Không tìm thấy tài khoản ngân hàng #${trimmedId}.`,
+        });
+      }
+
+      if (Number(existing.user_id) !== normalizedUserId) {
+        throw new ForbiddenException({
+          errorCode: 'FORBIDDEN_BANK_ACCOUNT_OWNER',
+          message:
+            'Tài khoản ngân hàng thuộc về người dùng khác; nghiêm cấm truy cập hoặc vô hiệu hóa chéo tài khoản.',
+        });
+      }
+
+      if (existing.status === 'DISABLED' && existing.disabled_at) {
+        return {
+          id: existing.id,
+          userId: normalizedUserId,
+          bankBIN: String(existing.bank_bin),
+          bankBin: String(existing.bank_bin),
+          bankName: existing.bank_name,
+          accountName: existing.account_name,
+          maskedAccount: existing.masked_account,
+          last4: existing.account_last4,
+          accountLast4: existing.account_last4,
+          status: 'DISABLED',
+          disabledAt: new Date(existing.disabled_at).toISOString(),
+          historicalSnapshotsPreserved: true,
+          idempotentReplay: true,
+        };
+      }
+
+      const now = new Date();
+      const disableReason =
+        typeof body.reason === 'string' && body.reason.trim().length > 0
+          ? body.reason.trim()
+          : 'USER_SOFT_DISABLED';
+      const updated = await this.walletRepository.softDisableUserBankAccount(
+        manager,
+        {
+          id: existing.id,
+          userId: normalizedUserId,
+          disableReason,
+          now,
+        },
+      );
+      const target = updated ?? existing;
+
+      return {
+        id: target.id,
+        userId: normalizedUserId,
+        bankBIN: String(target.bank_bin),
+        bankBin: String(target.bank_bin),
+        bankName: target.bank_name,
+        accountName: target.account_name,
+        maskedAccount: target.masked_account,
+        last4: target.account_last4,
+        accountLast4: target.account_last4,
+        status: 'DISABLED',
+        disabledAt: target.disabled_at
+          ? new Date(target.disabled_at).toISOString()
+          : now.toISOString(),
+        historicalSnapshotsPreserved: true,
+        idempotentReplay: false,
+      };
+    });
+  }
+
+  /**
+   * Tạo snapshot bất biến của tài khoản ngân hàng thụ hưởng cho lệnh rút tiền (`withdrawal_request`).
+   * - Kiểm tra khóa mã hóa và quyền sở hữu (`403 FORBIDDEN_BANK_ACCOUNT_OWNER`).
+   * - Từ chối tạo snapshot mới nếu tài khoản đã bị vô hiệu hóa mềm (`422 BANK_ACCOUNT_DISABLED`).
+   * - Snapshot đã tạo chứa `accountNumberEncrypted` (`enc:v1:...`), `accountLast4`, `ownerUserId` và hoàn toàn
+   *   độc lập/bất biến ngay cả khi user xóa mềm tài khoản ngân hàng sau đó.
+   */
+  async createWithdrawalBankRecipientSnapshot(
+    userId: number,
+    bankAccountId: string,
+    manager: EntityManager = this.dataSource.manager,
+  ): Promise<WithdrawalBankRecipientSnapshot> {
+    const normalizedUserId = Number(userId);
+    if (!Number.isInteger(normalizedUserId) || normalizedUserId <= 0) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_USER_ID',
+        message: 'userId phải là số nguyên dương.',
+      });
+    }
+
+    this.resolveBankAccountEncryptionKey();
+
+    const row = await this.walletRepository.findUserBankAccountById(
+      manager,
+      bankAccountId,
+    );
+    if (!row) {
+      throw new NotFoundException({
+        errorCode: 'BANK_ACCOUNT_NOT_FOUND',
+        message: `Không tìm thấy tài khoản ngân hàng #${bankAccountId}.`,
+      });
+    }
+
+    if (Number(row.user_id) !== normalizedUserId) {
+      throw new ForbiddenException({
+        errorCode: 'FORBIDDEN_BANK_ACCOUNT_OWNER',
+        message:
+          'Tài khoản ngân hàng thuộc về người dùng khác; không thể dùng để rút tiền.',
+      });
+    }
+
+    if (row.status !== 'ACTIVE' || row.disabled_at !== null) {
+      throw new UnprocessableEntityException({
+        errorCode: 'BANK_ACCOUNT_DISABLED',
+        message:
+          'Tài khoản ngân hàng đã bị vô hiệu hóa mềm; không thể dùng cho lệnh rút tiền mới.',
+      });
+    }
+
+    if (!isEncryptedMandateSecret(row.account_number_encrypted)) {
+      throw new ServiceUnavailableException({
+        errorCode: 'BANK_ACCOUNT_CIPHERTEXT_CORRUPTED',
+        message:
+          'Dữ liệu mã hóa tài khoản ngân hàng không hợp lệ; từ chối tạo lệnh rút tiền để bảo vệ an toàn.',
+      });
+    }
+
+    const verificationStatus: BankAccountVerificationStatus =
+      row.verification_status === 'PENDING_PROVIDER' ||
+      row.verification_status === 'VERIFIED' ||
+      row.verification_status === 'FAILED'
+        ? row.verification_status
+        : 'UNVERIFIED';
+
+    return {
+      bankAccountId: row.id,
+      ownerUserId: normalizedUserId,
+      bankBIN: String(row.bank_bin),
+      bankBin: String(row.bank_bin),
+      bankName: row.bank_name,
+      accountName: row.account_name,
+      accountNumberEncrypted: row.account_number_encrypted,
+      accountLast4: row.account_last4,
+      last4: row.account_last4,
+      maskedAccount: row.masked_account,
+      isVerified: Boolean(row.is_verified),
+      verificationStatus,
+      snapshotAt: new Date().toISOString(),
+    };
+  }
+
+  private resolveBankAccountEncryptionKey(): string {
+    if (process.env.BILLING_BANK_ACCOUNT_ENCRYPTION_KEY_DISABLED === 'true') {
+      throw new ServiceUnavailableException({
+        errorCode: 'BANK_ENCRYPTION_KEY_NOT_CONFIGURED',
+        message:
+          'Khóa mã hóa tài khoản ngân hàng (BILLING_BANK_ACCOUNT_ENCRYPTION_KEY) đang bị thiếu hoặc tắt; tạm ngưng đọc/ghi dữ liệu nhạy cảm (fail-closed, không lưu plaintext).',
+      });
+    }
+
+    const rawKey = (
+      process.env.BILLING_BANK_ACCOUNT_ENCRYPTION_KEY ??
+      process.env.BILLING_MANDATE_ENCRYPTION_KEY ??
+      ''
+    ).trim();
+    const isProduction =
+      this.configService?.get('app', { infer: true })?.isProduction ??
+      process.env.NODE_ENV === 'production';
+
+    const weakPlaceholders = new Set([
+      'secret',
+      'changeme',
+      'change_me',
+      'placeholder',
+      'default',
+      'secret_jwt_giftmatch_mvp',
+    ]);
+
+    if (rawKey.length > 0) {
+      if (rawKey.length < 32 || weakPlaceholders.has(rawKey.toLowerCase())) {
+        throw new ServiceUnavailableException({
+          errorCode: 'BANK_ENCRYPTION_KEY_WEAK_OR_INVALID',
+          message:
+            'Khóa mã hóa BILLING_BANK_ACCOUNT_ENCRYPTION_KEY không đạt chuẩn bảo mật (tối thiểu 32 ký tự, không dùng placeholder).',
+        });
+      }
+      return rawKey;
+    }
+
+    if (
+      isProduction ||
+      process.env.BILLING_REQUIRE_BANK_ENCRYPTION_KEY === 'true'
+    ) {
+      throw new ServiceUnavailableException({
+        errorCode: 'BANK_ENCRYPTION_KEY_NOT_CONFIGURED',
+        message:
+          'Thiếu biến môi trường BILLING_BANK_ACCOUNT_ENCRYPTION_KEY trên Production; từ chối đọc/ghi tài khoản ngân hàng (fail-closed, tuyệt đối không lưu plaintext).',
+      });
+    }
+
+    return 'local-dev-only-bank-account-aes256gcm-key-do-not-use-in-prod-32b';
+  }
+
+  private assertNoClientBankAccountOverride(
+    dto: CreateUserBankAccountDto,
+    rawBody?: Record<string, unknown>,
+  ): void {
+    const forbiddenFields = [
+      'isVerified',
+      'verificationStatus',
+      'verifiedAt',
+      'accountNumberEncrypted',
+      'accountNumberHash',
+      'maskedAccount',
+      'last4',
+      'accountLast4',
+      'disabledAt',
+      'status',
+    ];
+    const dtoRecord = dto as unknown as Record<string, unknown>;
+    for (const key of forbiddenFields) {
+      if (
+        (dtoRecord && dtoRecord[key] !== undefined) ||
+        (rawBody && rawBody[key] !== undefined)
+      ) {
+        throw new BadRequestException({
+          errorCode: 'CLIENT_BANK_ACCOUNT_OVERRIDE_FORBIDDEN',
+          message:
+            'Trạng thái xác minh (isVerified) và dữ liệu mã hóa tài khoản ngân hàng do server/provider quản lý; nghiêm cấm client tự gán.',
+          forbiddenField: key,
+        });
+      }
+    }
+  }
+
+  private mapUserBankAccountItem(
+    row: UserBankAccountRow,
+  ): UserBankAccountItemDto {
+    const verificationStatus: BankAccountVerificationStatus =
+      row.verification_status === 'PENDING_PROVIDER' ||
+      row.verification_status === 'VERIFIED' ||
+      row.verification_status === 'FAILED'
+        ? row.verification_status
+        : 'UNVERIFIED';
+    const status: BankAccountStatus =
+      row.status === 'DISABLED' || row.disabled_at !== null
+        ? 'DISABLED'
+        : 'ACTIVE';
+    const last4 = String(row.account_last4 ?? '').slice(-4);
+    const maskedAccount =
+      typeof row.masked_account === 'string' &&
+      /^\*{4,16}[0-9]{4}$/.test(row.masked_account)
+        ? row.masked_account
+        : `****${last4}`;
+
+    return {
+      id: row.id,
+      userId: Number(row.user_id),
+      bankBIN: String(row.bank_bin),
+      bankBin: String(row.bank_bin),
+      bankName: row.bank_name,
+      accountName: row.account_name,
+      maskedAccount,
+      last4,
+      accountLast4: last4,
+      isVerified: Boolean(row.is_verified),
+      verificationStatus,
+      verifiedAt: row.verified_at
+        ? new Date(row.verified_at).toISOString()
+        : null,
+      status,
+      disabledAt: row.disabled_at
+        ? new Date(row.disabled_at).toISOString()
+        : null,
+      createdAt: row.created_at
+        ? new Date(row.created_at).toISOString()
+        : new Date().toISOString(),
+      updatedAt: row.updated_at
+        ? new Date(row.updated_at).toISOString()
+        : new Date().toISOString(),
+    };
+  }
+
+  /**
+   * M10 (P28): `POST /api/v1/wallet/withdrawals`
+   * Tạo yêu cầu rút Gift Coin thành tiền và khóa Coin nguyên tử (`available_coin -> locked_coin`):
+   * - Kiểm tra chính chủ báo giá (`403 FORBIDDEN_CONVERSION_QUOTE_OWNER`), thời hạn báo giá (`409 CONVERSION_QUOTE_OUTDATED`),
+   *   chính chủ và trạng thái tài khoản ngân hàng (`403 FORBIDDEN_BANK_ACCOUNT_OWNER`, `422 BANK_ACCOUNT_DISABLED`).
+   * - Nếu policy rút tiền thật chưa được phê duyệt/mở (`withdrawablePolicyEnabled = false`), từ chối fail-closed
+   *   với `403 WITHDRAWAL_NOT_ALLOWED` TRƯỚC khi khóa bất kỳ Coin nào.
+   * - Kiểm tra hạn mức tối thiểu/tối đa, hạn mức ngày (`DAILY_WITHDRAWAL_QUOTA_EXCEEDED`), thời gian giãn cách (`WITHDRAWAL_COOLDOWN_ACTIVE`)
+   *   và số dư Coin thuộc nguồn được phép rút (`400 INSUFFICIENT_WITHDRAWABLE_COIN`; Coin từ xem video/vòng quay không được rút).
+   * - Khóa dòng ví (`user_wallet FOR UPDATE`), tăng `locked_coin`, tạo `coin_reservation` (`status = 'ACTIVE'`),
+   *   đánh dấu `coin_conversion_quote` là `USED`, và tạo `coin_withdrawal_request` (`status = 'PENDING'`) trong 1 DB transaction.
+   * - Không bao giờ tự động chuyển tiền ngân hàng thật ở bước tạo yêu cầu (`payoutExecuted: false`).
+   */
+  async createWithdrawal(
+    userId: number,
+    dto: CreateWithdrawalRequestDto,
+    idempotencyKeyHeader?: string,
+    rawBody?: Record<string, unknown>,
+  ): Promise<WithdrawalItemDto> {
+    const normalizedUserId = Number(userId);
+    if (!Number.isInteger(normalizedUserId) || normalizedUserId <= 0) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_USER_ID',
+        message: 'userId phải là số nguyên dương.',
+      });
+    }
+
+    this.assertNoClientWithdrawalOverride(dto, rawBody);
+
+    const trimmedQuoteId =
+      typeof dto.quoteId === 'string' ? dto.quoteId.trim() : '';
+    if (!UUID_V4_OR_GENERIC_PATTERN.test(trimmedQuoteId)) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_CONVERSION_QUOTE_ID',
+        message: 'quoteId phải là UUID hợp lệ.',
+      });
+    }
+
+    const trimmedBankAccountId =
+      typeof dto.bankAccountId === 'string' ? dto.bankAccountId.trim() : '';
+    if (!UUID_V4_OR_GENERIC_PATTERN.test(trimmedBankAccountId)) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_BANK_ACCOUNT_ID',
+        message: 'bankAccountId phải là UUID hợp lệ.',
+      });
+    }
+
+    const customIdempotencyKey = this.resolveConversionQuoteIdempotencyKey(
+      dto.idempotencyKey,
+      idempotencyKeyHeader,
+    );
+
+    // Fail-closed nếu thiếu hoặc sai khóa mã hóa tài khoản ngân hàng
+    this.resolveBankAccountEncryptionKey();
+
+    const requestFingerprint = createHash('sha256')
+      .update(
+        JSON.stringify({
+          userId: normalizedUserId,
+          quoteId: trimmedQuoteId,
+          bankAccountId: trimmedBankAccountId,
+        }),
+      )
+      .digest('hex');
+
+    return this.dataSource.transaction(async (manager) => {
+      await this.coinLedger.lockWallet(manager, normalizedUserId);
+      const walletBefore = await this.walletRepository.findWallet(
+        manager,
+        normalizedUserId,
+      );
+
+      if (customIdempotencyKey) {
+        const existingByIdem =
+          await this.walletRepository.findCoinWithdrawalByUserAndIdempotencyKey(
+            manager,
+            normalizedUserId,
+            customIdempotencyKey,
+          );
+        if (existingByIdem) {
+          if (
+            (existingByIdem.request_fingerprint &&
+              existingByIdem.request_fingerprint !== requestFingerprint) ||
+            existingByIdem.quote_id !== trimmedQuoteId ||
+            existingByIdem.bank_account_id !== trimmedBankAccountId
+          ) {
+            throw new ConflictException({
+              errorCode: 'IDEMPOTENCY_KEY_PAYLOAD_CONFLICT',
+              message:
+                'Idempotency-Key đã được sử dụng cho yêu cầu rút tiền với quoteId hoặc bankAccountId khác.',
+            });
+          }
+          return this.mapWithdrawalItemDto(existingByIdem, walletBefore, true);
+        }
+      }
+
+      const quote =
+        await this.walletRepository.findCoinConversionQuoteByIdForUpdate(
+          manager,
+          trimmedQuoteId,
+        );
+      if (!quote) {
+        throw new NotFoundException({
+          errorCode: 'CONVERSION_QUOTE_NOT_FOUND',
+          message: `Không tìm thấy báo giá quy đổi #${trimmedQuoteId}.`,
+        });
+      }
+
+      if (Number(quote.user_id) !== normalizedUserId) {
+        throw new ForbiddenException({
+          errorCode: 'FORBIDDEN_CONVERSION_QUOTE_OWNER',
+          message:
+            'Báo giá quy đổi thuộc về người dùng khác; nghiêm cấm sử dụng chéo tài khoản (IDOR).',
+        });
+      }
+
+      if (quote.status === 'USED') {
+        throw new ConflictException({
+          errorCode: 'CONVERSION_QUOTE_ALREADY_USED',
+          message:
+            'Báo giá quy đổi này đã được sử dụng cho một lệnh rút tiền trước đó; vui lòng tạo báo giá mới.',
+        });
+      }
+
+      const now = new Date();
+      const expiresAtDate = new Date(quote.expires_at);
+      if (
+        quote.status === 'EXPIRED' ||
+        now.getTime() >= expiresAtDate.getTime()
+      ) {
+        throw new ConflictException({
+          errorCode: 'CONVERSION_QUOTE_OUTDATED',
+          message:
+            'Báo giá quy đổi đã hết hạn hiệu lực (outdated quote); không thể tạo lệnh rút tiền.',
+        });
+      }
+
+      if (quote.status !== 'ACTIVE') {
+        throw new ConflictException({
+          errorCode: 'CONVERSION_QUOTE_INVALID_STATE',
+          message: `Báo giá quy đổi đang ở trạng thái ${quote.status}, không hợp lệ để rút tiền.`,
+        });
+      }
+
+      const coinAmount = Number(quote.coin_amount);
+      const rateVersion = Math.max(1, Number(quote.rate_version ?? 1));
+      const coinUnit = Number(quote.coin_unit);
+      const vndUnit = Number(quote.vnd_unit);
+      const grossVnd = Number(quote.gross_vnd);
+      const feeVnd = Number(quote.fee_vnd);
+      const netVnd = Number(quote.net_vnd);
+
+      if (
+        !Number.isSafeInteger(coinAmount) ||
+        coinAmount <= 0 ||
+        !Number.isSafeInteger(netVnd) ||
+        netVnd <= 0 ||
+        grossVnd - feeVnd !== netVnd
+      ) {
+        throw new UnprocessableEntityException({
+          errorCode: 'CONVERSION_QUOTE_SNAPSHOT_INVALID',
+          message:
+            'Dữ liệu snapshot tỷ giá/phí trong báo giá quy đổi không hợp lệ.',
+        });
+      }
+
+      // Kiểm tra tài khoản ngân hàng chính chủ, đang ACTIVE và tạo snapshot bất biến (có accountNumberEncrypted)
+      const bankSnapshot = await this.createWithdrawalBankRecipientSnapshot(
+        normalizedUserId,
+        trimmedBankAccountId,
+        manager,
+      );
+
+      const currentRule =
+        await this.resolveEffectiveCoinConversionRule(manager);
+      if (!currentRule.enabled) {
+        throw new ForbiddenException({
+          errorCode: 'CONVERSION_RULE_DISABLED',
+          message: 'Tính năng quy đổi và rút Gift Coin hiện đang tạm dừng.',
+        });
+      }
+
+      const rawQuoteRuleSnapshot =
+        quote.rule_snapshot && typeof quote.rule_snapshot === 'object'
+          ? quote.rule_snapshot
+          : {};
+
+      const policyEnabled =
+        currentRule.withdrawablePolicyEnabled ||
+        Boolean(rawQuoteRuleSnapshot.withdrawablePolicyEnabled);
+      if (!policyEnabled) {
+        throw new ForbiddenException({
+          errorCode: 'WITHDRAWAL_NOT_ALLOWED',
+          message:
+            'Chính sách rút Gift Coin thành tiền thật hiện chưa được phê duyệt/mở (fail-closed).',
+        });
+      }
+
+      const minCoinAmount = Math.max(
+        1,
+        Number(
+          rawQuoteRuleSnapshot.minCoinAmount ?? currentRule.minCoinAmount ?? 50,
+        ),
+      );
+      const maxCoinAmount = Math.max(
+        minCoinAmount,
+        Number(
+          rawQuoteRuleSnapshot.maxCoinAmount ??
+            currentRule.maxCoinAmount ??
+            10000,
+        ),
+      );
+      const minNetVnd = Math.max(
+        0,
+        Number(rawQuoteRuleSnapshot.minNetVnd ?? currentRule.minNetVnd ?? 0),
+      );
+
+      if (coinAmount < minCoinAmount) {
+        throw new BadRequestException({
+          errorCode: 'CONVERSION_AMOUNT_BELOW_MIN',
+          message: `Số lượng Coin rút (${coinAmount}) thấp hơn mức tối thiểu cho phép (${minCoinAmount} Coin).`,
+        });
+      }
+      if (coinAmount > maxCoinAmount) {
+        throw new BadRequestException({
+          errorCode: 'CONVERSION_AMOUNT_ABOVE_MAX',
+          message: `Số lượng Coin rút (${coinAmount}) vượt mức tối đa cho mỗi lần rút (${maxCoinAmount} Coin).`,
+        });
+      }
+      if (netVnd < minNetVnd) {
+        throw new UnprocessableEntityException({
+          errorCode: 'CONVERSION_NET_AMOUNT_BELOW_MIN',
+          message: `Số tiền thực nhận sau phí (${netVnd} VNĐ) thấp hơn mức rút tối thiểu (${minNetVnd} VNĐ).`,
+        });
+      }
+
+      const calendarDate = toCalendarDate(now, BILLING_CALENDAR_TIME_ZONE);
+      const dayStartUtc = new Date(`${calendarDate}T00:00:00+07:00`);
+      const dailyStats = await this.walletRepository.getWithdrawalDailyStats(
+        manager,
+        normalizedUserId,
+        dayStartUtc,
+      );
+
+      const cooldownSeconds = Math.max(
+        0,
+        Number(process.env.BILLING_WITHDRAWAL_COOLDOWN_SECONDS ?? 0),
+      );
+      if (cooldownSeconds > 0 && dailyStats.lastWithdrawalCreatedAt) {
+        const elapsedSeconds = Math.floor(
+          (now.getTime() - dailyStats.lastWithdrawalCreatedAt.getTime()) / 1000,
+        );
+        if (elapsedSeconds < cooldownSeconds) {
+          throw new ConflictException({
+            errorCode: 'WITHDRAWAL_COOLDOWN_ACTIVE',
+            message: `Vui lòng chờ thêm ${cooldownSeconds - Math.max(0, elapsedSeconds)} giây trước khi tạo yêu cầu rút tiền tiếp theo.`,
+            retryAfterSeconds: cooldownSeconds - Math.max(0, elapsedSeconds),
+          });
+        }
+      }
+
+      const dailyMaxCoin = Math.max(
+        maxCoinAmount,
+        Number(process.env.BILLING_WITHDRAWAL_DAILY_MAX_COIN ?? 50000),
+      );
+      const dailyMaxCount = Math.max(
+        1,
+        Number(process.env.BILLING_WITHDRAWAL_DAILY_MAX_COUNT ?? 10),
+      );
+      if (
+        dailyStats.countToday >= dailyMaxCount ||
+        dailyStats.totalCoinToday + coinAmount > dailyMaxCoin
+      ) {
+        throw new ForbiddenException({
+          errorCode: 'DAILY_WITHDRAWAL_QUOTA_EXCEEDED',
+          message: `Bạn đã vượt hạn mức rút Gift Coin trong ngày (tối đa ${dailyMaxCount} lần hoặc ${dailyMaxCoin} Coin/ngày).`,
+          dailyMaxCoin,
+          dailyMaxCount,
+          usedCoinToday: dailyStats.totalCoinToday,
+          usedCountToday: dailyStats.countToday,
+        });
+      }
+
+      const availableCoin = Math.max(
+        0,
+        Number(walletBefore?.availableCoin ?? 0),
+      );
+      const snapshotAllowedSources = Array.isArray(
+        rawQuoteRuleSnapshot.allowedWithdrawableSources,
+      )
+        ? rawQuoteRuleSnapshot.allowedWithdrawableSources
+            .map((s) => String(s).trim().toUpperCase())
+            .filter(
+              (s) =>
+                s.length > 0 &&
+                !(NON_CASHOUT_PROMO_SOURCES as readonly string[]).includes(s),
+            )
+        : [];
+      const effectiveAllowedSources =
+        currentRule.allowedWithdrawableSources.length > 0
+          ? currentRule.allowedWithdrawableSources
+          : snapshotAllowedSources.length > 0
+            ? snapshotAllowedSources
+            : [
+                'REFERRAL_REWARD',
+                'REFERRAL_REWARD_REFERRER',
+                'REFERRAL_REWARD_REFEREE',
+                'WITHDRAWABLE_GRANT',
+                'ADMIN_GRANT',
+                'TOPUP',
+                'CASHBACK',
+              ];
+
+      const eligibility = await this.computeWithdrawableEligibility(
+        manager,
+        normalizedUserId,
+        availableCoin,
+        {
+          ...currentRule,
+          withdrawablePolicyEnabled: true,
+          allowedWithdrawableSources: effectiveAllowedSources,
+        },
+        coinAmount,
+      );
+
+      if (!eligibility.withdrawalEligible) {
+        throw new BadRequestException({
+          errorCode: 'INSUFFICIENT_WITHDRAWABLE_COIN',
+          message:
+            'Số dư Gift Coin khả dụng thuộc nhóm được phép rút không đủ để thực hiện lệnh rút tiền (Coin khuyến mãi từ xem video/vòng quay/điểm danh không được rút thành tiền).',
+          availableCoin,
+          withdrawableCoinBalance: eligibility.withdrawableCoinBalance,
+          requestedCoinAmount: coinAmount,
+          reason: eligibility.withdrawalBlockedReason,
+        });
+      }
+
+      const withdrawalId = randomUUID();
+      const reservationId = randomUUID();
+      const reservationIdempotencyKey = customIdempotencyKey
+        ? `withdrawal-res:${normalizedUserId}:${customIdempotencyKey}`.slice(
+            0,
+            128,
+          )
+        : `withdrawal-res:${withdrawalId}`;
+
+      const lockedWallet =
+        await this.walletRepository.lockWalletCoinsForWithdrawal(manager, {
+          reservationId,
+          userId: normalizedUserId,
+          coinAmount,
+          withdrawalId,
+          idempotencyKey: reservationIdempotencyKey,
+          requestFingerprint,
+          now,
+        });
+
+      if (!lockedWallet) {
+        throw new BadRequestException({
+          errorCode: 'INSUFFICIENT_WITHDRAWABLE_COIN',
+          message:
+            'Số dư Gift Coin khả dụng không đủ để khóa cho yêu cầu rút tiền.',
+        });
+      }
+
+      const markedQuote =
+        await this.walletRepository.markCoinConversionQuoteUsed(manager, {
+          quoteId: trimmedQuoteId,
+          withdrawalId,
+          now,
+        });
+      if (!markedQuote) {
+        throw new ConflictException({
+          errorCode: 'CONVERSION_QUOTE_ALREADY_USED',
+          message:
+            'Báo giá quy đổi này đã được sử dụng cho một lệnh rút tiền khác.',
+        });
+      }
+
+      const timeline: WithdrawalTimelineEntryDto[] = [
+        {
+          status: 'PENDING',
+          action: 'WITHDRAWAL_CREATED_AND_COIN_LOCKED',
+          note: `Đã khóa ${coinAmount} Gift Coin sang locked_coin (reservation ${reservationId}); chờ Admin xét duyệt.`,
+          at: now.toISOString(),
+        },
+      ];
+
+      const quoteSnapshot: Record<string, unknown> = {
+        quoteId: trimmedQuoteId,
+        rateVersion,
+        coinUnit,
+        vndUnit,
+        roundingMode: quote.rounding_mode ?? 'FLOOR',
+        coinAmount,
+        grossVnd,
+        feeVnd,
+        netVnd,
+        ruleEffectiveAt: quote.rule_effective_at
+          ? new Date(quote.rule_effective_at).toISOString()
+          : now.toISOString(),
+        expiresAt: expiresAtDate.toISOString(),
+        ruleSnapshot: rawQuoteRuleSnapshot,
+      };
+
+      const autoRejectPolicy =
+        await this.resolvePendingWithdrawalAutoRejectPolicy(manager);
+      const pendingExpireAt =
+        autoRejectPolicy.enabled &&
+        autoRejectPolicy.pendingAutoRejectAfterHours !== null
+          ? new Date(
+              now.getTime() +
+                autoRejectPolicy.pendingAutoRejectAfterHours * 3600 * 1000,
+            )
+          : null;
+
+      const inserted = await this.walletRepository.insertCoinWithdrawalRequest(
+        manager,
+        {
+          id: withdrawalId,
+          userId: normalizedUserId,
+          quoteId: trimmedQuoteId,
+          bankAccountId: trimmedBankAccountId,
+          reservationId,
+          coinAmount,
+          rateVersion,
+          coinUnit,
+          vndUnit,
+          grossVnd,
+          feeVnd,
+          netVnd,
+          bankAccountSnapshot: bankSnapshot as unknown as Record<
+            string,
+            unknown
+          >,
+          quoteSnapshot,
+          timeline: timeline as unknown as Array<Record<string, unknown>>,
+          pendingExpireAt,
+          idempotencyKey: customIdempotencyKey,
+          requestFingerprint,
+          now,
+        },
+      );
+
+      return this.mapWithdrawalItemDto(inserted, lockedWallet, false);
+    });
+  }
+
+  /**
+   * M10 (P28): `GET /api/v1/wallet/withdrawals`
+   * Danh sách yêu cầu rút tiền của chính chủ ví (`userId` từ JWT), có phân trang và lọc `status`.
+   * Tuyệt đối chỉ trả thông tin ngân hàng đã che (`maskedAccount`, `last4`), không trả số tài khoản đầy đủ hay `accountNumberEncrypted`.
+   */
+  async listWithdrawals(
+    userId: number,
+    query: ListWithdrawalsQueryDto = {},
+  ): Promise<WithdrawalListResponseDto> {
+    const normalizedUserId = Number(userId);
+    if (!Number.isInteger(normalizedUserId) || normalizedUserId <= 0) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_USER_ID',
+        message: 'userId phải là số nguyên dương.',
+      });
+    }
+
+    const page = Math.max(1, Number(query.page ?? 1));
+    const limit = Math.min(50, Math.max(1, Number(query.limit ?? 20)));
+    const statusFilter =
+      typeof query.status === 'string' &&
+      (WITHDRAWAL_STATUSES as readonly string[]).includes(
+        query.status.trim().toUpperCase(),
+      )
+        ? (query.status.trim().toUpperCase() as WithdrawalStatus)
+        : undefined;
+
+    const [{ rows, total }, wallet] = await Promise.all([
+      this.walletRepository.findOwnerCoinWithdrawalsPage(
+        this.dataSource.manager,
+        {
+          userId: normalizedUserId,
+          page,
+          limit,
+          status: statusFilter,
+        },
+      ),
+      this.walletRepository.findWallet(
+        this.dataSource.manager,
+        normalizedUserId,
+      ),
+    ]);
+
+    const totalPages = total === 0 ? 0 : Math.ceil(total / limit);
+
+    return {
+      userId: normalizedUserId,
+      items: rows.map((row) => this.mapWithdrawalItemDto(row, wallet, false)),
+      meta: {
+        page,
+        limit,
+        total,
+        totalPages,
+        hasNext: page < totalPages,
+        hasPrev: page > 1 && totalPages > 0,
+      },
+    };
+  }
+
+  /**
+   * M10 (P28): `GET /api/v1/wallet/withdrawals/:id`
+   * Chi tiết một yêu cầu rút tiền của chính chủ ví (`userId` từ JWT).
+   * - Kiểm tra chính chủ (`403 FORBIDDEN_WITHDRAWAL_OWNER` chống IDOR).
+   * - Chỉ trả thông tin ngân hàng đã che (`maskedAccount`, `last4`), timeline và `rejectReason`.
+   */
+  async getWithdrawalDetail(
+    userId: number,
+    withdrawalId: string,
+  ): Promise<WithdrawalItemDto> {
+    const normalizedUserId = Number(userId);
+    if (!Number.isInteger(normalizedUserId) || normalizedUserId <= 0) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_USER_ID',
+        message: 'userId phải là số nguyên dương.',
+      });
+    }
+
+    const trimmedId =
+      typeof withdrawalId === 'string' ? withdrawalId.trim() : '';
+    if (!UUID_V4_OR_GENERIC_PATTERN.test(trimmedId)) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_WITHDRAWAL_ID',
+        message: 'ID yêu cầu rút tiền phải là UUID hợp lệ.',
+      });
+    }
+
+    const [row, wallet] = await Promise.all([
+      this.walletRepository.findCoinWithdrawalById(
+        this.dataSource.manager,
+        trimmedId,
+      ),
+      this.walletRepository.findWallet(
+        this.dataSource.manager,
+        normalizedUserId,
+      ),
+    ]);
+
+    if (!row) {
+      throw new NotFoundException({
+        errorCode: 'WITHDRAWAL_NOT_FOUND',
+        message: `Không tìm thấy yêu cầu rút tiền #${trimmedId}.`,
+      });
+    }
+
+    if (Number(row.user_id) !== normalizedUserId) {
+      throw new ForbiddenException({
+        errorCode: 'FORBIDDEN_WITHDRAWAL_OWNER',
+        message:
+          'Yêu cầu rút tiền thuộc về người dùng khác; nghiêm cấm truy cập chéo tài khoản (IDOR).',
+      });
+    }
+
+    return this.mapWithdrawalItemDto(row, wallet, false);
+  }
+
+  private assertNoClientWithdrawalOverride(
+    dto: CreateWithdrawalRequestDto,
+    rawBody?: Record<string, unknown>,
+  ): void {
+    const forbiddenFields = [
+      'coinAmount',
+      'grossVnd',
+      'feeVnd',
+      'netVnd',
+      'coinUnit',
+      'vndUnit',
+      'rateVersion',
+      'status',
+      'reservationId',
+      'coinLocked',
+      'lockedCoin',
+      'availableCoin',
+      'withdrawableCoinBalance',
+      'bankAccountSnapshot',
+      'quoteSnapshot',
+      'payoutExecuted',
+      'rejectReason',
+      'reviewedByAdminId',
+    ];
+    const dtoRecord = dto as unknown as Record<string, unknown>;
+    for (const key of forbiddenFields) {
+      if (
+        (dtoRecord && dtoRecord[key] !== undefined) ||
+        (rawBody && rawBody[key] !== undefined)
+      ) {
+        throw new BadRequestException({
+          errorCode: 'CLIENT_WITHDRAWAL_OVERRIDE_FORBIDDEN',
+          message:
+            'Số lượng Coin, số tiền VNĐ, trạng thái rút tiền và snapshot ngân hàng do server lấy từ báo giá và tài khoản hợp lệ; nghiêm cấm client tự gán.',
+          forbiddenField: key,
+        });
+      }
+    }
+  }
+
+  private mapWithdrawalItemDto(
+    row: CoinWithdrawalRequestRow,
+    wallet: {
+      coinBalance: number;
+      lockedCoin: number;
+      availableCoin: number;
+    } | null,
+    idempotentReplay: boolean,
+  ): WithdrawalItemDto {
+    const rawBank =
+      row.bank_account_snapshot && typeof row.bank_account_snapshot === 'object'
+        ? row.bank_account_snapshot
+        : {};
+    const last4 = String(rawBank.last4 ?? rawBank.accountLast4 ?? '0000').slice(
+      -4,
+    );
+    const rawMasked = String(rawBank.maskedAccount ?? `****${last4}`);
+    const maskedAccount = /^\*{4,16}[0-9]{4}$/.test(rawMasked)
+      ? rawMasked
+      : `****${last4}`;
+    const bankBIN = String(rawBank.bankBIN ?? rawBank.bankBin ?? '');
+
+    // Tuyệt đối chỉ trích xuất các trường đã che (maskedAccount, last4), KHÔNG BAO GIỜ đưa accountNumberEncrypted hay số tài khoản đầy đủ ra response
+    const bankAccountSnapshot: WithdrawalBankSnapshotPublicDto = {
+      bankAccountId: String(rawBank.bankAccountId ?? row.bank_account_id),
+      bankBIN,
+      bankBin: bankBIN,
+      bankName: String(rawBank.bankName ?? ''),
+      accountName: String(rawBank.accountName ?? ''),
+      maskedAccount,
+      last4,
+      accountLast4: last4,
+      isVerified: Boolean(rawBank.isVerified ?? false),
+      verificationStatus: String(rawBank.verificationStatus ?? 'UNVERIFIED'),
+      snapshotAt: String(
+        rawBank.snapshotAt ??
+          (row.created_at
+            ? new Date(row.created_at).toISOString()
+            : new Date().toISOString()),
+      ),
+    };
+
+    const rawTimeline = Array.isArray(row.timeline) ? row.timeline : [];
+    const timeline: WithdrawalTimelineEntryDto[] = rawTimeline
+      .filter(
+        (entry): entry is Record<string, unknown> =>
+          Boolean(entry) && typeof entry === 'object',
+      )
+      .map((entry) => {
+        const entryStatusRaw = String(entry.status ?? row.status).toUpperCase();
+        const entryStatus: WithdrawalStatus = (
+          WITHDRAWAL_STATUSES as readonly string[]
+        ).includes(entryStatusRaw)
+          ? (entryStatusRaw as WithdrawalStatus)
+          : 'PENDING';
+        return {
+          status: entryStatus,
+          action: String(entry.action ?? 'STATUS_UPDATED'),
+          note:
+            entry.note !== null && entry.note !== undefined
+              ? String(entry.note)
+              : null,
+          at: String(
+            entry.at ??
+              (row.created_at
+                ? new Date(row.created_at).toISOString()
+                : new Date().toISOString()),
+          ),
+        };
+      });
+
+    const normalizedStatusRaw = String(row.status ?? 'PENDING').toUpperCase();
+    const status: WithdrawalStatus = (
+      WITHDRAWAL_STATUSES as readonly string[]
+    ).includes(normalizedStatusRaw)
+      ? (normalizedStatusRaw as WithdrawalStatus)
+      : 'PENDING';
+
+    const coinAmount = Number(row.coin_amount);
+    const totalCoin = Number(wallet?.coinBalance ?? 0);
+    const lockedCoin = Number(wallet?.lockedCoin ?? 0);
+    const availableCoin = Math.max(0, totalCoin - lockedCoin);
+    const isActiveLock =
+      status === 'PENDING' ||
+      status === 'APPROVED' ||
+      status === 'PROCESSING_PAYOUT';
+
+    return {
+      id: row.id,
+      withdrawalId: row.id,
+      userId: Number(row.user_id),
+      quoteId: row.quote_id,
+      bankAccountId: row.bank_account_id,
+      reservationId: row.reservation_id,
+      coinAmount,
+      rateVersion: Number(row.rate_version ?? 1),
+      coinUnit: Number(row.coin_unit ?? 1),
+      vndUnit: Number(row.vnd_unit ?? 1000),
+      grossVnd: Number(row.gross_vnd),
+      feeVnd: Number(row.fee_vnd ?? 0),
+      netVnd: Number(row.net_vnd),
+      status,
+      coinLocked: isActiveLock,
+      lockedCoinDelta: isActiveLock ? coinAmount : 0,
+      walletBalance: {
+        availableCoin,
+        lockedCoin,
+        totalCoin,
+      },
+      bankAccountSnapshot,
+      timeline,
+      rejectReason: row.reject_reason ?? null,
+      reviewedAt: row.reviewed_at
+        ? new Date(row.reviewed_at).toISOString()
+        : null,
+      completedAt: row.completed_at
+        ? new Date(row.completed_at).toISOString()
+        : null,
+      pendingExpireAt: row.pending_expire_at
+        ? new Date(row.pending_expire_at).toISOString()
+        : null,
+      payoutExecuted: status === 'PAID',
+      idempotentReplay,
+      createdAt: row.created_at
+        ? new Date(row.created_at).toISOString()
+        : new Date().toISOString(),
+      updatedAt: row.updated_at
+        ? new Date(row.updated_at).toISOString()
+        : new Date().toISOString(),
+    };
+  }
+
+  /**
+   * M10 (P29): `GET /api/v1/admin/withdrawals`
+   * Danh sách yêu cầu rút tiền cho Admin có phân trang và lọc theo `status`, `userId`, `search`.
+   * Vẫn bảo vệ nghiêm ngặt thông tin nhạy cảm: chỉ trả `maskedAccount` và `last4`, tuyệt đối không trả số tài khoản đầy đủ hay `accountNumberEncrypted`.
+   */
+  async listAdminWithdrawals(
+    query: AdminListWithdrawalsQueryDto = {},
+  ): Promise<AdminWithdrawalListResponseDto> {
+    const page = Math.max(1, Number(query.page ?? 1));
+    const limit = Math.min(100, Math.max(1, Number(query.limit ?? 20)));
+    const statusFilter =
+      typeof query.status === 'string' &&
+      (WITHDRAWAL_STATUSES as readonly string[]).includes(
+        query.status.trim().toUpperCase(),
+      )
+        ? (query.status.trim().toUpperCase() as WithdrawalStatus)
+        : undefined;
+    const userIdFilter =
+      query.userId !== undefined && Number(query.userId) > 0
+        ? Number(query.userId)
+        : undefined;
+    const searchFilter =
+      typeof query.search === 'string' && query.search.trim().length > 0
+        ? query.search.trim()
+        : undefined;
+
+    const { rows, total } =
+      await this.walletRepository.findAdminCoinWithdrawalsPage(
+        this.dataSource.manager,
+        {
+          page,
+          limit,
+          status: statusFilter,
+          userId: userIdFilter,
+          search: searchFilter,
+        },
+      );
+
+    const items = await Promise.all(
+      rows.map(async (row) => {
+        const [wallet, payoutTx] = await Promise.all([
+          this.walletRepository.findWallet(
+            this.dataSource.manager,
+            Number(row.user_id),
+          ),
+          this.walletRepository.findCoinPayoutTransactionByWithdrawalId(
+            this.dataSource.manager,
+            row.id,
+          ),
+        ]);
+        return this.mapAdminWithdrawalItemDto(row, wallet, payoutTx, false);
+      }),
+    );
+
+    const totalPages = total === 0 ? 0 : Math.ceil(total / limit);
+
+    return {
+      items,
+      meta: {
+        page,
+        limit,
+        total,
+        totalPages,
+        hasNext: page < totalPages,
+        hasPrev: page > 1 && totalPages > 0,
+      },
+    };
+  }
+
+  /**
+   * M10 (P29): `GET /api/v1/admin/withdrawals/:id`
+   * Chi tiết một yêu cầu rút tiền kèm snapshot giao dịch chi trả và nhật ký audit cho Admin.
+   */
+  async getAdminWithdrawalDetail(
+    withdrawalId: string,
+  ): Promise<AdminWithdrawalItemDto> {
+    const trimmedId =
+      typeof withdrawalId === 'string' ? withdrawalId.trim() : '';
+    if (!UUID_V4_OR_GENERIC_PATTERN.test(trimmedId)) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_WITHDRAWAL_ID',
+        message: 'ID yêu cầu rút tiền phải là UUID hợp lệ.',
+      });
+    }
+
+    const row = await this.walletRepository.findCoinWithdrawalById(
+      this.dataSource.manager,
+      trimmedId,
+    );
+    if (!row) {
+      throw new NotFoundException({
+        errorCode: 'WITHDRAWAL_NOT_FOUND',
+        message: `Không tìm thấy yêu cầu rút tiền #${trimmedId}.`,
+      });
+    }
+
+    const [wallet, payoutTx] = await Promise.all([
+      this.walletRepository.findWallet(
+        this.dataSource.manager,
+        Number(row.user_id),
+      ),
+      this.walletRepository.findCoinPayoutTransactionByWithdrawalId(
+        this.dataSource.manager,
+        row.id,
+      ),
+    ]);
+
+    return this.mapAdminWithdrawalItemDto(row, wallet, payoutTx, false);
+  }
+
+  /**
+   * M10 (P29): `POST /api/v1/admin/withdrawals/:id/approve`
+   * Chuyển trạng thái `PENDING -> APPROVED` nguyên tử bằng row lock + optimistic CAS.
+   * Lệnh đã được `APPROVED` sẽ không bao giờ bị auto-reject (`autoRejectEligible = false`).
+   */
+  async approveAdminWithdrawal(
+    adminUserId: number,
+    withdrawalId: string,
+    dto: AdminApproveWithdrawalDto = {},
+  ): Promise<AdminWithdrawalItemDto> {
+    const normalizedAdminId = this.validateAdminActorId(adminUserId);
+    const trimmedId = this.validateWithdrawalUuid(withdrawalId);
+    const reasonNote =
+      (typeof dto.reason === 'string' && dto.reason.trim()) ||
+      (typeof dto.note === 'string' && dto.note.trim()) ||
+      'Admin đã phê duyệt yêu cầu rút tiền.';
+
+    return this.inTransaction(async (manager) => {
+      const row = await this.walletRepository.findCoinWithdrawalByIdForUpdate(
+        manager,
+        trimmedId,
+      );
+      if (!row) {
+        throw new NotFoundException({
+          errorCode: 'WITHDRAWAL_NOT_FOUND',
+          message: `Không tìm thấy yêu cầu rút tiền #${trimmedId}.`,
+        });
+      }
+
+      const currentStatus = String(
+        row.status,
+      ).toUpperCase() as WithdrawalStatus;
+      const currentVersion = Number(row.version ?? 1);
+
+      this.assertExpectedWithdrawalStateAndVersion(
+        currentStatus,
+        currentVersion,
+        dto.expectedStatus,
+        dto.expectedVersion,
+      );
+
+      if (currentStatus !== 'PENDING') {
+        throw new ConflictException({
+          errorCode: 'INVALID_WITHDRAWAL_STATE_TRANSITION',
+          message: `Chỉ có thể duyệt (approve) yêu cầu rút tiền đang ở trạng thái PENDING (trạng thái hiện tại: ${currentStatus}).`,
+          currentStatus,
+          targetStatus: 'APPROVED',
+        });
+      }
+
+      const now = new Date();
+      const updatedTimeline = this.appendWithdrawalAuditEntry(row.timeline, {
+        status: 'APPROVED',
+        fromStatus: 'PENDING',
+        toStatus: 'APPROVED',
+        action: 'ADMIN_APPROVED_WITHDRAWAL',
+        actorAdminId: normalizedAdminId,
+        reason: reasonNote,
+        note: reasonNote,
+        at: now.toISOString(),
+      });
+
+      const updated = await this.walletRepository.updateCoinWithdrawalStateCas(
+        manager,
+        {
+          id: row.id,
+          fromStatus: 'PENDING',
+          expectedVersion: currentVersion,
+          toStatus: 'APPROVED',
+          timeline: updatedTimeline,
+          rejectReason: null,
+          reviewedByAdminId: normalizedAdminId,
+          reviewedAt: now,
+          completedAt: null,
+          paidAt: null,
+          bankTransferReference: row.bank_transfer_reference ?? null,
+          payoutEvidence: row.payout_evidence ?? null,
+          captureLedgerId:
+            row.capture_ledger_id !== null &&
+            row.capture_ledger_id !== undefined
+              ? String(row.capture_ledger_id)
+              : null,
+          now,
+        },
+      );
+      if (!updated) {
+        throw new ConflictException({
+          errorCode: 'WITHDRAWAL_CONCURRENT_STATE_CONFLICT',
+          message:
+            'Trạng thái hoặc phiên bản của yêu cầu rút tiền vừa bị thay đổi bởi một tác vụ đồng thời khác.',
+        });
+      }
+
+      const wallet = await this.walletRepository.findWallet(
+        manager,
+        Number(updated.user_id),
+      );
+      return this.mapAdminWithdrawalItemDto(updated, wallet, null, false);
+    });
+  }
+
+  /**
+   * M10 (P29): `POST /api/v1/admin/withdrawals/:id/reject`
+   * Chuyển trạng thái `PENDING -> REJECTED` (nghiêm cấm từ `APPROVED`, `PROCESSING_PAYOUT`, `PAID`)
+   * và mở khóa (`unlock`) số Coin đã giữ chỗ về lại `available_coin` đúng 1 lần duy nhất.
+   */
+  async rejectAdminWithdrawal(
+    adminUserId: number,
+    withdrawalId: string,
+    dto: AdminRejectWithdrawalDto,
+  ): Promise<AdminWithdrawalItemDto> {
+    const normalizedAdminId = this.validateAdminActorId(adminUserId);
+    const trimmedId = this.validateWithdrawalUuid(withdrawalId);
+    const rejectReason =
+      typeof dto?.reason === 'string' ? dto.reason.trim() : '';
+    if (!rejectReason) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_REJECT_REASON',
+        message: 'Lý do từ chối (reason) là bắt buộc và không được để trống.',
+      });
+    }
+    const extraNote =
+      typeof dto.note === 'string' && dto.note.trim().length > 0
+        ? dto.note.trim()
+        : rejectReason;
+
+    return this.inTransaction(async (manager) => {
+      const row = await this.walletRepository.findCoinWithdrawalByIdForUpdate(
+        manager,
+        trimmedId,
+      );
+      if (!row) {
+        throw new NotFoundException({
+          errorCode: 'WITHDRAWAL_NOT_FOUND',
+          message: `Không tìm thấy yêu cầu rút tiền #${trimmedId}.`,
+        });
+      }
+
+      const currentStatus = String(
+        row.status,
+      ).toUpperCase() as WithdrawalStatus;
+      const currentVersion = Number(row.version ?? 1);
+
+      this.assertExpectedWithdrawalStateAndVersion(
+        currentStatus,
+        currentVersion,
+        dto.expectedStatus,
+        dto.expectedVersion,
+      );
+
+      if (currentStatus === 'PROCESSING_PAYOUT') {
+        throw new ConflictException({
+          errorCode: 'CANNOT_REJECT_OR_UNLOCK_PROCESSING_PAYOUT',
+          message:
+            'Không được phép từ chối hoặc mở khóa Coin khi lệnh rút tiền đang ở trạng thái PROCESSING_PAYOUT (cần đối soát ngân hàng).',
+          currentStatus,
+          targetStatus: 'REJECTED',
+        });
+      }
+
+      if (currentStatus !== 'PENDING') {
+        throw new ConflictException({
+          errorCode: 'INVALID_WITHDRAWAL_STATE_TRANSITION',
+          message: `Chỉ được phép từ chối (REJECTED) từ trạng thái PENDING (không cho phép từ ${currentStatus}).`,
+          currentStatus,
+          targetStatus: 'REJECTED',
+        });
+      }
+
+      const ownerUserId = Number(row.user_id);
+      const coinAmount = Number(row.coin_amount);
+      const now = new Date();
+
+      await this.coinLedger.lockWallet(manager, ownerUserId);
+
+      const unlockedWallet =
+        await this.walletRepository.unlockWalletCoinsForRejectedWithdrawal(
+          manager,
+          {
+            userId: ownerUserId,
+            reservationId: row.reservation_id,
+            coinAmount,
+            now,
+          },
+        );
+      if (!unlockedWallet) {
+        throw new ConflictException({
+          errorCode: 'WITHDRAWAL_RESERVATION_ALREADY_SETTLED',
+          message:
+            'Bản ghi giữ chỗ Coin của yêu cầu rút tiền này đã được xử lý trước đó; nghiêm cấm mở khóa trùng lặp.',
+        });
+      }
+
+      const updatedTimeline = this.appendWithdrawalAuditEntry(row.timeline, {
+        status: 'REJECTED',
+        fromStatus: 'PENDING',
+        toStatus: 'REJECTED',
+        action: 'ADMIN_REJECTED_WITHDRAWAL_AND_COIN_UNLOCKED',
+        actorAdminId: normalizedAdminId,
+        reason: rejectReason,
+        note: extraNote,
+        at: now.toISOString(),
+      });
+
+      const updated = await this.walletRepository.updateCoinWithdrawalStateCas(
+        manager,
+        {
+          id: row.id,
+          fromStatus: 'PENDING',
+          expectedVersion: currentVersion,
+          toStatus: 'REJECTED',
+          timeline: updatedTimeline,
+          rejectReason,
+          reviewedByAdminId: normalizedAdminId,
+          reviewedAt: now,
+          completedAt: now,
+          paidAt: null,
+          bankTransferReference: null,
+          payoutEvidence: null,
+          captureLedgerId: null,
+          now,
+        },
+      );
+      if (!updated) {
+        throw new ConflictException({
+          errorCode: 'WITHDRAWAL_CONCURRENT_STATE_CONFLICT',
+          message:
+            'Trạng thái hoặc phiên bản của yêu cầu rút tiền vừa bị thay đổi bởi một tác vụ đồng thời khác.',
+        });
+      }
+
+      return this.mapAdminWithdrawalItemDto(
+        updated,
+        unlockedWallet,
+        null,
+        false,
+      );
+    });
+  }
+
+  /**
+   * M10 (P29): `POST /api/v1/admin/withdrawals/:id/start-payout`
+   * Chuyển trạng thái `APPROVED -> PROCESSING_PAYOUT` và khởi tạo bản ghi `coin_payout_transaction`
+   * chứa snapshot thụ hưởng đã che, đánh dấu bắt đầu phiên chuyển khoản thủ công (chưa chi thật).
+   */
+  async startPayoutAdminWithdrawal(
+    adminUserId: number,
+    withdrawalId: string,
+    dto: AdminStartPayoutWithdrawalDto = {},
+  ): Promise<AdminWithdrawalItemDto> {
+    const normalizedAdminId = this.validateAdminActorId(adminUserId);
+    const trimmedId = this.validateWithdrawalUuid(withdrawalId);
+    const reasonNote =
+      (typeof dto.reason === 'string' && dto.reason.trim()) ||
+      (typeof dto.note === 'string' && dto.note.trim()) ||
+      'Admin bắt đầu phiên chi trả ngân hàng thủ công (PROCESSING_PAYOUT).';
+    const providerChannel =
+      typeof dto.payoutChannel === 'string' &&
+      dto.payoutChannel.trim().length > 0
+        ? dto.payoutChannel.trim().toUpperCase()
+        : 'MANUAL_BANK_TRANSFER';
+
+    return this.inTransaction(async (manager) => {
+      const row = await this.walletRepository.findCoinWithdrawalByIdForUpdate(
+        manager,
+        trimmedId,
+      );
+      if (!row) {
+        throw new NotFoundException({
+          errorCode: 'WITHDRAWAL_NOT_FOUND',
+          message: `Không tìm thấy yêu cầu rút tiền #${trimmedId}.`,
+        });
+      }
+
+      const currentStatus = String(
+        row.status,
+      ).toUpperCase() as WithdrawalStatus;
+      const currentVersion = Number(row.version ?? 1);
+
+      this.assertExpectedWithdrawalStateAndVersion(
+        currentStatus,
+        currentVersion,
+        dto.expectedStatus,
+        dto.expectedVersion,
+      );
+
+      if (currentStatus !== 'APPROVED') {
+        throw new ConflictException({
+          errorCode: 'INVALID_WITHDRAWAL_STATE_TRANSITION',
+          message: `Chỉ có thể bắt đầu chi trả (start-payout) khi yêu cầu rút tiền đang ở trạng thái APPROVED (trạng thái hiện tại: ${currentStatus}).`,
+          currentStatus,
+          targetStatus: 'PROCESSING_PAYOUT',
+        });
+      }
+
+      const now = new Date();
+      const maskedBeneficiarySnapshot = this.extractMaskedBankSnapshot(row);
+
+      const payoutTx = await this.walletRepository.upsertCoinPayoutTransaction(
+        manager,
+        {
+          id: randomUUID(),
+          withdrawalId: row.id,
+          userId: Number(row.user_id),
+          provider: providerChannel,
+          providerTxId: null,
+          amountVnd: Number(row.net_vnd),
+          status: 'PROCESSING',
+          beneficiarySnapshot: {
+            ...maskedBeneficiarySnapshot,
+            startedByAdminId: normalizedAdminId,
+            startedAt: now.toISOString(),
+          },
+          providerPayload: {
+            mode: 'MANUAL_ADMIN_BANK_TRANSFER',
+            payoutExecuted: false,
+            startedByAdminId: normalizedAdminId,
+            reason: reasonNote,
+          },
+          errorCode: null,
+          errorMessage: null,
+          idempotencyKey: `payout-start:${row.id}`,
+          initiatedAt: now,
+          completedAt: null,
+          now,
+        },
+      );
+
+      const updatedTimeline = this.appendWithdrawalAuditEntry(row.timeline, {
+        status: 'PROCESSING_PAYOUT',
+        fromStatus: 'APPROVED',
+        toStatus: 'PROCESSING_PAYOUT',
+        action: 'ADMIN_STARTED_PAYOUT',
+        actorAdminId: normalizedAdminId,
+        reason: reasonNote,
+        note: reasonNote,
+        at: now.toISOString(),
+      });
+
+      const updated = await this.walletRepository.updateCoinWithdrawalStateCas(
+        manager,
+        {
+          id: row.id,
+          fromStatus: 'APPROVED',
+          expectedVersion: currentVersion,
+          toStatus: 'PROCESSING_PAYOUT',
+          timeline: updatedTimeline,
+          rejectReason: row.reject_reason ?? null,
+          reviewedByAdminId:
+            row.reviewed_by_admin_id !== null &&
+            row.reviewed_by_admin_id !== undefined
+              ? Number(row.reviewed_by_admin_id)
+              : normalizedAdminId,
+          reviewedAt: row.reviewed_at ? new Date(row.reviewed_at) : now,
+          completedAt: null,
+          paidAt: null,
+          bankTransferReference: null,
+          payoutEvidence: null,
+          captureLedgerId: null,
+          now,
+        },
+      );
+      if (!updated) {
+        throw new ConflictException({
+          errorCode: 'WITHDRAWAL_CONCURRENT_STATE_CONFLICT',
+          message:
+            'Trạng thái hoặc phiên bản của yêu cầu rút tiền vừa bị thay đổi bởi một tác vụ đồng thời khác.',
+        });
+      }
+
+      const wallet = await this.walletRepository.findWallet(
+        manager,
+        Number(updated.user_id),
+      );
+      return this.mapAdminWithdrawalItemDto(updated, wallet, payoutTx, false);
+    });
+  }
+
+  /**
+   * M10 (P29): `POST /api/v1/admin/withdrawals/:id/mark-paid`
+   * Xác nhận Admin đã chuyển khoản thủ công ngoài hệ thống từ ngân hàng của Admin sang ngân hàng của User:
+   * - Bắt buộc có `bankTransferReference` duy nhất, `paidAt` và `evidence` đã chuyển khoản ngoài hệ thống.
+   * - Nếu có lỗi mơ hồ sau bước chuyển tiền (`transferOutcome === 'UNCERTAIN'` hoặc `ambiguousAfterTransfer === true`):
+   *   giữ nguyên `PROCESSING_PAYOUT` để đối soát, tuyệt đối KHÔNG giả lập `PAID` và KHÔNG mở khóa (`unlock`) Coin.
+   * - Khi thành công (`PROCESSING_PAYOUT -> PAID`): giảm đồng thời `locked_coin` và `coin_balance` (total) đúng 1 lần,
+   *   ghi 1 dòng sổ cái âm `COIN_WITHDRAWAL` và đánh dấu `coin_reservation = CAPTURED`.
+   */
+  async markPaidAdminWithdrawal(
+    adminUserId: number,
+    withdrawalId: string,
+    dto: AdminMarkPaidWithdrawalDto,
+  ): Promise<AdminWithdrawalItemDto> {
+    const normalizedAdminId = this.validateAdminActorId(adminUserId);
+    const trimmedId = this.validateWithdrawalUuid(withdrawalId);
+
+    const bankTransferReference =
+      typeof dto?.bankTransferReference === 'string'
+        ? dto.bankTransferReference.trim()
+        : '';
+    if (!bankTransferReference || bankTransferReference.length > 120) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_BANK_TRANSFER_REFERENCE',
+        message:
+          'Mã tham chiếu giao dịch ngân hàng (bankTransferReference) là bắt buộc và tối đa 120 ký tự.',
+      });
+    }
+
+    const parsedPaidAt =
+      typeof dto?.paidAt === 'string' ? new Date(dto.paidAt) : new Date(NaN);
+    if (Number.isNaN(parsedPaidAt.getTime())) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_PAID_AT_TIMESTAMP',
+        message:
+          'Thời điểm chuyển khoản (paidAt) phải là chuỗi ngày giờ ISO 8601 hợp lệ.',
+      });
+    }
+
+    const normalizedEvidence = this.validateAndNormalizePayoutEvidence(
+      dto?.evidence,
+      dto?.confirmedManualBankTransfer,
+      normalizedAdminId,
+      bankTransferReference,
+      parsedPaidAt,
+    );
+
+    const reasonNote =
+      (typeof dto.reason === 'string' && dto.reason.trim()) ||
+      (typeof dto.note === 'string' && dto.note.trim()) ||
+      `Admin xác nhận đã chuyển khoản ngân hàng thủ công (mã giao dịch: ${bankTransferReference}).`;
+
+    const isUncertainOutcome =
+      dto.transferOutcome === 'UNCERTAIN' ||
+      dto.ambiguousAfterTransfer === true;
+
+    try {
+      return await this.inTransaction(async (manager) => {
+        const row = await this.walletRepository.findCoinWithdrawalByIdForUpdate(
+          manager,
+          trimmedId,
+        );
+        if (!row) {
+          throw new NotFoundException({
+            errorCode: 'WITHDRAWAL_NOT_FOUND',
+            message: `Không tìm thấy yêu cầu rút tiền #${trimmedId}.`,
+          });
+        }
+
+        const currentStatus = String(
+          row.status,
+        ).toUpperCase() as WithdrawalStatus;
+        const currentVersion = Number(row.version ?? 1);
+
+        if (currentStatus === 'PAID') {
+          throw new ConflictException({
+            errorCode: 'WITHDRAWAL_ALREADY_PAID',
+            message:
+              'Yêu cầu rút tiền này đã được xác nhận chi trả (PAID) trước đó; nghiêm cấm xác nhận PAID trùng lặp.',
+            currentStatus,
+          });
+        }
+
+        this.assertExpectedWithdrawalStateAndVersion(
+          currentStatus,
+          currentVersion,
+          dto.expectedStatus,
+          dto.expectedVersion,
+        );
+
+        if (currentStatus !== 'PROCESSING_PAYOUT') {
+          throw new ConflictException({
+            errorCode: 'INVALID_WITHDRAWAL_STATE_TRANSITION',
+            message: `Chỉ được phép đánh dấu PAID khi yêu cầu rút tiền đang ở trạng thái PROCESSING_PAYOUT (trạng thái hiện tại: ${currentStatus}).`,
+            currentStatus,
+            targetStatus: 'PAID',
+          });
+        }
+
+        const existingByRef =
+          await this.walletRepository.findCoinWithdrawalByTransferReference(
+            manager,
+            bankTransferReference,
+          );
+        if (existingByRef && existingByRef.id !== row.id) {
+          throw new ConflictException({
+            errorCode: 'DUPLICATE_BANK_TRANSFER_REFERENCE',
+            message: `Mã tham chiếu giao dịch chuyển khoản ${bankTransferReference} đã được sử dụng cho một yêu cầu rút tiền khác.`,
+            bankTransferReference,
+          });
+        }
+
+        const now = new Date();
+        const ownerUserId = Number(row.user_id);
+        const coinAmount = Number(row.coin_amount);
+        const maskedBeneficiarySnapshot = this.extractMaskedBankSnapshot(row);
+
+        // Nếu xảy ra lỗi mơ hồ sau bước chuyển tiền: giữ nguyên PROCESSING_PAYOUT chờ đối soát, KHÔNG giả lập PAID và KHÔNG unlock
+        if (isUncertainOutcome) {
+          const uncertainPayoutTx =
+            await this.walletRepository.upsertCoinPayoutTransaction(manager, {
+              id: randomUUID(),
+              withdrawalId: row.id,
+              userId: ownerUserId,
+              provider: 'MANUAL_BANK_TRANSFER',
+              providerTxId: null,
+              amountVnd: Number(row.net_vnd),
+              status: 'UNCERTAIN_PENDING_RECONCILE',
+              beneficiarySnapshot: { ...maskedBeneficiarySnapshot },
+              providerPayload: {
+                ...normalizedEvidence,
+                candidateBankTransferReference: bankTransferReference,
+                transferOutcome: 'UNCERTAIN',
+              },
+              errorCode: 'AMBIGUOUS_POST_TRANSFER_OUTCOME',
+              errorMessage:
+                'Trạng thái sau chuyển khoản ngân hàng đang mơ hồ/chưa xác nhận; giữ nguyên PROCESSING_PAYOUT chờ đối soát, không giả lập PAID và không mở khóa Coin.',
+              idempotencyKey: `payout-uncertain:${row.id}`,
+              initiatedAt: now,
+              completedAt: null,
+              now,
+            });
+
+          const uncertainTimeline = this.appendWithdrawalAuditEntry(
+            row.timeline,
+            {
+              status: 'PROCESSING_PAYOUT',
+              fromStatus: 'PROCESSING_PAYOUT',
+              toStatus: 'PROCESSING_PAYOUT',
+              action: 'ADMIN_PAYOUT_OUTCOME_UNCERTAIN_HOLD_FOR_RECONCILIATION',
+              actorAdminId: normalizedAdminId,
+              reason: reasonNote,
+              note: 'Lỗi mơ hồ sau bước chuyển tiền; giữ nguyên PROCESSING_PAYOUT để đối soát ngân hàng, không giả lập PAID và không mở khóa Coin.',
+              at: now.toISOString(),
+            },
+          );
+
+          const heldRow =
+            await this.walletRepository.updateCoinWithdrawalStateCas(manager, {
+              id: row.id,
+              fromStatus: 'PROCESSING_PAYOUT',
+              expectedVersion: currentVersion,
+              toStatus: 'PROCESSING_PAYOUT',
+              timeline: uncertainTimeline,
+              rejectReason: row.reject_reason ?? null,
+              reviewedByAdminId:
+                row.reviewed_by_admin_id !== null &&
+                row.reviewed_by_admin_id !== undefined
+                  ? Number(row.reviewed_by_admin_id)
+                  : normalizedAdminId,
+              reviewedAt: row.reviewed_at ? new Date(row.reviewed_at) : now,
+              completedAt: null,
+              paidAt: null,
+              bankTransferReference: null,
+              payoutEvidence: {
+                ...normalizedEvidence,
+                reconciliationStatus: 'UNCERTAIN_PENDING_RECONCILE',
+              },
+              captureLedgerId: null,
+              now,
+            });
+          if (!heldRow) {
+            throw new ConflictException({
+              errorCode: 'WITHDRAWAL_CONCURRENT_STATE_CONFLICT',
+              message:
+                'Trạng thái hoặc phiên bản của yêu cầu rút tiền vừa bị thay đổi bởi một tác vụ đồng thời khác.',
+            });
+          }
+
+          const wallet = await this.walletRepository.findWallet(
+            manager,
+            ownerUserId,
+          );
+          return this.mapAdminWithdrawalItemDto(
+            heldRow,
+            wallet,
+            uncertainPayoutTx,
+            false,
+          );
+        }
+
+        await this.coinLedger.lockWallet(manager, ownerUserId);
+
+        const captured =
+          await this.walletRepository.captureWalletCoinsForPaidWithdrawal(
+            manager,
+            {
+              userId: ownerUserId,
+              reservationId: row.reservation_id,
+              withdrawalId: row.id,
+              coinAmount,
+              bankTransferReference,
+              now,
+            },
+          );
+        if (!captured) {
+          throw new ConflictException({
+            errorCode: 'WITHDRAWAL_RESERVATION_ALREADY_SETTLED',
+            message:
+              'Bản ghi giữ chỗ Coin của yêu cầu rút tiền này không còn ở trạng thái ACTIVE; nghiêm cấm trừ trùng lặp.',
+          });
+        }
+
+        const payoutTx =
+          await this.walletRepository.upsertCoinPayoutTransaction(manager, {
+            id: randomUUID(),
+            withdrawalId: row.id,
+            userId: ownerUserId,
+            provider: 'MANUAL_BANK_TRANSFER',
+            providerTxId: bankTransferReference,
+            amountVnd: Number(row.net_vnd),
+            status: 'SUCCEEDED',
+            beneficiarySnapshot: { ...maskedBeneficiarySnapshot },
+            providerPayload: normalizedEvidence,
+            errorCode: null,
+            errorMessage: null,
+            idempotencyKey: `payout-paid:${row.id}`,
+            initiatedAt: now,
+            completedAt: parsedPaidAt,
+            now,
+          });
+
+        const updatedTimeline = this.appendWithdrawalAuditEntry(row.timeline, {
+          status: 'PAID',
+          fromStatus: 'PROCESSING_PAYOUT',
+          toStatus: 'PAID',
+          action: 'ADMIN_MARKED_WITHDRAWAL_PAID',
+          actorAdminId: normalizedAdminId,
+          reason: reasonNote,
+          note: `Đã xác nhận chuyển khoản ${Number(row.net_vnd)} VNĐ (mã tham chiếu: ${bankTransferReference}) và trừ dứt điểm ${coinAmount} Gift Coin khỏi locked_coin + total_coin.`,
+          at: now.toISOString(),
+        });
+
+        const updated =
+          await this.walletRepository.updateCoinWithdrawalStateCas(manager, {
+            id: row.id,
+            fromStatus: 'PROCESSING_PAYOUT',
+            expectedVersion: currentVersion,
+            toStatus: 'PAID',
+            timeline: updatedTimeline,
+            rejectReason: null,
+            reviewedByAdminId:
+              row.reviewed_by_admin_id !== null &&
+              row.reviewed_by_admin_id !== undefined
+                ? Number(row.reviewed_by_admin_id)
+                : normalizedAdminId,
+            reviewedAt: row.reviewed_at ? new Date(row.reviewed_at) : now,
+            completedAt: now,
+            paidAt: parsedPaidAt,
+            bankTransferReference,
+            payoutEvidence: normalizedEvidence,
+            captureLedgerId: captured.captureLedgerId,
+            now,
+          });
+        if (!updated) {
+          throw new ConflictException({
+            errorCode: 'WITHDRAWAL_CONCURRENT_STATE_CONFLICT',
+            message:
+              'Trạng thái hoặc phiên bản của yêu cầu rút tiền vừa bị thay đổi bởi một tác vụ đồng thời khác.',
+          });
+        }
+
+        return this.mapAdminWithdrawalItemDto(
+          updated,
+          {
+            coinBalance: captured.coinBalance,
+            lockedCoin: captured.lockedCoin,
+            availableCoin: captured.availableCoin,
+          },
+          payoutTx,
+          false,
+        );
+      });
+    } catch (error: unknown) {
+      if (pgErrorCode(error) === '23505') {
+        throw new ConflictException({
+          errorCode: 'DUPLICATE_BANK_TRANSFER_REFERENCE',
+          message: `Mã tham chiếu giao dịch chuyển khoản ${bankTransferReference} đã được sử dụng cho một yêu cầu rút tiền khác.`,
+          bankTransferReference,
+        });
+      }
+      throw error;
+    }
+  }
+
+  private validateAdminActorId(adminUserId: number): number {
+    const normalized = Number(adminUserId);
+    if (!Number.isInteger(normalized) || normalized <= 0) {
+      throw new ForbiddenException({
+        errorCode: 'INVALID_ADMIN_ACTOR',
+        message: 'Không xác định được định danh Admin thực hiện thao tác.',
+      });
+    }
+    return normalized;
+  }
+
+  private validateWithdrawalUuid(withdrawalId: string): string {
+    const trimmed = typeof withdrawalId === 'string' ? withdrawalId.trim() : '';
+    if (!UUID_V4_OR_GENERIC_PATTERN.test(trimmed)) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_WITHDRAWAL_ID',
+        message: 'ID yêu cầu rút tiền phải là UUID hợp lệ.',
+      });
+    }
+    return trimmed;
+  }
+
+  private assertExpectedWithdrawalStateAndVersion(
+    currentStatus: WithdrawalStatus,
+    currentVersion: number,
+    expectedStatus?: WithdrawalStatus,
+    expectedVersion?: number,
+  ): void {
+    if (
+      expectedStatus !== undefined &&
+      expectedStatus !== null &&
+      String(expectedStatus).trim().toUpperCase() !== currentStatus
+    ) {
+      throw new ConflictException({
+        errorCode: 'WITHDRAWAL_EXPECTED_STATUS_MISMATCH',
+        message: `Trạng thái hiện tại của lệnh rút tiền là ${currentStatus}, không khớp với expectedStatus=${expectedStatus}.`,
+        currentStatus,
+        expectedStatus,
+      });
+    }
+
+    if (
+      expectedVersion !== undefined &&
+      expectedVersion !== null &&
+      Number(expectedVersion) !== currentVersion
+    ) {
+      throw new ConflictException({
+        errorCode: 'WITHDRAWAL_VERSION_CONFLICT',
+        message: `Phiên bản bản ghi hiện tại (${currentVersion}) không khớp với expectedVersion (${expectedVersion}).`,
+        currentVersion,
+        expectedVersion: Number(expectedVersion),
+      });
+    }
+  }
+
+  private validateAndNormalizePayoutEvidence(
+    evidence: unknown,
+    confirmedManualBankTransfer: boolean | undefined,
+    adminUserId: number,
+    bankTransferReference: string,
+    paidAt: Date,
+  ): Record<string, unknown> {
+    if (confirmedManualBankTransfer === false) {
+      throw new UnprocessableEntityException({
+        errorCode: 'MANUAL_BANK_TRANSFER_NOT_CONFIRMED',
+        message:
+          'Bắt buộc xác nhận đã chuyển khoản thủ công ngoài hệ thống từ ngân hàng của Admin sang ngân hàng của User.',
+      });
+    }
+
+    if (typeof evidence === 'string') {
+      const trimmed = evidence.trim();
+      if (!trimmed) {
+        throw new BadRequestException({
+          errorCode: 'INVALID_PAYOUT_EVIDENCE',
+          message:
+            'Bằng chứng chuyển khoản (evidence) là bắt buộc và không được để trống.',
+        });
+      }
+      return {
+        summary: trimmed,
+        confirmedManualBankTransfer: true,
+        confirmedByAdminId: adminUserId,
+        bankTransferReference,
+        paidAt: paidAt.toISOString(),
+      };
+    }
+
+    if (
+      evidence &&
+      typeof evidence === 'object' &&
+      !Array.isArray(evidence) &&
+      Object.keys(evidence).length > 0
+    ) {
+      const evidenceObj = evidence as Record<string, unknown>;
+      if (evidenceObj.confirmedManualBankTransfer === false) {
+        throw new UnprocessableEntityException({
+          errorCode: 'MANUAL_BANK_TRANSFER_NOT_CONFIRMED',
+          message:
+            'Bắt buộc xác nhận đã chuyển khoản thủ công ngoài hệ thống từ ngân hàng của Admin sang ngân hàng của User.',
+        });
+      }
+      return {
+        ...evidenceObj,
+        confirmedManualBankTransfer: true,
+        confirmedByAdminId: adminUserId,
+        bankTransferReference,
+        paidAt: paidAt.toISOString(),
+      };
+    }
+
+    throw new BadRequestException({
+      errorCode: 'INVALID_PAYOUT_EVIDENCE',
+      message:
+        'Bằng chứng đã chuyển khoản ngoài hệ thống (evidence) là bắt buộc khi đánh dấu PAID.',
+    });
+  }
+
+  /**
+   * M10 (P30): Tiến trình tự động từ chối yêu cầu rút tiền `PENDING` quá hạn (`POST /api/v1/admin/withdrawals/auto-reject-expired`).
+   * - Đọc cấu hình `auto_reject_enabled` và `pending_auto_reject_after_hours` từ phiên bản `coin_conversion_rule` đang `ACTIVE` của Admin;
+   *   không tự hardcode số giờ nếu chưa được phê duyệt và trên Production không tự bật (`SKIPPED_POLICY_NOT_CONFIGURED`).
+   * - Bảo vệ multi-instance bằng DB lease (`withdrawal_auto_reject_job_lease`).
+   * - Chỉ chọn các lệnh đang ở trạng thái `PENDING` đã quá hạn (`pending_expire_at <= asOf` hoặc `created_at <= cutoffAt`);
+   *   tuyệt đối KHÔNG đụng `APPROVED`, `PROCESSING_PAYOUT`, `PAID`.
+   * - Trong mỗi giao dịch nguyên tử: khóa dòng `coin_withdrawal_request FOR UPDATE`, kiểm tra lại `status === 'PENDING'` và điều kiện quá hạn
+   *   (nếu Admin đã kịp `approve` hoặc `reject` trong lúc race thì chỉ 1 bên thắng, tiến trình tự bỏ qua an toàn),
+   *   mở khóa (`unlock`) Coin từ `locked_coin` về `available_coin` đúng 1 lần duy nhất, ghi nhật ký audit với system actor
+   *   (`SYSTEM:WITHDRAWAL_AUTO_REJECT_JOB`), và cập nhật sang `AUTO_REJECTED` bằng CAS (`WHERE id = $1 AND status = 'PENDING' AND version = $2`).
+   * - Retry job idempotent tuyệt đối (kể cả sau khi restart/crash giữa chừng); ghi log cảnh báo `[ALERT]` khi có lỗi bất thường và trả về `updatedCount`.
+   */
+  async runPendingWithdrawalAutoRejectJob(
+    dto: RunWithdrawalAutoRejectJobDto = {},
+  ): Promise<WithdrawalAutoRejectJobResponseDto> {
+    const jobName = 'WITHDRAWAL_PENDING_AUTO_REJECT';
+    const workerId =
+      typeof dto.workerId === 'string' && dto.workerId.trim().length > 0
+        ? dto.workerId.trim().slice(0, 120)
+        : `billing-worker:${process.pid}:${randomUUID().slice(0, 8)}`;
+
+    const parsedAsOf =
+      typeof dto.asOf === 'string' && dto.asOf.trim().length > 0
+        ? new Date(dto.asOf)
+        : new Date();
+    const now = Number.isNaN(parsedAsOf.getTime()) ? new Date() : parsedAsOf;
+
+    const batchSize = Math.min(200, Math.max(1, Number(dto.batchSize ?? 50)));
+    const leaseDurationSeconds = Math.min(
+      600,
+      Math.max(5, Number(dto.leaseDurationSeconds ?? 60)),
+    );
+
+    const policy = await this.resolvePendingWithdrawalAutoRejectPolicy(
+      this.dataSource.manager,
+    );
+    if (!policy.enabled || policy.pendingAutoRejectAfterHours === null) {
+      return {
+        status: 'SKIPPED_POLICY_NOT_CONFIGURED',
+        jobName,
+        workerId,
+        leaseAcquired: false,
+        policyConfigured: false,
+        configVersion: policy.configVersion,
+        pendingAutoRejectAfterHours: null,
+        evaluatedAt: now.toISOString(),
+        cutoffAt: null,
+        candidateCount: 0,
+        updatedCount: 0,
+        autoRejectedIds: [],
+        skippedRaceOrAlreadyProcessedCount: 0,
+        errorCount: 0,
+        alerts: [],
+      };
+    }
+
+    const cutoffAt = new Date(
+      now.getTime() - policy.pendingAutoRejectAfterHours * 3600 * 1000,
+    );
+    const leaseUntil = new Date(now.getTime() + leaseDurationSeconds * 1000);
+
+    const leaseResult = await this.inTransaction((manager) =>
+      this.walletRepository.acquireWithdrawalAutoRejectJobLease(manager, {
+        jobName,
+        workerId,
+        now,
+        leaseUntil,
+      }),
+    );
+
+    if (!leaseResult.acquired) {
+      return {
+        status: 'SKIPPED_LEASE_HELD_BY_ANOTHER_WORKER',
+        jobName,
+        workerId,
+        leaseAcquired: false,
+        policyConfigured: true,
+        configVersion: policy.configVersion,
+        pendingAutoRejectAfterHours: policy.pendingAutoRejectAfterHours,
+        evaluatedAt: now.toISOString(),
+        cutoffAt: cutoffAt.toISOString(),
+        candidateCount: 0,
+        updatedCount: 0,
+        autoRejectedIds: [],
+        skippedRaceOrAlreadyProcessedCount: 0,
+        errorCount: 0,
+        alerts: [],
+      };
+    }
+
+    const autoRejectedIds: string[] = [];
+    const alerts: WithdrawalAutoRejectAlertDto[] = [];
+    let skippedRaceOrAlreadyProcessedCount = 0;
+    let candidateCount = 0;
+
+    try {
+      const candidates =
+        await this.walletRepository.findExpiredPendingCoinWithdrawals(
+          this.dataSource.manager,
+          {
+            now,
+            cutoffAt,
+            limit: batchSize,
+          },
+        );
+      candidateCount = candidates.length;
+
+      for (const candidate of candidates) {
+        try {
+          const itemOutcome = await this.inTransaction(async (manager) => {
+            const lockedRow =
+              await this.walletRepository.findCoinWithdrawalByIdForUpdate(
+                manager,
+                candidate.id,
+              );
+            if (!lockedRow) {
+              return { outcome: 'SKIPPED_RACE' as const };
+            }
+
+            const currentStatus = String(
+              lockedRow.status,
+            ).toUpperCase() as WithdrawalStatus;
+            const currentVersion = Number(lockedRow.version ?? 1);
+
+            // Tuyệt đối chỉ tự động từ chối khi trạng thái hiện tại vẫn là PENDING
+            if (currentStatus !== 'PENDING') {
+              return { outcome: 'SKIPPED_RACE' as const };
+            }
+
+            const rowPendingExpireAt = lockedRow.pending_expire_at
+              ? new Date(lockedRow.pending_expire_at)
+              : null;
+            const rowCreatedAt = new Date(lockedRow.created_at);
+            const isExpired = rowPendingExpireAt
+              ? rowPendingExpireAt.getTime() <= now.getTime()
+              : rowCreatedAt.getTime() <= cutoffAt.getTime();
+            if (!isExpired) {
+              return { outcome: 'SKIPPED_RACE' as const };
+            }
+
+            const ownerUserId = Number(lockedRow.user_id);
+            const coinAmount = Number(lockedRow.coin_amount);
+
+            await this.coinLedger.lockWallet(manager, ownerUserId);
+
+            const unlockedWallet =
+              await this.walletRepository.unlockWalletCoinsForRejectedWithdrawal(
+                manager,
+                {
+                  userId: ownerUserId,
+                  reservationId: lockedRow.reservation_id,
+                  coinAmount,
+                  now,
+                },
+              );
+            if (!unlockedWallet) {
+              throw new ConflictException({
+                errorCode: 'AUTO_REJECT_UNLOCK_FAILED',
+                message: `Không thể mở khóa Coin (reservation ${lockedRow.reservation_id}) cho lệnh rút tiền PENDING quá hạn #${lockedRow.id}; cần kiểm tra đối soát.`,
+              });
+            }
+
+            const rejectReason = `Tự động từ chối yêu cầu rút tiền PENDING quá hạn sau ${policy.pendingAutoRejectAfterHours} giờ (version=${policy.configVersion}); đã mở khóa ${coinAmount} Gift Coin về available_coin.`;
+            const updatedTimeline = this.appendWithdrawalAuditEntry(
+              lockedRow.timeline,
+              {
+                status: 'AUTO_REJECTED',
+                fromStatus: 'PENDING',
+                toStatus: 'AUTO_REJECTED',
+                action: 'SYSTEM_AUTO_REJECTED_EXPIRED_PENDING_WITHDRAWAL',
+                actorAdminId: null,
+                actorType: 'SYSTEM_JOB',
+                actorId: 'SYSTEM:WITHDRAWAL_AUTO_REJECT_JOB',
+                reason: rejectReason,
+                note: rejectReason,
+                at: now.toISOString(),
+              },
+            );
+
+            const updated =
+              await this.walletRepository.updateCoinWithdrawalStateCas(
+                manager,
+                {
+                  id: lockedRow.id,
+                  fromStatus: 'PENDING',
+                  expectedVersion: currentVersion,
+                  toStatus: 'AUTO_REJECTED',
+                  timeline: updatedTimeline,
+                  rejectReason,
+                  reviewedByAdminId: null,
+                  reviewedAt: now,
+                  completedAt: now,
+                  paidAt: null,
+                  bankTransferReference: null,
+                  payoutEvidence: null,
+                  captureLedgerId: null,
+                  now,
+                },
+              );
+            if (!updated) {
+              // Ném lỗi nội bộ để rollback việc unlockWalletCoinsForRejectedWithdrawal nếu CAS thua race
+              throw new ConflictException({
+                errorCode: 'AUTO_REJECT_CAS_RACE_LOST',
+                message:
+                  'Trạng thái hoặc phiên bản của yêu cầu rút tiền vừa bị thay đổi bởi tác vụ đồng thời.',
+              });
+            }
+
+            this.logger.log(
+              `[SYSTEM:WITHDRAWAL_AUTO_REJECT_JOB] Auto-rejected expired PENDING withdrawal id=${updated.id} userId=${ownerUserId} unlockedCoin=${coinAmount} configVersion=${policy.configVersion}`,
+            );
+
+            return {
+              outcome: 'AUTO_REJECTED' as const,
+              withdrawalId: updated.id,
+            };
+          });
+
+          if (itemOutcome.outcome === 'AUTO_REJECTED') {
+            autoRejectedIds.push(itemOutcome.withdrawalId);
+          } else {
+            skippedRaceOrAlreadyProcessedCount += 1;
+          }
+        } catch (itemError: unknown) {
+          const responsePayload =
+            itemError instanceof HttpException
+              ? itemError.getResponse()
+              : undefined;
+          const errorCode =
+            responsePayload &&
+            typeof responsePayload === 'object' &&
+            typeof (responsePayload as Record<string, unknown>).errorCode ===
+              'string'
+              ? String((responsePayload as Record<string, unknown>).errorCode)
+              : 'AUTO_REJECT_ITEM_ERROR';
+
+          if (errorCode === 'AUTO_REJECT_CAS_RACE_LOST') {
+            skippedRaceOrAlreadyProcessedCount += 1;
+            continue;
+          }
+
+          const errorMessage =
+            itemError instanceof Error
+              ? itemError.message
+              : 'Lỗi không xác định khi tự động từ chối yêu cầu rút tiền quá hạn.';
+          this.logger.error(
+            `[ALERT][SYSTEM:WITHDRAWAL_AUTO_REJECT_JOB] code=${errorCode} withdrawalId=${candidate.id} message=${errorMessage}`,
+          );
+          alerts.push({
+            severity: 'CRITICAL',
+            code: errorCode,
+            withdrawalId: candidate.id,
+            message: errorMessage,
+            occurredAt: now.toISOString(),
+          });
+        }
+      }
+    } finally {
+      await this.inTransaction((manager) =>
+        this.walletRepository.releaseWithdrawalAutoRejectJobLease(manager, {
+          jobName,
+          workerId,
+          updatedCount: autoRejectedIds.length,
+          errorCount: alerts.length,
+          now,
+        }),
+      );
+    }
+
+    return {
+      status: alerts.length > 0 ? 'COMPLETED_WITH_ERRORS' : 'COMPLETED',
+      jobName,
+      workerId,
+      leaseAcquired: true,
+      policyConfigured: true,
+      configVersion: policy.configVersion,
+      pendingAutoRejectAfterHours: policy.pendingAutoRejectAfterHours,
+      evaluatedAt: now.toISOString(),
+      cutoffAt: cutoffAt.toISOString(),
+      candidateCount,
+      updatedCount: autoRejectedIds.length,
+      autoRejectedIds,
+      skippedRaceOrAlreadyProcessedCount,
+      errorCount: alerts.length,
+      alerts,
+    };
+  }
+
+  private async resolvePendingWithdrawalAutoRejectPolicy(
+    manager: EntityManager,
+  ): Promise<{
+    enabled: boolean;
+    pendingAutoRejectAfterHours: number | null;
+    configVersion: number;
+  }> {
+    const activeRow =
+      await this.walletRepository.findActiveCoinConversionRule(manager);
+    const configVersion = activeRow
+      ? Math.max(1, Number(activeRow.version ?? 1))
+      : 1;
+
+    if (process.env.BILLING_WITHDRAWAL_AUTO_REJECT_ENABLED === 'false') {
+      return {
+        enabled: false,
+        pendingAutoRejectAfterHours: null,
+        configVersion,
+      };
+    }
+
+    const ruleAutoRejectEnabled = Boolean(activeRow?.auto_reject_enabled);
+    const rawRuleHours =
+      activeRow?.pending_auto_reject_after_hours !== null &&
+      activeRow?.pending_auto_reject_after_hours !== undefined
+        ? Number(activeRow.pending_auto_reject_after_hours)
+        : NaN;
+
+    if (
+      ruleAutoRejectEnabled &&
+      Number.isInteger(rawRuleHours) &&
+      rawRuleHours >= 1 &&
+      rawRuleHours <= 720
+    ) {
+      return {
+        enabled: true,
+        pendingAutoRejectAfterHours: rawRuleHours,
+        configVersion,
+      };
+    }
+
+    const isProduction =
+      this.configService?.get('app', { infer: true })?.isProduction ??
+      process.env.NODE_ENV === 'production';
+    const envHours = Number(
+      process.env.BILLING_WITHDRAWAL_PENDING_AUTO_REJECT_HOURS ?? NaN,
+    );
+    const envEnabled =
+      process.env.BILLING_WITHDRAWAL_AUTO_REJECT_ENABLED === 'true';
+    const envProdApproved =
+      process.env.BILLING_WITHDRAWAL_AUTO_REJECT_POLICY_APPROVED === 'true';
+
+    // Không tự hardcode số giờ nếu chưa được phê duyệt; trên Production không tự bật nếu thiếu cấu hình Admin version hoặc cờ phê duyệt rõ ràng
+    if (
+      Number.isInteger(envHours) &&
+      envHours >= 1 &&
+      envHours <= 720 &&
+      (!isProduction || (envEnabled && envProdApproved))
+    ) {
+      return {
+        enabled: true,
+        pendingAutoRejectAfterHours: envHours,
+        configVersion,
+      };
+    }
+
+    return {
+      enabled: false,
+      pendingAutoRejectAfterHours: null,
+      configVersion,
+    };
+  }
+
+  private appendWithdrawalAuditEntry(
+    existingTimeline: unknown,
+    entry: {
+      status: WithdrawalStatus;
+      fromStatus: WithdrawalStatus;
+      toStatus: WithdrawalStatus;
+      action: string;
+      actorAdminId: number | null;
+      actorType?: string;
+      actorId?: string;
+      reason: string;
+      note: string;
+      at: string;
+    },
+  ): Array<Record<string, unknown>> {
+    const baseList = Array.isArray(existingTimeline)
+      ? existingTimeline.filter(
+          (item): item is Record<string, unknown> =>
+            Boolean(item) && typeof item === 'object',
+        )
+      : [];
+    return [
+      ...baseList,
+      {
+        status: entry.status,
+        fromStatus: entry.fromStatus,
+        toStatus: entry.toStatus,
+        action: entry.action,
+        actorAdminId: entry.actorAdminId,
+        actorType:
+          entry.actorType ??
+          (entry.actorAdminId !== null ? 'ADMIN' : 'SYSTEM_JOB'),
+        actorId:
+          entry.actorId ??
+          (entry.actorAdminId !== null
+            ? `ADMIN:${entry.actorAdminId}`
+            : 'SYSTEM:WITHDRAWAL_AUTO_REJECT_JOB'),
+        reason: entry.reason,
+        note: entry.note,
+        at: entry.at,
+      },
+    ];
+  }
+
+  private extractMaskedBankSnapshot(
+    row: CoinWithdrawalRequestRow,
+  ): WithdrawalBankSnapshotPublicDto {
+    const rawBank =
+      row.bank_account_snapshot && typeof row.bank_account_snapshot === 'object'
+        ? row.bank_account_snapshot
+        : {};
+    const last4 = String(rawBank.last4 ?? rawBank.accountLast4 ?? '0000').slice(
+      -4,
+    );
+    const rawMasked = String(rawBank.maskedAccount ?? `****${last4}`);
+    const maskedAccount = /^\*{4,16}[0-9]{4}$/.test(rawMasked)
+      ? rawMasked
+      : `****${last4}`;
+    const bankBIN = String(rawBank.bankBIN ?? rawBank.bankBin ?? '');
+
+    return {
+      bankAccountId: String(rawBank.bankAccountId ?? row.bank_account_id),
+      bankBIN,
+      bankBin: bankBIN,
+      bankName: String(rawBank.bankName ?? ''),
+      accountName: String(rawBank.accountName ?? ''),
+      maskedAccount,
+      last4,
+      accountLast4: last4,
+      isVerified: Boolean(rawBank.isVerified ?? false),
+      verificationStatus: String(rawBank.verificationStatus ?? 'UNVERIFIED'),
+      snapshotAt: String(
+        rawBank.snapshotAt ??
+          (row.created_at
+            ? new Date(row.created_at).toISOString()
+            : new Date().toISOString()),
+      ),
+    };
+  }
+
+  private mapAdminWithdrawalItemDto(
+    row: CoinWithdrawalRequestRow,
+    wallet: {
+      coinBalance: number;
+      lockedCoin: number;
+      availableCoin: number;
+    } | null,
+    payoutTx: CoinPayoutTransactionRow | null,
+    idempotentReplay: boolean,
+  ): AdminWithdrawalItemDto {
+    const baseItem = this.mapWithdrawalItemDto(row, wallet, idempotentReplay);
+    const rawTimeline = Array.isArray(row.timeline) ? row.timeline : [];
+
+    const auditTrail: AdminWithdrawalAuditEntryDto[] = rawTimeline
+      .filter(
+        (entry): entry is Record<string, unknown> =>
+          Boolean(entry) && typeof entry === 'object',
+      )
+      .map((entry) => {
+        const toStatusRaw = String(
+          entry.toStatus ?? entry.status ?? row.status,
+        ).toUpperCase();
+        const toStatus: WithdrawalStatus = (
+          WITHDRAWAL_STATUSES as readonly string[]
+        ).includes(toStatusRaw)
+          ? (toStatusRaw as WithdrawalStatus)
+          : baseItem.status;
+
+        const fromStatusRaw =
+          entry.fromStatus !== undefined && entry.fromStatus !== null
+            ? String(entry.fromStatus).toUpperCase()
+            : null;
+        const fromStatus: WithdrawalStatus | null =
+          fromStatusRaw &&
+          (WITHDRAWAL_STATUSES as readonly string[]).includes(fromStatusRaw)
+            ? (fromStatusRaw as WithdrawalStatus)
+            : null;
+
+        return {
+          status: toStatus,
+          fromStatus,
+          toStatus,
+          action: String(entry.action ?? 'STATUS_UPDATED'),
+          actorAdminId:
+            entry.actorAdminId !== undefined && entry.actorAdminId !== null
+              ? Number(entry.actorAdminId)
+              : null,
+          actorType:
+            entry.actorType !== undefined && entry.actorType !== null
+              ? String(entry.actorType)
+              : null,
+          actorId:
+            entry.actorId !== undefined && entry.actorId !== null
+              ? String(entry.actorId)
+              : null,
+          reason:
+            entry.reason !== undefined && entry.reason !== null
+              ? String(entry.reason)
+              : entry.note !== undefined && entry.note !== null
+                ? String(entry.note)
+                : null,
+          note:
+            entry.note !== undefined && entry.note !== null
+              ? String(entry.note)
+              : null,
+          at: String(entry.at ?? baseItem.createdAt),
+        };
+      });
+
+    const payoutTransaction: AdminPayoutTransactionSnapshotDto | null = payoutTx
+      ? {
+          id: payoutTx.id,
+          withdrawalId: payoutTx.withdrawal_id,
+          provider: payoutTx.provider,
+          providerTxId: payoutTx.provider_tx_id ?? null,
+          bankTransferReference:
+            payoutTx.provider_tx_id ?? row.bank_transfer_reference ?? null,
+          amountVnd: Number(payoutTx.amount_vnd),
+          status: payoutTx.status,
+          beneficiarySnapshot: baseItem.bankAccountSnapshot,
+          errorCode: payoutTx.error_code ?? null,
+          errorMessage: payoutTx.error_message ?? null,
+          initiatedAt: payoutTx.initiated_at
+            ? new Date(payoutTx.initiated_at).toISOString()
+            : null,
+          completedAt: payoutTx.completed_at
+            ? new Date(payoutTx.completed_at).toISOString()
+            : null,
+        }
+      : null;
+
+    return {
+      ...baseItem,
+      version: Number(row.version ?? 1),
+      reviewedByAdminId:
+        row.reviewed_by_admin_id !== null &&
+        row.reviewed_by_admin_id !== undefined
+          ? Number(row.reviewed_by_admin_id)
+          : null,
+      paidAt: row.paid_at ? new Date(row.paid_at).toISOString() : null,
+      bankTransferReference: row.bank_transfer_reference ?? null,
+      payoutEvidence:
+        row.payout_evidence && typeof row.payout_evidence === 'object'
+          ? row.payout_evidence
+          : null,
+      captureLedgerId:
+        row.capture_ledger_id !== null && row.capture_ledger_id !== undefined
+          ? String(row.capture_ledger_id)
+          : null,
+      autoRejectEligible: baseItem.status === 'PENDING',
+      payoutTransaction,
+      auditTrail,
+    };
+  }
+
+  /**
+   * M10 (P31): `GET /api/v1/admin/vouchers`
+   * Danh sách chương trình voucher cho Admin có phân trang và lọc theo `status`, `sourceType`, `search`.
+   */
+  async listAdminVouchers(
+    query: AdminListVouchersQueryDto = {},
+  ): Promise<AdminVoucherListResponseDto> {
+    const page = Math.max(1, Number(query.page ?? 1));
+    const limit = Math.min(100, Math.max(1, Number(query.limit ?? 20)));
+    const statusFilter =
+      typeof query.status === 'string' &&
+      (VOUCHER_STATUSES as readonly string[]).includes(
+        query.status.trim().toUpperCase(),
+      )
+        ? (query.status.trim().toUpperCase() as VoucherStatus)
+        : undefined;
+    const sourceTypeFilter =
+      typeof query.sourceType === 'string' &&
+      (VOUCHER_SOURCE_TYPES as readonly string[]).includes(
+        query.sourceType.trim().toUpperCase(),
+      )
+        ? (query.sourceType.trim().toUpperCase() as VoucherSourceType)
+        : undefined;
+    const searchFilter =
+      typeof query.search === 'string' && query.search.trim().length > 0
+        ? query.search.trim()
+        : undefined;
+
+    const { rows, total } = await this.walletRepository.findAdminVouchersPage(
+      this.dataSource.manager,
+      {
+        page,
+        limit,
+        status: statusFilter,
+        sourceType: sourceTypeFilter,
+        search: searchFilter,
+      },
+    );
+
+    const items = rows.map((row) => this.mapAdminVoucherItemDto(row, false));
+    const totalPages = total === 0 ? 0 : Math.ceil(total / limit);
+
+    return {
+      items,
+      meta: {
+        page,
+        limit,
+        total,
+        totalPages,
+        hasNext: page < totalPages,
+        hasPrev: page > 1 && totalPages > 0,
+      },
+    };
+  }
+
+  /**
+   * M10 (P31): `POST /api/v1/admin/vouchers`
+   * Tạo mới chương trình voucher:
+   * - Kiểm tra `costCoin > 0`, `validUntil > validFrom`, `maxPerUser` hợp lệ.
+   * - Nếu `sourceType === 'THIRD_PARTY'`: bắt buộc có `partnerName` và `partnerLicenseRef` thực tế; tuyệt đối không tự bịa code production.
+   * - Từ chối `autoGenerateCodes === true` (`422 VOUCHER_AUTO_GENERATE_CODES_FORBIDDEN`).
+   * - Nếu tạo với `status === 'ACTIVE'` cho `THIRD_PARTY` khi chưa có kho mã thực tế (`availableQuantity === 0`), từ chối (`422 THIRD_PARTY_VOUCHER_CODES_REQUIRED_BEFORE_ACTIVE`).
+   * - Ghi nhận nhật ký `audit_trail` trước/sau (`before: null`, `after: {...}`).
+   */
+  async createAdminVoucher(
+    adminUserId: number,
+    dto: AdminCreateVoucherDto,
+    rawIdempotencyKey?: string,
+  ): Promise<AdminVoucherItemDto> {
+    const normalizedAdminId = this.validateAdminActorId(adminUserId);
+
+    if (dto.autoGenerateCodes === true) {
+      throw new UnprocessableEntityException({
+        errorCode: 'VOUCHER_AUTO_GENERATE_CODES_FORBIDDEN',
+        message:
+          'Nghiêm cấm tự phát sinh mã voucher thương mại giả; bắt buộc import danh sách mã hợp lệ qua endpoint import.',
+      });
+    }
+
+    const title = typeof dto.title === 'string' ? dto.title.trim() : '';
+    if (title.length < 3 || title.length > 180) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_VOUCHER_TITLE',
+        message: 'Tiêu đề voucher phải có độ dài từ 3 đến 180 ký tự.',
+      });
+    }
+
+    const codePrefixRaw =
+      typeof dto.codePrefix === 'string' && dto.codePrefix.trim().length > 0
+        ? dto.codePrefix.trim().toUpperCase()
+        : 'GMV';
+    if (!/^[A-Z0-9_-]{2,40}$/.test(codePrefixRaw)) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_VOUCHER_CODE_PREFIX',
+        message:
+          'codePrefix chỉ được chứa chữ cái in hoa, chữ số, dấu gạch ngang/dưới (2..40 ký tự).',
+      });
+    }
+
+    const sourceType: VoucherSourceType =
+      dto.sourceType === 'THIRD_PARTY' ? 'THIRD_PARTY' : 'INTERNAL';
+    const partnerName =
+      typeof dto.partnerName === 'string' && dto.partnerName.trim().length > 0
+        ? dto.partnerName.trim()
+        : null;
+    const partnerLicenseRef =
+      typeof dto.partnerLicenseRef === 'string' &&
+      dto.partnerLicenseRef.trim().length > 0
+        ? dto.partnerLicenseRef.trim()
+        : null;
+
+    if (sourceType === 'THIRD_PARTY') {
+      if (
+        !partnerName ||
+        partnerName.length < 2 ||
+        !partnerLicenseRef ||
+        partnerLicenseRef.length < 4
+      ) {
+        throw new UnprocessableEntityException({
+          errorCode: 'THIRD_PARTY_VOUCHER_LICENSE_REQUIRED',
+          message:
+            'Voucher đối tác bên thứ ba (THIRD_PARTY) bắt buộc phải có tên đối tác (partnerName) và mã cấp phép/hợp đồng thực tế (partnerLicenseRef).',
+        });
+      }
+    }
+
+    const costCoin = Number(dto.costCoin);
+    if (!Number.isInteger(costCoin) || costCoin <= 0) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_VOUCHER_COST_COIN',
+        message: 'Giá đổi voucher (costCoin) phải là số nguyên dương.',
+      });
+    }
+
+    const totalQuantity = dto.quantity !== undefined ? Number(dto.quantity) : 0;
+    if (!Number.isInteger(totalQuantity) || totalQuantity < 0) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_VOUCHER_QUANTITY',
+        message: 'Số lượng voucher (quantity) phải là số nguyên >= 0.',
+      });
+    }
+
+    const maxPerUser =
+      dto.maxPerUser !== undefined ? Number(dto.maxPerUser) : 1;
+    if (!Number.isInteger(maxPerUser) || maxPerUser < 1 || maxPerUser > 100) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_VOUCHER_MAX_PER_USER',
+        message: 'Giới hạn mỗi người dùng (maxPerUser) phải từ 1 đến 100.',
+      });
+    }
+
+    const validFrom = new Date(dto.validFrom);
+    const validUntil = new Date(dto.validUntil);
+    if (
+      Number.isNaN(validFrom.getTime()) ||
+      Number.isNaN(validUntil.getTime()) ||
+      validUntil.getTime() <= validFrom.getTime()
+    ) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_VOUCHER_VALIDITY_WINDOW',
+        message:
+          'Khoảng thời gian hiệu lực không hợp lệ: validUntil phải lớn hơn validFrom.',
+      });
+    }
+
+    const status: VoucherStatus =
+      dto.status && (VOUCHER_STATUSES as readonly string[]).includes(dto.status)
+        ? dto.status
+        : 'DRAFT';
+
+    if (sourceType === 'THIRD_PARTY' && status === 'ACTIVE') {
+      throw new UnprocessableEntityException({
+        errorCode: 'THIRD_PARTY_VOUCHER_CODES_REQUIRED_BEFORE_ACTIVE',
+        message:
+          'Voucher đối tác bên thứ ba (THIRD_PARTY) chưa có mã thực tế được import không thể đặt trạng thái ACTIVE ngay khi tạo.',
+      });
+    }
+
+    const description =
+      typeof dto.description === 'string' && dto.description.trim().length > 0
+        ? dto.description.trim()
+        : null;
+    const benefitSnapshot: Record<string, unknown> =
+      dto.benefit &&
+      typeof dto.benefit === 'object' &&
+      !Array.isArray(dto.benefit)
+        ? { ...dto.benefit }
+        : {};
+    const conditions: Record<string, unknown> =
+      dto.conditions &&
+      typeof dto.conditions === 'object' &&
+      !Array.isArray(dto.conditions)
+        ? { ...dto.conditions }
+        : {};
+
+    const idempotencyKey =
+      typeof rawIdempotencyKey === 'string' &&
+      rawIdempotencyKey.trim().length > 0
+        ? rawIdempotencyKey.trim().slice(0, 160)
+        : null;
+
+    const reason =
+      typeof dto.reason === 'string' && dto.reason.trim().length > 0
+        ? dto.reason.trim()
+        : 'Admin tạo mới chương trình voucher.';
+
+    return this.inTransaction(async (manager) => {
+      if (idempotencyKey) {
+        const existing =
+          await this.walletRepository.findVoucherByIdempotencyKey(
+            manager,
+            idempotencyKey,
+          );
+        if (existing) {
+          return this.mapAdminVoucherItemDto(existing, true);
+        }
+      }
+
+      const now = new Date();
+      const afterSnapshot: Record<string, unknown> = {
+        codePrefix: codePrefixRaw,
+        title,
+        description,
+        sourceType,
+        partnerName,
+        partnerLicenseRef,
+        costCoin,
+        totalQuantity,
+        availableQuantity: 0,
+        issuedCount: 0,
+        redeemedCount: 0,
+        maxPerUser,
+        validFrom: validFrom.toISOString(),
+        validUntil: validUntil.toISOString(),
+        benefit: benefitSnapshot,
+        conditions,
+        status,
+      };
+
+      const initialAuditEntry: AdminVoucherAuditEntryDto = {
+        action: 'ADMIN_CREATED_VOUCHER',
+        actorAdminId: normalizedAdminId,
+        actorType: 'ADMIN',
+        changedFields: Object.keys(afterSnapshot),
+        before: null,
+        after: afterSnapshot,
+        reason,
+        at: now.toISOString(),
+      };
+
+      const inserted = await this.walletRepository.insertVoucher(manager, {
+        id: randomUUID(),
+        codePrefix: codePrefixRaw,
+        title,
+        description,
+        partnerName,
+        sourceType,
+        partnerLicenseRef,
+        costCoin,
+        benefitSnapshot,
+        conditions,
+        totalQuantity,
+        availableQuantity: 0,
+        maxPerUser,
+        validFrom,
+        validUntil,
+        status,
+        adminId: normalizedAdminId,
+        idempotencyKey,
+        auditTrail: [initialAuditEntry as unknown as Record<string, unknown>],
+        now,
+      });
+
+      return this.mapAdminVoucherItemDto(inserted, false);
+    });
+  }
+
+  /**
+   * M10 (P31): `PATCH /api/v1/admin/vouchers/:id`
+   * Cập nhật chương trình voucher:
+   * - Kiểm tra `expectedVersion` (nếu truyền) chống ghi đè đồng thời.
+   * - Nếu voucher đã được cấp phát (`issued_count > 0` hoặc `redeemed_count > 0`):
+   *   NGHIÊM CẤM sửa đổi điều kiện/quyền lợi đã cam kết (`costCoin`, `benefit`, `conditions`, `validFrom`, rút ngắn `validUntil`, giảm `maxPerUser`) -> trả `409 VOUCHER_COMMITTED_TERMS_IMMUTABLE`.
+   * - Ghi nhận nhật ký `audit_trail` đầy đủ trạng thái trước (`before`) và sau (`after`).
+   */
+  async updateAdminVoucher(
+    adminUserId: number,
+    voucherId: string,
+    dto: AdminUpdateVoucherDto,
+  ): Promise<AdminVoucherItemDto> {
+    const normalizedAdminId = this.validateAdminActorId(adminUserId);
+    const trimmedVoucherId = this.validateWithdrawalUuid(voucherId);
+
+    return this.inTransaction(async (manager) => {
+      const existing = await this.walletRepository.findVoucherByIdForUpdate(
+        manager,
+        trimmedVoucherId,
+      );
+      if (!existing) {
+        throw new NotFoundException({
+          errorCode: 'VOUCHER_NOT_FOUND',
+          message: `Không tìm thấy chương trình voucher #${trimmedVoucherId}.`,
+        });
+      }
+
+      const currentVersion = Number(existing.version ?? 1);
+      if (
+        dto.expectedVersion !== undefined &&
+        dto.expectedVersion !== null &&
+        Number(dto.expectedVersion) !== currentVersion
+      ) {
+        throw new ConflictException({
+          errorCode: 'VOUCHER_VERSION_CONFLICT',
+          message: `Phiên bản voucher hiện tại (${currentVersion}) không khớp với expectedVersion (${dto.expectedVersion}).`,
+          currentVersion,
+          expectedVersion: Number(dto.expectedVersion),
+        });
+      }
+
+      const issuedCount = Number(existing.issued_count ?? 0);
+      const redeemedCount = Number(existing.redeemed_count ?? 0);
+      const availableQuantity = Number(existing.available_quantity ?? 0);
+      const currentTotalQuantity = Number(existing.total_quantity ?? 0);
+      const currentCostCoin = Number(existing.cost_coin);
+      const currentMaxPerUser = Number(existing.max_per_user ?? 1);
+      const currentValidFrom = new Date(existing.valid_from);
+      const currentValidUntil = new Date(existing.valid_until);
+      const currentBenefit =
+        existing.benefit_snapshot &&
+        typeof existing.benefit_snapshot === 'object'
+          ? existing.benefit_snapshot
+          : {};
+      const currentConditions =
+        existing.conditions && typeof existing.conditions === 'object'
+          ? existing.conditions
+          : {};
+
+      const isCommittedTermsLocked = issuedCount > 0 || redeemedCount > 0;
+
+      // Kiểm tra bảo toàn điều kiện/quyền lợi đã cam kết khi voucher đã cấp cho người dùng
+      if (isCommittedTermsLocked) {
+        const mutatedCommittedFields: string[] = [];
+
+        if (
+          dto.costCoin !== undefined &&
+          Number(dto.costCoin) !== currentCostCoin
+        ) {
+          mutatedCommittedFields.push('costCoin');
+        }
+        if (
+          dto.benefit !== undefined &&
+          JSON.stringify(dto.benefit) !== JSON.stringify(currentBenefit)
+        ) {
+          mutatedCommittedFields.push('benefit');
+        }
+        if (
+          dto.conditions !== undefined &&
+          JSON.stringify(dto.conditions) !== JSON.stringify(currentConditions)
+        ) {
+          mutatedCommittedFields.push('conditions');
+        }
+        if (
+          dto.validFrom !== undefined &&
+          new Date(dto.validFrom).getTime() !== currentValidFrom.getTime()
+        ) {
+          mutatedCommittedFields.push('validFrom');
+        }
+        if (
+          dto.validUntil !== undefined &&
+          new Date(dto.validUntil).getTime() < currentValidUntil.getTime()
+        ) {
+          mutatedCommittedFields.push('validUntil');
+        }
+        if (
+          dto.maxPerUser !== undefined &&
+          Number(dto.maxPerUser) < currentMaxPerUser
+        ) {
+          mutatedCommittedFields.push('maxPerUser');
+        }
+
+        if (mutatedCommittedFields.length > 0) {
+          throw new ConflictException({
+            errorCode: 'VOUCHER_COMMITTED_TERMS_IMMUTABLE',
+            message: `Không được phép sửa đổi quyền lợi/điều kiện đã cam kết (${mutatedCommittedFields.join(', ')}) của voucher đã cấp phát cho người dùng.`,
+            lockedFields: mutatedCommittedFields,
+            issuedCount,
+            redeemedCount,
+          });
+        }
+      }
+
+      const nextTitle =
+        dto.title !== undefined ? dto.title.trim() : existing.title;
+      if (nextTitle.length < 3 || nextTitle.length > 180) {
+        throw new BadRequestException({
+          errorCode: 'INVALID_VOUCHER_TITLE',
+          message: 'Tiêu đề voucher phải có độ dài từ 3 đến 180 ký tự.',
+        });
+      }
+
+      const nextDescription =
+        dto.description !== undefined
+          ? dto.description.trim() || null
+          : existing.description;
+      const nextPartnerName =
+        dto.partnerName !== undefined
+          ? dto.partnerName.trim() || null
+          : existing.partner_name;
+      const nextPartnerLicenseRef =
+        dto.partnerLicenseRef !== undefined
+          ? dto.partnerLicenseRef.trim() || null
+          : existing.partner_license_ref;
+
+      if (existing.source_type === 'THIRD_PARTY') {
+        if (
+          !nextPartnerName ||
+          nextPartnerName.length < 2 ||
+          !nextPartnerLicenseRef ||
+          nextPartnerLicenseRef.length < 4
+        ) {
+          throw new UnprocessableEntityException({
+            errorCode: 'THIRD_PARTY_VOUCHER_LICENSE_REQUIRED',
+            message:
+              'Voucher đối tác bên thứ ba (THIRD_PARTY) bắt buộc phải duy trì tên đối tác (partnerName) và mã cấp phép (partnerLicenseRef) hợp lệ.',
+          });
+        }
+      }
+
+      const nextCostCoin =
+        dto.costCoin !== undefined ? Number(dto.costCoin) : currentCostCoin;
+      if (!Number.isInteger(nextCostCoin) || nextCostCoin <= 0) {
+        throw new BadRequestException({
+          errorCode: 'INVALID_VOUCHER_COST_COIN',
+          message: 'Giá đổi voucher (costCoin) phải là số nguyên dương.',
+        });
+      }
+
+      const nextTotalQuantity =
+        dto.quantity !== undefined
+          ? Number(dto.quantity)
+          : currentTotalQuantity;
+      if (
+        !Number.isInteger(nextTotalQuantity) ||
+        nextTotalQuantity < 0 ||
+        nextTotalQuantity < availableQuantity + issuedCount
+      ) {
+        throw new UnprocessableEntityException({
+          errorCode: 'VOUCHER_QUANTITY_BELOW_COMMITTED_STOCK',
+          message: `Tổng hạn mức số lượng (${nextTotalQuantity}) không được nhỏ hơn tổng số mã đang khả dụng và đã cấp (${availableQuantity + issuedCount}).`,
+          availableQuantity,
+          issuedCount,
+          requestedQuantity: nextTotalQuantity,
+        });
+      }
+
+      const nextMaxPerUser =
+        dto.maxPerUser !== undefined
+          ? Number(dto.maxPerUser)
+          : currentMaxPerUser;
+      if (
+        !Number.isInteger(nextMaxPerUser) ||
+        nextMaxPerUser < 1 ||
+        nextMaxPerUser > 100
+      ) {
+        throw new BadRequestException({
+          errorCode: 'INVALID_VOUCHER_MAX_PER_USER',
+          message: 'Giới hạn mỗi người dùng (maxPerUser) phải từ 1 đến 100.',
+        });
+      }
+
+      const nextValidFrom =
+        dto.validFrom !== undefined
+          ? new Date(dto.validFrom)
+          : currentValidFrom;
+      const nextValidUntil =
+        dto.validUntil !== undefined
+          ? new Date(dto.validUntil)
+          : currentValidUntil;
+      if (
+        Number.isNaN(nextValidFrom.getTime()) ||
+        Number.isNaN(nextValidUntil.getTime()) ||
+        nextValidUntil.getTime() <= nextValidFrom.getTime()
+      ) {
+        throw new BadRequestException({
+          errorCode: 'INVALID_VOUCHER_VALIDITY_WINDOW',
+          message:
+            'Khoảng thời gian hiệu lực không hợp lệ: validUntil phải lớn hơn validFrom.',
+        });
+      }
+
+      const nextBenefit: Record<string, unknown> =
+        dto.benefit !== undefined ? { ...dto.benefit } : { ...currentBenefit };
+      const nextConditions: Record<string, unknown> =
+        dto.conditions !== undefined
+          ? { ...dto.conditions }
+          : { ...currentConditions };
+      const nextStatus: VoucherStatus =
+        dto.status &&
+        (VOUCHER_STATUSES as readonly string[]).includes(dto.status)
+          ? dto.status
+          : (String(existing.status) as VoucherStatus);
+
+      if (
+        existing.source_type === 'THIRD_PARTY' &&
+        nextStatus === 'ACTIVE' &&
+        availableQuantity + issuedCount === 0
+      ) {
+        throw new UnprocessableEntityException({
+          errorCode: 'THIRD_PARTY_VOUCHER_CODES_REQUIRED_BEFORE_ACTIVE',
+          message:
+            'Voucher đối tác bên thứ ba (THIRD_PARTY) bắt buộc phải import mã thực tế trước khi chuyển sang ACTIVE.',
+        });
+      }
+
+      const beforeSnapshot: Record<string, unknown> = {
+        title: existing.title,
+        description: existing.description,
+        partnerName: existing.partner_name,
+        partnerLicenseRef: existing.partner_license_ref,
+        costCoin: currentCostCoin,
+        totalQuantity: currentTotalQuantity,
+        availableQuantity,
+        issuedCount,
+        redeemedCount,
+        maxPerUser: currentMaxPerUser,
+        validFrom: currentValidFrom.toISOString(),
+        validUntil: currentValidUntil.toISOString(),
+        benefit: currentBenefit,
+        conditions: currentConditions,
+        status: existing.status,
+      };
+
+      const afterSnapshot: Record<string, unknown> = {
+        title: nextTitle,
+        description: nextDescription,
+        partnerName: nextPartnerName,
+        partnerLicenseRef: nextPartnerLicenseRef,
+        costCoin: nextCostCoin,
+        totalQuantity: nextTotalQuantity,
+        availableQuantity,
+        issuedCount,
+        redeemedCount,
+        maxPerUser: nextMaxPerUser,
+        validFrom: nextValidFrom.toISOString(),
+        validUntil: nextValidUntil.toISOString(),
+        benefit: nextBenefit,
+        conditions: nextConditions,
+        status: nextStatus,
+      };
+
+      const changedFields = Object.keys(afterSnapshot).filter(
+        (key) =>
+          JSON.stringify(beforeSnapshot[key]) !==
+          JSON.stringify(afterSnapshot[key]),
+      );
+
+      const now = new Date();
+      const reason =
+        typeof dto.reason === 'string' && dto.reason.trim().length > 0
+          ? dto.reason.trim()
+          : 'Admin cập nhật cấu hình chương trình voucher.';
+
+      const existingAuditTrail = Array.isArray(existing.audit_trail)
+        ? existing.audit_trail.filter(
+            (item): item is Record<string, unknown> =>
+              Boolean(item) && typeof item === 'object',
+          )
+        : [];
+
+      const newAuditEntry: AdminVoucherAuditEntryDto = {
+        action: 'ADMIN_UPDATED_VOUCHER',
+        actorAdminId: normalizedAdminId,
+        actorType: 'ADMIN',
+        changedFields,
+        before: beforeSnapshot,
+        after: afterSnapshot,
+        reason,
+        at: now.toISOString(),
+      };
+
+      const updated = await this.walletRepository.updateVoucherCas(manager, {
+        id: existing.id,
+        expectedVersion: currentVersion,
+        title: nextTitle,
+        description: nextDescription,
+        partnerName: nextPartnerName,
+        partnerLicenseRef: nextPartnerLicenseRef,
+        costCoin: nextCostCoin,
+        benefitSnapshot: nextBenefit,
+        conditions: nextConditions,
+        totalQuantity: nextTotalQuantity,
+        availableQuantity,
+        maxPerUser: nextMaxPerUser,
+        validFrom: nextValidFrom,
+        validUntil: nextValidUntil,
+        status: nextStatus,
+        adminId: normalizedAdminId,
+        auditTrail: [
+          ...existingAuditTrail,
+          newAuditEntry as unknown as Record<string, unknown>,
+        ],
+        now,
+      });
+
+      if (!updated) {
+        throw new ConflictException({
+          errorCode: 'VOUCHER_VERSION_CONFLICT',
+          message:
+            'Chương trình voucher vừa được cập nhật bởi một thao tác đồng thời khác.',
+        });
+      }
+
+      return this.mapAdminVoucherItemDto(updated, false);
+    });
+  }
+
+  /**
+   * M10 (P31): `POST /api/v1/admin/vouchers/:id/codes/import`
+   * Import danh sách mã voucher thực tế vào kho `voucher_code`:
+   * - Validate payload/file (`codes` mảng hoặc `csvContent`), từ chối rỗng (`400 VOUCHER_IMPORT_EMPTY_PAYLOAD`) hoặc vượt ngưỡng lô (`400 VOUCHER_IMPORT_BATCH_LIMIT_EXCEEDED`).
+   * - Kiểm tra định dạng từng mã (`6..64` ký tự chữ/số/gạch ngang, không chứa ký tự đặc biệt hay mã placeholder giả như `FAKE`, `DUMMY`, `TEST`, `000000`) -> `400 INVALID_VOUCHER_CODE_FORMAT`.
+   * - Chống trùng trong cùng lô import (`409 DUPLICATE_VOUCHER_CODE_IN_PAYLOAD`) và chống trùng toàn hệ thống bằng `code_fingerprint` (`HMAC-SHA256`) (`409 VOUCHER_CODE_ALREADY_EXISTS`).
+   * - Mã hóa mã gốc bằng `AES-256-GCM` (`enc:v1:...`), chỉ lưu và trả `masked_code` (`********1B2C`), tuyệt đối không lộ mã đầy đủ.
+   * - Tăng `available_quantity` và `total_quantity` nguyên tử trong giao dịch, tăng `version` và ghi nhật ký `audit_trail` trước/sau.
+   */
+  async importAdminVoucherCodes(
+    adminUserId: number,
+    voucherId: string,
+    dto: AdminImportVoucherCodesDto,
+  ): Promise<AdminVoucherCodeImportResponseDto> {
+    const normalizedAdminId = this.validateAdminActorId(adminUserId);
+    const trimmedVoucherId = this.validateWithdrawalUuid(voucherId);
+    const encryptionKey = this.resolveVoucherCodeEncryptionKey();
+
+    const rawCandidates: string[] = [];
+    if (Array.isArray(dto.codes)) {
+      for (const item of dto.codes) {
+        if (typeof item === 'string') {
+          rawCandidates.push(item);
+        }
+      }
+    }
+    if (
+      typeof dto.csvContent === 'string' &&
+      dto.csvContent.trim().length > 0
+    ) {
+      const lines = dto.csvContent
+        .split(/\r?\n|,|;/)
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0 && !/^code$/i.test(part));
+      rawCandidates.push(...lines);
+    }
+
+    if (rawCandidates.length === 0) {
+      throw new BadRequestException({
+        errorCode: 'VOUCHER_IMPORT_EMPTY_PAYLOAD',
+        message:
+          'Danh sách mã voucher cần import (codes hoặc csvContent) không được để trống.',
+      });
+    }
+
+    if (rawCandidates.length > 500) {
+      throw new BadRequestException({
+        errorCode: 'VOUCHER_IMPORT_BATCH_LIMIT_EXCEEDED',
+        message: 'Mỗi lượt import chỉ cho phép tối đa 500 mã voucher.',
+        maxBatchSize: 500,
+      });
+    }
+
+    const forbiddenFakePatterns =
+      /^(TEST|FAKE|DUMMY|SAMPLE|PLACEHOLDER|MOCK|0+|1+|A+)([-_]?[0-9A-Z]*)?$/i;
+    const validCodePattern = /^[A-Z0-9][A-Z0-9_-]{4,62}[A-Z0-9]$/;
+
+    const normalizedCodes: string[] = [];
+    const invalidIndexes: number[] = [];
+
+    rawCandidates.forEach((rawCode, idx) => {
+      const cleaned = rawCode.trim().toUpperCase();
+      if (
+        !validCodePattern.test(cleaned) ||
+        forbiddenFakePatterns.test(cleaned)
+      ) {
+        invalidIndexes.push(idx);
+      } else {
+        normalizedCodes.push(cleaned);
+      }
+    });
+
+    if (invalidIndexes.length > 0) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_VOUCHER_CODE_FORMAT',
+        message:
+          'Phát hiện mã voucher sai định dạng hoặc là mã giả/placeholder không hợp lệ (yêu cầu 6..64 ký tự chữ/số/gạch ngang thực tế).',
+        invalidIndexes,
+      });
+    }
+
+    // Kiểm tra trùng lặp ngay trong cùng payload/file import
+    const seenFingerprints = new Set<string>();
+    const preparedCodes: Array<{
+      codeFingerprint: string;
+      codeEncrypted: string;
+      maskedCode: string;
+      codeLast4: string;
+    }> = [];
+    let duplicateInPayloadCount = 0;
+
+    for (const code of normalizedCodes) {
+      const codeFingerprint = this.computeVoucherCodeFingerprint(
+        code,
+        encryptionKey,
+      );
+      if (seenFingerprints.has(codeFingerprint)) {
+        duplicateInPayloadCount += 1;
+        continue;
+      }
+      seenFingerprints.add(codeFingerprint);
+      const codeEncrypted = encryptMandateSecret(code, encryptionKey);
+      const { maskedCode, codeLast4 } = this.maskVoucherCode(code);
+      preparedCodes.push({
+        codeFingerprint,
+        codeEncrypted,
+        maskedCode,
+        codeLast4,
+      });
+    }
+
+    if (duplicateInPayloadCount > 0) {
+      throw new ConflictException({
+        errorCode: 'DUPLICATE_VOUCHER_CODE_IN_PAYLOAD',
+        message: `Phát hiện ${duplicateInPayloadCount} mã voucher bị trùng lặp ngay trong cùng danh sách import.`,
+        duplicateCount: duplicateInPayloadCount,
+      });
+    }
+
+    const sourceBatchRef =
+      typeof dto.sourceBatchRef === 'string' &&
+      dto.sourceBatchRef.trim().length > 0
+        ? dto.sourceBatchRef.trim()
+        : null;
+    const reason =
+      typeof dto.reason === 'string' && dto.reason.trim().length > 0
+        ? dto.reason.trim()
+        : `Admin import ${preparedCodes.length} mã voucher vào kho.`;
+
+    try {
+      return await this.inTransaction(async (manager) => {
+        const voucher = await this.walletRepository.findVoucherByIdForUpdate(
+          manager,
+          trimmedVoucherId,
+        );
+        if (!voucher) {
+          throw new NotFoundException({
+            errorCode: 'VOUCHER_NOT_FOUND',
+            message: `Không tìm thấy chương trình voucher #${trimmedVoucherId}.`,
+          });
+        }
+
+        const effectiveLicenseRef =
+          (typeof dto.partnerLicenseRef === 'string' &&
+          dto.partnerLicenseRef.trim().length > 0
+            ? dto.partnerLicenseRef.trim()
+            : voucher.partner_license_ref) ?? null;
+
+        if (
+          voucher.source_type === 'THIRD_PARTY' &&
+          (!effectiveLicenseRef || effectiveLicenseRef.length < 4)
+        ) {
+          throw new UnprocessableEntityException({
+            errorCode: 'THIRD_PARTY_VOUCHER_LICENSE_REQUIRED',
+            message:
+              'Voucher đối tác bên thứ ba (THIRD_PARTY) bắt buộc phải có mã cấp phép/hợp đồng thực tế trước khi import mã.',
+          });
+        }
+
+        const existingCodeRows =
+          await this.walletRepository.findExistingVoucherCodesByFingerprints(
+            manager,
+            preparedCodes.map((c) => c.codeFingerprint),
+          );
+        if (existingCodeRows.length > 0) {
+          throw new ConflictException({
+            errorCode: 'VOUCHER_CODE_ALREADY_EXISTS',
+            message: `Phát hiện ${existingCodeRows.length} mã voucher đã tồn tại trong kho hệ thống; từ chối import trùng lặp.`,
+            duplicateMaskedCodes: existingCodeRows.map((r) => r.masked_code),
+          });
+        }
+
+        const now = new Date();
+        for (const item of preparedCodes) {
+          await this.walletRepository.insertVoucherCode(manager, {
+            id: randomUUID(),
+            voucherId: voucher.id,
+            codeFingerprint: item.codeFingerprint,
+            codeEncrypted: item.codeEncrypted,
+            maskedCode: item.maskedCode,
+            codeLast4: item.codeLast4,
+            sourceBatchRef,
+            importedByAdminId: normalizedAdminId,
+            now,
+          });
+        }
+
+        const prevAvailable = Number(voucher.available_quantity ?? 0);
+        const prevTotal = Number(voucher.total_quantity ?? 0);
+        const issuedCount = Number(voucher.issued_count ?? 0);
+        const currentVersion = Number(voucher.version ?? 1);
+
+        const nextAvailable = prevAvailable + preparedCodes.length;
+        const nextTotal = Math.max(prevTotal, nextAvailable + issuedCount);
+
+        const beforeInventorySnapshot: Record<string, unknown> = {
+          totalQuantity: prevTotal,
+          availableQuantity: prevAvailable,
+          issuedCount,
+        };
+        const afterInventorySnapshot: Record<string, unknown> = {
+          totalQuantity: nextTotal,
+          availableQuantity: nextAvailable,
+          issuedCount,
+          importedCount: preparedCodes.length,
+          sourceBatchRef,
+        };
+
+        const auditEntry: AdminVoucherAuditEntryDto = {
+          action: 'ADMIN_IMPORTED_VOUCHER_CODES',
+          actorAdminId: normalizedAdminId,
+          actorType: 'ADMIN',
+          changedFields: ['availableQuantity', 'totalQuantity'],
+          before: beforeInventorySnapshot,
+          after: afterInventorySnapshot,
+          reason,
+          at: now.toISOString(),
+        };
+
+        const existingAuditTrail = Array.isArray(voucher.audit_trail)
+          ? voucher.audit_trail.filter(
+              (item): item is Record<string, unknown> =>
+                Boolean(item) && typeof item === 'object',
+            )
+          : [];
+
+        const updatedVoucher = await this.walletRepository.updateVoucherCas(
+          manager,
+          {
+            id: voucher.id,
+            expectedVersion: currentVersion,
+            title: voucher.title,
+            description: voucher.description,
+            partnerName: voucher.partner_name,
+            partnerLicenseRef: effectiveLicenseRef,
+            costCoin: Number(voucher.cost_coin),
+            benefitSnapshot:
+              voucher.benefit_snapshot &&
+              typeof voucher.benefit_snapshot === 'object'
+                ? voucher.benefit_snapshot
+                : {},
+            conditions:
+              voucher.conditions && typeof voucher.conditions === 'object'
+                ? voucher.conditions
+                : {},
+            totalQuantity: nextTotal,
+            availableQuantity: nextAvailable,
+            maxPerUser: Number(voucher.max_per_user ?? 1),
+            validFrom: new Date(voucher.valid_from),
+            validUntil: new Date(voucher.valid_until),
+            status: String(voucher.status),
+            adminId: normalizedAdminId,
+            auditTrail: [
+              ...existingAuditTrail,
+              auditEntry as unknown as Record<string, unknown>,
+            ],
+            now,
+          },
+        );
+
+        if (!updatedVoucher) {
+          throw new ConflictException({
+            errorCode: 'VOUCHER_VERSION_CONFLICT',
+            message:
+              'Tồn kho voucher vừa bị thay đổi đồng thời; vui lòng thử lại.',
+          });
+        }
+
+        return {
+          voucherId: updatedVoucher.id,
+          importedCount: preparedCodes.length,
+          availableQuantity: Number(updatedVoucher.available_quantity),
+          totalQuantity: Number(updatedVoucher.total_quantity),
+          issuedCount: Number(updatedVoucher.issued_count),
+          version: Number(updatedVoucher.version),
+          maskedPreviewCodes: preparedCodes
+            .slice(0, 10)
+            .map((c) => c.maskedCode),
+          sourceBatchRef,
+          auditEntry,
+        };
+      });
+    } catch (error: unknown) {
+      if (pgErrorCode(error) === '23505') {
+        throw new ConflictException({
+          errorCode: 'VOUCHER_CODE_ALREADY_EXISTS',
+          message:
+            'Mã voucher đã tồn tại trong hệ thống (vi phạm ràng buộc UNIQUE code_fingerprint).',
+        });
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * M10 (P31): `GET /api/v1/admin/voucher-redemptions`
+   * Danh sách lịch sử đổi/sử dụng voucher có phân trang và lọc theo `voucherId`, `userId`, `status`, `search`.
+   * Chỉ trả về `maskedCode`, tuyệt đối không bao giờ trả mã voucher đầy đủ.
+   */
+  async listAdminVoucherRedemptions(
+    query: AdminListVoucherRedemptionsQueryDto = {},
+  ): Promise<AdminVoucherRedemptionListResponseDto> {
+    const page = Math.max(1, Number(query.page ?? 1));
+    const limit = Math.min(100, Math.max(1, Number(query.limit ?? 20)));
+    const voucherIdFilter =
+      typeof query.voucherId === 'string' && query.voucherId.trim().length > 0
+        ? this.validateWithdrawalUuid(query.voucherId)
+        : undefined;
+    const userIdFilter =
+      query.userId !== undefined && Number(query.userId) > 0
+        ? Number(query.userId)
+        : undefined;
+    const statusFilter =
+      typeof query.status === 'string' &&
+      (VOUCHER_REDEMPTION_STATUSES as readonly string[]).includes(
+        query.status.trim().toUpperCase(),
+      )
+        ? (query.status.trim().toUpperCase() as VoucherRedemptionStatus)
+        : undefined;
+    const searchFilter =
+      typeof query.search === 'string' && query.search.trim().length > 0
+        ? query.search.trim()
+        : undefined;
+
+    const { rows, total } =
+      await this.walletRepository.findAdminVoucherRedemptionsPage(
+        this.dataSource.manager,
+        {
+          page,
+          limit,
+          voucherId: voucherIdFilter,
+          userId: userIdFilter,
+          status: statusFilter,
+          search: searchFilter,
+        },
+      );
+
+    const items = rows.map((row) => this.mapAdminVoucherRedemptionItemDto(row));
+    const totalPages = total === 0 ? 0 : Math.ceil(total / limit);
+
+    return {
+      items,
+      meta: {
+        page,
+        limit,
+        total,
+        totalPages,
+        hasNext: page < totalPages,
+        hasPrev: page > 1 && totalPages > 0,
+      },
+    };
+  }
+
+  private resolveVoucherCodeEncryptionKey(): string {
+    const rawKey = (
+      process.env.BILLING_VOUCHER_ENCRYPTION_KEY ??
+      process.env.BILLING_BANK_ACCOUNT_ENCRYPTION_KEY ??
+      process.env.BILLING_MANDATE_ENCRYPTION_KEY ??
+      ''
+    ).trim();
+
+    if (rawKey.length >= 32) {
+      return rawKey;
+    }
+
+    return this.resolveBankAccountEncryptionKey();
+  }
+
+  private computeVoucherCodeFingerprint(
+    normalizedCode: string,
+    encryptionKey: string,
+  ): string {
+    return createHmac('sha256', `billing-voucher-code-hmac:v1:${encryptionKey}`)
+      .update(normalizedCode, 'utf8')
+      .digest('hex');
+  }
+
+  private maskVoucherCode(normalizedCode: string): {
+    maskedCode: string;
+    codeLast4: string;
+  } {
+    const clean = normalizedCode.replace(/[^A-Z0-9]/g, '');
+    const codeLast4 = (clean.length >= 4 ? clean : normalizedCode).slice(-4);
+    return {
+      maskedCode: `********${codeLast4}`,
+      codeLast4,
+    };
+  }
+
+  private mapAdminVoucherItemDto(
+    row: VoucherRow,
+    idempotentReplay: boolean,
+  ): AdminVoucherItemDto {
+    const totalQuantity = Number(row.total_quantity ?? 0);
+    const availableQuantity = Number(row.available_quantity ?? 0);
+    const issuedCount = Number(row.issued_count ?? 0);
+    const redeemedCount = Number(row.redeemed_count ?? 0);
+
+    const rawAuditTrail = Array.isArray(row.audit_trail) ? row.audit_trail : [];
+    const auditTrail: AdminVoucherAuditEntryDto[] = rawAuditTrail
+      .filter(
+        (entry): entry is Record<string, unknown> =>
+          Boolean(entry) && typeof entry === 'object',
+      )
+      .map((entry) => ({
+        action: String(entry.action ?? 'ADMIN_UPDATED_VOUCHER'),
+        actorAdminId:
+          entry.actorAdminId !== undefined && entry.actorAdminId !== null
+            ? Number(entry.actorAdminId)
+            : null,
+        actorType: String(entry.actorType ?? 'ADMIN'),
+        changedFields: Array.isArray(entry.changedFields)
+          ? entry.changedFields.map((f) => String(f))
+          : [],
+        before:
+          entry.before &&
+          typeof entry.before === 'object' &&
+          !Array.isArray(entry.before)
+            ? (entry.before as Record<string, unknown>)
+            : null,
+        after:
+          entry.after &&
+          typeof entry.after === 'object' &&
+          !Array.isArray(entry.after)
+            ? (entry.after as Record<string, unknown>)
+            : {},
+        reason:
+          entry.reason !== undefined && entry.reason !== null
+            ? String(entry.reason)
+            : null,
+        at: String(
+          entry.at ??
+            (row.updated_at
+              ? new Date(row.updated_at).toISOString()
+              : new Date().toISOString()),
+        ),
+      }));
+
+    const sourceTypeRaw = String(row.source_type ?? 'INTERNAL').toUpperCase();
+    const sourceType: VoucherSourceType = (
+      VOUCHER_SOURCE_TYPES as readonly string[]
+    ).includes(sourceTypeRaw)
+      ? (sourceTypeRaw as VoucherSourceType)
+      : 'INTERNAL';
+
+    const statusRaw = String(row.status ?? 'DRAFT').toUpperCase();
+    const status: VoucherStatus = (
+      VOUCHER_STATUSES as readonly string[]
+    ).includes(statusRaw)
+      ? (statusRaw as VoucherStatus)
+      : 'DRAFT';
+
+    return {
+      id: row.id,
+      voucherId: row.id,
+      codePrefix: row.code_prefix,
+      title: row.title,
+      description: row.description ?? null,
+      sourceType,
+      partnerName: row.partner_name ?? null,
+      partnerLicenseRef: row.partner_license_ref ?? null,
+      costCoin: Number(row.cost_coin),
+      quantity: totalQuantity,
+      totalQuantity,
+      availableQuantity,
+      issuedCount,
+      redeemedCount,
+      maxPerUser: Number(row.max_per_user ?? 1),
+      validFrom: new Date(row.valid_from).toISOString(),
+      validUntil: new Date(row.valid_until).toISOString(),
+      benefit:
+        row.benefit_snapshot && typeof row.benefit_snapshot === 'object'
+          ? { ...row.benefit_snapshot }
+          : {},
+      conditions:
+        row.conditions && typeof row.conditions === 'object'
+          ? { ...row.conditions }
+          : {},
+      status,
+      committedTermsLocked: issuedCount > 0 || redeemedCount > 0,
+      version: Number(row.version ?? 1),
+      auditTrail,
+      idempotentReplay,
+      createdAt: row.created_at
+        ? new Date(row.created_at).toISOString()
+        : new Date().toISOString(),
+      updatedAt: row.updated_at
+        ? new Date(row.updated_at).toISOString()
+        : new Date().toISOString(),
+    };
+  }
+
+  private mapAdminVoucherRedemptionItemDto(
+    row: VoucherRedemptionRow,
+  ): AdminVoucherRedemptionItemDto {
+    const rawMasked = String(row.masked_code ?? '********0000');
+    const maskedCode = /^\*{4,24}[A-Z0-9]{2,6}$/.test(rawMasked)
+      ? rawMasked
+      : `********${rawMasked.slice(-4)}`;
+
+    const statusRaw = String(row.status ?? 'ISSUED').toUpperCase();
+    const status: VoucherRedemptionStatus = (
+      VOUCHER_REDEMPTION_STATUSES as readonly string[]
+    ).includes(statusRaw)
+      ? (statusRaw as VoucherRedemptionStatus)
+      : 'ISSUED';
+
+    return {
+      id: row.id,
+      redemptionId: row.id,
+      userVoucherId: row.user_voucher_id,
+      voucherId: row.voucher_id,
+      voucherCodeId: row.voucher_code_id,
+      userId: Number(row.user_id),
+      costCoin: Number(row.cost_coin),
+      maskedCode,
+      voucherTitleSnapshot: row.voucher_title_snapshot,
+      benefitSnapshot:
+        row.benefit_snapshot && typeof row.benefit_snapshot === 'object'
+          ? { ...row.benefit_snapshot }
+          : {},
+      conditionsSnapshot:
+        row.conditions_snapshot && typeof row.conditions_snapshot === 'object'
+          ? { ...row.conditions_snapshot }
+          : {},
+      status,
+      channel: row.channel ?? 'WALLET_EXCHANGE',
+      orderOrUsageRef: row.order_or_usage_ref ?? null,
+      redeemedAt: row.redeemed_at
+        ? new Date(row.redeemed_at).toISOString()
+        : new Date().toISOString(),
+      usedAt: row.used_at ? new Date(row.used_at).toISOString() : null,
+      createdAt: row.created_at
+        ? new Date(row.created_at).toISOString()
+        : new Date().toISOString(),
+    };
+  }
+
+  /**
+   * M10 (P32): Danh sách chương trình voucher đang mở bán (`ACTIVE`), trong thời hạn hiệu lực và còn hàng (`available_quantity > 0`).
+   * Tuyệt đối KHÔNG trả về mã voucher đầy đủ hoặc danh sách mã trong kho ở API danh sách công khai.
+   */
+  async listPublicVouchers(
+    query: UserListVouchersQueryDto,
+    userId?: number | null,
+  ): Promise<PublicVoucherListResponseDto> {
+    const page = Math.max(1, Number(query.page ?? 1));
+    const limit = Math.min(100, Math.max(1, Number(query.limit ?? 20)));
+    const sourceTypeFilter =
+      typeof query.sourceType === 'string' &&
+      (VOUCHER_SOURCE_TYPES as readonly string[]).includes(
+        query.sourceType.trim().toUpperCase(),
+      )
+        ? (query.sourceType.trim().toUpperCase() as VoucherSourceType)
+        : undefined;
+    const maxCostCoinFilter =
+      query.maxCostCoin !== undefined && Number(query.maxCostCoin) > 0
+        ? Number(query.maxCostCoin)
+        : undefined;
+    const searchFilter =
+      typeof query.search === 'string' && query.search.trim().length > 0
+        ? query.search.trim()
+        : undefined;
+    const now = new Date();
+
+    const { rows, total } =
+      await this.walletRepository.findPublicActiveVouchersPage(
+        this.dataSource.manager,
+        {
+          page,
+          limit,
+          sourceType: sourceTypeFilter,
+          maxCostCoin: maxCostCoinFilter,
+          search: searchFilter,
+          includeOutOfStock: Boolean(query.includeOutOfStock),
+          now,
+        },
+      );
+
+    const items: PublicVoucherItemDto[] = [];
+    for (const row of rows) {
+      let myRedeemedCount: number | undefined;
+      if (userId && Number.isInteger(userId) && userId > 0) {
+        myRedeemedCount =
+          await this.walletRepository.countUserVouchersForCampaign(
+            this.dataSource.manager,
+            userId,
+            row.id,
+          );
+      }
+      items.push(this.mapPublicVoucherItemDto(row, now, myRedeemedCount));
+    }
+
+    const totalPages = total === 0 ? 0 : Math.ceil(total / limit);
+
+    return {
+      items,
+      meta: {
+        page,
+        limit,
+        total,
+        totalPages,
+        hasNext: page < totalPages,
+        hasPrev: page > 1 && totalPages > 0,
+      },
+    };
+  }
+
+  /**
+   * M10 (P32): Xem chi tiết chương trình voucher hoặc voucher đã đổi (`GET /api/v1/vouchers/:id`).
+   * - Khi `:id` là ID của `user_voucher` hoặc truyền `userVoucherId` / `revealCode=true`, bắt buộc kiểm tra quyền sở hữu (`user_id === userId`).
+   * - Nếu người dùng khác cố tình truy cập hoặc giải mã mã voucher không thuộc sở hữu của mình -> từ chối `403 FORBIDDEN_VOUCHER_CODE_ACCESS`.
+   * - Ở chế độ xem chương trình công khai, tuyệt đối KHÔNG trả mã voucher đầy đủ.
+   */
+  async getVoucherDetail(
+    userId: number | null,
+    idOrUserVoucherId: string,
+    query?: UserGetVoucherDetailQueryDto,
+  ): Promise<PublicVoucherItemDto | UserOwnedVoucherItemDto> {
+    const normalizedId = String(idOrUserVoucherId ?? '').trim();
+    if (!UUID_V4_OR_GENERIC_PATTERN.test(normalizedId)) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_VOUCHER_ID',
+        message: 'voucherId không đúng định dạng UUID.',
+      });
+    }
+
+    const manager = this.dataSource.manager;
+    const now = new Date();
+    const explicitUserVoucherId =
+      typeof query?.userVoucherId === 'string' &&
+      query.userVoucherId.trim().length > 0
+        ? query.userVoucherId.trim()
+        : null;
+
+    if (
+      explicitUserVoucherId &&
+      !UUID_V4_OR_GENERIC_PATTERN.test(explicitUserVoucherId)
+    ) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_USER_VOUCHER_ID',
+        message: 'userVoucherId không đúng định dạng UUID.',
+      });
+    }
+
+    // 1. Nếu truyền explicitUserVoucherId hoặc :id khớp với một bản ghi user_voucher
+    const directUserVoucher = await this.walletRepository.findUserVoucherById(
+      manager,
+      explicitUserVoucherId ?? normalizedId,
+    );
+
+    if (directUserVoucher) {
+      if (!userId || Number(directUserVoucher.user_id) !== Number(userId)) {
+        throw new ForbiddenException({
+          errorCode: 'FORBIDDEN_VOUCHER_CODE_ACCESS',
+          message:
+            'Không được phép xem hoặc giải mã mã voucher thuộc quyền sở hữu của người dùng khác.',
+        });
+      }
+      return this.mapUserOwnedVoucherItemDto(
+        manager,
+        directUserVoucher,
+        Boolean(query?.revealCode),
+        false,
+      );
+    }
+
+    if (explicitUserVoucherId) {
+      throw new NotFoundException({
+        errorCode: 'USER_VOUCHER_NOT_FOUND',
+        message: 'Không tìm thấy voucher đã đổi của người dùng.',
+      });
+    }
+
+    // 2. Tra cứu chương trình voucher theo :id
+    const voucher = await this.walletRepository.findVoucherById(
+      manager,
+      normalizedId,
+    );
+    if (!voucher) {
+      throw new NotFoundException({
+        errorCode: 'VOUCHER_NOT_FOUND',
+        message: 'Không tìm thấy chương trình voucher.',
+      });
+    }
+
+    if (query?.revealCode === true) {
+      if (!userId) {
+        throw new ForbiddenException({
+          errorCode: 'FORBIDDEN_VOUCHER_CODE_ACCESS',
+          message:
+            'Cần xác thực chính chủ sở hữu để giải mã mã voucher đã đổi.',
+        });
+      }
+      const ownedRows =
+        await this.walletRepository.findUserVouchersByUserAndVoucher(
+          manager,
+          userId,
+          voucher.id,
+        );
+      if (ownedRows.length === 0) {
+        throw new ForbiddenException({
+          errorCode: 'FORBIDDEN_VOUCHER_CODE_ACCESS',
+          message:
+            'Bạn chưa sở hữu mã voucher nào thuộc chương trình này nên không được phép xem mã đầy đủ.',
+        });
+      }
+      const myVoucherDto = await this.mapUserOwnedVoucherItemDto(
+        manager,
+        ownedRows[0],
+        true,
+        false,
+      );
+      return this.mapPublicVoucherItemDto(
+        voucher,
+        now,
+        ownedRows.length,
+        myVoucherDto,
+      );
+    }
+
+    let myRedeemedCount: number | undefined;
+    if (userId && Number.isInteger(userId) && userId > 0) {
+      myRedeemedCount =
+        await this.walletRepository.countUserVouchersForCampaign(
+          manager,
+          userId,
+          voucher.id,
+        );
+    }
+
+    return this.mapPublicVoucherItemDto(voucher, now, myRedeemedCount);
+  }
+
+  /**
+   * M10 (P32): Đổi voucher bằng Gift Coin nguyên tử (`POST /api/v1/vouchers/:id/redeem`).
+   * - Nhận `Idempotency-Key` (header hoặc body) chống trừ Coin đúp khi mạng lỗi/retry.
+   * - Khóa `user_wallet` (`FOR UPDATE`), `voucher` (`FOR UPDATE`) và 1 `voucher_code` đang `AVAILABLE` (`FOR UPDATE`).
+   * - Kiểm tra `ACTIVE`, thời hạn hiệu lực (`valid_from <= now < valid_until`), tồn kho (`available_quantity > 0`),
+   *   hạn mức `max_per_user`, và số dư Coin khả dụng (`availableCoin >= costCoin`).
+   * - Thực hiện trong 1 DB transaction duy nhất: trừ Coin (`VOUCHER_REDEEM`) + đánh dấu `voucher_code = 'ISSUED'`
+   *   + giảm `voucher.available_quantity` + tạo `user_voucher` và `voucher_redemption`.
+   * - Nếu bất kỳ bước nào lỗi -> rollback toàn bộ (không mất Coin, không hỏng tồn kho, không oversell).
+   */
+  async redeemVoucher(
+    userId: number,
+    voucherId: string,
+    dto?: UserRedeemVoucherDto,
+    headerIdempotencyKey?: string,
+  ): Promise<UserRedeemVoucherResponseDto> {
+    if (!Number.isInteger(userId) || userId <= 0) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_USER_ID',
+        message: 'userId không hợp lệ.',
+      });
+    }
+
+    if (
+      dto?.userId !== undefined &&
+      dto.userId !== null &&
+      Number(dto.userId) !== Number(userId)
+    ) {
+      throw new ForbiddenException({
+        errorCode: 'FORBIDDEN_CROSS_USER_ACCESS',
+        message: 'Không được phép đổi voucher thay cho người dùng khác.',
+      });
+    }
+
+    const normalizedVoucherId = String(voucherId ?? '')
+      .trim()
+      .toLowerCase();
+    if (!UUID_V4_OR_GENERIC_PATTERN.test(normalizedVoucherId)) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_VOUCHER_ID',
+        message: 'voucherId không đúng định dạng UUID.',
+      });
+    }
+
+    const rawIdempotencyKey = (
+      headerIdempotencyKey ??
+      dto?.idempotencyKey ??
+      ''
+    ).trim();
+    if (rawIdempotencyKey.length > 160) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_IDEMPOTENCY_KEY',
+        message: 'Idempotency-Key không được vượt quá 160 ký tự.',
+      });
+    }
+
+    const scopedIdempotencyKey =
+      rawIdempotencyKey.length > 0
+        ? `voucher-redeem:u${userId}:${rawIdempotencyKey}`
+        : null;
+
+    return this.inTransaction(async (manager) => {
+      // 1. Khóa ví user trước để tuần tự hóa các giao dịch của cùng 1 user
+      await this.coinLedger.lockWallet(manager, userId);
+
+      // 2. Kiểm tra Idempotent Replay nếu có Idempotency-Key
+      if (scopedIdempotencyKey) {
+        const existingUserVoucher =
+          await this.walletRepository.findUserVoucherByIdempotencyKey(
+            manager,
+            userId,
+            scopedIdempotencyKey,
+          );
+        if (existingUserVoucher) {
+          if (
+            existingUserVoucher.voucher_id.toLowerCase() !== normalizedVoucherId
+          ) {
+            throw new ConflictException({
+              errorCode: 'IDEMPOTENCY_KEY_PAYLOAD_CONFLICT',
+              message:
+                'Idempotency-Key đã được sử dụng cho một chương trình voucher khác.',
+            });
+          }
+          return this.buildRedeemVoucherResponse(
+            manager,
+            userId,
+            existingUserVoucher,
+            true,
+          );
+        }
+      }
+
+      // 3. Khóa chương trình voucher (FOR UPDATE) chống oversell khi nhiều user cùng đổi mã cuối cùng
+      const voucher = await this.walletRepository.findVoucherByIdForUpdate(
+        manager,
+        normalizedVoucherId,
+      );
+      if (!voucher) {
+        throw new NotFoundException({
+          errorCode: 'VOUCHER_NOT_FOUND',
+          message: 'Không tìm thấy chương trình voucher.',
+        });
+      }
+
+      const now = new Date();
+      const statusUpper = String(voucher.status ?? '').toUpperCase();
+      if (statusUpper !== 'ACTIVE') {
+        throw new BadRequestException({
+          errorCode: 'VOUCHER_NOT_ACTIVE',
+          message:
+            'Chương trình voucher hiện không ở trạng thái mở bán (ACTIVE).',
+          status: statusUpper,
+        });
+      }
+
+      const validFrom = new Date(voucher.valid_from);
+      const validUntil = new Date(voucher.valid_until);
+      if (now.getTime() < validFrom.getTime()) {
+        throw new BadRequestException({
+          errorCode: 'VOUCHER_NOT_YET_VALID',
+          message: 'Chương trình voucher chưa đến thời gian bắt đầu hiệu lực.',
+          validFrom: validFrom.toISOString(),
+        });
+      }
+      if (now.getTime() >= validUntil.getTime()) {
+        throw new BadRequestException({
+          errorCode: 'VOUCHER_EXPIRED',
+          message: 'Chương trình voucher đã hết hạn hiệu lực.',
+          validUntil: validUntil.toISOString(),
+        });
+      }
+
+      const availableQuantity = Number(voucher.available_quantity ?? 0);
+      if (availableQuantity <= 0) {
+        throw new ConflictException({
+          errorCode: 'VOUCHER_OUT_OF_STOCK',
+          message: 'Chương trình voucher đã hết số lượng mã khả dụng.',
+          availableQuantity: 0,
+        });
+      }
+
+      // 4. Kiểm tra hạn mức max_per_user
+      const maxPerUser = Math.max(1, Number(voucher.max_per_user ?? 1));
+      const userRedeemedCount =
+        await this.walletRepository.countUserVouchersForCampaign(
+          manager,
+          userId,
+          voucher.id,
+        );
+      if (userRedeemedCount >= maxPerUser) {
+        throw new ConflictException({
+          errorCode: 'VOUCHER_USER_QUOTA_EXCEEDED',
+          message:
+            'Bạn đã đạt giới hạn số lượng đổi tối đa cho chương trình voucher này.',
+          maxPerUser,
+          userRedeemedCount,
+        });
+      }
+
+      // 5. Khóa 1 mã voucher đang AVAILABLE (FOR UPDATE)
+      const lockedCode =
+        await this.walletRepository.lockNextAvailableVoucherCodeForUpdate(
+          manager,
+          voucher.id,
+        );
+      if (!lockedCode) {
+        throw new ConflictException({
+          errorCode: 'VOUCHER_OUT_OF_STOCK',
+          message: 'Kho mã voucher khả dụng của chương trình đã hết.',
+          availableQuantity: 0,
+        });
+      }
+
+      // 6. Trừ Gift Coin qua CoinLedgerService (kiểm tra availableCoin >= costCoin, cấm âm ví)
+      const costCoin = Math.max(1, Number(voucher.cost_coin));
+      const operationKey =
+        scopedIdempotencyKey ??
+        `voucher-redeem:u${userId}:${voucher.id}:${randomUUID()}`;
+
+      const debitLedger = await this.coinLedger.applyCoinChange(manager, {
+        userId,
+        amount: -costCoin,
+        reasonCode: REASON_VOUCHER_REDEEM,
+        refType: 'VOUCHER_REDEEM',
+        refId: voucher.id,
+        idempotencyKey: `${operationKey}:debit`,
+        description: `Đổi voucher: ${voucher.title} (${voucher.code_prefix})`,
+      });
+      const debitLedgerId = String(debitLedger.ledgerId);
+
+      // Cờ kiểm thử mô phỏng lỗi phát hành sau bước trừ Coin để chứng minh rollback toàn bộ transaction
+      if (dto?.simulateIssueFailure === true) {
+        throw new ConflictException({
+          errorCode: 'VOUCHER_ISSUE_ATOMIC_FAILURE',
+          message:
+            'Lỗi phát hành mã voucher sau bước trừ Coin; toàn bộ giao dịch đã được rollback nguyên tử.',
+        });
+      }
+
+      // 7. Đánh dấu voucher_code -> ISSUED kèm CAS version
+      const issuedCode = await this.walletRepository.markVoucherCodeIssuedCas(
+        manager,
+        {
+          id: lockedCode.id,
+          expectedVersion: Number(lockedCode.version ?? 1),
+          userId,
+          now,
+        },
+      );
+      if (!issuedCode) {
+        throw new ConflictException({
+          errorCode: 'VOUCHER_CODE_ISSUE_CONFLICT',
+          message:
+            'Xung đột cấp phát mã voucher; giao dịch đã được hoàn tác nguyên tử.',
+        });
+      }
+
+      // 8. Giảm available_quantity và tăng issued_count kèm CAS version & available_quantity > 0
+      const updatedVoucher =
+        await this.walletRepository.decrementVoucherAvailableStockCas(manager, {
+          id: voucher.id,
+          expectedVersion: Number(voucher.version ?? 1),
+          now,
+        });
+      if (!updatedVoucher) {
+        throw new ConflictException({
+          errorCode: 'VOUCHER_OUT_OF_STOCK',
+          message:
+            'Không thể trừ tồn kho voucher do đã hết hàng; giao dịch đã được hoàn tác nguyên tử.',
+        });
+      }
+
+      // 9. Tạo bản ghi user_voucher và voucher_redemption trong cùng transaction
+      const committedBenefit =
+        voucher.benefit_snapshot && typeof voucher.benefit_snapshot === 'object'
+          ? { ...voucher.benefit_snapshot }
+          : {};
+      const committedConditions =
+        voucher.conditions && typeof voucher.conditions === 'object'
+          ? { ...voucher.conditions }
+          : {};
+
+      const insertedUserVoucher = await this.walletRepository.insertUserVoucher(
+        manager,
+        {
+          id: randomUUID(),
+          userId,
+          voucherId: voucher.id,
+          voucherCodeId: issuedCode.id,
+          costCoinPaid: costCoin,
+          debitLedgerId,
+          maskedCode: issuedCode.masked_code,
+          committedTitle: voucher.title,
+          committedBenefit,
+          committedConditions,
+          validFrom,
+          validUntil,
+          status: 'ISSUED',
+          idempotencyKey: scopedIdempotencyKey,
+          now,
+        },
+      );
+
+      await this.walletRepository.insertVoucherRedemption(manager, {
+        id: randomUUID(),
+        userVoucherId: insertedUserVoucher.id,
+        voucherId: voucher.id,
+        voucherCodeId: issuedCode.id,
+        userId,
+        costCoin,
+        debitLedgerId,
+        maskedCode: issuedCode.masked_code,
+        voucherTitleSnapshot: voucher.title,
+        benefitSnapshot: committedBenefit,
+        conditionsSnapshot: committedConditions,
+        status: 'ISSUED',
+        channel: 'WALLET_EXCHANGE',
+        orderOrUsageRef: null,
+        idempotencyKey: scopedIdempotencyKey
+          ? `${scopedIdempotencyKey}:redemption`
+          : null,
+        auditMetadata: {
+          codePrefix: voucher.code_prefix,
+          sourceType: voucher.source_type,
+        },
+        now,
+      });
+
+      return this.buildRedeemVoucherResponse(
+        manager,
+        userId,
+        insertedUserVoucher,
+        false,
+      );
+    });
+  }
+
+  /**
+   * M10 (P32): Danh sách voucher của tôi (`GET /api/v1/vouchers/me`) chỉ trả dữ liệu của chính chủ (`userId`).
+   * Mặc định chỉ trả `maskedCode` (`********1B2C`); chỉ khi chính chủ truyền `revealCode=true` mới giải mã mã gốc.
+   */
+  async listMyVouchers(
+    userId: number,
+    query: UserListMyVouchersQueryDto,
+  ): Promise<UserMyVoucherListResponseDto> {
+    if (!Number.isInteger(userId) || userId <= 0) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_USER_ID',
+        message: 'userId không hợp lệ.',
+      });
+    }
+
+    if (
+      query.userId !== undefined &&
+      query.userId !== null &&
+      Number(query.userId) !== Number(userId)
+    ) {
+      throw new ForbiddenException({
+        errorCode: 'FORBIDDEN_CROSS_USER_ACCESS',
+        message:
+          'Không được phép truy vấn danh sách voucher của người dùng khác.',
+      });
+    }
+
+    const page = Math.max(1, Number(query.page ?? 1));
+    const limit = Math.min(100, Math.max(1, Number(query.limit ?? 20)));
+    const statusFilter =
+      typeof query.status === 'string' &&
+      (USER_VOUCHER_STATUSES as readonly string[]).includes(
+        query.status.trim().toUpperCase(),
+      )
+        ? (query.status.trim().toUpperCase() as UserVoucherStatus)
+        : undefined;
+
+    let voucherIdFilter: string | undefined;
+    if (
+      typeof query.voucherId === 'string' &&
+      query.voucherId.trim().length > 0
+    ) {
+      voucherIdFilter = query.voucherId.trim();
+      if (!UUID_V4_OR_GENERIC_PATTERN.test(voucherIdFilter)) {
+        throw new BadRequestException({
+          errorCode: 'INVALID_VOUCHER_ID',
+          message: 'voucherId lọc không đúng định dạng UUID.',
+        });
+      }
+    }
+
+    const manager = this.dataSource.manager;
+    const { rows, total } =
+      await this.walletRepository.findOwnerUserVouchersPage(manager, {
+        userId,
+        page,
+        limit,
+        status: statusFilter,
+        voucherId: voucherIdFilter,
+      });
+
+    const revealCode = Boolean(query.revealCode);
+    const items: UserOwnedVoucherItemDto[] = [];
+    for (const row of rows) {
+      items.push(
+        await this.mapUserOwnedVoucherItemDto(manager, row, revealCode, false),
+      );
+    }
+
+    const totalPages = total === 0 ? 0 : Math.ceil(total / limit);
+
+    return {
+      userId,
+      items,
+      meta: {
+        page,
+        limit,
+        total,
+        totalPages,
+        hasNext: page < totalPages,
+        hasPrev: page > 1 && totalPages > 0,
+      },
+    };
+  }
+
+  /**
+   * M10 (P21 + P32): Cấp phát phần thưởng `rewardType = 'VOUCHER'` từ Vòng quay may mắn nguyên tử
+   * trong cùng DB transaction với lượt quay (không trừ thêm Coin vì là phần thưởng vòng quay, `costCoinPaid = 0`, `channel = 'LUCKY_SPIN'`).
+   */
+  private async issueLuckySpinVoucherRewardAtomically(
+    manager: EntityManager,
+    input: {
+      userId: number;
+      slot: ResolvedLuckySpinSlot;
+      spinOperationKey: string;
+      lockedVoucher: VoucherRow | null;
+    },
+  ): Promise<LuckySpinVoucherRewardDto> {
+    const campaignCode = input.slot.voucherCampaignCode?.trim() ?? '';
+    const voucher =
+      input.lockedVoucher ??
+      (campaignCode.length > 0
+        ? await this.walletRepository.findVoucherByCampaignCodeOrIdForUpdate(
+            manager,
+            campaignCode,
+          )
+        : null);
+
+    if (!voucher) {
+      throw new UnprocessableEntityException({
+        errorCode: 'VOUCHER_REWARD_MODULE_NOT_READY',
+        message:
+          'Không tìm thấy chương trình voucher tương ứng cho ô thưởng Vòng quay may mắn; lượt quay chưa bị trừ lượt hay trừ Coin.',
+      });
+    }
+
+    const now = new Date();
+    const statusUpper = String(voucher.status ?? '').toUpperCase();
+    const validFrom = new Date(voucher.valid_from);
+    const validUntil = new Date(voucher.valid_until);
+    if (
+      statusUpper !== 'ACTIVE' ||
+      now.getTime() < validFrom.getTime() ||
+      now.getTime() >= validUntil.getTime()
+    ) {
+      throw new ConflictException({
+        errorCode: 'VOUCHER_NOT_ACTIVE',
+        message:
+          'Chương trình voucher của ô thưởng hiện không còn trong thời hạn mở phát hành; giao dịch lượt quay đã được hoàn tác.',
+      });
+    }
+
+    if (Number(voucher.available_quantity ?? 0) <= 0) {
+      throw new ConflictException({
+        errorCode: 'VOUCHER_OUT_OF_STOCK',
+        message:
+          'Chương trình voucher của ô thưởng đã hết mã khả dụng; giao dịch lượt quay đã được hoàn tác.',
+      });
+    }
+
+    const lockedCode =
+      await this.walletRepository.lockNextAvailableVoucherCodeForUpdate(
+        manager,
+        voucher.id,
+      );
+    if (!lockedCode) {
+      throw new ConflictException({
+        errorCode: 'VOUCHER_OUT_OF_STOCK',
+        message:
+          'Kho mã voucher của ô thưởng đã hết; giao dịch lượt quay đã được hoàn tác.',
+      });
+    }
+
+    const issuedCode = await this.walletRepository.markVoucherCodeIssuedCas(
+      manager,
+      {
+        id: lockedCode.id,
+        expectedVersion: Number(lockedCode.version ?? 1),
+        userId: input.userId,
+        now,
+      },
+    );
+    if (!issuedCode) {
+      throw new ConflictException({
+        errorCode: 'VOUCHER_CODE_ISSUE_CONFLICT',
+        message: 'Xung đột cấp phát mã voucher từ Vòng quay may mắn.',
+      });
+    }
+
+    const updatedVoucher =
+      await this.walletRepository.decrementVoucherAvailableStockCas(manager, {
+        id: voucher.id,
+        expectedVersion: Number(voucher.version ?? 1),
+        now,
+      });
+    if (!updatedVoucher) {
+      throw new ConflictException({
+        errorCode: 'VOUCHER_OUT_OF_STOCK',
+        message: 'Không thể trừ tồn kho voucher từ Vòng quay may mắn.',
+      });
+    }
+
+    const committedBenefit =
+      voucher.benefit_snapshot && typeof voucher.benefit_snapshot === 'object'
+        ? { ...voucher.benefit_snapshot }
+        : {};
+    const committedConditions =
+      voucher.conditions && typeof voucher.conditions === 'object'
+        ? { ...voucher.conditions }
+        : {};
+
+    const spinVoucherIdempotencyKey = `spin-voucher:${input.spinOperationKey}`;
+    const insertedUserVoucher = await this.walletRepository.insertUserVoucher(
+      manager,
+      {
+        id: randomUUID(),
+        userId: input.userId,
+        voucherId: voucher.id,
+        voucherCodeId: issuedCode.id,
+        costCoinPaid: 0,
+        debitLedgerId: null,
+        maskedCode: issuedCode.masked_code,
+        committedTitle: voucher.title,
+        committedBenefit,
+        committedConditions,
+        validFrom,
+        validUntil,
+        status: 'ISSUED',
+        idempotencyKey: spinVoucherIdempotencyKey,
+        now,
+      },
+    );
+
+    const insertedRedemption =
+      await this.walletRepository.insertVoucherRedemption(manager, {
+        id: randomUUID(),
+        userVoucherId: insertedUserVoucher.id,
+        voucherId: voucher.id,
+        voucherCodeId: issuedCode.id,
+        userId: input.userId,
+        costCoin: 0,
+        debitLedgerId: null,
+        maskedCode: issuedCode.masked_code,
+        voucherTitleSnapshot: voucher.title,
+        benefitSnapshot: committedBenefit,
+        conditionsSnapshot: committedConditions,
+        status: 'ISSUED',
+        channel: 'LUCKY_SPIN',
+        orderOrUsageRef: `spin-slot:${input.slot.slotId}`,
+        idempotencyKey: `${spinVoucherIdempotencyKey}:redemption`,
+        auditMetadata: {
+          slotId: input.slot.slotId,
+          slotName: input.slot.name,
+          codePrefix: voucher.code_prefix,
+        },
+        now,
+      });
+
+    return {
+      userVoucherId: insertedUserVoucher.id,
+      redemptionId: insertedRedemption.id,
+      voucherId: voucher.id,
+      codePrefix: voucher.code_prefix,
+      title: voucher.title,
+      maskedCode: issuedCode.masked_code,
+      validUntil: validUntil.toISOString(),
+    };
+  }
+
+  private async buildRedeemVoucherResponse(
+    manager: EntityManager,
+    userId: number,
+    userVoucher: UserVoucherRow,
+    idempotentReplay: boolean,
+  ): Promise<UserRedeemVoucherResponseDto> {
+    const [ownedItem, wallet, voucher, userRedeemedCount] = await Promise.all([
+      this.mapUserOwnedVoucherItemDto(
+        manager,
+        userVoucher,
+        false,
+        idempotentReplay,
+      ),
+      this.walletRepository.findWallet(manager, userId),
+      this.walletRepository.findVoucherById(manager, userVoucher.voucher_id),
+      this.walletRepository.countUserVouchersForCampaign(
+        manager,
+        userId,
+        userVoucher.voucher_id,
+      ),
+    ]);
+
+    const maxPerUser = Math.max(1, Number(voucher?.max_per_user ?? 1));
+    const remainingUserQuota = Math.max(0, maxPerUser - userRedeemedCount);
+
+    return {
+      ...ownedItem,
+      walletBalance: {
+        availableCoin: wallet?.availableCoin ?? 0,
+        lockedCoin: wallet?.lockedCoin ?? 0,
+        totalCoin: wallet?.totalCoin ?? 0,
+      },
+      remainingAvailableQuantity: Math.max(
+        0,
+        Number(voucher?.available_quantity ?? 0),
+      ),
+      userRedeemedCountForVoucher: userRedeemedCount,
+      remainingUserQuota,
+    };
+  }
+
+  private mapPublicVoucherItemDto(
+    row: VoucherRow,
+    now: Date,
+    myRedeemedCount?: number,
+    myVoucher?: UserOwnedVoucherItemDto | null,
+  ): PublicVoucherItemDto {
+    const availableQuantity = Math.max(0, Number(row.available_quantity ?? 0));
+    const totalQuantity = Math.max(0, Number(row.total_quantity ?? 0));
+    const maxPerUser = Math.max(1, Number(row.max_per_user ?? 1));
+    const validFrom = new Date(row.valid_from);
+    const validUntil = new Date(row.valid_until);
+    const statusRaw = String(row.status ?? 'DRAFT').toUpperCase();
+    const status: VoucherStatus = (
+      VOUCHER_STATUSES as readonly string[]
+    ).includes(statusRaw)
+      ? (statusRaw as VoucherStatus)
+      : 'DRAFT';
+
+    const sourceTypeRaw = String(row.source_type ?? 'INTERNAL').toUpperCase();
+    const sourceType: VoucherSourceType = (
+      VOUCHER_SOURCE_TYPES as readonly string[]
+    ).includes(sourceTypeRaw)
+      ? (sourceTypeRaw as VoucherSourceType)
+      : 'INTERNAL';
+
+    const inWindow =
+      now.getTime() >= validFrom.getTime() &&
+      now.getTime() < validUntil.getTime();
+    const inStock = availableQuantity > 0;
+    const withinUserQuota =
+      myRedeemedCount === undefined || myRedeemedCount < maxPerUser;
+    const isRedeemable =
+      status === 'ACTIVE' && inWindow && inStock && withinUserQuota;
+
+    const dto: PublicVoucherItemDto = {
+      id: row.id,
+      voucherId: row.id,
+      codePrefix: row.code_prefix,
+      title: row.title,
+      description: row.description ?? null,
+      sourceType,
+      partnerName: row.partner_name ?? null,
+      costCoin: Number(row.cost_coin),
+      availableQuantity,
+      totalQuantity,
+      maxPerUser,
+      validFrom: validFrom.toISOString(),
+      validUntil: validUntil.toISOString(),
+      benefit:
+        row.benefit_snapshot && typeof row.benefit_snapshot === 'object'
+          ? { ...row.benefit_snapshot }
+          : {},
+      conditions:
+        row.conditions && typeof row.conditions === 'object'
+          ? { ...row.conditions }
+          : {},
+      status,
+      inStock,
+      isRedeemable,
+    };
+
+    if (myRedeemedCount !== undefined) {
+      dto.myRedeemedCount = myRedeemedCount;
+      dto.remainingQuotaForMe = Math.max(0, maxPerUser - myRedeemedCount);
+    }
+    if (myVoucher !== undefined) {
+      dto.myVoucher = myVoucher;
+    }
+
+    return dto;
+  }
+
+  private async mapUserOwnedVoucherItemDto(
+    manager: EntityManager,
+    row: UserVoucherRow,
+    revealCode: boolean,
+    idempotentReplay: boolean,
+  ): Promise<UserOwnedVoucherItemDto> {
+    const [voucher, redemption] = await Promise.all([
+      this.walletRepository.findVoucherById(manager, row.voucher_id),
+      this.walletRepository.findVoucherRedemptionByUserVoucherId(
+        manager,
+        row.id,
+      ),
+    ]);
+
+    const rawMasked = String(row.masked_code ?? '********0000');
+    const maskedCode = /^\*{4,24}[A-Z0-9]{2,6}$/.test(rawMasked)
+      ? rawMasked
+      : `********${rawMasked.slice(-4)}`;
+
+    const validFrom = new Date(row.valid_from);
+    const validUntil = new Date(row.valid_until);
+    const now = new Date();
+
+    const statusRaw = String(row.status ?? 'ISSUED').toUpperCase();
+    let status: UserVoucherStatus = (
+      USER_VOUCHER_STATUSES as readonly string[]
+    ).includes(statusRaw)
+      ? (statusRaw as UserVoucherStatus)
+      : 'ISSUED';
+    if (status === 'ISSUED' && now.getTime() >= validUntil.getTime()) {
+      status = 'EXPIRED';
+    }
+
+    let plainCode: string | null = null;
+    let codeRevealed = false;
+
+    if (revealCode && (status === 'ISSUED' || status === 'REDEEMED')) {
+      const codeRow = await this.walletRepository.findVoucherCodeById(
+        manager,
+        row.voucher_code_id,
+      );
+      if (
+        codeRow &&
+        Number(codeRow.issued_to_user_id ?? row.user_id) === Number(row.user_id)
+      ) {
+        const encryptionKey = this.resolveVoucherCodeEncryptionKey();
+        plainCode = decryptMandateSecret(codeRow.code_encrypted, encryptionKey);
+        codeRevealed = true;
+      }
+    }
+
+    return {
+      id: row.id,
+      userVoucherId: row.id,
+      redemptionId: redemption?.id ?? null,
+      voucherId: row.voucher_id,
+      voucherCodeId: row.voucher_code_id,
+      userId: Number(row.user_id),
+      codePrefix: voucher?.code_prefix ?? 'GMV',
+      title: row.committed_title,
+      costCoinPaid: Number(row.cost_coin_paid),
+      debitLedgerId:
+        row.debit_ledger_id !== null && row.debit_ledger_id !== undefined
+          ? String(row.debit_ledger_id)
+          : null,
+      maskedCode,
+      code: plainCode,
+      codeRevealed,
+      benefit:
+        row.committed_benefit && typeof row.committed_benefit === 'object'
+          ? { ...row.committed_benefit }
+          : {},
+      conditions:
+        row.committed_conditions && typeof row.committed_conditions === 'object'
+          ? { ...row.committed_conditions }
+          : {},
+      validFrom: validFrom.toISOString(),
+      validUntil: validUntil.toISOString(),
+      status,
+      channel: redemption?.channel ?? 'WALLET_EXCHANGE',
+      issuedAt: row.issued_at
+        ? new Date(row.issued_at).toISOString()
+        : new Date().toISOString(),
+      redeemedAt: row.redeemed_at
+        ? new Date(row.redeemed_at).toISOString()
+        : null,
+      idempotentReplay,
+    };
+  }
+}
+
+const PG_MAX_BIGINT = 9_223_372_036_854_775_807n;
+const JS_MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+
+export function parseExactConversionIntegerBigInt(
+  value: unknown,
+  fieldName: string,
+  precisionErrorCode = 'INVALID_COIN_PRECISION',
+): bigint {
+  if (typeof value === 'bigint') {
+    if (value > JS_MAX_SAFE_BIGINT || value < -JS_MAX_SAFE_BIGINT) {
+      throw new BadRequestException({
+        errorCode: 'CONVERSION_AMOUNT_OVERFLOW',
+        message: `Trường ${fieldName} vượt ngưỡng số nguyên an toàn (overflow).`,
+      });
+    }
+    return value;
+  }
+
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || !Number.isInteger(value)) {
+      throw new BadRequestException({
+        errorCode: precisionErrorCode,
+        message: `Trường ${fieldName} phải là số nguyên chính xác (không chấp nhận số thập phân/floating point).`,
+      });
+    }
+    if (!Number.isSafeInteger(value)) {
+      throw new BadRequestException({
+        errorCode: 'CONVERSION_AMOUNT_OVERFLOW',
+        message: `Trường ${fieldName} vượt ngưỡng MAX_SAFE_INTEGER (overflow).`,
+      });
+    }
+    return BigInt(value);
+  }
+
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      throw new BadRequestException({
+        errorCode: precisionErrorCode,
+        message: `Trường ${fieldName} không được để trống.`,
+      });
+    }
+    if (/[.,eE]/.test(trimmed) || !/^-?\d+$/.test(trimmed)) {
+      throw new BadRequestException({
+        errorCode: precisionErrorCode,
+        message: `Trường ${fieldName} phải là chuỗi số nguyên chính xác (không chấp nhận dấu chấm thập phân hoặc ký hiệu khoa học).`,
+      });
+    }
+    const parsed = BigInt(trimmed);
+    if (parsed > JS_MAX_SAFE_BIGINT || parsed < -JS_MAX_SAFE_BIGINT) {
+      throw new BadRequestException({
+        errorCode: 'CONVERSION_AMOUNT_OVERFLOW',
+        message: `Trường ${fieldName} vượt ngưỡng số nguyên an toàn (overflow).`,
+      });
+    }
+    return parsed;
+  }
+
+  throw new BadRequestException({
+    errorCode: precisionErrorCode,
+    message: `Trường ${fieldName} có kiểu dữ liệu không hợp lệ.`,
+  });
+}
+
+export interface ExactCoinToVndConversionInput {
+  coinAmount: number | string | bigint;
+  coinUnit: number | string | bigint;
+  vndUnit: number | string | bigint;
+  feeType?: ConversionFeeType;
+  flatFeeVnd?: number | string | bigint;
+  feeBps?: number | string | bigint;
+}
+
+export interface ExactCoinToVndConversionResult {
+  coinAmount: number;
+  coinUnit: number;
+  vndUnit: number;
+  grossVnd: number;
+  feeVnd: number;
+  netVnd: number;
+}
+
+/**
+ * Tính toán quy đổi Coin -> VNĐ bằng số học `BigInt` chính xác tuyệt đối:
+ * `grossVnd = floor(coinAmount * vndUnit / coinUnit)`
+ * `netVnd = grossVnd - feeVnd`
+ * Không dùng phép chia số thực (floating point). Kiểm tra chặt chẽ:
+ * - Zero/negative denominator (`422 CONVERSION_RULE_ZERO_DENOMINATOR`)
+ * - Invalid precision (`400 INVALID_COIN_PRECISION` / `400 INVALID_CONVERSION_PRECISION`)
+ * - Integer overflow (`400 CONVERSION_AMOUNT_OVERFLOW`)
+ */
+export function computeExactCoinToVndConversion(
+  input: ExactCoinToVndConversionInput,
+): ExactCoinToVndConversionResult {
+  const coinAmountBig = parseExactConversionIntegerBigInt(
+    input.coinAmount,
+    'coinAmount',
+    'INVALID_COIN_PRECISION',
+  );
+  const coinUnitBig = parseExactConversionIntegerBigInt(
+    input.coinUnit,
+    'coinUnit',
+    'INVALID_CONVERSION_PRECISION',
+  );
+  const vndUnitBig = parseExactConversionIntegerBigInt(
+    input.vndUnit,
+    'vndUnit',
+    'INVALID_CONVERSION_PRECISION',
+  );
+
+  if (coinUnitBig <= 0n) {
+    throw new UnprocessableEntityException({
+      errorCode: 'CONVERSION_RULE_ZERO_DENOMINATOR',
+      message: 'Mẫu số tỷ giá (coinUnit) phải lớn hơn 0.',
+    });
+  }
+
+  if (vndUnitBig <= 0n) {
+    throw new UnprocessableEntityException({
+      errorCode: 'CONVERSION_RULE_INVALID_NUMERATOR',
+      message: 'Tử số tỷ giá (vndUnit) phải lớn hơn 0.',
+    });
+  }
+
+  if (coinAmountBig <= 0n) {
+    throw new BadRequestException({
+      errorCode: 'INVALID_COIN_AMOUNT',
+      message: 'Số lượng Coin quy đổi phải lớn hơn 0.',
+    });
+  }
+
+  const productBig = coinAmountBig * vndUnitBig;
+  if (productBig > PG_MAX_BIGINT) {
+    throw new BadRequestException({
+      errorCode: 'CONVERSION_AMOUNT_OVERFLOW',
+      message:
+        'Tích số quy đổi (coinAmount * vndUnit) vượt ngưỡng BIGINT cho phép.',
+    });
+  }
+
+  // Phép chia BigInt dương trong JS/TS luôn cắt phần dư = floor(coinAmount * vndUnit / coinUnit) chính xác
+  const grossVndBig = productBig / coinUnitBig;
+  if (grossVndBig > JS_MAX_SAFE_BIGINT) {
+    throw new BadRequestException({
+      errorCode: 'CONVERSION_AMOUNT_OVERFLOW',
+      message: 'Giá trị VNĐ gộp (grossVnd) vượt ngưỡng số nguyên an toàn.',
+    });
+  }
+
+  const feeType: ConversionFeeType = input.feeType ?? 'FLAT';
+  const flatFeeBig = parseExactConversionIntegerBigInt(
+    input.flatFeeVnd ?? 0,
+    'flatFeeVnd',
+    'INVALID_CONVERSION_PRECISION',
+  );
+  const feeBpsBig = parseExactConversionIntegerBigInt(
+    input.feeBps ?? 0,
+    'feeBps',
+    'INVALID_CONVERSION_PRECISION',
+  );
+
+  if (flatFeeBig < 0n || feeBpsBig < 0n || feeBpsBig > 10000n) {
+    throw new UnprocessableEntityException({
+      errorCode: 'INVALID_CONVERSION_FEE_CONFIG',
+      message: 'Cấu hình phí quy đổi (flatFeeVnd / feeBps) không hợp lệ.',
+    });
+  }
+
+  const bpsFeeBig = (grossVndBig * feeBpsBig) / 10000n;
+  let feeVndBig: bigint;
+  if (feeType === 'BPS') {
+    feeVndBig = bpsFeeBig;
+  } else if (feeType === 'FLAT_PLUS_BPS') {
+    feeVndBig = flatFeeBig + bpsFeeBig;
+  } else {
+    feeVndBig = flatFeeBig;
+  }
+
+  if (feeVndBig > JS_MAX_SAFE_BIGINT) {
+    throw new BadRequestException({
+      errorCode: 'CONVERSION_AMOUNT_OVERFLOW',
+      message: 'Phí quy đổi (feeVnd) vượt ngưỡng số nguyên an toàn.',
+    });
+  }
+
+  const netVndBig = grossVndBig - feeVndBig;
+
+  return {
+    coinAmount: Number(coinAmountBig),
+    coinUnit: Number(coinUnitBig),
+    vndUnit: Number(vndUnitBig),
+    grossVnd: Number(grossVndBig),
+    feeVnd: Number(feeVndBig),
+    netVnd: Number(netVndBig),
+  };
 }

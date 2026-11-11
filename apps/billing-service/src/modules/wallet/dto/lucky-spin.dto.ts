@@ -183,6 +183,29 @@ export class ExecuteLuckySpinDto {
   forceWin?: unknown;
 }
 
+export class LuckySpinVoucherRewardDto {
+  @ApiProperty({ example: '77777777-7777-4777-8777-777777777771' })
+  userVoucherId: string;
+
+  @ApiProperty({ example: '88888888-8888-4888-8888-888888888881' })
+  redemptionId: string;
+
+  @ApiProperty({ example: '99999999-9999-4999-8999-999999999991' })
+  voucherId: string;
+
+  @ApiProperty({ example: 'VOUCHER_20' })
+  codePrefix: string;
+
+  @ApiProperty({ example: 'Voucher Giảm 20% Quà Tặng' })
+  title: string;
+
+  @ApiProperty({ example: '********1B2C' })
+  maskedCode: string;
+
+  @ApiProperty({ example: '2026-12-31T23:59:59.000Z' })
+  validUntil: string;
+}
+
 export class ExecuteLuckySpinResponseDto {
   @ApiProperty({ example: 101, description: 'ID bản ghi lịch sử lượt quay' })
   spinLogId: number;
@@ -303,6 +326,14 @@ export class ExecuteLuckySpinResponseDto {
     description: 'ID bút toán cộng thưởng COIN trên sổ cái (nếu coinsWon > 0)',
   })
   rewardLedgerId: string | null;
+
+  @ApiPropertyOptional({
+    type: () => LuckySpinVoucherRewardDto,
+    nullable: true,
+    description:
+      'Thông tin voucher đã cấp phát nguyên tử nếu trúng ô thưởng VOUCHER',
+  })
+  voucherReward?: LuckySpinVoucherRewardDto | null;
 
   @ApiPropertyOptional({
     example: false,
