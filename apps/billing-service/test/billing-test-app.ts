@@ -1980,14 +1980,20 @@ export function createInMemoryWalletDataSource(
           ...p,
           tier: p.tier ?? null,
           trial_days: p.trial_days ?? 0,
-          effective_at: p.effective_at ?? p.created_at ?? new Date('2026-11-01T00:00:00.000Z'),
+          effective_at:
+            p.effective_at ??
+            p.created_at ??
+            new Date('2026-11-01T00:00:00.000Z'),
           created_by_admin_id: p.created_by_admin_id ?? null,
           updated_by_admin_id: p.updated_by_admin_id ?? null,
           audit_trail: Array.isArray(p.audit_trail) ? [...p.audit_trail] : [],
           version: p.version ?? 1,
           deleted_at: p.deleted_at ?? null,
           created_at: p.created_at ?? new Date('2026-11-01T00:00:00.000Z'),
-          updated_at: p.updated_at ?? p.created_at ?? new Date('2026-11-01T00:00:00.000Z'),
+          updated_at:
+            p.updated_at ??
+            p.created_at ??
+            new Date('2026-11-01T00:00:00.000Z'),
           features: { ...p.features },
         });
 
@@ -6455,9 +6461,7 @@ export function createInMemoryWalletDataSource(
 
       if (normalized.startsWith('UPDATE voucher ')) {
         if (
-          normalized.includes(
-            'SET available_quantity = available_quantity - 1',
-          )
+          normalized.includes('SET available_quantity = available_quantity - 1')
         ) {
           const id = String(params[0]);
           const expectedVersion = Number(params[1]);
@@ -6594,9 +6598,7 @@ export function createInMemoryWalletDataSource(
           );
         }
         if (
-          normalized.includes(
-            "WHERE voucher_id = $1 AND status = 'AVAILABLE'",
-          )
+          normalized.includes("WHERE voucher_id = $1 AND status = 'AVAILABLE'")
         ) {
           const voucherId = String(params[0]);
           const available = state.voucherCodes
