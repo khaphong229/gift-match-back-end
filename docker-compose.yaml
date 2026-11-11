@@ -1,8 +1,4 @@
-# =============================================================================
 # GIFTMATCH MVP — DOCKER COMPOSE MICROSERVICES
-# Chạy toàn bộ hệ thống (API Gateway + 5 Microservices + PostgreSQL 5 DBs + RabbitMQ)
-# bằng đúng 1 câu lệnh: docker compose up --build
-# =============================================================================
 
 services:
   postgres:

@@ -39,7 +39,7 @@ jobs:
             fi
 
             echo "==> Build và khởi động lại toàn bộ cụm Microservices Backend"
-            docker compose -f docker-compose.prod.yaml up -d --build
+            docker compose up -d --build
 
             echo "==> Dọn dẹp cache Docker để tiết kiệm ổ cứng"
             docker builder prune -f
