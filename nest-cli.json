@@ -40,6 +40,10 @@
           {
             "include": "modules/mail/mail-templates/**/*",
             "watchAssets": true
+          },
+          {
+            "include": "modules/mail/images/**/*",
+            "watchAssets": true
           }
         ]
       }

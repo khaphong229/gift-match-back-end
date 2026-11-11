@@ -37,30 +37,32 @@ CREATE TABLE IF NOT EXISTS "user" (
   email VARCHAR(255) UNIQUE,
   password VARCHAR(255),
   provider VARCHAR(30) NOT NULL DEFAULT 'email',
-  "socialId" VARCHAR(255),
-  "firstName" VARCHAR(100),
-  "lastName" VARCHAR(100),
-  "photoId" UUID UNIQUE REFERENCES "file"(id),
-  "roleId" INT REFERENCES "role"(id),
-  "statusId" INT REFERENCES "status"(id),
+  social_id VARCHAR(255),
+  first_name VARCHAR(100),
+  last_name VARCHAR(100),
+  photo_id UUID UNIQUE REFERENCES "file"(id),
+  role_id INT REFERENCES "role"(id),
+  status_id INT REFERENCES "status"(id),
   phone VARCHAR(20),
   birth_date DATE,
   gender VARCHAR(20),
   is_onboarded BOOLEAN NOT NULL DEFAULT false,
   subscription_tier VARCHAR(30) NOT NULL DEFAULT 'FREE',
   max_recipients_quota INT NOT NULL DEFAULT 3,
-  "createdAt" TIMESTAMPTZ NOT NULL DEFAULT now(),
-  "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT now(),
-  "deletedAt" TIMESTAMPTZ
+  otp_code VARCHAR(10),
+  otp_expires_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  deleted_at TIMESTAMPTZ
 );
 
 CREATE TABLE IF NOT EXISTS "session" (
   id SERIAL PRIMARY KEY,
-  "userId" INT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+  user_id INT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
   hash VARCHAR(255) NOT NULL,
-  "createdAt" TIMESTAMPTZ NOT NULL DEFAULT now(),
-  "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT now(),
-  "deletedAt" TIMESTAMPTZ
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  deleted_at TIMESTAMPTZ
 );
 
 CREATE TABLE IF NOT EXISTS recipient (
@@ -149,7 +151,7 @@ CREATE TABLE IF NOT EXISTS wishlist_share (
 INSERT INTO "role" (id, name) VALUES (1, 'Admin'), (2, 'User') ON CONFLICT (id) DO NOTHING;
 INSERT INTO "status" (id, name) VALUES (1, 'Active'), (2, 'Inactive') ON CONFLICT (id) DO NOTHING;
 
-INSERT INTO "user" (id, email, provider, "firstName", "lastName", "roleId", "statusId", is_onboarded, subscription_tier, max_recipients_quota)
+INSERT INTO "user" (id, email, password, provider, "firstName", "lastName", "roleId", "statusId", is_onboarded, subscription_tier, max_recipients_quota)
 VALUES
   (1, 'tu.user@giftmatch.vn', 'email', 'Tú', 'Dương Văn', 2, 1, true, 'FREE', 3),
   (2, 'admin@giftmatch.vn', 'email', 'Phong', 'Admin', 1, 1, true, 'PRO', 100)
