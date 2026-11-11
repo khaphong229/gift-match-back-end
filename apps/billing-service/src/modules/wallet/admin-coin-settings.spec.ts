@@ -1,0 +1,1069 @@
+import 'reflect-metadata';
+import request from 'supertest';
+import {
+  ADMIN_1,
+  bearer,
+  BillingTestApp,
+  createBillingTestApp,
+  createInMemoryWalletDataSource,
+  USER_7,
+  USER_SERVICE_HEADERS,
+} from '../../../test/billing-test-app';
+import { WalletModule } from './wallet.module';
+
+jest.setTimeout(30000);
+
+function userAuthHeaders(userId: number): Record<string, string> {
+  return {
+    Authorization: bearer({ id: userId, role: { id: 2 }, sessionId: userId }),
+  };
+}
+
+describe('AdminCoinGovernance (Prompt 35 — Admin Coin Settings, Conversion Rules, Withdrawal & Video Configuration)', () => {
+  let ctx: BillingTestApp;
+  const adminHeaders = { Authorization: bearer(ADMIN_1) };
+  const validBankEncryptionKey =
+    'test-only-bank-account-aes-256-gcm-key-32-bytes-minimum-2026!!';
+
+  beforeEach(async () => {
+    process.env.BILLING_BANK_ACCOUNT_ENCRYPTION_KEY = validBankEncryptionKey;
+    delete process.env.BILLING_BANK_ACCOUNT_ENCRYPTION_KEY_DISABLED;
+    delete process.env.BILLING_COIN_CONVERSION_ENABLED;
+    delete process.env.BILLING_WITHDRAWABLE_POLICY_ENABLED;
+    delete process.env.BILLING_ALLOWED_WITHDRAWABLE_SOURCES;
+    delete process.env.BILLING_PROMO_CASHOUT_POLICY_APPROVED;
+    delete process.env.BILLING_WITHDRAWAL_POLICY_APPROVED;
+    delete process.env.BILLING_REFERRAL_REWARD_POLICY_APPROVED;
+    delete process.env.BILLING_PAID_LUCKY_SPIN_POLICY_APPROVED;
+    delete process.env.BILLING_VIDEO_REWARD_POLICY_APPROVED;
+    delete process.env.BILLING_STRICT_VIDEO_SETTINGS_EXPECTED_VERSION;
+
+    ctx = await createBillingTestApp({
+      imports: [WalletModule],
+      dataSource: createInMemoryWalletDataSource(),
+    });
+  });
+
+  afterEach(async () => {
+    delete process.env.BILLING_BANK_ACCOUNT_ENCRYPTION_KEY;
+    delete process.env.BILLING_BANK_ACCOUNT_ENCRYPTION_KEY_DISABLED;
+    delete process.env.BILLING_COIN_CONVERSION_ENABLED;
+    delete process.env.BILLING_WITHDRAWABLE_POLICY_ENABLED;
+    delete process.env.BILLING_ALLOWED_WITHDRAWABLE_SOURCES;
+    delete process.env.BILLING_PROMO_CASHOUT_POLICY_APPROVED;
+    delete process.env.BILLING_WITHDRAWAL_POLICY_APPROVED;
+    delete process.env.BILLING_REFERRAL_REWARD_POLICY_APPROVED;
+    delete process.env.BILLING_PAID_LUCKY_SPIN_POLICY_APPROVED;
+    delete process.env.BILLING_VIDEO_REWARD_POLICY_APPROVED;
+    delete process.env.BILLING_STRICT_VIDEO_SETTINGS_EXPECTED_VERSION;
+    if (ctx?.app) {
+      await ctx.app.close();
+    }
+  });
+
+  async function seedUserCoins(
+    userId: number,
+    amount: number,
+    reasonCode: string,
+  ): Promise<void> {
+    await ctx.dataSource.manager.query(
+      `INSERT INTO user_wallet (user_id, coin_balance, current_streak, last_checkin_date)
+       VALUES ($1, 0, 0, NULL)
+       ON CONFLICT (user_id) DO NOTHING`,
+      [userId],
+    );
+    const walletRows = (await ctx.dataSource.manager.query(
+      `SELECT user_id, coin_balance, locked_coin, available_coin FROM user_wallet WHERE user_id = $1`,
+      [userId],
+    )) as Array<{ coin_balance: number }>;
+    const nextBalance = Number(walletRows[0]?.coin_balance ?? 0) + amount;
+    await ctx.dataSource.manager.query(
+      `UPDATE user_wallet SET coin_balance = $2 WHERE user_id = $1`,
+      [userId, nextBalance],
+    );
+    await ctx.dataSource.manager.query(
+      `INSERT INTO coin_ledger (user_id, amount, balance_after, reason_code, ref_type, ref_id, idempotency_key, description)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [
+        userId,
+        amount,
+        nextBalance,
+        reasonCode,
+        'SEED',
+        `seed-${userId}-${Date.now()}-${Math.random()}`,
+        `seed-idem-${userId}-${Date.now()}-${Math.random()}`,
+        `Seed ${amount} coin (${reasonCode})`,
+      ],
+    );
+  }
+
+  it('should deny non-admin', async () => {
+    const userAuth = bearer(USER_7);
+    const server = ctx.app.getHttpServer();
+
+    const endpoints: Array<{
+      method: 'get' | 'put' | 'post';
+      path: string;
+      body?: Record<string, unknown>;
+    }> = [
+      { method: 'get', path: '/api/v1/admin/coin-settings' },
+      {
+        method: 'put',
+        path: '/api/v1/admin/coin-settings',
+        body: { expectedVersion: 1 },
+      },
+      { method: 'get', path: '/api/v1/admin/coin-conversion-rules' },
+      {
+        method: 'post',
+        path: '/api/v1/admin/coin-conversion-rules',
+        body: {
+          expectedVersion: 1,
+          coinUnit: 1,
+          vndUnit: 1000,
+          minCoinAmount: 50,
+          maxCoinAmount: 10000,
+        },
+      },
+      { method: 'get', path: '/api/v1/admin/withdrawal-settings' },
+      {
+        method: 'put',
+        path: '/api/v1/admin/withdrawal-settings',
+        body: {
+          expectedVersion: 1,
+          minCoinAmount: 50,
+          maxCoinAmount: 10000,
+          cooldownSeconds: 60,
+          autoRejectEnabled: false,
+        },
+      },
+      { method: 'get', path: '/api/v1/admin/video-reward-settings' },
+      {
+        method: 'put',
+        path: '/api/v1/admin/video-reward-settings',
+        body: {
+          expectedVersion: 1,
+          enabled: false,
+          coinPerView: 10,
+          minWatchSeconds: 15,
+          maxCoinPerDay: 50,
+          repeatRewardAllowed: false,
+        },
+      },
+    ];
+
+    for (const ep of endpoints) {
+      const unauthRes = await request(server)
+        [ep.method](ep.path)
+        .send(ep.body ?? {});
+      expect(unauthRes.status).toBe(401);
+
+      const userRes = await request(server)
+        [ep.method](ep.path)
+        .set('Authorization', userAuth)
+        .send(ep.body ?? {});
+      expect(userRes.status).toBe(403);
+      expect(userRes.body.errorCode).toBe('FORBIDDEN_ROLE');
+
+      const spoofRes = await request(server)
+        [ep.method](ep.path)
+        .set('Authorization', adminHeaders.Authorization)
+        .set('x-user-id', '999')
+        .send(ep.body ?? {});
+      expect(spoofRes.status).toBe(403);
+      expect(spoofRes.body.errorCode).toBe('SPOOFED_IDENTITY_HEADER');
+    }
+  });
+
+  it('should reject stale version', async () => {
+    const server = ctx.app.getHttpServer();
+
+    // 1. Missing expectedVersion -> 400 EXPECTED_VERSION_REQUIRED
+    const missingCoinVer = await request(server)
+      .put('/api/v1/admin/coin-settings')
+      .set(adminHeaders)
+      .send({ checkin: { baseCoins: 15 } });
+    expect(missingCoinVer.status).toBe(400);
+    expect(missingCoinVer.body.errorCode).toBe('EXPECTED_VERSION_REQUIRED');
+
+    const missingRuleVer = await request(server)
+      .post('/api/v1/admin/coin-conversion-rules')
+      .set(adminHeaders)
+      .send({
+        coinUnit: 1,
+        vndUnit: 1200,
+        minCoinAmount: 50,
+        maxCoinAmount: 10000,
+      });
+    expect(missingRuleVer.status).toBe(400);
+    expect(missingRuleVer.body.errorCode).toBe('EXPECTED_VERSION_REQUIRED');
+
+    const missingWithdrawVer = await request(server)
+      .put('/api/v1/admin/withdrawal-settings')
+      .set(adminHeaders)
+      .send({
+        minCoinAmount: 50,
+        maxCoinAmount: 10000,
+        cooldownSeconds: 60,
+        autoRejectEnabled: false,
+      });
+    expect(missingWithdrawVer.status).toBe(400);
+    expect(missingWithdrawVer.body.errorCode).toBe('EXPECTED_VERSION_REQUIRED');
+
+    // Invalid expectedVersion type -> 400 INVALID_EXPECTED_VERSION
+    const invalidVideoVer = await request(server)
+      .put('/api/v1/admin/video-reward-settings')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 0,
+        enabled: false,
+        coinPerView: 10,
+        minWatchSeconds: 15,
+        maxCoinPerDay: 50,
+        repeatRewardAllowed: false,
+      });
+    expect(invalidVideoVer.status).toBe(400);
+    expect(invalidVideoVer.body.errorCode).toBe('INVALID_EXPECTED_VERSION');
+
+    // 2. Concurrent writes with expectedVersion = 1 -> 1 succeeds, 1 gets 409 conflict
+    const [coinResA, coinResB] = await Promise.all([
+      request(server)
+        .put('/api/v1/admin/coin-settings')
+        .set(adminHeaders)
+        .send({
+          expectedVersion: 1,
+          checkin: { baseCoins: 12 },
+          changeReason: 'Concurrent update A',
+        }),
+      request(server)
+        .put('/api/v1/admin/coin-settings')
+        .set(adminHeaders)
+        .send({
+          expectedVersion: 1,
+          checkin: { baseCoins: 14 },
+          changeReason: 'Concurrent update B',
+        }),
+    ]);
+    expect([coinResA.status, coinResB.status].sort()).toEqual([200, 409]);
+    const coinConflict = coinResA.status === 409 ? coinResA : coinResB;
+    expect(coinConflict.body.errorCode).toBe('COIN_SETTINGS_VERSION_CONFLICT');
+
+    // Stale expectedVersion on coin-conversion-rules
+    await request(server)
+      .post('/api/v1/admin/coin-conversion-rules')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 1,
+        coinUnit: 1,
+        vndUnit: 1100,
+        minCoinAmount: 50,
+        maxCoinAmount: 10000,
+        changeReason: 'Upgrade rate to v2',
+      })
+      .expect(201);
+
+    const staleRuleRes = await request(server)
+      .post('/api/v1/admin/coin-conversion-rules')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 1,
+        coinUnit: 1,
+        vndUnit: 1200,
+        minCoinAmount: 50,
+        maxCoinAmount: 10000,
+      });
+    expect(staleRuleRes.status).toBe(409);
+    expect(staleRuleRes.body.errorCode).toBe(
+      'CONVERSION_RULE_VERSION_CONFLICT',
+    );
+
+    // Concurrent writes on withdrawal-settings
+    const [wdResA, wdResB] = await Promise.all([
+      request(server)
+        .put('/api/v1/admin/withdrawal-settings')
+        .set(adminHeaders)
+        .send({
+          expectedVersion: 1,
+          minCoinAmount: 60,
+          maxCoinAmount: 5000,
+          cooldownSeconds: 30,
+          autoRejectEnabled: false,
+        }),
+      request(server)
+        .put('/api/v1/admin/withdrawal-settings')
+        .set(adminHeaders)
+        .send({
+          expectedVersion: 1,
+          minCoinAmount: 80,
+          maxCoinAmount: 5000,
+          cooldownSeconds: 60,
+          autoRejectEnabled: false,
+        }),
+    ]);
+    expect([wdResA.status, wdResB.status].sort()).toEqual([200, 409]);
+    const wdConflict = wdResA.status === 409 ? wdResA : wdResB;
+    expect(wdConflict.body.errorCode).toBe(
+      'WITHDRAWAL_SETTINGS_VERSION_CONFLICT',
+    );
+
+    // Stale expectedVersion on video-reward-settings
+    await request(server)
+      .put('/api/v1/admin/video-reward-settings')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 1,
+        enabled: true,
+        coinPerView: 15,
+        minWatchSeconds: 15,
+        maxCoinPerDay: 60,
+        repeatRewardAllowed: false,
+      })
+      .expect(200);
+
+    const staleVideoRes = await request(server)
+      .put('/api/v1/admin/video-reward-settings')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 1,
+        enabled: true,
+        coinPerView: 20,
+        minWatchSeconds: 15,
+        maxCoinPerDay: 80,
+        repeatRewardAllowed: false,
+      });
+    expect(staleVideoRes.status).toBe(409);
+    expect(staleVideoRes.body.errorCode).toBe(
+      'VIDEO_REWARD_SETTINGS_VERSION_CONFLICT',
+    );
+  });
+
+  it('should preserve historic snapshots', async () => {
+    const server = ctx.app.getHttpServer();
+
+    // 1. Setup initial v2 Admin configs so withdrawal, referral, video & check-in are active with baseline rates
+    await request(server)
+      .put('/api/v1/admin/coin-settings')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 1,
+        checkin: {
+          enabled: true,
+          baseCoins: 10,
+          milestoneStreakDays: 7,
+          milestoneCoins: 30,
+          scheduleDays: 7,
+        },
+        referral: {
+          enabled: true,
+          eligibleStage: 'FIRST_QUALIFIED_ACTION',
+          referrerRewardCoin: 50,
+          refereeRewardCoin: 20,
+        },
+        luckySpin: {
+          freeSpinEnabled: true,
+          paidSpinEnabled: false,
+          paidSpinCostCoin: 20,
+          dailyPaidSpinLimit: 10,
+        },
+        changeReason: 'Enable baseline v2 coin settings for snapshot test',
+      })
+      .expect(200);
+
+    await request(server)
+      .put('/api/v1/admin/withdrawal-settings')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 1,
+        enabled: true,
+        withdrawablePolicyEnabled: true,
+        allowedWithdrawableSources: ['REFERRAL_REWARD_REFERRER'],
+        minCoinAmount: 50,
+        maxCoinAmount: 5000,
+        dailyMaxCoin: 20000,
+        dailyMaxCount: 5,
+        cooldownSeconds: 0,
+        autoRejectEnabled: true,
+        pendingAutoRejectAfterHours: 24,
+        changeReason: 'Enable baseline v2 withdrawal policy',
+      })
+      .expect(200);
+
+    await request(server)
+      .put('/api/v1/admin/video-reward-settings')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 1,
+        enabled: true,
+        coinPerView: 12,
+        minWatchSeconds: 10,
+        maxCoinPerDay: 60,
+        repeatRewardAllowed: false,
+        changeReason: 'Enable baseline v2 video reward settings',
+      })
+      .expect(200);
+
+    const videoCreateRes = await request(server)
+      .post('/api/v1/admin/reward-videos')
+      .set(adminHeaders)
+      .send({
+        title: 'Video Snapshot Test 9:16',
+        videoUrl: 'https://cdn.giftmatch.vn/videos/snapshot-test.mp4',
+        thumbnailUrl: 'https://cdn.giftmatch.vn/thumbnails/snapshot-test.jpg',
+        durationSeconds: 30,
+        aspectRatio: '9:16',
+        status: 'PUBLISHED',
+      })
+      .expect(201);
+    const videoId = String(videoCreateRes.body.videoId);
+
+    // 2. Create historic records under baseline configs:
+    // (a) Daily check-in for User 31 -> 10 Coins
+    const checkinUser31 = await request(server)
+      .post('/api/v1/wallet/checkin')
+      .set(userAuthHeaders(31))
+      .send({})
+      .expect(200);
+    expect(checkinUser31.body.coinsEarned).toBe(10);
+
+    // (b) Referral reward between Referrer 41 and Referee 42 -> 50 / 20 Coins
+    const refMeRes = await request(server)
+      .get('/api/v1/referrals/me')
+      .set(userAuthHeaders(41))
+      .expect(200);
+    const referralCode = String(refMeRes.body.referralCode);
+
+    await request(server)
+      .post('/api/v1/referrals/apply')
+      .set(userAuthHeaders(42))
+      .send({ referralCode })
+      .expect(200);
+
+    const refEventRes = await request(server)
+      .post('/api/v1/internal/referrals/eligible-event')
+      .set(USER_SERVICE_HEADERS)
+      .send({
+        referredUserId: 42,
+        stage: 'FIRST_QUALIFIED_ACTION',
+        eventId: 'evt-p35-historic-ref-42',
+      })
+      .expect(200);
+    expect(refEventRes.body.referrerCoinsGranted).toBe(50);
+    expect(refEventRes.body.refereeCoinsGranted).toBe(20);
+
+    // (c) Start video view session for User 51 (captures coinReward = 12)
+    const videoStartRes = await request(server)
+      .post(`/api/v1/videos/${videoId}/view-sessions`)
+      .set(userAuthHeaders(51))
+      .send({})
+      .expect(200);
+    const sessionId = String(videoStartRes.body.sessionId);
+    expect(videoStartRes.body.rewardSnapshot.coinReward).toBe(12);
+
+    // (d) Create Quote #1 (kept unused) & Quote #2 + PENDING Withdrawal for User 61 under v1 conversion rate (1 Coin = 1000 VND)
+    await seedUserCoins(61, 500, 'REFERRAL_REWARD_REFERRER');
+    const bankRes = await request(server)
+      .post('/api/v1/wallet/bank-accounts')
+      .set(userAuthHeaders(61))
+      .send({
+        bankBin: '970436',
+        bankName: 'Vietcombank',
+        accountNumber: '0123456789',
+        accountName: 'NGUYEN VAN PHUC',
+      })
+      .expect(200);
+    const bankAccountId = String(bankRes.body.id);
+
+    const quote1Res = await request(server)
+      .post('/api/v1/wallet/conversion/quote')
+      .set(userAuthHeaders(61))
+      .send({ coinAmount: 100 })
+      .expect(200);
+    const quote1Id = String(quote1Res.body.quoteId);
+    expect(quote1Res.body).toMatchObject({
+      rateVersion: 1,
+      coinAmount: 100,
+      grossVnd: 100000,
+      feeVnd: 0,
+      netVnd: 100000,
+    });
+
+    const quote2Res = await request(server)
+      .post('/api/v1/wallet/conversion/quote')
+      .set(userAuthHeaders(61))
+      .send({ coinAmount: 150 })
+      .expect(200);
+    const withdrawalRes = await request(server)
+      .post('/api/v1/wallet/withdrawals')
+      .set(userAuthHeaders(61))
+      .send({
+        quoteId: quote2Res.body.quoteId,
+        bankAccountId,
+      })
+      .expect(200);
+    const withdrawalId = String(withdrawalRes.body.id);
+    expect(withdrawalRes.body).toMatchObject({
+      rateVersion: 1,
+      coinAmount: 150,
+      grossVnd: 150000,
+      netVnd: 150000,
+      status: 'PENDING',
+    });
+
+    // 3. Admin updates ALL configs/rates to new active versions AND creates future SCHEDULED versions
+    await request(server)
+      .put('/api/v1/admin/coin-settings')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 2,
+        checkin: {
+          enabled: true,
+          baseCoins: 25,
+          milestoneStreakDays: 5,
+          milestoneCoins: 80,
+          scheduleDays: 7,
+        },
+        referral: {
+          enabled: true,
+          eligibleStage: 'FIRST_QUALIFIED_ACTION',
+          referrerRewardCoin: 120,
+          refereeRewardCoin: 60,
+        },
+        changeReason: 'Upgrade active rewards to v3',
+      })
+      .expect(200);
+
+    const futureIso = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+    const scheduledCoinRes = await request(server)
+      .put('/api/v1/admin/coin-settings')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 3,
+        checkin: {
+          enabled: true,
+          baseCoins: 99,
+          milestoneStreakDays: 5,
+          milestoneCoins: 200,
+          scheduleDays: 7,
+        },
+        effectiveAt: futureIso,
+        changeReason:
+          'Scheduled future v4 coin settings (must not apply early)',
+      })
+      .expect(200);
+    expect(scheduledCoinRes.body.activeSettings.version).toBe(3);
+    expect(scheduledCoinRes.body.activeSettings.checkin.baseCoins).toBe(25);
+    expect(scheduledCoinRes.body.scheduledSettings).toHaveLength(1);
+    expect(scheduledCoinRes.body.scheduledSettings[0].version).toBe(4);
+    expect(scheduledCoinRes.body.scheduledSettings[0].status).toBe('SCHEDULED');
+
+    await request(server)
+      .post('/api/v1/admin/coin-conversion-rules')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 1,
+        coinUnit: 1,
+        vndUnit: 2000,
+        roundingMode: 'FLOOR',
+        minCoinAmount: 50,
+        maxCoinAmount: 10000,
+        feeType: 'FLAT',
+        flatFeeVnd: 5000,
+        minNetVnd: 10000,
+        withdrawablePolicyEnabled: false,
+        allowedWithdrawableSources: [],
+        changeReason:
+          'Double conversion rate to 2000 VND/coin and close withdrawal policy',
+      })
+      .expect(201);
+
+    await request(server)
+      .put('/api/v1/admin/withdrawal-settings')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 2,
+        enabled: true,
+        withdrawablePolicyEnabled: false,
+        allowedWithdrawableSources: [],
+        minCoinAmount: 200,
+        maxCoinAmount: 5000,
+        cooldownSeconds: 120,
+        autoRejectEnabled: false,
+        changeReason: 'Turn off withdrawal policy fail-closed for new requests',
+      })
+      .expect(200);
+
+    await request(server)
+      .put('/api/v1/admin/video-reward-settings')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 2,
+        enabled: true,
+        coinPerView: 35,
+        minWatchSeconds: 20,
+        maxCoinPerDay: 140,
+        repeatRewardAllowed: false,
+        changeReason: 'Increase video reward to 35 coins for new sessions',
+      })
+      .expect(200);
+
+    // 4. Verify historic snapshots are 100% immutable!
+    // (a) Historic Quote #1 keeps rateVersion=1, netVnd=100000, vndUnit=1000
+    const quoteRows = (await ctx.dataSource.manager.query(
+      `SELECT id, rate_version, vnd_unit, gross_vnd, fee_vnd, net_vnd, rule_snapshot
+         FROM coin_conversion_quote
+        WHERE id = $1`,
+      [quote1Id],
+    )) as Array<{
+      rate_version: number;
+      vnd_unit: number;
+      gross_vnd: number;
+      fee_vnd: number;
+      net_vnd: number;
+      rule_snapshot: Record<string, unknown>;
+    }>;
+    expect(quoteRows[0]).toMatchObject({
+      rate_version: 1,
+      vnd_unit: 1000,
+      gross_vnd: 100000,
+      fee_vnd: 0,
+      net_vnd: 100000,
+    });
+    expect(quoteRows[0].rule_snapshot.vndUnit).toBe(1000);
+
+    // (b) Historic PENDING Withdrawal keeps rateVersion=1, coinAmount=150, netVnd=150000
+    const wdDetailRes = await request(server)
+      .get(`/api/v1/wallet/withdrawals/${withdrawalId}`)
+      .set(userAuthHeaders(61))
+      .expect(200);
+    expect(wdDetailRes.body).toMatchObject({
+      id: withdrawalId,
+      rateVersion: 1,
+      coinAmount: 150,
+      grossVnd: 150000,
+      feeVnd: 0,
+      netVnd: 150000,
+      status: 'PENDING',
+    });
+
+    // (c) In-flight video session started before update still claims using its v2 snapshot (12 coins, 10s minWatchSeconds)
+    await ctx.dataSource.manager.query(
+      `UPDATE reward_video_session SET started_at = $1 WHERE id = $2`,
+      [new Date(Date.now() - 25 * 1000), sessionId],
+    );
+    await request(server)
+      .post(`/api/v1/videos/view-sessions/${sessionId}/heartbeat`)
+      .set(userAuthHeaders(51))
+      .send({ watchedSecond: 5, playing: true, visible: true })
+      .expect(200);
+    await request(server)
+      .post(`/api/v1/videos/view-sessions/${sessionId}/heartbeat`)
+      .set(userAuthHeaders(51))
+      .send({ watchedSecond: 10, playing: true, visible: true })
+      .expect(200);
+    const claimRes = await request(server)
+      .post(`/api/v1/videos/view-sessions/${sessionId}/claim`)
+      .set(userAuthHeaders(51))
+      .send({})
+      .expect(200);
+    expect(claimRes.body.coinsEarned).toBe(12);
+
+    // (d) Historic referral history keeps 50 / 20 coins
+    const refHistRes = await request(server)
+      .get('/api/v1/referrals/history')
+      .set(userAuthHeaders(41))
+      .expect(200);
+    expect(refHistRes.body.items[0]).toMatchObject({
+      referredUserId: 42,
+      referrerCoinsRewarded: 50,
+      refereeCoinsRewarded: 20,
+    });
+
+    // (e) Historic check-in status for User 31 keeps 10 coins today, while NEW User 32 gets v3's 25 coins (NOT future v4's 99!)
+    const user31Status = await request(server)
+      .get('/api/v1/wallet/checkin/status')
+      .set(userAuthHeaders(31))
+      .expect(200);
+    expect(user31Status.body.todayRewardCoins).toBe(10);
+
+    const user32Checkin = await request(server)
+      .post('/api/v1/wallet/checkin')
+      .set(userAuthHeaders(32))
+      .send({})
+      .expect(200);
+    expect(user32Checkin.body.coinsEarned).toBe(25);
+
+    // (f) New quote uses v2 conversion rule (1 Coin = 2000 VND, flatFee = 5000 VND)
+    const newQuoteRes = await request(server)
+      .post('/api/v1/wallet/conversion/quote')
+      .set(userAuthHeaders(61))
+      .send({ coinAmount: 100 })
+      .expect(200);
+    expect(newQuoteRes.body).toMatchObject({
+      rateVersion: 2,
+      grossVnd: 200000,
+      feeVnd: 5000,
+      netVnd: 195000,
+      withdrawablePolicyEnabled: false,
+    });
+
+    // (g) Immutable billing_audit_log recorded all Admin governance updates
+    const auditRows = (await ctx.dataSource.manager.query(
+      `SELECT actor_type, actor_id, action, entity_type FROM billing_audit_log`,
+    )) as Array<{
+      actor_type: string;
+      actor_id: string;
+      action: string;
+      entity_type: string;
+    }>;
+    expect(auditRows.length).toBeGreaterThanOrEqual(6);
+    expect(
+      auditRows.every((r) => r.actor_type === 'ADMIN' && r.actor_id === '1'),
+    ).toBe(true);
+    const recordedActions = new Set(auditRows.map((r) => r.action));
+    expect(recordedActions.has('UPDATE_COIN_SETTINGS')).toBe(true);
+    expect(recordedActions.has('CREATE_COIN_CONVERSION_RULE')).toBe(true);
+    expect(recordedActions.has('UPDATE_WITHDRAWAL_SETTINGS')).toBe(true);
+    expect(recordedActions.has('UPDATE_VIDEO_REWARD_SETTINGS')).toBe(true);
+  });
+
+  it('should validate bounds', async () => {
+    const server = ctx.app.getHttpServer();
+
+    // 1. Conversion rules: float precision, zero/negative denominator/numerator, overflow, and rounding
+    const floatRuleRes = await request(server)
+      .post('/api/v1/admin/coin-conversion-rules')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 1,
+        coinUnit: 1.5,
+        vndUnit: 1000,
+        minCoinAmount: 50,
+        maxCoinAmount: 10000,
+      });
+    expect(floatRuleRes.status).toBe(400);
+    expect(floatRuleRes.body.errorCode).toBe('INVALID_CONVERSION_PRECISION');
+
+    const zeroDenomRes = await request(server)
+      .post('/api/v1/admin/coin-conversion-rules')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 1,
+        coinUnit: 0,
+        vndUnit: 1000,
+        minCoinAmount: 50,
+        maxCoinAmount: 10000,
+      });
+    expect(zeroDenomRes.status).toBe(422);
+    expect(zeroDenomRes.body.errorCode).toBe(
+      'CONVERSION_RULE_ZERO_DENOMINATOR',
+    );
+
+    const negNumRes = await request(server)
+      .post('/api/v1/admin/coin-conversion-rules')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 1,
+        coinUnit: 1,
+        vndUnit: -500,
+        minCoinAmount: 50,
+        maxCoinAmount: 10000,
+      });
+    expect(negNumRes.status).toBe(422);
+    expect(negNumRes.body.errorCode).toBe('CONVERSION_RULE_INVALID_NUMERATOR');
+
+    const badRoundingRes = await request(server)
+      .post('/api/v1/admin/coin-conversion-rules')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 1,
+        coinUnit: 1,
+        vndUnit: 1000,
+        roundingMode: 'BANKERS_FLOAT',
+        minCoinAmount: 50,
+        maxCoinAmount: 10000,
+      });
+    expect(badRoundingRes.status).toBe(422);
+    expect(badRoundingRes.body.errorCode).toBe(
+      'INVALID_CONVERSION_ROUNDING_MODE',
+    );
+
+    const minGreaterMaxRes = await request(server)
+      .post('/api/v1/admin/coin-conversion-rules')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 1,
+        coinUnit: 1,
+        vndUnit: 1000,
+        minCoinAmount: 5000,
+        maxCoinAmount: 100,
+      });
+    expect(minGreaterMaxRes.status).toBe(422);
+    expect(minGreaterMaxRes.body.errorCode).toBe('INVALID_CONVERSION_BOUNDS');
+
+    const overflowRiskRes = await request(server)
+      .post('/api/v1/admin/coin-conversion-rules')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 1,
+        coinUnit: 1,
+        vndUnit: 2_000_000_000,
+        minCoinAmount: 50,
+        maxCoinAmount: 10_000_000,
+      });
+    expect(overflowRiskRes.status).toBe(422);
+    expect(overflowRiskRes.body.errorCode).toBe(
+      'CONVERSION_RULE_OVERFLOW_RISK',
+    );
+
+    const inputOverflowRes = await request(server)
+      .post('/api/v1/admin/coin-conversion-rules')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 1,
+        coinUnit: 1,
+        vndUnit: '99999999999999999999',
+        minCoinAmount: 50,
+        maxCoinAmount: 10000,
+      });
+    expect(inputOverflowRes.status).toBe(400);
+    expect(inputOverflowRes.body.errorCode).toBe('CONVERSION_AMOUNT_OVERFLOW');
+
+    // 2. Overlapping effective intervals rejected; HALF_UP & CEIL integer rounding + adjacent windows allowed
+    const overlapOpenEndedRes = await request(server)
+      .post('/api/v1/admin/coin-conversion-rules')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 1,
+        coinUnit: 3,
+        vndUnit: 1000,
+        roundingMode: 'HALF_UP',
+        minCoinAmount: 50,
+        maxCoinAmount: 10000,
+        supersedeOpenEndedActive: false,
+      });
+    expect(overlapOpenEndedRes.status).toBe(409);
+    expect(overlapOpenEndedRes.body.errorCode).toBe(
+      'CONVERSION_RULE_EFFECTIVE_INTERVAL_OVERLAP',
+    );
+
+    const t1 = new Date(Date.now() - 1000).toISOString();
+    const t2 = new Date(Date.now() + 3600 * 1000).toISOString();
+    const t3 = new Date(Date.now() + 7200 * 1000).toISOString();
+    const overlapStart = new Date(Date.now() + 1800 * 1000).toISOString();
+
+    // Supersede v1 with bounded v2 [t1, t2) using HALF_UP (coinUnit=3, vndUnit=1000)
+    await request(server)
+      .post('/api/v1/admin/coin-conversion-rules')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 1,
+        coinUnit: 3,
+        vndUnit: 1000,
+        roundingMode: 'HALF_UP',
+        minCoinAmount: 50,
+        maxCoinAmount: 10000,
+        minNetVnd: 10000,
+        effectiveAt: t1,
+        expiresAt: t2,
+      })
+      .expect(201);
+
+    // Quote 62 coins under HALF_UP: 62 * 1000 / 3 = 20666.666... -> 20667 VND
+    const halfUpQuote = await request(server)
+      .post('/api/v1/wallet/conversion/quote')
+      .set(userAuthHeaders(7))
+      .send({ coinAmount: 62 })
+      .expect(200);
+    expect(halfUpQuote.body.roundingMode).toBe('HALF_UP');
+    expect(halfUpQuote.body.grossVnd).toBe(20667);
+
+    // Overlapping [overlapStart, t3) against [t1, t2) -> 409 CONVERSION_RULE_EFFECTIVE_INTERVAL_OVERLAP
+    const boundedOverlapRes = await request(server)
+      .post('/api/v1/admin/coin-conversion-rules')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 2,
+        coinUnit: 3,
+        vndUnit: 1000,
+        roundingMode: 'CEIL',
+        minCoinAmount: 50,
+        maxCoinAmount: 10000,
+        effectiveAt: overlapStart,
+        expiresAt: t3,
+      });
+    expect(boundedOverlapRes.status).toBe(409);
+    expect(boundedOverlapRes.body.errorCode).toBe(
+      'CONVERSION_RULE_EFFECTIVE_INTERVAL_OVERLAP',
+    );
+
+    // Adjacent half-open [t2, t3) does NOT overlap [t1, t2) -> 201 SCHEDULED with CEIL
+    const adjacentRuleRes = await request(server)
+      .post('/api/v1/admin/coin-conversion-rules')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 2,
+        coinUnit: 3,
+        vndUnit: 1000,
+        roundingMode: 'CEIL',
+        minCoinAmount: 50,
+        maxCoinAmount: 10000,
+        effectiveAt: t2,
+        expiresAt: t3,
+      })
+      .expect(201);
+    expect(adjacentRuleRes.body.latestVersion).toBe(3);
+
+    // 3. Bounds validation on coin-settings, withdrawal-settings, and video-reward-settings
+    const badCoinSettings = await request(server)
+      .put('/api/v1/admin/coin-settings')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 1,
+        checkin: {
+          enabled: true,
+          baseCoins: 40,
+          milestoneStreakDays: 7,
+          milestoneCoins: 20, // < baseCoins!
+          scheduleDays: 7,
+        },
+      });
+    expect(badCoinSettings.status).toBe(422);
+    expect(badCoinSettings.body.errorCode).toBe('INVALID_COIN_SETTINGS_BOUNDS');
+
+    const badAutoRejectSettings = await request(server)
+      .put('/api/v1/admin/withdrawal-settings')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 1,
+        minCoinAmount: 50,
+        maxCoinAmount: 5000,
+        cooldownSeconds: 60,
+        autoRejectEnabled: true,
+        pendingAutoRejectAfterHours: null,
+      });
+    expect(badAutoRejectSettings.status).toBe(422);
+    expect(badAutoRejectSettings.body.errorCode).toBe(
+      'INVALID_WITHDRAWAL_SETTINGS_BOUNDS',
+    );
+
+    const floatVideoSettings = await request(server)
+      .put('/api/v1/admin/video-reward-settings')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 1,
+        enabled: false,
+        coinPerView: 12.5,
+        minWatchSeconds: 15,
+        maxCoinPerDay: 50,
+        repeatRewardAllowed: false,
+      });
+    expect(floatVideoSettings.status).toBe(422);
+    expect(floatVideoSettings.body.errorCode).toBe(
+      'INVALID_VIDEO_REWARD_SETTINGS',
+    );
+
+    // 4. Fail-closed withdrawable coin sources & production approval gates
+    const wildcardWithdrawRes = await request(server)
+      .put('/api/v1/admin/withdrawal-settings')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 1,
+        minCoinAmount: 50,
+        maxCoinAmount: 5000,
+        cooldownSeconds: 60,
+        autoRejectEnabled: false,
+        withdrawablePolicyEnabled: true,
+        allowedWithdrawableSources: ['ALL'],
+      });
+    expect(wildcardWithdrawRes.status).toBe(422);
+    expect(wildcardWithdrawRes.body.errorCode).toBe(
+      'UNRESTRICTED_WITHDRAWABLE_SOURCE_FORBIDDEN',
+    );
+
+    const promoWithdrawRes = await request(server)
+      .put('/api/v1/admin/withdrawal-settings')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 1,
+        minCoinAmount: 50,
+        maxCoinAmount: 5000,
+        cooldownSeconds: 60,
+        autoRejectEnabled: false,
+        withdrawablePolicyEnabled: true,
+        allowedWithdrawableSources: ['VIDEO_REWARD', 'LUCKY_SPIN'],
+      });
+    expect(promoWithdrawRes.status).toBe(422);
+    expect(promoWithdrawRes.body.errorCode).toBe(
+      'PROMO_COIN_SOURCE_NOT_WITHDRAWABLE',
+    );
+
+    const emptySourcesRes = await request(server)
+      .put('/api/v1/admin/withdrawal-settings')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 1,
+        minCoinAmount: 50,
+        maxCoinAmount: 5000,
+        cooldownSeconds: 60,
+        autoRejectEnabled: false,
+        withdrawablePolicyEnabled: true,
+        allowedWithdrawableSources: [],
+      });
+    expect(emptySourcesRes.status).toBe(422);
+    expect(emptySourcesRes.body.errorCode).toBe(
+      'WITHDRAWABLE_SOURCES_REQUIRED',
+    );
+
+    // Production fail-closed gates
+    const prodCtx = await createBillingTestApp({
+      imports: [WalletModule],
+      dataSource: createInMemoryWalletDataSource(),
+      env: { NODE_ENV: 'production' },
+    });
+    try {
+      const prodServer = prodCtx.app.getHttpServer();
+
+      const prodReferralRes = await request(prodServer)
+        .put('/api/v1/admin/coin-settings')
+        .set(adminHeaders)
+        .send({
+          expectedVersion: 1,
+          referral: { enabled: true },
+        });
+      expect(prodReferralRes.status).toBe(403);
+      expect(prodReferralRes.body.errorCode).toBe(
+        'REFERRAL_PRODUCTION_POLICY_NOT_APPROVED',
+      );
+
+      const prodPaidSpinRes = await request(prodServer)
+        .put('/api/v1/admin/coin-settings')
+        .set(adminHeaders)
+        .send({
+          expectedVersion: 1,
+          luckySpin: { paidSpinEnabled: true },
+        });
+      expect(prodPaidSpinRes.status).toBe(403);
+      expect(prodPaidSpinRes.body.errorCode).toBe(
+        'PAID_SPIN_PRODUCTION_POLICY_NOT_APPROVED',
+      );
+
+      const prodWithdrawalRes = await request(prodServer)
+        .put('/api/v1/admin/withdrawal-settings')
+        .set(adminHeaders)
+        .send({
+          expectedVersion: 1,
+          minCoinAmount: 50,
+          maxCoinAmount: 5000,
+          cooldownSeconds: 60,
+          autoRejectEnabled: false,
+          withdrawablePolicyEnabled: true,
+          allowedWithdrawableSources: ['REFERRAL_REWARD_REFERRER'],
+        });
+      expect(prodWithdrawalRes.status).toBe(403);
+      expect(prodWithdrawalRes.body.errorCode).toBe(
+        'WITHDRAWAL_PRODUCTION_POLICY_NOT_APPROVED',
+      );
+    } finally {
+      await prodCtx.app.close();
+    }
+  });
+});

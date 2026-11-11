@@ -88,6 +88,20 @@ describe('Billing migrations (static safety checks)', () => {
       'BillingSupportedBank1794096000006',
       'BillingDirectDebitMandate1794096000007',
       'BillingSubscriptionRenewalAttempt1794096000008',
+      'BillingLuckySpinConfigAndIdempotency1794096000009',
+      'BillingProductViewSessionIndexes1794096000010',
+      'BillingRewardVideoAndSettings1794096000011',
+      'BillingReferralAndRewardRecord1794096000012',
+      'BillingCoinConversionRuleAndQuote1794096000013',
+      'BillingUserBankAccount1794096000014',
+      'BillingCoinWithdrawalAndPayout1794096000015',
+      'BillingVoucherAndRedemption1794096000016',
+      'BillingSubscriptionPlanAdminConfig1794096000017',
+      'BillingSupportedBankAdminGovernance1794096000018',
+      'BillingAdminCoinAndWithdrawalSettings1794096000019',
+      'BillingAdminLuckySpinGovernance1794096000020',
+      'BillingAdminReportingAuditIndexes1794096000021',
+      'BillingIntegrationOutboxJobsAndLocks1794096000022',
     ]);
   });
 

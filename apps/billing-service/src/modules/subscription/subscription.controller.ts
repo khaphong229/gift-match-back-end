@@ -6,6 +6,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  Patch,
   Post,
   Query,
   Req,
@@ -20,6 +21,7 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import {
+  AdminAuth,
   ServiceAuth,
   SignedWebhook,
   UserAuth,
@@ -57,6 +59,42 @@ import {
   TriggerSubscriptionRenewalDto,
   TriggerSubscriptionRenewalResponseDto,
 } from './dto/subscription-renewal.dto';
+import {
+  CancelSubscriptionDto,
+  CancelSubscriptionResponseDto,
+  ChangeSubscriptionPlanDto,
+  ChangeSubscriptionPlanResponseDto,
+  StartSubscriptionTrialDto,
+  SubscriptionTrialResponseDto,
+  UpdateSubscriptionAutoRenewDto,
+  UpdateSubscriptionAutoRenewResponseDto,
+  UpdateSubscriptionPaymentMethodDto,
+  UpdateSubscriptionPaymentMethodResponseDto,
+} from './dto/subscription-self-service.dto';
+import {
+  AdminPaymentDetailResponseDto,
+  GetPaymentHistoryQueryDto,
+  PaymentHistoryResponseDto,
+  PaymentReceiptResponseDto,
+  PaymentStatusQueryDto,
+  PaymentStatusResponseDto,
+} from './dto/payment-history-receipt.dto';
+import {
+  AdminCreateSubscriptionPlanDto,
+  AdminListSubscriptionPlansQueryDto,
+  AdminSubscriptionPlanItemDto,
+  AdminSubscriptionPlanListResponseDto,
+  AdminUpdateSubscriptionPlanDto,
+} from './dto/admin-subscription-plan.dto';
+import {
+  AdminCreateDirectDebitBankDto,
+  AdminDirectDebitBankItemDto,
+  AdminDirectDebitBankListResponseDto,
+  AdminListDirectDebitBanksQueryDto,
+  AdminSyncDirectDebitBanksDto,
+  AdminSyncDirectDebitBanksResponseDto,
+  AdminUpdateDirectDebitBankDto,
+} from './dto/admin-direct-debit-bank.dto';
 import {
   CheckoutResult,
   LegacyWebhookResult,
@@ -259,12 +297,260 @@ export class SubscriptionController {
   ): Promise<CheckoutOrderDetailResponseDto> {
     return this.subscriptionService.getCheckoutOrder(userId, orderId, query);
   }
+
+  @Post('trial')
+  @HttpCode(HttpStatus.CREATED)
+  @UserAuth({ allowAdmin: false })
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: false,
+    description: 'Khoá chống gọi trùng kích hoạt gói dùng thử',
+  })
+  @ApiOperation({
+    summary:
+      'M09: Kích hoạt gói dùng thử miễn phí theo cấu hình chính sách (mỗi tài khoản tối đa 1 lần, không tự động thu phí khi hết hạn nếu thiếu consent + mandate ACTIVE, đồng bộ SVC-1)',
+  })
+  @ApiCreatedResponse({ type: SubscriptionTrialResponseDto })
+  @ApiResponse({
+    status: 400,
+    description:
+      'INVALID_SUBSCRIPTION_PLAN hoặc TRIAL_AUTO_RENEW_REQUIRES_CONSENT_AND_MANDATE',
+  })
+  @ApiResponse({
+    status: 403,
+    description:
+      'TRIAL_POLICY_NOT_ENABLED, TRIAL_NOT_ELIGIBLE hoặc FORBIDDEN_MANDATE_OWNER',
+  })
+  startTrial(
+    @Body() dto: StartSubscriptionTrialDto,
+    @EffectiveUserId() userId: number,
+    @Headers('idempotency-key') idempotencyKeyHeader?: string,
+    @Headers('x-idempotency-key') xIdempotencyKeyHeader?: string,
+  ): Promise<SubscriptionTrialResponseDto> {
+    return this.subscriptionService.startTrial(
+      userId,
+      dto,
+      idempotencyKeyHeader ?? xIdempotencyKeyHeader,
+    );
+  }
+
+  @Post('change-plan')
+  @HttpCode(HttpStatus.OK)
+  @UserAuth({ allowAdmin: false })
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: false,
+    description: 'Khoá chống gửi trùng yêu cầu đổi gói dịch vụ',
+  })
+  @ApiOperation({
+    summary:
+      'M09: Báo giá (QUOTE) hoặc lên lịch/áp dụng đổi gói dịch vụ (kiểm tra gói đích trong DB, fail-closed 422 CHANGE_PLAN_POLICY_NOT_CONFIGURED nếu chưa cấu hình proration nâng cấp tức thời)',
+  })
+  @ApiOkResponse({ type: ChangeSubscriptionPlanResponseDto })
+  @ApiResponse({
+    status: 400,
+    description: 'INVALID_SUBSCRIPTION_PLAN',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'ACTIVE_SUBSCRIPTION_NOT_FOUND',
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'PLAN_ALREADY_ACTIVE',
+  })
+  @ApiResponse({
+    status: 422,
+    description:
+      'CHANGE_PLAN_POLICY_NOT_CONFIGURED (chưa cấu hình chính sách proration khi nâng cấp IMMEDIATE)',
+  })
+  changePlan(
+    @Body() dto: ChangeSubscriptionPlanDto,
+    @EffectiveUserId() userId: number,
+    @Headers('idempotency-key') idempotencyKeyHeader?: string,
+    @Headers('x-idempotency-key') xIdempotencyKeyHeader?: string,
+  ): Promise<ChangeSubscriptionPlanResponseDto> {
+    return this.subscriptionService.changePlan(
+      userId,
+      dto,
+      idempotencyKeyHeader ?? xIdempotencyKeyHeader,
+    );
+  }
+
+  @Post('cancel')
+  @HttpCode(HttpStatus.OK)
+  @UserAuth({ allowAdmin: false })
+  @ApiOperation({
+    summary:
+      'M09: Huỷ gia hạn gói dịch vụ cuối kỳ (cancelAtPeriodEnd=true bảo toàn nguyên vẹn quyền lợi đã thanh toán đến hết expires_at, tắt auto_renew và không tự ý unlink mandate)',
+  })
+  @ApiOkResponse({ type: CancelSubscriptionResponseDto })
+  @ApiResponse({
+    status: 404,
+    description: 'ACTIVE_SUBSCRIPTION_NOT_FOUND',
+  })
+  @ApiResponse({
+    status: 422,
+    description: 'IMMEDIATE_CANCEL_REFUND_POLICY_NOT_CONFIGURED',
+  })
+  cancelSubscription(
+    @Body() dto: CancelSubscriptionDto,
+    @EffectiveUserId() userId: number,
+  ): Promise<CancelSubscriptionResponseDto> {
+    return this.subscriptionService.cancelSubscription(userId, dto);
+  }
+
+  @Patch('auto-renew')
+  @HttpCode(HttpStatus.OK)
+  @UserAuth({ allowAdmin: false })
+  @ApiOperation({
+    summary:
+      'M09: Bật/tắt tự động gia hạn gói dịch vụ (chỉ cho bật khi có mandate DIRECT_DEBIT đang ACTIVE và consent tường minh; gói BANK_TRANSFER không bao giờ bật được auto-renew)',
+  })
+  @ApiOkResponse({ type: UpdateSubscriptionAutoRenewResponseDto })
+  @ApiResponse({
+    status: 400,
+    description:
+      'ACTIVE_DIRECT_DEBIT_MANDATE_REQUIRED, BANK_TRANSFER_CANNOT_AUTO_RENEW hoặc AUTO_RENEW_CONSENT_REQUIRED',
+  })
+  @ApiResponse({
+    status: 403,
+    description: 'FORBIDDEN_MANDATE_OWNER',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'ACTIVE_SUBSCRIPTION_NOT_FOUND',
+  })
+  updateAutoRenew(
+    @Body() dto: UpdateSubscriptionAutoRenewDto,
+    @EffectiveUserId() userId: number,
+  ): Promise<UpdateSubscriptionAutoRenewResponseDto> {
+    return this.subscriptionService.updateAutoRenew(userId, dto);
+  }
+
+  @Patch('payment-method')
+  @HttpCode(HttpStatus.OK)
+  @UserAuth({ allowAdmin: false })
+  @ApiOperation({
+    summary:
+      'M09: Cập nhật phương thức thanh toán cho kỳ gia hạn tiếp theo (chỉ chấp nhận BANK_TRANSFER hoặc DIRECT_DEBIT; BANK_TRANSFER buộc auto_renew=false, DIRECT_DEBIT yêu cầu mandate ACTIVE)',
+  })
+  @ApiOkResponse({ type: UpdateSubscriptionPaymentMethodResponseDto })
+  @ApiResponse({
+    status: 400,
+    description:
+      'UNSUPPORTED_PAYMENT_METHOD, ACTIVE_DIRECT_DEBIT_MANDATE_REQUIRED, BANK_TRANSFER_CANNOT_AUTO_RENEW hoặc AUTO_RENEW_CONSENT_REQUIRED',
+  })
+  @ApiResponse({
+    status: 403,
+    description: 'FORBIDDEN_MANDATE_OWNER',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'ACTIVE_SUBSCRIPTION_NOT_FOUND',
+  })
+  updatePaymentMethod(
+    @Body() dto: UpdateSubscriptionPaymentMethodDto,
+    @EffectiveUserId() userId: number,
+  ): Promise<UpdateSubscriptionPaymentMethodResponseDto> {
+    return this.subscriptionService.updatePaymentMethod(userId, dto);
+  }
 }
 
 @ApiTags(SWAGGER_TAG_SUBSCRIPTION)
 @Controller({ path: 'payments', version: '1' })
 export class PaymentWebhookController {
   constructor(private readonly subscriptionService: SubscriptionService) {}
+
+  @Get('history')
+  @UserAuth({
+    ownership: [{ in: 'query', field: 'userId' }],
+    allowAdmin: false,
+  })
+  @ApiOperation({
+    summary:
+      'M09: Lịch sử giao dịch thanh toán của chủ tài khoản (phân trang, lọc status/date/paymentMethod, sort whitelist, gồm BANK_TRANSFER & DIRECT_DEBIT, giữ snapshot bất biến, không lộ secret)',
+  })
+  @ApiOkResponse({ type: PaymentHistoryResponseDto })
+  @ApiResponse({
+    status: 400,
+    description: 'INVALID_DATE_FILTER hoặc INVALID_DATE_RANGE',
+  })
+  @ApiResponse({
+    status: 403,
+    description: 'FORBIDDEN_CROSS_USER_ACCESS',
+  })
+  getPaymentHistory(
+    @Query() query: GetPaymentHistoryQueryDto,
+    @EffectiveUserId() userId: number,
+  ): Promise<PaymentHistoryResponseDto> {
+    return this.subscriptionService.getPaymentHistory(userId, query);
+  }
+
+  @Get(':paymentId/receipt')
+  @UserAuth({ allowAdmin: false })
+  @ApiParam({
+    name: 'paymentId',
+    description: 'UUID giao dịch hoặc mã đơn orderCode (GM...)',
+  })
+  @ApiOperation({
+    summary:
+      'M09: Biên nhận xác nhận thanh toán nội bộ GiftMatch cho giao dịch đã xác minh (owner-only, giữ nguyên snapshot gói/giá bất biến, không tự nhận là hóa đơn điện tử hợp pháp)',
+  })
+  @ApiOkResponse({ type: PaymentReceiptResponseDto })
+  @ApiResponse({
+    status: 403,
+    description: 'FORBIDDEN_PAYMENT_OWNER (không phải chủ giao dịch)',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'PAYMENT_NOT_FOUND',
+  })
+  @ApiResponse({
+    status: 409,
+    description:
+      'PAYMENT_NOT_PAID_FOR_RECEIPT (giao dịch chưa xác nhận thanh toán)',
+  })
+  getPaymentReceipt(
+    @Param('paymentId') paymentId: string,
+    @EffectiveUserId() userId: number,
+  ): Promise<PaymentReceiptResponseDto> {
+    return this.subscriptionService.getPaymentReceipt(userId, paymentId);
+  }
+
+  @Get(':paymentId/status')
+  @UserAuth({
+    ownership: [{ in: 'query', field: 'userId' }],
+    allowAdmin: false,
+  })
+  @ApiParam({
+    name: 'paymentId',
+    description: 'UUID giao dịch hoặc mã đơn orderCode (GM...)',
+  })
+  @ApiOperation({
+    summary:
+      'M09: Trạng thái giao dịch thanh toán của chủ tài khoản (chỉ từ DB đã xác minh + đối soát provider an toàn; returnUrl trình duyệt không bao giờ cấp quyền PAID)',
+  })
+  @ApiOkResponse({ type: PaymentStatusResponseDto })
+  @ApiResponse({
+    status: 400,
+    description: 'INVALID_RETURN_URL hoặc INVALID_ORDER_ID',
+  })
+  @ApiResponse({
+    status: 403,
+    description: 'FORBIDDEN_CROSS_USER_ACCESS',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'CHECKOUT_ORDER_NOT_FOUND',
+  })
+  getPaymentStatus(
+    @Param('paymentId') paymentId: string,
+    @Query() query: PaymentStatusQueryDto,
+    @EffectiveUserId() userId: number,
+  ): Promise<PaymentStatusResponseDto> {
+    return this.subscriptionService.getPaymentStatus(userId, paymentId, query);
+  }
 
   @Post('tingee/gateway-webhook')
   @HttpCode(HttpStatus.OK)
@@ -371,5 +657,308 @@ export class InternalSubscriptionController {
     @Body() dto: TriggerSubscriptionRenewalDto,
   ): Promise<TriggerSubscriptionRenewalResponseDto> {
     return this.subscriptionService.runAutoRenewCycle(dto);
+  }
+}
+
+@ApiTags(SWAGGER_TAG_SUBSCRIPTION)
+@Controller({ path: 'admin/payments', version: '1' })
+export class AdminPaymentController {
+  constructor(private readonly subscriptionService: SubscriptionService) {}
+
+  @Get(':paymentId')
+  @AdminAuth()
+  @ApiParam({
+    name: 'paymentId',
+    description: 'UUID giao dịch hoặc mã đơn orderCode (GM...)',
+  })
+  @ApiOperation({
+    summary:
+      'M09: Chi tiết vận hành & đối soát giao dịch thanh toán dành cho Admin (RBAC ADMIN, xem signed callbacks, lịch sử retry, đồng bộ SVC-1, so sánh snapshot bất biến và che toàn bộ dữ liệu nhạy cảm)',
+  })
+  @ApiOkResponse({ type: AdminPaymentDetailResponseDto })
+  @ApiResponse({
+    status: 403,
+    description: 'FORBIDDEN_ROLE (chỉ ADMIN mới được phép truy cập)',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'PAYMENT_NOT_FOUND',
+  })
+  getAdminPaymentDetail(
+    @Param('paymentId') paymentId: string,
+  ): Promise<AdminPaymentDetailResponseDto> {
+    return this.subscriptionService.getAdminPaymentDetail(paymentId);
+  }
+}
+
+@ApiTags(SWAGGER_TAG_SUBSCRIPTION)
+@Controller({ path: 'admin/subscription-plans', version: '1' })
+export class AdminSubscriptionPlanController {
+  constructor(private readonly subscriptionService: SubscriptionService) {}
+
+  @Get()
+  @AdminAuth()
+  @ApiOperation({
+    summary:
+      'M09: Danh sách toàn bộ gói Subscription dành cho Admin (RBAC ADMIN, gồm cả gói tắt/bật, version, effectiveAt, trialDays, auditTrail và ánh xạ SVC-1)',
+  })
+  @ApiOkResponse({ type: AdminSubscriptionPlanListResponseDto })
+  @ApiResponse({
+    status: 403,
+    description:
+      'FORBIDDEN_ROLE hoặc SPOOFED_IDENTITY_HEADER (chỉ ADMIN mới được phép truy cập)',
+  })
+  listPlans(
+    @Query() query: AdminListSubscriptionPlansQueryDto,
+  ): Promise<AdminSubscriptionPlanListResponseDto> {
+    return this.subscriptionService.listAdminSubscriptionPlans(query);
+  }
+
+  @Post()
+  @HttpCode(HttpStatus.CREATED)
+  @AdminAuth()
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: false,
+    description: 'Khoá chống tạo trùng gói Subscription bởi Admin',
+  })
+  @ApiOperation({
+    summary:
+      'M09: Tạo gói Subscription mới bởi Admin (RBAC ADMIN, kiểm tra code/tier/period/priceVnd số nguyên/benefits/trialDays/effectiveAt, chống trùng danh tính gói active và ghi auditTrail)',
+  })
+  @ApiCreatedResponse({ type: AdminSubscriptionPlanItemDto })
+  @ApiResponse({
+    status: 400,
+    description:
+      'INVALID_SUBSCRIPTION_PLAN_CODE, INVALID_PLAN_TIER_MAPPING, INVALID_PLAN_PRICE_VND, INVALID_PLAN_PERIOD, INVALID_TRIAL_DAYS, INVALID_PLAN_BENEFITS hoặc INVALID_EFFECTIVE_AT',
+  })
+  @ApiResponse({
+    status: 403,
+    description:
+      'FORBIDDEN_ROLE hoặc SPOOFED_IDENTITY_HEADER (chỉ ADMIN mới được phép truy cập)',
+  })
+  @ApiResponse({
+    status: 409,
+    description:
+      'DUPLICATE_SUBSCRIPTION_PLAN_CODE hoặc DUPLICATE_ACTIVE_PLAN_IDENTITY',
+  })
+  createPlan(
+    @Body() dto: AdminCreateSubscriptionPlanDto,
+    @EffectiveUserId() adminId: number,
+    @Headers('idempotency-key') idempotencyKeyHeader?: string,
+    @Headers('x-idempotency-key') xIdempotencyKeyHeader?: string,
+  ): Promise<AdminSubscriptionPlanItemDto> {
+    return this.subscriptionService.createAdminSubscriptionPlan(
+      adminId,
+      dto,
+      idempotencyKeyHeader ?? xIdempotencyKeyHeader,
+    );
+  }
+
+  @Patch(':id')
+  @HttpCode(HttpStatus.OK)
+  @AdminAuth()
+  @ApiParam({
+    name: 'id',
+    description: 'ID số nguyên của gói Subscription trong billing_db',
+  })
+  @ApiOperation({
+    summary:
+      'M09: Cập nhật cấu hình/giá/quyền lợi/effectiveAt hoặc rollback gói Subscription bởi Admin (optimistic locking expectedVersion, bảo toàn snapshot lịch sử đơn/thuê bao cũ và chặn auto-renew thu giá mới khi chưa có consent)',
+  })
+  @ApiOkResponse({ type: AdminSubscriptionPlanItemDto })
+  @ApiResponse({
+    status: 400,
+    description:
+      'EXPECTED_VERSION_REQUIRED, INVALID_PLAN_PRICE_VND, INVALID_PLAN_TIER_MAPPING, CANNOT_DEACTIVATE_DEFAULT_FREE_PLAN hoặc INVALID_ROLLBACK_VERSION',
+  })
+  @ApiResponse({
+    status: 403,
+    description:
+      'FORBIDDEN_ROLE hoặc SPOOFED_IDENTITY_HEADER (chỉ ADMIN mới được phép truy cập)',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'SUBSCRIPTION_PLAN_NOT_FOUND',
+  })
+  @ApiResponse({
+    status: 409,
+    description:
+      'SUBSCRIPTION_PLAN_VERSION_CONFLICT (stale version / concurrent update) hoặc DUPLICATE_ACTIVE_PLAN_IDENTITY',
+  })
+  updatePlan(
+    @Param('id') id: string,
+    @Body() dto: AdminUpdateSubscriptionPlanDto,
+    @EffectiveUserId() adminId: number,
+  ): Promise<AdminSubscriptionPlanItemDto> {
+    return this.subscriptionService.updateAdminSubscriptionPlan(
+      adminId,
+      id,
+      dto,
+    );
+  }
+}
+
+@ApiTags(SWAGGER_TAG_SUBSCRIPTION)
+@Controller({ path: 'admin/direct-debit/banks', version: '1' })
+export class AdminDirectDebitBankController {
+  constructor(private readonly subscriptionService: SubscriptionService) {}
+
+  @Get()
+  @AdminAuth()
+  @ApiOperation({
+    summary:
+      'M09: Danh sách quản trị ngân hàng Direct Debit dành cho Admin (RBAC ADMIN, xem providerSupported, verifiedAt, source, enabled, displayOrder, note, existingMandatePolicy, activeMandateCount, version và auditTrail; giữ nguyên bankBin chuỗi số 0 đầu)',
+  })
+  @ApiOkResponse({ type: AdminDirectDebitBankListResponseDto })
+  @ApiResponse({
+    status: 403,
+    description:
+      'FORBIDDEN_ROLE hoặc SPOOFED_IDENTITY_HEADER (chỉ ADMIN mới được phép truy cập)',
+  })
+  listBanks(
+    @Query() query: AdminListDirectDebitBanksQueryDto,
+  ): Promise<AdminDirectDebitBankListResponseDto> {
+    return this.subscriptionService.listAdminDirectDebitBanks(query);
+  }
+
+  @Post()
+  @HttpCode(HttpStatus.CREATED)
+  @AdminAuth()
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: false,
+    description:
+      'Khoá chống tạo trùng bản ghi ngân hàng Direct Debit bởi Admin',
+  })
+  @ApiOperation({
+    summary:
+      'M09: Thêm ngân hàng Direct Debit có chứng nhận bởi Admin (RBAC ADMIN, bắt buộc bằng chứng providerSupported=true + verifiedAt + source chứng nhận, cấm suy diễn từ GET /v1/get-banks Banking/VA, bảo toàn bankBin dạng chuỗi)',
+  })
+  @ApiCreatedResponse({ type: AdminDirectDebitBankItemDto })
+  @ApiResponse({
+    status: 400,
+    description:
+      'INVALID_BANK_BIN, INVALID_BANK_LOGO_URL hoặc INVALID_VERIFIED_AT',
+  })
+  @ApiResponse({
+    status: 403,
+    description:
+      'FORBIDDEN_ROLE hoặc SPOOFED_IDENTITY_HEADER (chỉ ADMIN mới được phép truy cập)',
+  })
+  @ApiResponse({
+    status: 409,
+    description:
+      'DUPLICATE_SUPPORTED_BANK_BIN hoặc IDEMPOTENCY_KEY_PAYLOAD_CONFLICT',
+  })
+  @ApiResponse({
+    status: 422,
+    description:
+      'BANKING_VA_SOURCE_NOT_ALLOWED_FOR_DIRECT_DEBIT, UNSUPPORTED_BANK_CANNOT_BE_ENABLED hoặc DIRECT_DEBIT_SUPPORT_PROOF_REQUIRED',
+  })
+  createBank(
+    @Body() dto: AdminCreateDirectDebitBankDto,
+    @EffectiveUserId() adminId: number,
+    @Headers('idempotency-key') idempotencyKeyHeader?: string,
+    @Headers('x-idempotency-key') xIdempotencyKeyHeader?: string,
+  ): Promise<AdminDirectDebitBankItemDto> {
+    return this.subscriptionService.createAdminDirectDebitBank(
+      adminId,
+      dto,
+      idempotencyKeyHeader ?? xIdempotencyKeyHeader,
+    );
+  }
+
+  @Post('sync')
+  @HttpCode(HttpStatus.OK)
+  @AdminAuth()
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: false,
+    description: 'Khoá chống thực thi trùng đợt đồng bộ whitelist Direct Debit',
+  })
+  @ApiOperation({
+    summary:
+      'M09: Đồng bộ có kiểm soát danh sách ngân hàng Direct Debit từ whitelist kiểm chứng hoặc nguồn Direct Debit riêng của Tingee (RBAC ADMIN, tuyệt đối cấm dùng GET /v1/get-banks Banking/VA, không tự động bật toàn bộ ngân hàng và lưu đầy đủ auditTrail)',
+  })
+  @ApiOkResponse({ type: AdminSyncDirectDebitBanksResponseDto })
+  @ApiResponse({
+    status: 400,
+    description:
+      'SYNC_AUTO_ENABLE_ALL_FORBIDDEN, SYNC_AUTO_ENABLE_FORBIDDEN, INVALID_BANK_BIN, EMPTY_SYNC_WHITELIST hoặc INVALID_DIRECT_DEBIT_SYNC_MODE',
+  })
+  @ApiResponse({
+    status: 403,
+    description:
+      'FORBIDDEN_ROLE hoặc SPOOFED_IDENTITY_HEADER (chỉ ADMIN mới được phép truy cập)',
+  })
+  @ApiResponse({
+    status: 422,
+    description:
+      'BANKING_VA_SOURCE_NOT_ALLOWED_FOR_DIRECT_DEBIT hoặc DIRECT_DEBIT_SUPPORT_PROOF_REQUIRED',
+  })
+  @ApiResponse({
+    status: 503,
+    description: 'TINGEE_DIRECT_DEBIT_SYNC_SOURCE_UNAVAILABLE',
+  })
+  syncBanks(
+    @Body() dto: AdminSyncDirectDebitBanksDto,
+    @EffectiveUserId() adminId: number,
+    @Headers('idempotency-key') idempotencyKeyHeader?: string,
+    @Headers('x-idempotency-key') xIdempotencyKeyHeader?: string,
+  ): Promise<AdminSyncDirectDebitBanksResponseDto> {
+    return this.subscriptionService.syncAdminDirectDebitBanks(
+      adminId,
+      dto,
+      idempotencyKeyHeader ?? xIdempotencyKeyHeader,
+    );
+  }
+
+  @Patch(':id')
+  @HttpCode(HttpStatus.OK)
+  @AdminAuth()
+  @ApiParam({
+    name: 'id',
+    description: 'ID số nguyên của bản ghi supported_bank trong billing_db',
+  })
+  @ApiOperation({
+    summary:
+      'M09: Cập nhật cấu hình/thứ tự hiển thị/ghi chú/bật-tắt ngân hàng Direct Debit bởi Admin (khoá lạc quan expectedVersion, chặn bật ngân hàng chưa hỗ trợ, chặn liên kết mới khi tắt mà không xoá/revoke lịch sử và áp dụng existingMandatePolicy)',
+  })
+  @ApiOkResponse({ type: AdminDirectDebitBankItemDto })
+  @ApiResponse({
+    status: 400,
+    description:
+      'EXPECTED_VERSION_REQUIRED, NO_UPDATE_FIELDS_PROVIDED hoặc BANK_BIN_IMMUTABLE',
+  })
+  @ApiResponse({
+    status: 403,
+    description:
+      'FORBIDDEN_ROLE hoặc SPOOFED_IDENTITY_HEADER (chỉ ADMIN mới được phép truy cập)',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'SUPPORTED_BANK_NOT_FOUND',
+  })
+  @ApiResponse({
+    status: 409,
+    description:
+      'SUPPORTED_BANK_VERSION_CONFLICT (stale version / concurrent update)',
+  })
+  @ApiResponse({
+    status: 422,
+    description:
+      'UNSUPPORTED_BANK_CANNOT_BE_ENABLED, BANKING_VA_SOURCE_NOT_ALLOWED_FOR_DIRECT_DEBIT hoặc EXISTING_MANDATE_GRANDFATHER_REQUIRES_PROVIDER_SUPPORT',
+  })
+  updateBank(
+    @Param('id') id: string,
+    @Body() dto: AdminUpdateDirectDebitBankDto,
+    @EffectiveUserId() adminId: number,
+  ): Promise<AdminDirectDebitBankItemDto> {
+    return this.subscriptionService.updateAdminDirectDebitBank(
+      adminId,
+      id,
+      dto,
+    );
   }
 }

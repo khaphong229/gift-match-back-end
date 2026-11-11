@@ -115,11 +115,20 @@ export const DEFAULT_FREE_PLAN_CATALOG_ITEM: SubscriptionPlanCatalogItem =
 /**
  * Đối chiếu mã gói (`FREE`, `PLUS_MONTHLY`, `PRO_YEARLY`) sang cấp `SVC-1` (`FREE`, `PLUS`, `PRO`).
  */
-export function mapPlanCodeToTier(planCode: string): SubscriptionTier {
+export function mapPlanCodeToTier(
+  planCode: string,
+  explicitTier?: string | null,
+): SubscriptionTier {
   const normalized = planCode.trim().toUpperCase();
   const direct = PLAN_CODE_TO_TIER_MAP[normalized];
   if (direct) {
     return direct;
+  }
+  if (typeof explicitTier === 'string' && explicitTier.trim().length > 0) {
+    const upperTier = explicitTier.trim().toUpperCase();
+    if (upperTier === 'FREE' || upperTier === 'PLUS' || upperTier === 'PRO') {
+      return upperTier;
+    }
   }
   if (normalized === 'FREE' || normalized.startsWith('FREE_')) {
     return 'FREE';
