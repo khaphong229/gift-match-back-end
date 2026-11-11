@@ -1,0 +1,47 @@
+name: Deploy Backend to Production Server
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    name: Deploy Backend to Cloud Linux Server
+    runs-on: ubuntu-latest
+    steps:
+      - name: Executing remote SSH commands using ssh-action
+        uses: appleboy/ssh-action@v1.0.3
+        env:
+          PRODUCTION_ENV: ${{ secrets.PRODUCTION_ENV }}
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          password: ${{ secrets.SERVER_PASSWORD }}
+          port: ${{ secrets.SERVER_PORT || 22 }}
+          envs: PRODUCTION_ENV
+          script_stop: true
+          script: |
+            echo "==> Di chuyển vào thư mục Backend"
+            cd /var/www/gift_match/gift-match-back-end
+
+            echo "==> Bảo lưu file .env và kéo code mới nhất từ nhánh main"
+            if [ -f .env ]; then cp -f .env /tmp/.env.giftmatch.backend.backup && rm -f .env; fi
+            git pull origin main
+            if [ -f /tmp/.env.giftmatch.backend.backup ]; then cp -f /tmp/.env.giftmatch.backend.backup .env; fi
+
+            echo "==> Đồng bộ file .env từ GitHub Secrets (nếu có)"
+            if [ -n "$PRODUCTION_ENV" ]; then
+              printf '%s\n' "$PRODUCTION_ENV" > .env
+              echo "==> Đã cập nhật .env từ GitHub Secrets!"
+            fi
+
+            echo "==> Build và khởi động lại toàn bộ cụm Microservices Backend"
+            docker compose -f docker-compose.prod.yaml up -d --build
+
+            echo "==> Dọn dẹp cache Docker để tiết kiệm ổ cứng"
+            docker builder prune -f
+
+            echo "==> Backend Microservices đã được deploy thành công!"
