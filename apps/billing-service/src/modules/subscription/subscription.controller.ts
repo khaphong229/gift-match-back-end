@@ -87,6 +87,15 @@ import {
   AdminUpdateSubscriptionPlanDto,
 } from './dto/admin-subscription-plan.dto';
 import {
+  AdminCreateDirectDebitBankDto,
+  AdminDirectDebitBankItemDto,
+  AdminDirectDebitBankListResponseDto,
+  AdminListDirectDebitBanksQueryDto,
+  AdminSyncDirectDebitBanksDto,
+  AdminSyncDirectDebitBanksResponseDto,
+  AdminUpdateDirectDebitBankDto,
+} from './dto/admin-direct-debit-bank.dto';
+import {
   CheckoutResult,
   LegacyWebhookResult,
   SubscriptionPlanView,
@@ -783,6 +792,170 @@ export class AdminSubscriptionPlanController {
     @EffectiveUserId() adminId: number,
   ): Promise<AdminSubscriptionPlanItemDto> {
     return this.subscriptionService.updateAdminSubscriptionPlan(
+      adminId,
+      id,
+      dto,
+    );
+  }
+}
+
+@ApiTags(SWAGGER_TAG_SUBSCRIPTION)
+@Controller({ path: 'admin/direct-debit/banks', version: '1' })
+export class AdminDirectDebitBankController {
+  constructor(private readonly subscriptionService: SubscriptionService) {}
+
+  @Get()
+  @AdminAuth()
+  @ApiOperation({
+    summary:
+      'M09: Danh sách quản trị ngân hàng Direct Debit dành cho Admin (RBAC ADMIN, xem providerSupported, verifiedAt, source, enabled, displayOrder, note, existingMandatePolicy, activeMandateCount, version và auditTrail; giữ nguyên bankBin chuỗi số 0 đầu)',
+  })
+  @ApiOkResponse({ type: AdminDirectDebitBankListResponseDto })
+  @ApiResponse({
+    status: 403,
+    description:
+      'FORBIDDEN_ROLE hoặc SPOOFED_IDENTITY_HEADER (chỉ ADMIN mới được phép truy cập)',
+  })
+  listBanks(
+    @Query() query: AdminListDirectDebitBanksQueryDto,
+  ): Promise<AdminDirectDebitBankListResponseDto> {
+    return this.subscriptionService.listAdminDirectDebitBanks(query);
+  }
+
+  @Post()
+  @HttpCode(HttpStatus.CREATED)
+  @AdminAuth()
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: false,
+    description:
+      'Khoá chống tạo trùng bản ghi ngân hàng Direct Debit bởi Admin',
+  })
+  @ApiOperation({
+    summary:
+      'M09: Thêm ngân hàng Direct Debit có chứng nhận bởi Admin (RBAC ADMIN, bắt buộc bằng chứng providerSupported=true + verifiedAt + source chứng nhận, cấm suy diễn từ GET /v1/get-banks Banking/VA, bảo toàn bankBin dạng chuỗi)',
+  })
+  @ApiCreatedResponse({ type: AdminDirectDebitBankItemDto })
+  @ApiResponse({
+    status: 400,
+    description:
+      'INVALID_BANK_BIN, INVALID_BANK_LOGO_URL hoặc INVALID_VERIFIED_AT',
+  })
+  @ApiResponse({
+    status: 403,
+    description:
+      'FORBIDDEN_ROLE hoặc SPOOFED_IDENTITY_HEADER (chỉ ADMIN mới được phép truy cập)',
+  })
+  @ApiResponse({
+    status: 409,
+    description:
+      'DUPLICATE_SUPPORTED_BANK_BIN hoặc IDEMPOTENCY_KEY_PAYLOAD_CONFLICT',
+  })
+  @ApiResponse({
+    status: 422,
+    description:
+      'BANKING_VA_SOURCE_NOT_ALLOWED_FOR_DIRECT_DEBIT, UNSUPPORTED_BANK_CANNOT_BE_ENABLED hoặc DIRECT_DEBIT_SUPPORT_PROOF_REQUIRED',
+  })
+  createBank(
+    @Body() dto: AdminCreateDirectDebitBankDto,
+    @EffectiveUserId() adminId: number,
+    @Headers('idempotency-key') idempotencyKeyHeader?: string,
+    @Headers('x-idempotency-key') xIdempotencyKeyHeader?: string,
+  ): Promise<AdminDirectDebitBankItemDto> {
+    return this.subscriptionService.createAdminDirectDebitBank(
+      adminId,
+      dto,
+      idempotencyKeyHeader ?? xIdempotencyKeyHeader,
+    );
+  }
+
+  @Post('sync')
+  @HttpCode(HttpStatus.OK)
+  @AdminAuth()
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: false,
+    description: 'Khoá chống thực thi trùng đợt đồng bộ whitelist Direct Debit',
+  })
+  @ApiOperation({
+    summary:
+      'M09: Đồng bộ có kiểm soát danh sách ngân hàng Direct Debit từ whitelist kiểm chứng hoặc nguồn Direct Debit riêng của Tingee (RBAC ADMIN, tuyệt đối cấm dùng GET /v1/get-banks Banking/VA, không tự động bật toàn bộ ngân hàng và lưu đầy đủ auditTrail)',
+  })
+  @ApiOkResponse({ type: AdminSyncDirectDebitBanksResponseDto })
+  @ApiResponse({
+    status: 400,
+    description:
+      'SYNC_AUTO_ENABLE_ALL_FORBIDDEN, SYNC_AUTO_ENABLE_FORBIDDEN, INVALID_BANK_BIN, EMPTY_SYNC_WHITELIST hoặc INVALID_DIRECT_DEBIT_SYNC_MODE',
+  })
+  @ApiResponse({
+    status: 403,
+    description:
+      'FORBIDDEN_ROLE hoặc SPOOFED_IDENTITY_HEADER (chỉ ADMIN mới được phép truy cập)',
+  })
+  @ApiResponse({
+    status: 422,
+    description:
+      'BANKING_VA_SOURCE_NOT_ALLOWED_FOR_DIRECT_DEBIT hoặc DIRECT_DEBIT_SUPPORT_PROOF_REQUIRED',
+  })
+  @ApiResponse({
+    status: 503,
+    description: 'TINGEE_DIRECT_DEBIT_SYNC_SOURCE_UNAVAILABLE',
+  })
+  syncBanks(
+    @Body() dto: AdminSyncDirectDebitBanksDto,
+    @EffectiveUserId() adminId: number,
+    @Headers('idempotency-key') idempotencyKeyHeader?: string,
+    @Headers('x-idempotency-key') xIdempotencyKeyHeader?: string,
+  ): Promise<AdminSyncDirectDebitBanksResponseDto> {
+    return this.subscriptionService.syncAdminDirectDebitBanks(
+      adminId,
+      dto,
+      idempotencyKeyHeader ?? xIdempotencyKeyHeader,
+    );
+  }
+
+  @Patch(':id')
+  @HttpCode(HttpStatus.OK)
+  @AdminAuth()
+  @ApiParam({
+    name: 'id',
+    description: 'ID số nguyên của bản ghi supported_bank trong billing_db',
+  })
+  @ApiOperation({
+    summary:
+      'M09: Cập nhật cấu hình/thứ tự hiển thị/ghi chú/bật-tắt ngân hàng Direct Debit bởi Admin (khoá lạc quan expectedVersion, chặn bật ngân hàng chưa hỗ trợ, chặn liên kết mới khi tắt mà không xoá/revoke lịch sử và áp dụng existingMandatePolicy)',
+  })
+  @ApiOkResponse({ type: AdminDirectDebitBankItemDto })
+  @ApiResponse({
+    status: 400,
+    description:
+      'EXPECTED_VERSION_REQUIRED, NO_UPDATE_FIELDS_PROVIDED hoặc BANK_BIN_IMMUTABLE',
+  })
+  @ApiResponse({
+    status: 403,
+    description:
+      'FORBIDDEN_ROLE hoặc SPOOFED_IDENTITY_HEADER (chỉ ADMIN mới được phép truy cập)',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'SUPPORTED_BANK_NOT_FOUND',
+  })
+  @ApiResponse({
+    status: 409,
+    description:
+      'SUPPORTED_BANK_VERSION_CONFLICT (stale version / concurrent update)',
+  })
+  @ApiResponse({
+    status: 422,
+    description:
+      'UNSUPPORTED_BANK_CANNOT_BE_ENABLED, BANKING_VA_SOURCE_NOT_ALLOWED_FOR_DIRECT_DEBIT hoặc EXISTING_MANDATE_GRANDFATHER_REQUIRES_PROVIDER_SUPPORT',
+  })
+  updateBank(
+    @Param('id') id: string,
+    @Body() dto: AdminUpdateDirectDebitBankDto,
+    @EffectiveUserId() adminId: number,
+  ): Promise<AdminDirectDebitBankItemDto> {
+    return this.subscriptionService.updateAdminDirectDebitBank(
       adminId,
       id,
       dto,

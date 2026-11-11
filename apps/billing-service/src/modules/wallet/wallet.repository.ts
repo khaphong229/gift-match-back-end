@@ -1,5 +1,10 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
+import { redactAdminSensitiveData } from '../../common/utils/admin-redaction.util';
+import {
+  getCurrentAuditRequestId,
+  sanitizeAuditRequestId,
+} from '../../common/utils/audit-request-context.util';
 import type { DbNumericValue } from '../../common/utils/numeric.transformer';
 import { normalizeDbNumeric } from '../../common/utils/numeric.transformer';
 import { COIN_REASON_CODE_PATTERN, pgErrorCode } from './coin-ledger.service';
@@ -208,7 +213,8 @@ export class WalletRepository {
 
   /**
    * Tính số lượt quay Vòng quay may mắn miễn phí còn lại trong ngày (`calendarDate` YYYY-MM-DD)
-   * từ gói subscription đang ACTIVE (fallback gói FREE = 1 lượt/ngày) trừ đi số lượt đã quay hôm nay.
+   * từ gói subscription đang ACTIVE kết hợp cấu hình `lucky_spin_config.daily_free_spins` đã phát hành
+   * (fallback gói FREE = 1 lượt/ngày) trừ đi số lượt đã quay hôm nay.
    * Thuần đọc (SELECT), không ghi DB.
    */
   async getTodaySpinsLeft(
@@ -216,41 +222,135 @@ export class WalletRepository {
     userId: number,
     calendarDate: string,
   ): Promise<number> {
-    const rows: Array<{
-      daily_free_spins: number | string | null;
-      used_spins: number | string | null;
-    }> = await manager.query(
-      `SELECT
-         COALESCE(
+    try {
+      const rows: Array<{
+        daily_free_spins: number | string | null;
+        used_spins: number | string | null;
+      }> = await manager.query(
+        `SELECT
            (
-             SELECT (sp.features->>'daily_free_spins')::int
-               FROM user_subscription us
-               JOIN subscription_plan sp ON sp.id = us.plan_id
-              WHERE us.user_id = $1
-                AND us.status = 'ACTIVE'
-                AND (us.expires_at IS NULL OR us.expires_at > now())
-              ORDER BY sp.price DESC, us.id DESC
-              LIMIT 1
-           ),
+             CASE
+               WHEN (
+                 SELECT (sp.features->>'daily_free_spins')::int
+                   FROM user_subscription us
+                   JOIN subscription_plan sp ON sp.id = us.plan_id
+                  WHERE us.user_id = $1
+                    AND us.status = 'ACTIVE'
+                    AND (us.expires_at IS NULL OR us.expires_at > now())
+                  ORDER BY sp.price DESC, us.id DESC
+                  LIMIT 1
+               ) IS NOT NULL THEN GREATEST(
+                 (
+                   SELECT (sp.features->>'daily_free_spins')::int
+                     FROM user_subscription us
+                     JOIN subscription_plan sp ON sp.id = us.plan_id
+                    WHERE us.user_id = $1
+                      AND us.status = 'ACTIVE'
+                      AND (us.expires_at IS NULL OR us.expires_at > now())
+                    ORDER BY sp.price DESC, us.id DESC
+                    LIMIT 1
+                 ),
+                 COALESCE(
+                   (
+                     SELECT lsc.daily_free_spins
+                       FROM lucky_spin_config lsc
+                      WHERE (
+                              lsc.status = 'PUBLISHED'
+                              OR (lsc.status = 'ARCHIVED' AND lsc.published_at IS NOT NULL)
+                            )
+                        AND COALESCE(lsc.effective_at, lsc.created_at, now()) <= now()
+                      ORDER BY CASE WHEN lsc.status = 'PUBLISHED' THEN 0 ELSE 1 END ASC,
+                               lsc.version DESC
+                      LIMIT 1
+                   ),
+                   1
+                 )
+               )
+               ELSE COALESCE(
+                 (
+                   SELECT lsc.daily_free_spins
+                     FROM lucky_spin_config lsc
+                    WHERE (
+                            lsc.status = 'PUBLISHED'
+                            OR (lsc.status = 'ARCHIVED' AND lsc.published_at IS NOT NULL)
+                          )
+                      AND COALESCE(lsc.effective_at, lsc.created_at, now()) <= now()
+                    ORDER BY CASE WHEN lsc.status = 'PUBLISHED' THEN 0 ELSE 1 END ASC,
+                             lsc.version DESC
+                    LIMIT 1
+                 ),
+                 (
+                   SELECT (sp.features->>'daily_free_spins')::int
+                     FROM subscription_plan sp
+                    WHERE sp.code = 'FREE'
+                    LIMIT 1
+                 ),
+                 1
+               )
+             END
+             + COALESCE(
+               (
+                 SELECT SUM(COALESCE(lsl.extra_spins_won, 0))::int
+                   FROM lucky_spin_log lsl
+                  WHERE lsl.user_id = $1
+                    AND lsl.spin_date = $2
+               ),
+               0
+             )
+           ) AS daily_free_spins,
            (
-             SELECT (sp.features->>'daily_free_spins')::int
-               FROM subscription_plan sp
-              WHERE sp.code = 'FREE'
-              LIMIT 1
-           ),
-           1
-         ) AS daily_free_spins,
-         (
-           SELECT COUNT(*)::int
-             FROM lucky_spin_log lsl
-            WHERE lsl.user_id = $1
-              AND lsl.spin_date = $2
-         ) AS used_spins`,
-      [userId, calendarDate],
-    );
-    const dailyQuota = Number(rows[0]?.daily_free_spins ?? 1);
-    const usedToday = Number(rows[0]?.used_spins ?? 0);
-    return Math.max(0, dailyQuota - usedToday);
+             SELECT COUNT(*)::int
+               FROM lucky_spin_log lsl
+              WHERE lsl.user_id = $1
+                AND lsl.spin_date = $2
+                AND COALESCE(lsl.spin_mode, 'FREE') = 'FREE'
+           ) AS used_spins`,
+        [userId, calendarDate],
+      );
+      const dailyQuota = Number(rows[0]?.daily_free_spins ?? 1);
+      const usedToday = Number(rows[0]?.used_spins ?? 0);
+      return Math.max(0, dailyQuota - usedToday);
+    } catch (error: unknown) {
+      const code = pgErrorCode(error);
+      if (code !== '42703' && code !== '42P01') {
+        throw error;
+      }
+      const rows: Array<{
+        daily_free_spins: number | string | null;
+        used_spins: number | string | null;
+      }> = await manager.query(
+        `SELECT
+           COALESCE(
+             (
+               SELECT (sp.features->>'daily_free_spins')::int
+                 FROM user_subscription us
+                 JOIN subscription_plan sp ON sp.id = us.plan_id
+                WHERE us.user_id = $1
+                  AND us.status = 'ACTIVE'
+                  AND (us.expires_at IS NULL OR us.expires_at > now())
+                ORDER BY sp.price DESC, us.id DESC
+                LIMIT 1
+             ),
+             (
+               SELECT (sp.features->>'daily_free_spins')::int
+                 FROM subscription_plan sp
+                WHERE sp.code = 'FREE'
+                LIMIT 1
+             ),
+             1
+           ) AS daily_free_spins,
+           (
+             SELECT COUNT(*)::int
+               FROM lucky_spin_log lsl
+              WHERE lsl.user_id = $1
+                AND lsl.spin_date = $2
+           ) AS used_spins`,
+        [userId, calendarDate],
+      );
+      const dailyQuota = Number(rows[0]?.daily_free_spins ?? 1);
+      const usedToday = Number(rows[0]?.used_spins ?? 0);
+      return Math.max(0, dailyQuota - usedToday);
+    }
   }
 
   /** Ledger gần nhất, sắp theo thứ tự ghi (id tăng dần) như hợp đồng cũ. */
@@ -487,42 +587,89 @@ export class WalletRepository {
   }
 
   /**
-   * Đọc cấu hình vòng quay đang phát hành (`status = 'PUBLISHED'`).
-   * Nếu chưa chạy migration M009 (bảng `lucky_spin_config` chưa tồn tại), trả về `null`
-   * để caller fallback sang cấu hình mặc định v1 từ bảng `lucky_spin_reward`.
+   * Đọc cấu hình vòng quay đang phát hành có hiệu lực (`status = 'PUBLISHED'`, hoặc bản `ARCHIVED` đã phát hành
+   * gần nhất nếu bản `PUBLISHED` hiện tại đang đặt lịch `effective_at` trong tương lai).
+   * Tuyệt đối KHÔNG bao giờ trả về bản `DRAFT`.
    */
   async findPublishedLuckySpinConfig(
     manager: EntityManager,
+    now: Date = new Date(),
   ): Promise<LuckySpinConfigRow | null> {
     try {
       const rows: LuckySpinConfigRow[] = await manager.query(
         `SELECT id,
                 version,
-                name,
+                title,
+                COALESCE(name, title) AS name,
                 status,
+                daily_free_spins,
                 free_spin_enabled,
                 paid_spin_enabled,
                 paid_spin_cost_coin,
                 daily_paid_spin_limit,
                 expose_weights_publicly,
-                slots_snapshot
+                slots_snapshot,
+                effective_at,
+                published_at,
+                published_by,
+                created_by_admin_id,
+                updated_by_admin_id,
+                published_by_admin_id,
+                change_reason,
+                audit_trail,
+                created_at,
+                updated_at
            FROM lucky_spin_config
-          WHERE status = 'PUBLISHED'
-          ORDER BY version DESC
+          WHERE (
+                  status = 'PUBLISHED'
+                  OR (status = 'ARCHIVED' AND published_at IS NOT NULL)
+                )
+            AND COALESCE(effective_at, created_at, now()) <= $1
+          ORDER BY CASE WHEN status = 'PUBLISHED' THEN 0 ELSE 1 END ASC,
+                   version DESC
           LIMIT 1`,
+        [now],
       );
       return rows[0] ?? null;
     } catch (error: unknown) {
-      if (pgErrorCode(error) === '42P01') {
+      const code = pgErrorCode(error);
+      if (code === '42P01') {
         return null;
       }
-      throw error;
+      if (code !== '42703') {
+        throw error;
+      }
+      try {
+        const rows: LuckySpinConfigRow[] = await manager.query(
+          `SELECT id,
+                  version,
+                  COALESCE(title, 'Vòng quay may mắn GiftMatch v1') AS name,
+                  status,
+                  free_spin_enabled,
+                  paid_spin_enabled,
+                  paid_spin_cost_coin,
+                  daily_paid_spin_limit,
+                  expose_weights_publicly,
+                  slots_snapshot
+             FROM lucky_spin_config
+            WHERE status = 'PUBLISHED'
+            ORDER BY version DESC
+            LIMIT 1`,
+        );
+        return rows[0] ?? null;
+      } catch (fallbackErr: unknown) {
+        if (pgErrorCode(fallbackErr) === '42P01') {
+          return null;
+        }
+        throw fallbackErr;
+      }
     }
   }
 
   /**
    * Đọc danh sách các ô phần thưởng đang active từ `lucky_spin_reward`.
-   * Tương thích ngược nếu chưa chạy migration M009.
+   * Với `configVersion > 1`, chỉ đọc đúng phiên bản đó (không bao giờ rơi sang version khác).
+   * Tương thích ngược nếu chưa chạy migration M010/M021.
    */
   async findActiveLuckySpinRewards(
     manager: EntityManager,
@@ -533,7 +680,80 @@ export class WalletRepository {
         const rows: LuckySpinRewardRow[] = await manager.query(
           `SELECT id,
                   config_version,
-                  name,
+                  label,
+                  COALESCE(name, label) AS name,
+                  reward_type,
+                  coin_amount,
+                  extra_spins,
+                  voucher_id,
+                  voucher_campaign_code,
+                  probability_weight,
+                  sort_order,
+                  is_active,
+                  slot_metadata,
+                  created_at,
+                  updated_at
+             FROM lucky_spin_reward
+            WHERE is_active = TRUE
+              AND config_version = $1
+            ORDER BY sort_order ASC, id ASC`,
+          [configVersion],
+        );
+        if (rows.length > 0 || configVersion > 1) {
+          return rows;
+        }
+      }
+      return await manager.query(
+        `SELECT id,
+                config_version,
+                label,
+                COALESCE(name, label) AS name,
+                reward_type,
+                coin_amount,
+                extra_spins,
+                voucher_id,
+                voucher_campaign_code,
+                probability_weight,
+                sort_order,
+                is_active,
+                slot_metadata,
+                created_at,
+                updated_at
+           FROM lucky_spin_reward
+          WHERE is_active = TRUE
+          ORDER BY sort_order ASC, id ASC`,
+      );
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      try {
+        if (configVersion !== undefined) {
+          const rows: LuckySpinRewardRow[] = await manager.query(
+            `SELECT id,
+                    config_version,
+                    COALESCE(label, 'Ô thưởng') AS name,
+                    reward_type,
+                    coin_amount,
+                    extra_spins,
+                    voucher_campaign_code,
+                    probability_weight,
+                    is_active,
+                    slot_metadata
+               FROM lucky_spin_reward
+              WHERE is_active = TRUE
+                AND config_version = $1
+              ORDER BY id ASC`,
+            [configVersion],
+          );
+          if (rows.length > 0 || configVersion > 1) {
+            return rows;
+          }
+        }
+        return await manager.query(
+          `SELECT id,
+                  config_version,
+                  COALESCE(label, 'Ô thưởng') AS name,
                   reward_type,
                   coin_amount,
                   extra_spins,
@@ -543,44 +763,24 @@ export class WalletRepository {
                   slot_metadata
              FROM lucky_spin_reward
             WHERE is_active = TRUE
-              AND config_version = $1
             ORDER BY id ASC`,
-          [configVersion],
         );
-        if (rows.length > 0) {
-          return rows;
+      } catch (fallbackErr: unknown) {
+        if (pgErrorCode(fallbackErr) !== '42703') {
+          throw fallbackErr;
         }
+        return await manager.query(
+          `SELECT id,
+                  COALESCE(label, 'Ô thưởng') AS name,
+                  reward_type,
+                  coin_amount,
+                  probability_weight,
+                  is_active
+             FROM lucky_spin_reward
+            WHERE is_active = TRUE
+            ORDER BY id ASC`,
+        );
       }
-      return await manager.query(
-        `SELECT id,
-                config_version,
-                name,
-                reward_type,
-                coin_amount,
-                extra_spins,
-                voucher_campaign_code,
-                probability_weight,
-                is_active,
-                slot_metadata
-           FROM lucky_spin_reward
-          WHERE is_active = TRUE
-          ORDER BY id ASC`,
-      );
-    } catch (error: unknown) {
-      if (pgErrorCode(error) !== '42703') {
-        throw error;
-      }
-      return await manager.query(
-        `SELECT id,
-                name,
-                reward_type,
-                coin_amount,
-                probability_weight,
-                is_active
-           FROM lucky_spin_reward
-          WHERE is_active = TRUE
-          ORDER BY id ASC`,
-      );
     }
   }
 
@@ -601,8 +801,8 @@ export class WalletRepository {
         used_paid_spins_today: number | string | null;
       }> = await manager.query(
         `SELECT
-           COALESCE(
-             (
+           CASE
+             WHEN (
                SELECT (sp.features->>'daily_free_spins')::int
                  FROM user_subscription us
                  JOIN subscription_plan sp ON sp.id = us.plan_id
@@ -611,15 +811,55 @@ export class WalletRepository {
                   AND (us.expires_at IS NULL OR us.expires_at > now())
                 ORDER BY sp.price DESC, us.id DESC
                 LIMIT 1
-             ),
-             (
-               SELECT (sp.features->>'daily_free_spins')::int
-                 FROM subscription_plan sp
-                WHERE sp.code = 'FREE'
-                LIMIT 1
-             ),
-             1
-           ) AS base_daily_free_spins,
+             ) IS NOT NULL THEN GREATEST(
+               (
+                 SELECT (sp.features->>'daily_free_spins')::int
+                   FROM user_subscription us
+                   JOIN subscription_plan sp ON sp.id = us.plan_id
+                  WHERE us.user_id = $1
+                    AND us.status = 'ACTIVE'
+                    AND (us.expires_at IS NULL OR us.expires_at > now())
+                  ORDER BY sp.price DESC, us.id DESC
+                  LIMIT 1
+               ),
+               COALESCE(
+                 (
+                   SELECT lsc.daily_free_spins
+                     FROM lucky_spin_config lsc
+                    WHERE (
+                            lsc.status = 'PUBLISHED'
+                            OR (lsc.status = 'ARCHIVED' AND lsc.published_at IS NOT NULL)
+                          )
+                      AND COALESCE(lsc.effective_at, lsc.created_at, now()) <= now()
+                    ORDER BY CASE WHEN lsc.status = 'PUBLISHED' THEN 0 ELSE 1 END ASC,
+                             lsc.version DESC
+                    LIMIT 1
+                 ),
+                 1
+               )
+             )
+             ELSE COALESCE(
+               (
+                 SELECT lsc.daily_free_spins
+                   FROM lucky_spin_config lsc
+                  WHERE (
+                          lsc.status = 'PUBLISHED'
+                          OR (lsc.status = 'ARCHIVED' AND lsc.published_at IS NOT NULL)
+                        )
+                    AND COALESCE(lsc.effective_at, lsc.created_at, now()) <= now()
+                  ORDER BY CASE WHEN lsc.status = 'PUBLISHED' THEN 0 ELSE 1 END ASC,
+                           lsc.version DESC
+                  LIMIT 1
+               ),
+               (
+                 SELECT (sp.features->>'daily_free_spins')::int
+                   FROM subscription_plan sp
+                  WHERE sp.code = 'FREE'
+                  LIMIT 1
+               ),
+               1
+             )
+           END AS base_daily_free_spins,
            COALESCE(
              (
                SELECT SUM(COALESCE(lsl.extra_spins_won, 0))::int
@@ -668,7 +908,8 @@ export class WalletRepository {
         usedPaidSpinsToday,
       };
     } catch (error: unknown) {
-      if (pgErrorCode(error) !== '42703') {
+      const code = pgErrorCode(error);
+      if (code !== '42703' && code !== '42P01') {
         throw error;
       }
       const spinsLeft = await this.getTodaySpinsLeft(
@@ -1333,11 +1574,26 @@ export class WalletRepository {
 
   /**
    * Chuyển trạng thái cấu hình `ACTIVE` hiện tại sang `ARCHIVED` trước khi tạo version mới.
+   * Nếu truyền `expectedVersion`, thực hiện khóa lạc quan nguyên tử (`WHERE status = 'ACTIVE' AND version = $2`).
    */
   async archiveActiveVideoRewardSettings(
     manager: EntityManager,
     now: Date,
-  ): Promise<void> {
+    expectedVersion?: number,
+  ): Promise<boolean> {
+    if (expectedVersion !== undefined) {
+      const rows: Array<{ id: number | string }> = await manager.query(
+        `UPDATE video_reward_settings
+            SET status = 'ARCHIVED',
+                updated_at = $1
+          WHERE status = 'ACTIVE'
+            AND version = $2
+        RETURNING id`,
+        [now, expectedVersion],
+      );
+      return rows.length > 0;
+    }
+
     await manager.query(
       `UPDATE video_reward_settings
           SET status = 'ARCHIVED',
@@ -1345,6 +1601,47 @@ export class WalletRepository {
         WHERE status = 'ACTIVE'`,
       [now],
     );
+    return true;
+  }
+
+  /**
+   * Đọc phiên bản `video_reward_settings` đã đến thời điểm có hiệu lực (`effective_at <= now`)
+   * theo thứ tự `version DESC, id DESC` (đảm bảo phiên bản đặt lịch tương lai không áp dụng sớm).
+   */
+  async findEffectiveVideoRewardSettingsAt(
+    manager: EntityManager,
+    now: Date,
+  ): Promise<VideoRewardSettingsRow | null> {
+    try {
+      const rows: VideoRewardSettingsRow[] = await manager.query(
+        `SELECT id,
+                version,
+                status,
+                enabled,
+                coin_per_view,
+                min_watch_seconds,
+                max_coin_per_day,
+                repeat_reward_allowed,
+                effective_at,
+                updated_by_admin_id,
+                change_reason,
+                audit_metadata,
+                created_at,
+                updated_at
+           FROM video_reward_settings
+          WHERE effective_at <= $1
+          ORDER BY version DESC, id DESC
+          LIMIT 1`,
+        [now],
+      );
+      return rows[0] ?? null;
+    } catch (error: unknown) {
+      const code = pgErrorCode(error);
+      if (code === '42P01' || code === '42703') {
+        return null;
+      }
+      throw error;
+    }
   }
 
   /**
@@ -5187,6 +5484,1466 @@ export class WalletRepository {
     );
     return rows[0] ?? null;
   }
+
+  /**
+   * Đọc lịch sử phiên bản `coin_settings` theo `version DESC, id DESC`.
+   * Nếu chưa chạy migration M020 (`42P01`/`42703`), trả mảng rỗng để fallback an toàn.
+   */
+  async findCoinSettingsHistory(
+    manager: EntityManager,
+    limit = 20,
+  ): Promise<CoinSettingsRow[]> {
+    try {
+      return await manager.query(
+        `SELECT id,
+                version,
+                status,
+                checkin_enabled,
+                checkin_base_coins,
+                checkin_milestone_streak_days,
+                checkin_milestone_coins,
+                checkin_schedule_days,
+                referral_enabled,
+                referral_eligible_stage,
+                referral_referrer_reward_coin,
+                referral_referee_reward_coin,
+                lucky_spin_free_enabled,
+                lucky_spin_paid_enabled,
+                lucky_spin_paid_cost_coin,
+                lucky_spin_daily_paid_limit,
+                effective_at,
+                updated_by_admin_id,
+                change_reason,
+                audit_metadata,
+                created_at,
+                updated_at
+           FROM coin_settings
+          ORDER BY version DESC, id DESC
+          LIMIT $1`,
+        [limit],
+      );
+    } catch (error: unknown) {
+      const code = pgErrorCode(error);
+      if (code === '42P01' || code === '42703') {
+        return [];
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Đọc và khóa dòng `coin_settings` có `version` cao nhất (`FOR UPDATE`) để tuần tự hóa thao tác ghi của Admin.
+   */
+  async findLatestCoinSettingsForUpdate(
+    manager: EntityManager,
+  ): Promise<CoinSettingsRow | null> {
+    try {
+      const rows: CoinSettingsRow[] = await manager.query(
+        `SELECT id,
+                version,
+                status,
+                checkin_enabled,
+                checkin_base_coins,
+                checkin_milestone_streak_days,
+                checkin_milestone_coins,
+                checkin_schedule_days,
+                referral_enabled,
+                referral_eligible_stage,
+                referral_referrer_reward_coin,
+                referral_referee_reward_coin,
+                lucky_spin_free_enabled,
+                lucky_spin_paid_enabled,
+                lucky_spin_paid_cost_coin,
+                lucky_spin_daily_paid_limit,
+                effective_at,
+                updated_by_admin_id,
+                change_reason,
+                audit_metadata,
+                created_at,
+                updated_at
+           FROM coin_settings
+          ORDER BY version DESC, id DESC
+          LIMIT 1
+            FOR UPDATE`,
+      );
+      return rows[0] ?? null;
+    } catch (error: unknown) {
+      const code = pgErrorCode(error);
+      if (code === '42P01' || code === '42703') {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Đọc phiên bản `coin_settings` đã có hiệu lực tại thời điểm `now` (`effective_at <= now`).
+   */
+  async findEffectiveCoinSettings(
+    manager: EntityManager,
+    now: Date,
+  ): Promise<CoinSettingsRow | null> {
+    try {
+      const rows: CoinSettingsRow[] = await manager.query(
+        `SELECT id,
+                version,
+                status,
+                checkin_enabled,
+                checkin_base_coins,
+                checkin_milestone_streak_days,
+                checkin_milestone_coins,
+                checkin_schedule_days,
+                referral_enabled,
+                referral_eligible_stage,
+                referral_referrer_reward_coin,
+                referral_referee_reward_coin,
+                lucky_spin_free_enabled,
+                lucky_spin_paid_enabled,
+                lucky_spin_paid_cost_coin,
+                lucky_spin_daily_paid_limit,
+                effective_at,
+                updated_by_admin_id,
+                change_reason,
+                audit_metadata,
+                created_at,
+                updated_at
+           FROM coin_settings
+          WHERE effective_at <= $1
+          ORDER BY effective_at DESC, version DESC, id DESC
+          LIMIT 1`,
+        [now],
+      );
+      return rows[0] ?? null;
+    } catch (error: unknown) {
+      const code = pgErrorCode(error);
+      if (code === '42P01' || code === '42703') {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Chuyển các bản ghi `coin_settings` đang `ACTIVE` (hoặc `SCHEDULED` đã đến hạn) sang `ARCHIVED`
+   * khi ban hành phiên bản có hiệu lực ngay.
+   */
+  async archiveActiveCoinSettings(
+    manager: EntityManager,
+    now: Date,
+  ): Promise<void> {
+    await manager.query(
+      `UPDATE coin_settings
+          SET status = 'ARCHIVED',
+              updated_at = $1
+        WHERE status = 'ACTIVE'
+           OR (status = 'SCHEDULED' AND effective_at <= $1)`,
+      [now],
+    );
+  }
+
+  /**
+   * Thêm mới phiên bản `coin_settings` (`UNIQUE(version)` đảm bảo chống đua ghi đồng thời).
+   */
+  async insertCoinSettingsVersion(
+    manager: EntityManager,
+    input: InsertCoinSettingsInput,
+  ): Promise<CoinSettingsRow> {
+    const rows: CoinSettingsRow[] = await manager.query(
+      `INSERT INTO coin_settings (
+         version,
+         status,
+         checkin_enabled,
+         checkin_base_coins,
+         checkin_milestone_streak_days,
+         checkin_milestone_coins,
+         checkin_schedule_days,
+         referral_enabled,
+         referral_eligible_stage,
+         referral_referrer_reward_coin,
+         referral_referee_reward_coin,
+         lucky_spin_free_enabled,
+         lucky_spin_paid_enabled,
+         lucky_spin_paid_cost_coin,
+         lucky_spin_daily_paid_limit,
+         effective_at,
+         updated_by_admin_id,
+         change_reason,
+         audit_metadata,
+         created_at,
+         updated_at
+       )
+       VALUES (
+         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19::jsonb, $20, $20
+       )
+       RETURNING id,
+                 version,
+                 status,
+                 checkin_enabled,
+                 checkin_base_coins,
+                 checkin_milestone_streak_days,
+                 checkin_milestone_coins,
+                 checkin_schedule_days,
+                 referral_enabled,
+                 referral_eligible_stage,
+                 referral_referrer_reward_coin,
+                 referral_referee_reward_coin,
+                 lucky_spin_free_enabled,
+                 lucky_spin_paid_enabled,
+                 lucky_spin_paid_cost_coin,
+                 lucky_spin_daily_paid_limit,
+                 effective_at,
+                 updated_by_admin_id,
+                 change_reason,
+                 audit_metadata,
+                 created_at,
+                 updated_at`,
+      [
+        input.version,
+        input.status,
+        input.checkinEnabled,
+        input.checkinBaseCoins,
+        input.checkinMilestoneStreakDays,
+        input.checkinMilestoneCoins,
+        input.checkinScheduleDays,
+        input.referralEnabled,
+        input.referralEligibleStage,
+        input.referralReferrerRewardCoin,
+        input.referralRefereeRewardCoin,
+        input.luckySpinFreeEnabled,
+        input.luckySpinPaidEnabled,
+        input.luckySpinPaidCostCoin,
+        input.luckySpinDailyPaidLimit,
+        input.effectiveAt,
+        input.updatedByAdminId,
+        input.changeReason,
+        JSON.stringify(input.auditMetadata),
+        input.now,
+      ],
+    );
+    return rows[0];
+  }
+
+  /**
+   * Đọc lịch sử phiên bản `withdrawal_settings` theo `version DESC, id DESC`.
+   */
+  async findWithdrawalSettingsHistory(
+    manager: EntityManager,
+    limit = 20,
+  ): Promise<WithdrawalSettingsRow[]> {
+    try {
+      return await manager.query(
+        `SELECT id,
+                version,
+                status,
+                enabled,
+                withdrawable_policy_enabled,
+                allowed_withdrawable_sources,
+                min_coin_amount,
+                max_coin_amount,
+                daily_max_coin,
+                daily_max_count,
+                cooldown_seconds,
+                auto_reject_enabled,
+                pending_auto_reject_after_hours,
+                effective_at,
+                updated_by_admin_id,
+                change_reason,
+                audit_metadata,
+                created_at,
+                updated_at
+           FROM withdrawal_settings
+          ORDER BY version DESC, id DESC
+          LIMIT $1`,
+        [limit],
+      );
+    } catch (error: unknown) {
+      const code = pgErrorCode(error);
+      if (code === '42P01' || code === '42703') {
+        return [];
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Đọc và khóa dòng `withdrawal_settings` có `version` cao nhất (`FOR UPDATE`).
+   */
+  async findLatestWithdrawalSettingsForUpdate(
+    manager: EntityManager,
+  ): Promise<WithdrawalSettingsRow | null> {
+    try {
+      const rows: WithdrawalSettingsRow[] = await manager.query(
+        `SELECT id,
+                version,
+                status,
+                enabled,
+                withdrawable_policy_enabled,
+                allowed_withdrawable_sources,
+                min_coin_amount,
+                max_coin_amount,
+                daily_max_coin,
+                daily_max_count,
+                cooldown_seconds,
+                auto_reject_enabled,
+                pending_auto_reject_after_hours,
+                effective_at,
+                updated_by_admin_id,
+                change_reason,
+                audit_metadata,
+                created_at,
+                updated_at
+           FROM withdrawal_settings
+          ORDER BY version DESC, id DESC
+          LIMIT 1
+            FOR UPDATE`,
+      );
+      return rows[0] ?? null;
+    } catch (error: unknown) {
+      const code = pgErrorCode(error);
+      if (code === '42P01' || code === '42703') {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Đọc phiên bản `withdrawal_settings` đã đến thời điểm có hiệu lực (`effective_at <= now`).
+   */
+  async findEffectiveWithdrawalSettings(
+    manager: EntityManager,
+    now: Date,
+  ): Promise<WithdrawalSettingsRow | null> {
+    try {
+      const rows: WithdrawalSettingsRow[] = await manager.query(
+        `SELECT id,
+                version,
+                status,
+                enabled,
+                withdrawable_policy_enabled,
+                allowed_withdrawable_sources,
+                min_coin_amount,
+                max_coin_amount,
+                daily_max_coin,
+                daily_max_count,
+                cooldown_seconds,
+                auto_reject_enabled,
+                pending_auto_reject_after_hours,
+                effective_at,
+                updated_by_admin_id,
+                change_reason,
+                audit_metadata,
+                created_at,
+                updated_at
+           FROM withdrawal_settings
+          WHERE effective_at <= $1
+          ORDER BY effective_at DESC, version DESC, id DESC
+          LIMIT 1`,
+        [now],
+      );
+      return rows[0] ?? null;
+    } catch (error: unknown) {
+      const code = pgErrorCode(error);
+      if (code === '42P01' || code === '42703') {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Chuyển các bản ghi `withdrawal_settings` đang `ACTIVE` (hoặc `SCHEDULED` đã đến hạn) sang `ARCHIVED`.
+   */
+  async archiveActiveWithdrawalSettings(
+    manager: EntityManager,
+    now: Date,
+  ): Promise<void> {
+    await manager.query(
+      `UPDATE withdrawal_settings
+          SET status = 'ARCHIVED',
+              updated_at = $1
+        WHERE status = 'ACTIVE'
+           OR (status = 'SCHEDULED' AND effective_at <= $1)`,
+      [now],
+    );
+  }
+
+  /**
+   * Thêm mới phiên bản `withdrawal_settings` (`UNIQUE(version)` chống ghi đè đồng thời).
+   */
+  async insertWithdrawalSettingsVersion(
+    manager: EntityManager,
+    input: InsertWithdrawalSettingsInput,
+  ): Promise<WithdrawalSettingsRow> {
+    const rows: WithdrawalSettingsRow[] = await manager.query(
+      `INSERT INTO withdrawal_settings (
+         version,
+         status,
+         enabled,
+         withdrawable_policy_enabled,
+         allowed_withdrawable_sources,
+         min_coin_amount,
+         max_coin_amount,
+         daily_max_coin,
+         daily_max_count,
+         cooldown_seconds,
+         auto_reject_enabled,
+         pending_auto_reject_after_hours,
+         effective_at,
+         updated_by_admin_id,
+         change_reason,
+         audit_metadata,
+         created_at,
+         updated_at
+       )
+       VALUES (
+         $1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb, $17, $17
+       )
+       RETURNING id,
+                 version,
+                 status,
+                 enabled,
+                 withdrawable_policy_enabled,
+                 allowed_withdrawable_sources,
+                 min_coin_amount,
+                 max_coin_amount,
+                 daily_max_coin,
+                 daily_max_count,
+                 cooldown_seconds,
+                 auto_reject_enabled,
+                 pending_auto_reject_after_hours,
+                 effective_at,
+                 updated_by_admin_id,
+                 change_reason,
+                 audit_metadata,
+                 created_at,
+                 updated_at`,
+      [
+        input.version,
+        input.status,
+        input.enabled,
+        input.withdrawablePolicyEnabled,
+        JSON.stringify(input.allowedWithdrawableSources),
+        input.minCoinAmount,
+        input.maxCoinAmount,
+        input.dailyMaxCoin,
+        input.dailyMaxCount,
+        input.cooldownSeconds,
+        input.autoRejectEnabled,
+        input.pendingAutoRejectAfterHours,
+        input.effectiveAt,
+        input.updatedByAdminId,
+        input.changeReason,
+        JSON.stringify(input.auditMetadata),
+        input.now,
+      ],
+    );
+    return rows[0];
+  }
+
+  /**
+   * Đọc danh sách lịch sử quy tắc tỷ giá quy đổi (`coin_conversion_rule`) theo `version DESC, id DESC`.
+   */
+  async findCoinConversionRulesHistory(
+    manager: EntityManager,
+    limit = 50,
+  ): Promise<CoinConversionRuleRow[]> {
+    try {
+      return await manager.query(
+        `SELECT id,
+                version,
+                status,
+                enabled,
+                withdrawable_policy_enabled,
+                allowed_withdrawable_sources,
+                coin_unit,
+                vnd_unit,
+                rounding_mode,
+                min_coin_amount,
+                max_coin_amount,
+                fee_type,
+                flat_fee_vnd,
+                fee_bps,
+                min_net_vnd,
+                quote_ttl_seconds,
+                auto_reject_enabled,
+                pending_auto_reject_after_hours,
+                effective_at,
+                expires_at,
+                updated_by_admin_id,
+                change_reason,
+                audit_metadata,
+                created_at,
+                updated_at
+           FROM coin_conversion_rule
+          ORDER BY version DESC, id DESC
+          LIMIT $1`,
+        [limit],
+      );
+    } catch (error: unknown) {
+      const code = pgErrorCode(error);
+      if (code === '42P01' || code === '42703') {
+        return [];
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Khóa toàn bộ các dòng `coin_conversion_rule` (`FOR UPDATE`) trong giao dịch tạo rule mới
+   * để kiểm tra chống chồng lấn khoảng hiệu lực `[effective_at, expires_at)` và kiểm tra `expectedVersion`.
+   */
+  async findAllCoinConversionRulesForUpdate(
+    manager: EntityManager,
+  ): Promise<CoinConversionRuleRow[]> {
+    try {
+      return await manager.query(
+        `SELECT id,
+                version,
+                status,
+                enabled,
+                withdrawable_policy_enabled,
+                allowed_withdrawable_sources,
+                coin_unit,
+                vnd_unit,
+                rounding_mode,
+                min_coin_amount,
+                max_coin_amount,
+                fee_type,
+                flat_fee_vnd,
+                fee_bps,
+                min_net_vnd,
+                quote_ttl_seconds,
+                auto_reject_enabled,
+                pending_auto_reject_after_hours,
+                effective_at,
+                expires_at,
+                updated_by_admin_id,
+                change_reason,
+                audit_metadata,
+                created_at,
+                updated_at
+           FROM coin_conversion_rule
+          ORDER BY version DESC, id DESC
+            FOR UPDATE`,
+      );
+    } catch (error: unknown) {
+      const code = pgErrorCode(error);
+      if (code === '42P01' || code === '42703') {
+        return [];
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Đọc quy tắc tỷ giá quy đổi đang nằm trong cửa sổ hiệu lực `[effective_at, expires_at)` tại thời điểm `now`.
+   */
+  async findEffectiveCoinConversionRuleAt(
+    manager: EntityManager,
+    now: Date,
+  ): Promise<CoinConversionRuleRow | null> {
+    try {
+      const rows: CoinConversionRuleRow[] = await manager.query(
+        `SELECT id,
+                version,
+                status,
+                enabled,
+                withdrawable_policy_enabled,
+                allowed_withdrawable_sources,
+                coin_unit,
+                vnd_unit,
+                rounding_mode,
+                min_coin_amount,
+                max_coin_amount,
+                fee_type,
+                flat_fee_vnd,
+                fee_bps,
+                min_net_vnd,
+                quote_ttl_seconds,
+                auto_reject_enabled,
+                pending_auto_reject_after_hours,
+                effective_at,
+                expires_at,
+                updated_by_admin_id,
+                change_reason,
+                audit_metadata,
+                created_at,
+                updated_at
+           FROM coin_conversion_rule
+          WHERE status IN ('ACTIVE', 'SCHEDULED')
+            AND effective_at <= $1
+            AND (expires_at IS NULL OR expires_at > $1)
+          ORDER BY effective_at DESC, version DESC
+          LIMIT 1`,
+        [now],
+      );
+      return rows[0] ?? null;
+    } catch (error: unknown) {
+      const code = pgErrorCode(error);
+      if (code === '42P01' || code === '42703') {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Đóng biên kết thúc `expires_at` của quy tắc tỷ giá mở (`expires_at IS NULL`) khi Admin ban hành quy tắc kế tiếp
+   * với `supersedeOpenEndedActive = true`.
+   */
+  async closeOpenEndedCoinConversionRule(
+    manager: EntityManager,
+    input: {
+      id: number;
+      expiresAt: Date;
+      nextStatus: string;
+      now: Date;
+    },
+  ): Promise<void> {
+    await manager.query(
+      `UPDATE coin_conversion_rule
+          SET expires_at = $2,
+              status = $3,
+              updated_at = $4
+        WHERE id = $1
+          AND expires_at IS NULL`,
+      [input.id, input.expiresAt, input.nextStatus, input.now],
+    );
+  }
+
+  /**
+   * Thêm mới phiên bản quy tắc tỷ giá quy đổi vào `coin_conversion_rule`.
+   */
+  async insertCoinConversionRuleVersion(
+    manager: EntityManager,
+    input: InsertCoinConversionRuleInput,
+  ): Promise<CoinConversionRuleRow> {
+    const rows: CoinConversionRuleRow[] = await manager.query(
+      `INSERT INTO coin_conversion_rule (
+         version,
+         status,
+         enabled,
+         withdrawable_policy_enabled,
+         allowed_withdrawable_sources,
+         coin_unit,
+         vnd_unit,
+         rounding_mode,
+         min_coin_amount,
+         max_coin_amount,
+         fee_type,
+         flat_fee_vnd,
+         fee_bps,
+         min_net_vnd,
+         quote_ttl_seconds,
+         auto_reject_enabled,
+         pending_auto_reject_after_hours,
+         effective_at,
+         expires_at,
+         updated_by_admin_id,
+         change_reason,
+         audit_metadata,
+         created_at,
+         updated_at
+       )
+       VALUES (
+         $1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22::jsonb, $23, $23
+       )
+       RETURNING id,
+                 version,
+                 status,
+                 enabled,
+                 withdrawable_policy_enabled,
+                 allowed_withdrawable_sources,
+                 coin_unit,
+                 vnd_unit,
+                 rounding_mode,
+                 min_coin_amount,
+                 max_coin_amount,
+                 fee_type,
+                 flat_fee_vnd,
+                 fee_bps,
+                 min_net_vnd,
+                 quote_ttl_seconds,
+                 auto_reject_enabled,
+                 pending_auto_reject_after_hours,
+                 effective_at,
+                 expires_at,
+                 updated_by_admin_id,
+                 change_reason,
+                 audit_metadata,
+                 created_at,
+                 updated_at`,
+      [
+        input.version,
+        input.status,
+        input.enabled,
+        input.withdrawablePolicyEnabled,
+        JSON.stringify(input.allowedWithdrawableSources),
+        input.coinUnit,
+        input.vndUnit,
+        input.roundingMode,
+        input.minCoinAmount,
+        input.maxCoinAmount,
+        input.feeType,
+        input.flatFeeVnd,
+        input.feeBps,
+        input.minNetVnd,
+        input.quoteTtlSeconds,
+        input.autoRejectEnabled,
+        input.pendingAutoRejectAfterHours,
+        input.effectiveAt,
+        input.expiresAt,
+        input.updatedByAdminId,
+        input.changeReason,
+        JSON.stringify(input.auditMetadata),
+        input.now,
+      ],
+    );
+    return rows[0];
+  }
+
+  /**
+   * Ghi log kiểm toán bất biến (append-only) vào `billing_audit_log` cho thao tác quản trị Coin/Tỷ giá/Rút tiền/Payout/Referral/Video/Voucher/Lucky Spin.
+   */
+  async insertAdminGovernanceAuditLog(
+    manager: EntityManager,
+    input: InsertAdminGovernanceAuditLogInput,
+  ): Promise<void> {
+    const actorType = input.actorType ?? 'ADMIN';
+    const actorId =
+      input.actorId !== undefined
+        ? input.actorId
+        : input.adminUserId !== undefined && input.adminUserId !== null
+          ? String(input.adminUserId)
+          : null;
+    const resolvedRequestId =
+      sanitizeAuditRequestId(input.requestId) ??
+      sanitizeAuditRequestId(input.metadata?.requestId) ??
+      getCurrentAuditRequestId();
+    const redactedBefore = input.beforeData
+      ? redactAdminSensitiveData(input.beforeData)
+      : null;
+    const redactedAfter = redactAdminSensitiveData(input.afterData);
+    const redactedMeta = redactAdminSensitiveData(input.metadata);
+
+    try {
+      await manager.query(
+        `INSERT INTO billing_audit_log
+           (actor_type, actor_id, action, entity_type, entity_id, request_id, before_data, after_data, metadata, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb, $10)`,
+        [
+          actorType,
+          actorId,
+          input.action,
+          input.entityType,
+          input.entityId,
+          resolvedRequestId,
+          redactedBefore ? JSON.stringify(redactedBefore) : null,
+          JSON.stringify(redactedAfter),
+          JSON.stringify(redactedMeta),
+          input.now,
+        ],
+      );
+    } catch (error: unknown) {
+      const code = pgErrorCode(error);
+      if (code === '42P01' || code === '42703') {
+        return;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Đọc danh sách toàn bộ các phiên bản `lucky_spin_config` theo `version DESC` (tùy chọn `FOR UPDATE`).
+   */
+  async findAllLuckySpinConfigs(
+    manager: EntityManager,
+    forUpdate = false,
+  ): Promise<LuckySpinConfigRow[]> {
+    const lockClause = forUpdate ? 'FOR UPDATE' : '';
+    const rows: LuckySpinConfigRow[] = await manager.query(
+      `SELECT id,
+              version,
+              title,
+              COALESCE(name, title) AS name,
+              status,
+              daily_free_spins,
+              free_spin_enabled,
+              paid_spin_enabled,
+              paid_spin_cost_coin,
+              daily_paid_spin_limit,
+              expose_weights_publicly,
+              slots_snapshot,
+              effective_at,
+              published_at,
+              published_by,
+              created_by_admin_id,
+              updated_by_admin_id,
+              published_by_admin_id,
+              change_reason,
+              audit_trail,
+              created_at,
+              updated_at
+         FROM lucky_spin_config
+        ORDER BY version DESC, id DESC
+        ${lockClause}`,
+    );
+    return rows;
+  }
+
+  /**
+   * Đọc 1 phiên bản `lucky_spin_config` theo `version` (tùy chọn `FOR UPDATE`).
+   */
+  async findLuckySpinConfigByVersion(
+    manager: EntityManager,
+    version: number,
+    forUpdate = false,
+  ): Promise<LuckySpinConfigRow | null> {
+    const lockClause = forUpdate ? 'FOR UPDATE' : '';
+    const rows: LuckySpinConfigRow[] = await manager.query(
+      `SELECT id,
+              version,
+              title,
+              COALESCE(name, title) AS name,
+              status,
+              daily_free_spins,
+              free_spin_enabled,
+              paid_spin_enabled,
+              paid_spin_cost_coin,
+              daily_paid_spin_limit,
+              expose_weights_publicly,
+              slots_snapshot,
+              effective_at,
+              published_at,
+              published_by,
+              created_by_admin_id,
+              updated_by_admin_id,
+              published_by_admin_id,
+              change_reason,
+              audit_trail,
+              created_at,
+              updated_at
+         FROM lucky_spin_config
+        WHERE version = $1
+        LIMIT 1
+        ${lockClause}`,
+      [version],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Đọc bản nháp `DRAFT` hiện tại của `lucky_spin_config` kèm khóa dòng `FOR UPDATE`.
+   */
+  async findDraftLuckySpinConfigForUpdate(
+    manager: EntityManager,
+  ): Promise<LuckySpinConfigRow | null> {
+    const rows: LuckySpinConfigRow[] = await manager.query(
+      `SELECT id,
+              version,
+              title,
+              COALESCE(name, title) AS name,
+              status,
+              daily_free_spins,
+              free_spin_enabled,
+              paid_spin_enabled,
+              paid_spin_cost_coin,
+              daily_paid_spin_limit,
+              expose_weights_publicly,
+              slots_snapshot,
+              effective_at,
+              published_at,
+              published_by,
+              created_by_admin_id,
+              updated_by_admin_id,
+              published_by_admin_id,
+              change_reason,
+              audit_trail,
+              created_at,
+              updated_at
+         FROM lucky_spin_config
+        WHERE status = 'DRAFT'
+        ORDER BY version DESC, id DESC
+        LIMIT 1
+          FOR UPDATE`,
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Khởi tạo mới 1 bản nháp `DRAFT` trong `lucky_spin_config`.
+   */
+  async insertDraftLuckySpinConfig(
+    manager: EntityManager,
+    input: InsertDraftLuckySpinConfigInput,
+  ): Promise<LuckySpinConfigRow> {
+    const rows: LuckySpinConfigRow[] = await manager.query(
+      `INSERT INTO lucky_spin_config (
+         version,
+         title,
+         name,
+         status,
+         daily_free_spins,
+         free_spin_enabled,
+         paid_spin_enabled,
+         paid_spin_cost_coin,
+         daily_paid_spin_limit,
+         expose_weights_publicly,
+         slots_snapshot,
+         effective_at,
+         created_by_admin_id,
+         updated_by_admin_id,
+         change_reason,
+         audit_trail,
+         created_at,
+         updated_at
+       )
+       VALUES (
+         $1, $2, $2, 'DRAFT', $3, $4, $5, $6, $7, $8, '[]'::jsonb, $9, $10, $10, $11, $12::jsonb, $13, $13
+       )
+       RETURNING id,
+                 version,
+                 title,
+                 COALESCE(name, title) AS name,
+                 status,
+                 daily_free_spins,
+                 free_spin_enabled,
+                 paid_spin_enabled,
+                 paid_spin_cost_coin,
+                 daily_paid_spin_limit,
+                 expose_weights_publicly,
+                 slots_snapshot,
+                 effective_at,
+                 published_at,
+                 published_by,
+                 created_by_admin_id,
+                 updated_by_admin_id,
+                 published_by_admin_id,
+                 change_reason,
+                 audit_trail,
+                 created_at,
+                 updated_at`,
+      [
+        input.version,
+        input.name,
+        input.dailyFreeSpins,
+        input.freeSpinEnabled,
+        input.paidSpinEnabled,
+        input.paidSpinCostCoin,
+        input.dailyPaidSpinLimit,
+        input.exposeWeightsPublicly,
+        input.effectiveAt,
+        input.adminUserId,
+        input.changeReason,
+        JSON.stringify(input.auditTrail),
+        input.now,
+      ],
+    );
+    return rows[0];
+  }
+
+  /**
+   * Cập nhật các trường cấu hình của bản nháp `DRAFT` (bắt buộc `status = 'DRAFT'`, cấm tuyệt đối sửa bản `PUBLISHED` / `ARCHIVED`).
+   */
+  async updateDraftLuckySpinConfig(
+    manager: EntityManager,
+    input: UpdateDraftLuckySpinConfigInput,
+  ): Promise<LuckySpinConfigRow | null> {
+    const rows: LuckySpinConfigRow[] = await manager.query(
+      `UPDATE lucky_spin_config
+          SET title = $2,
+              name = $2,
+              daily_free_spins = $3,
+              free_spin_enabled = $4,
+              paid_spin_enabled = $5,
+              paid_spin_cost_coin = $6,
+              daily_paid_spin_limit = $7,
+              expose_weights_publicly = $8,
+              effective_at = $9,
+              updated_by_admin_id = $10,
+              change_reason = $11,
+              audit_trail = $12::jsonb,
+              updated_at = $13
+        WHERE version = $1
+          AND status = 'DRAFT'
+      RETURNING id,
+                version,
+                title,
+                COALESCE(name, title) AS name,
+                status,
+                daily_free_spins,
+                free_spin_enabled,
+                paid_spin_enabled,
+                paid_spin_cost_coin,
+                daily_paid_spin_limit,
+                expose_weights_publicly,
+                slots_snapshot,
+                effective_at,
+                published_at,
+                published_by,
+                created_by_admin_id,
+                updated_by_admin_id,
+                published_by_admin_id,
+                change_reason,
+                audit_trail,
+                created_at,
+                updated_at`,
+      [
+        input.version,
+        input.name,
+        input.dailyFreeSpins,
+        input.freeSpinEnabled,
+        input.paidSpinEnabled,
+        input.paidSpinCostCoin,
+        input.dailyPaidSpinLimit,
+        input.exposeWeightsPublicly,
+        input.effectiveAt,
+        input.adminUserId,
+        input.changeReason,
+        JSON.stringify(input.auditTrail),
+        input.now,
+      ],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Lưu trữ phiên bản `PUBLISHED` cũ sang `ARCHIVED` trước khi phát hành phiên bản mới (giữ nguyên toàn bộ `slots_snapshot` và lịch sử).
+   */
+  async archivePublishedLuckySpinConfigs(
+    manager: EntityManager,
+    now: Date,
+  ): Promise<number | null> {
+    const rows: Array<{ version: number | string }> = await manager.query(
+      `UPDATE lucky_spin_config
+          SET status = 'ARCHIVED',
+              updated_at = $1
+        WHERE status = 'PUBLISHED'
+      RETURNING version`,
+      [now],
+    );
+    return rows[0] ? Number(rows[0].version) : null;
+  }
+
+  /**
+   * Phát hành nguyên tử bản nháp `DRAFT` sang `PUBLISHED` kèm đóng băng `slots_snapshot`.
+   */
+  async publishDraftLuckySpinConfig(
+    manager: EntityManager,
+    input: PublishDraftLuckySpinConfigInput,
+  ): Promise<LuckySpinConfigRow | null> {
+    const rows: LuckySpinConfigRow[] = await manager.query(
+      `UPDATE lucky_spin_config
+          SET status = 'PUBLISHED',
+              slots_snapshot = $2::jsonb,
+              effective_at = $3,
+              published_at = $4,
+              published_by = $5,
+              published_by_admin_id = $6,
+              updated_by_admin_id = $6,
+              change_reason = $7,
+              audit_trail = $8::jsonb,
+              updated_at = $4
+        WHERE version = $1
+          AND status = 'DRAFT'
+      RETURNING id,
+                version,
+                title,
+                COALESCE(name, title) AS name,
+                status,
+                daily_free_spins,
+                free_spin_enabled,
+                paid_spin_enabled,
+                paid_spin_cost_coin,
+                daily_paid_spin_limit,
+                expose_weights_publicly,
+                slots_snapshot,
+                effective_at,
+                published_at,
+                published_by,
+                created_by_admin_id,
+                updated_by_admin_id,
+                published_by_admin_id,
+                change_reason,
+                audit_trail,
+                created_at,
+                updated_at`,
+      [
+        input.version,
+        JSON.stringify(input.slotsSnapshot),
+        input.effectiveAt,
+        input.now,
+        `ADMIN:${input.adminUserId}`,
+        input.adminUserId,
+        input.changeReason,
+        JSON.stringify(input.auditTrail),
+      ],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Đọc danh sách ô phần thưởng của một phiên bản `configVersion` (có thể bao gồm cả ô `is_active = FALSE` và khóa `FOR UPDATE`).
+   */
+  async findLuckySpinRewardsByVersion(
+    manager: EntityManager,
+    configVersion: number,
+    includeInactive = true,
+    forUpdate = false,
+  ): Promise<LuckySpinRewardRow[]> {
+    const lockClause = forUpdate ? 'FOR UPDATE' : '';
+    const rows: LuckySpinRewardRow[] = await manager.query(
+      `SELECT id,
+              config_version,
+              label,
+              COALESCE(name, label) AS name,
+              reward_type,
+              coin_amount,
+              extra_spins,
+              voucher_id,
+              voucher_campaign_code,
+              probability_weight,
+              sort_order,
+              is_active,
+              slot_metadata,
+              created_at,
+              updated_at
+         FROM lucky_spin_reward
+        WHERE config_version = $1
+          AND ($2::boolean = TRUE OR is_active = TRUE)
+        ORDER BY sort_order ASC, id ASC
+        ${lockClause}`,
+      [configVersion, includeInactive],
+    );
+    return rows;
+  }
+
+  /**
+   * Đọc và khóa dòng `lucky_spin_reward` theo `id` (`FOR UPDATE`).
+   */
+  async findLuckySpinRewardByIdForUpdate(
+    manager: EntityManager,
+    id: number,
+  ): Promise<LuckySpinRewardRow | null> {
+    const rows: LuckySpinRewardRow[] = await manager.query(
+      `SELECT id,
+              config_version,
+              label,
+              COALESCE(name, label) AS name,
+              reward_type,
+              coin_amount,
+              extra_spins,
+              voucher_id,
+              voucher_campaign_code,
+              probability_weight,
+              sort_order,
+              is_active,
+              slot_metadata,
+              created_at,
+              updated_at
+         FROM lucky_spin_reward
+        WHERE id = $1
+          FOR UPDATE`,
+      [id],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Thêm mới 1 ô phần thưởng vào `lucky_spin_reward` cho bản nháp `DRAFT`.
+   */
+  async insertLuckySpinRewardSlot(
+    manager: EntityManager,
+    input: InsertLuckySpinRewardSlotInput,
+  ): Promise<LuckySpinRewardRow> {
+    const rows: LuckySpinRewardRow[] = await manager.query(
+      `INSERT INTO lucky_spin_reward (
+         config_version,
+         label,
+         name,
+         reward_type,
+         coin_amount,
+         extra_spins,
+         voucher_id,
+         voucher_campaign_code,
+         probability_weight,
+         sort_order,
+         is_active,
+         slot_metadata,
+         created_at,
+         updated_at
+       )
+       VALUES (
+         $1, $2, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12, $12
+       )
+       RETURNING id,
+                 config_version,
+                 label,
+                 COALESCE(name, label) AS name,
+                 reward_type,
+                 coin_amount,
+                 extra_spins,
+                 voucher_id,
+                 voucher_campaign_code,
+                 probability_weight,
+                 sort_order,
+                 is_active,
+                 slot_metadata,
+                 created_at,
+                 updated_at`,
+      [
+        input.configVersion,
+        input.name,
+        input.rewardType,
+        input.coinAmount,
+        input.extraSpins,
+        input.voucherId,
+        input.voucherCampaignCode,
+        input.probabilityWeight,
+        input.sortOrder,
+        input.isActive,
+        JSON.stringify(input.slotMetadata),
+        input.now,
+      ],
+    );
+    return rows[0];
+  }
+
+  /**
+   * Cập nhật 1 ô phần thưởng của bản nháp `DRAFT`.
+   */
+  async updateLuckySpinRewardSlot(
+    manager: EntityManager,
+    input: UpdateLuckySpinRewardSlotInput,
+  ): Promise<LuckySpinRewardRow | null> {
+    const rows: LuckySpinRewardRow[] = await manager.query(
+      `UPDATE lucky_spin_reward
+          SET label = $3,
+              name = $3,
+              reward_type = $4,
+              coin_amount = $5,
+              extra_spins = $6,
+              voucher_id = $7,
+              voucher_campaign_code = $8,
+              probability_weight = $9,
+              sort_order = $10,
+              is_active = $11,
+              slot_metadata = $12::jsonb,
+              updated_at = $13
+        WHERE id = $1
+          AND config_version = $2
+      RETURNING id,
+                config_version,
+                label,
+                COALESCE(name, label) AS name,
+                reward_type,
+                coin_amount,
+                extra_spins,
+                voucher_id,
+                voucher_campaign_code,
+                probability_weight,
+                sort_order,
+                is_active,
+                slot_metadata,
+                created_at,
+                updated_at`,
+      [
+        input.id,
+        input.configVersion,
+        input.name,
+        input.rewardType,
+        input.coinAmount,
+        input.extraSpins,
+        input.voucherId,
+        input.voucherCampaignCode,
+        input.probabilityWeight,
+        input.sortOrder,
+        input.isActive,
+        JSON.stringify(input.slotMetadata),
+        input.now,
+      ],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Xóa 1 ô phần thưởng thuộc bản nháp `DRAFT` (`WHERE id = $1 AND config_version = $2`).
+   */
+  async deleteLuckySpinRewardSlot(
+    manager: EntityManager,
+    id: number,
+    configVersion: number,
+  ): Promise<boolean> {
+    const rows: Array<{ id: number | string }> = await manager.query(
+      `DELETE FROM lucky_spin_reward
+        WHERE id = $1
+          AND config_version = $2
+      RETURNING id`,
+      [id, configVersion],
+    );
+    return rows.length > 0;
+  }
+
+  /**
+   * Đếm số lượng mã `voucher_code` đang `AVAILABLE` của chương trình `voucherId`.
+   */
+  async countAvailableVoucherCodes(
+    manager: EntityManager,
+    voucherId: string,
+  ): Promise<number> {
+    const rows: Array<{ count: number | string }> = await manager.query(
+      `SELECT COUNT(*)::int AS count
+         FROM voucher_code
+        WHERE voucher_id = $1
+          AND status = 'AVAILABLE'`,
+      [voucherId],
+    );
+    return Math.max(0, Number(rows[0]?.count ?? 0));
+  }
+
+  /**
+   * Tổng hợp báo cáo thống kê Vòng quay may mắn cho Admin:
+   * tổng lượt quay, người dùng duy nhất, lượt FREE/PAID, phần thưởng theo loại/ô quay,
+   * lượng Gift Coin phát hành/thu về và bảng phân rã theo ngày có phân trang.
+   */
+  async getAdminLuckySpinStatistics(
+    manager: EntityManager,
+    filters: AdminLuckySpinStatisticsFilters,
+  ): Promise<AdminLuckySpinStatisticsDbResult> {
+    const conditions: string[] = ['1 = 1'];
+    const params: unknown[] = [];
+
+    if (filters.fromDate) {
+      params.push(filters.fromDate);
+      conditions.push(`lsl.spin_date >= $${params.length}`);
+    }
+    if (filters.toDate) {
+      params.push(filters.toDate);
+      conditions.push(`lsl.spin_date <= $${params.length}`);
+    }
+    if (filters.configVersion !== null) {
+      params.push(filters.configVersion);
+      conditions.push(`COALESCE(lsl.config_version, 1) = $${params.length}`);
+    }
+    if (filters.mode) {
+      params.push(filters.mode);
+      conditions.push(`COALESCE(lsl.spin_mode, 'FREE') = $${params.length}`);
+    }
+    if (filters.rewardType) {
+      if (filters.rewardType === 'NONE') {
+        conditions.push(
+          `COALESCE(lsl.reward_type, 'EMPTY') IN ('NONE', 'EMPTY')`,
+        );
+      } else {
+        params.push(filters.rewardType);
+        conditions.push(
+          `COALESCE(lsl.reward_type, 'EMPTY') = $${params.length}`,
+        );
+      }
+    }
+
+    const whereSql = conditions.join(' AND ');
+
+    const summaryRows: AdminLuckySpinSummaryDbRow[] = await manager.query(
+      `/* ADMIN_LUCKY_SPIN_STATS_SUMMARY */
+       SELECT COUNT(*)::int AS total_spins,
+              COUNT(DISTINCT lsl.user_id)::int AS unique_users,
+              COUNT(*) FILTER (WHERE COALESCE(lsl.spin_mode, 'FREE') = 'FREE')::int AS free_spins_count,
+              COUNT(*) FILTER (WHERE lsl.spin_mode = 'PAID')::int AS paid_spins_count,
+              COALESCE(SUM(lsl.coins_won), 0)::bigint AS total_coins_rewarded,
+              COALESCE(SUM(lsl.paid_cost_coin), 0)::bigint AS total_paid_spin_coins_collected,
+              COALESCE(SUM(lsl.extra_spins_won), 0)::int AS total_extra_spins_granted,
+              COUNT(*) FILTER (WHERE lsl.reward_type = 'VOUCHER')::int AS total_vouchers_issued,
+              COUNT(*) FILTER (WHERE COALESCE(lsl.reward_type, 'EMPTY') IN ('NONE', 'EMPTY'))::int AS total_none_outcomes
+         FROM lucky_spin_log lsl
+        WHERE ${whereSql}`,
+      params,
+    );
+
+    const byTypeRows: AdminLuckySpinTypeBreakdownDbRow[] = await manager.query(
+      `/* ADMIN_LUCKY_SPIN_STATS_BY_TYPE */
+       SELECT COALESCE(lsl.reward_type, 'EMPTY') AS reward_type,
+              COUNT(*)::int AS spin_count,
+              COALESCE(SUM(lsl.coins_won), 0)::bigint AS coins_rewarded,
+              COALESCE(SUM(lsl.extra_spins_won), 0)::int AS extra_spins_granted
+         FROM lucky_spin_log lsl
+        WHERE ${whereSql}
+        GROUP BY COALESCE(lsl.reward_type, 'EMPTY')
+        ORDER BY spin_count DESC, reward_type ASC`,
+      params,
+    );
+
+    const bySlotRows: AdminLuckySpinSlotBreakdownDbRow[] = await manager.query(
+      `/* ADMIN_LUCKY_SPIN_STATS_BY_SLOT */
+       SELECT COALESCE(lsl.config_version, 1)::int AS config_version,
+              lsl.reward_id,
+              MAX(COALESCE(lsl.reward_snapshot->>'name', lsr.name, lsr.label, 'Ô thưởng')) AS reward_name,
+              COALESCE(lsl.reward_type, 'EMPTY') AS reward_type,
+              COUNT(*)::int AS spin_count,
+              COALESCE(SUM(lsl.coins_won), 0)::bigint AS coins_rewarded,
+              COALESCE(SUM(lsl.extra_spins_won), 0)::int AS extra_spins_granted
+         FROM lucky_spin_log lsl
+         LEFT JOIN lucky_spin_reward lsr ON lsr.id = lsl.reward_id
+        WHERE ${whereSql}
+        GROUP BY COALESCE(lsl.config_version, 1), lsl.reward_id, COALESCE(lsl.reward_type, 'EMPTY')
+        ORDER BY config_version DESC, spin_count DESC, lsl.reward_id ASC NULLS LAST`,
+      params,
+    );
+
+    const dayCountRows: Array<{ total_days: number | string }> =
+      await manager.query(
+        `/* ADMIN_LUCKY_SPIN_STATS_DAYS_COUNT */
+         SELECT COUNT(DISTINCT lsl.spin_date)::int AS total_days
+           FROM lucky_spin_log lsl
+          WHERE ${whereSql}`,
+        params,
+      );
+    const totalDays = Math.max(0, Number(dayCountRows[0]?.total_days ?? 0));
+
+    const offset = (filters.page - 1) * filters.limit;
+    const pageParams = [...params, filters.limit, offset];
+    const limitIdx = pageParams.length - 1;
+    const offsetIdx = pageParams.length;
+
+    const dailyRows: AdminLuckySpinDailyStatsDbRow[] = await manager.query(
+      `/* ADMIN_LUCKY_SPIN_STATS_DAILY_PAGE */
+       SELECT to_char(lsl.spin_date, 'YYYY-MM-DD') AS spin_date,
+              COUNT(*)::int AS total_spins,
+              COUNT(DISTINCT lsl.user_id)::int AS unique_users,
+              COUNT(*) FILTER (WHERE COALESCE(lsl.spin_mode, 'FREE') = 'FREE')::int AS free_spins_count,
+              COUNT(*) FILTER (WHERE lsl.spin_mode = 'PAID')::int AS paid_spins_count,
+              COALESCE(SUM(lsl.coins_won), 0)::bigint AS coins_rewarded,
+              COALESCE(SUM(lsl.paid_cost_coin), 0)::bigint AS paid_spin_coins_collected,
+              COALESCE(SUM(lsl.extra_spins_won), 0)::int AS extra_spins_granted,
+              COUNT(*) FILTER (WHERE lsl.reward_type = 'VOUCHER')::int AS vouchers_issued,
+              COUNT(*) FILTER (WHERE COALESCE(lsl.reward_type, 'EMPTY') IN ('NONE', 'EMPTY'))::int AS none_outcomes
+         FROM lucky_spin_log lsl
+        WHERE ${whereSql}
+        GROUP BY lsl.spin_date
+        ORDER BY lsl.spin_date DESC
+        LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
+      pageParams,
+    );
+
+    return {
+      summary: summaryRows[0] ?? {
+        total_spins: 0,
+        unique_users: 0,
+        free_spins_count: 0,
+        paid_spins_count: 0,
+        total_coins_rewarded: 0,
+        total_paid_spin_coins_collected: 0,
+        total_extra_spins_granted: 0,
+        total_vouchers_issued: 0,
+        total_none_outcomes: 0,
+      },
+      byRewardType: byTypeRows,
+      bySlot: bySlotRows,
+      dailyItems: dailyRows,
+      totalDays,
+    };
+  }
 }
 
 export interface RewardVideoRow {
@@ -5338,27 +7095,177 @@ export interface ProductViewSessionRow {
 export interface LuckySpinConfigRow {
   id: number;
   version: number | string;
+  title?: string;
   name: string;
   status: string;
+  daily_free_spins?: number | string;
   free_spin_enabled: boolean;
   paid_spin_enabled: boolean;
   paid_spin_cost_coin: number | string;
   daily_paid_spin_limit: number | string;
   expose_weights_publicly: boolean;
   slots_snapshot: unknown;
+  effective_at?: Date | string;
+  published_at?: Date | string | null;
+  published_by?: string | null;
+  created_by_admin_id?: number | string | null;
+  updated_by_admin_id?: number | string | null;
+  published_by_admin_id?: number | string | null;
+  change_reason?: string | null;
+  audit_trail?: unknown;
+  created_at?: Date | string;
+  updated_at?: Date | string;
 }
 
 export interface LuckySpinRewardRow {
   id: number;
   config_version?: number | string;
+  label?: string;
   name: string;
   reward_type: string;
   coin_amount: number | string;
   extra_spins?: number | string;
+  voucher_id?: string | null;
   voucher_campaign_code?: string | null;
   probability_weight: number | string;
+  sort_order?: number | string;
   is_active: boolean;
   slot_metadata?: Record<string, unknown> | null;
+  created_at?: Date | string;
+  updated_at?: Date | string;
+}
+
+export interface InsertDraftLuckySpinConfigInput {
+  version: number;
+  name: string;
+  dailyFreeSpins: number;
+  freeSpinEnabled: boolean;
+  paidSpinEnabled: boolean;
+  paidSpinCostCoin: number;
+  dailyPaidSpinLimit: number;
+  exposeWeightsPublicly: boolean;
+  effectiveAt: Date;
+  adminUserId: number;
+  changeReason: string | null;
+  auditTrail: Array<Record<string, unknown>>;
+  now: Date;
+}
+
+export interface UpdateDraftLuckySpinConfigInput {
+  version: number;
+  name: string;
+  dailyFreeSpins: number;
+  freeSpinEnabled: boolean;
+  paidSpinEnabled: boolean;
+  paidSpinCostCoin: number;
+  dailyPaidSpinLimit: number;
+  exposeWeightsPublicly: boolean;
+  effectiveAt: Date;
+  adminUserId: number;
+  changeReason: string | null;
+  auditTrail: Array<Record<string, unknown>>;
+  now: Date;
+}
+
+export interface PublishDraftLuckySpinConfigInput {
+  version: number;
+  slotsSnapshot: Array<Record<string, unknown>>;
+  effectiveAt: Date;
+  adminUserId: number;
+  changeReason: string | null;
+  auditTrail: Array<Record<string, unknown>>;
+  now: Date;
+}
+
+export interface InsertLuckySpinRewardSlotInput {
+  configVersion: number;
+  name: string;
+  rewardType: string;
+  coinAmount: number;
+  extraSpins: number;
+  voucherId: string | null;
+  voucherCampaignCode: string | null;
+  probabilityWeight: number;
+  sortOrder: number;
+  isActive: boolean;
+  slotMetadata: Record<string, unknown>;
+  now: Date;
+}
+
+export interface UpdateLuckySpinRewardSlotInput {
+  id: number;
+  configVersion: number;
+  name: string;
+  rewardType: string;
+  coinAmount: number;
+  extraSpins: number;
+  voucherId: string | null;
+  voucherCampaignCode: string | null;
+  probabilityWeight: number;
+  sortOrder: number;
+  isActive: boolean;
+  slotMetadata: Record<string, unknown>;
+  now: Date;
+}
+
+export interface AdminLuckySpinStatisticsFilters {
+  fromDate: string | null;
+  toDate: string | null;
+  configVersion: number | null;
+  mode: LuckySpinMode | null;
+  rewardType: string | null;
+  page: number;
+  limit: number;
+}
+
+export interface AdminLuckySpinSummaryDbRow {
+  total_spins: number | string;
+  unique_users: number | string;
+  free_spins_count: number | string;
+  paid_spins_count: number | string;
+  total_coins_rewarded: number | string;
+  total_paid_spin_coins_collected: number | string;
+  total_extra_spins_granted: number | string;
+  total_vouchers_issued: number | string;
+  total_none_outcomes: number | string;
+}
+
+export interface AdminLuckySpinTypeBreakdownDbRow {
+  reward_type: string;
+  spin_count: number | string;
+  coins_rewarded: number | string;
+  extra_spins_granted: number | string;
+}
+
+export interface AdminLuckySpinSlotBreakdownDbRow {
+  config_version: number | string;
+  reward_id: number | string | null;
+  reward_name: string | null;
+  reward_type: string;
+  spin_count: number | string;
+  coins_rewarded: number | string;
+  extra_spins_granted: number | string;
+}
+
+export interface AdminLuckySpinDailyStatsDbRow {
+  spin_date: string;
+  total_spins: number | string;
+  unique_users: number | string;
+  free_spins_count: number | string;
+  paid_spins_count: number | string;
+  coins_rewarded: number | string;
+  paid_spin_coins_collected: number | string;
+  extra_spins_granted: number | string;
+  vouchers_issued: number | string;
+  none_outcomes: number | string;
+}
+
+export interface AdminLuckySpinStatisticsDbResult {
+  summary: AdminLuckySpinSummaryDbRow;
+  byRewardType: AdminLuckySpinTypeBreakdownDbRow[];
+  bySlot: AdminLuckySpinSlotBreakdownDbRow[];
+  dailyItems: AdminLuckySpinDailyStatsDbRow[];
+  totalDays: number;
 }
 
 export interface LuckySpinDailyQuotaStats {
@@ -5876,5 +7783,135 @@ export interface InsertVoucherRedemptionInput {
   orderOrUsageRef: string | null;
   idempotencyKey: string | null;
   auditMetadata?: Record<string, unknown>;
+  now: Date;
+}
+
+export interface CoinSettingsRow {
+  id: number | string;
+  version: number | string;
+  status: string;
+  checkin_enabled: boolean;
+  checkin_base_coins: number | string;
+  checkin_milestone_streak_days: number | string;
+  checkin_milestone_coins: number | string;
+  checkin_schedule_days: number | string;
+  referral_enabled: boolean;
+  referral_eligible_stage: string;
+  referral_referrer_reward_coin: number | string;
+  referral_referee_reward_coin: number | string;
+  lucky_spin_free_enabled: boolean;
+  lucky_spin_paid_enabled: boolean;
+  lucky_spin_paid_cost_coin: number | string;
+  lucky_spin_daily_paid_limit: number | string;
+  effective_at: Date | string;
+  updated_by_admin_id: number | string | null;
+  change_reason: string | null;
+  audit_metadata?: Record<string, unknown> | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+export interface InsertCoinSettingsInput {
+  version: number;
+  status: string;
+  checkinEnabled: boolean;
+  checkinBaseCoins: number;
+  checkinMilestoneStreakDays: number;
+  checkinMilestoneCoins: number;
+  checkinScheduleDays: number;
+  referralEnabled: boolean;
+  referralEligibleStage: string;
+  referralReferrerRewardCoin: number;
+  referralRefereeRewardCoin: number;
+  luckySpinFreeEnabled: boolean;
+  luckySpinPaidEnabled: boolean;
+  luckySpinPaidCostCoin: number;
+  luckySpinDailyPaidLimit: number;
+  effectiveAt: Date;
+  updatedByAdminId: number;
+  changeReason: string | null;
+  auditMetadata: Record<string, unknown>;
+  now: Date;
+}
+
+export interface WithdrawalSettingsRow {
+  id: number | string;
+  version: number | string;
+  status: string;
+  enabled: boolean;
+  withdrawable_policy_enabled: boolean;
+  allowed_withdrawable_sources: unknown;
+  min_coin_amount: number | string;
+  max_coin_amount: number | string;
+  daily_max_coin: number | string;
+  daily_max_count: number | string;
+  cooldown_seconds: number | string;
+  auto_reject_enabled: boolean;
+  pending_auto_reject_after_hours: number | string | null;
+  effective_at: Date | string;
+  updated_by_admin_id: number | string | null;
+  change_reason: string | null;
+  audit_metadata?: Record<string, unknown> | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+export interface InsertWithdrawalSettingsInput {
+  version: number;
+  status: string;
+  enabled: boolean;
+  withdrawablePolicyEnabled: boolean;
+  allowedWithdrawableSources: string[];
+  minCoinAmount: number;
+  maxCoinAmount: number;
+  dailyMaxCoin: number;
+  dailyMaxCount: number;
+  cooldownSeconds: number;
+  autoRejectEnabled: boolean;
+  pendingAutoRejectAfterHours: number | null;
+  effectiveAt: Date;
+  updatedByAdminId: number;
+  changeReason: string | null;
+  auditMetadata: Record<string, unknown>;
+  now: Date;
+}
+
+export interface InsertCoinConversionRuleInput {
+  version: number;
+  status: string;
+  enabled: boolean;
+  withdrawablePolicyEnabled: boolean;
+  allowedWithdrawableSources: string[];
+  coinUnit: number;
+  vndUnit: number;
+  roundingMode: string;
+  minCoinAmount: number;
+  maxCoinAmount: number;
+  feeType: string;
+  flatFeeVnd: number;
+  feeBps: number;
+  minNetVnd: number;
+  quoteTtlSeconds: number;
+  autoRejectEnabled: boolean;
+  pendingAutoRejectAfterHours: number | null;
+  effectiveAt: Date;
+  expiresAt: Date | null;
+  updatedByAdminId: number;
+  changeReason: string | null;
+  auditMetadata: Record<string, unknown>;
+  now: Date;
+}
+
+export interface InsertAdminGovernanceAuditLogInput {
+  adminUserId?: number | null;
+  actorType?: string;
+  actorId?: string | null;
+  requestId?: string | null;
+  action: string;
+  entityType: string;
+  entityId: string;
+  beforeData: Record<string, unknown> | null;
+  afterData: Record<string, unknown>;
+  metadata: Record<string, unknown>;
   now: Date;
 }

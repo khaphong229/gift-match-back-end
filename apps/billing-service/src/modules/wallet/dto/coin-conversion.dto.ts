@@ -9,7 +9,7 @@ import {
   Min,
 } from 'class-validator';
 
-export const CONVERSION_ROUNDING_MODES = ['FLOOR'] as const;
+export const CONVERSION_ROUNDING_MODES = ['FLOOR', 'HALF_UP', 'CEIL'] as const;
 export type ConversionRoundingMode = (typeof CONVERSION_ROUNDING_MODES)[number];
 
 export const CONVERSION_FEE_TYPES = ['FLAT', 'BPS', 'FLAT_PLUS_BPS'] as const;

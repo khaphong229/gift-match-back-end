@@ -480,9 +480,7 @@ export class PutVideoRewardSettingsDto {
       'Phiên bản cấu hình đang ACTIVE hiện tại để kiểm tra optimistic lock',
   })
   @IsOptional()
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
+  @Allow()
   expectedVersion?: number;
 
   @ApiProperty({
@@ -499,10 +497,7 @@ export class PutVideoRewardSettingsDto {
     maximum: 10000,
     description: 'Số Coin thưởng cho mỗi lượt xem video hợp lệ (> 0)',
   })
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
-  @Max(10000)
+  @Allow()
   coinPerView!: number;
 
   @ApiProperty({
@@ -511,10 +506,7 @@ export class PutVideoRewardSettingsDto {
     maximum: 3600,
     description: 'Số giây xem tối thiểu để đủ điều kiện nhận thưởng (> 0)',
   })
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
-  @Max(3600)
+  @Allow()
   minWatchSeconds!: number;
 
   @ApiProperty({
@@ -523,10 +515,7 @@ export class PutVideoRewardSettingsDto {
     maximum: 100000,
     description: 'Tổng số Coin thưởng tối đa mỗi ngày từ xem video',
   })
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
-  @Max(100000)
+  @Allow()
   maxCoinPerDay!: number;
 
   @ApiProperty({
@@ -542,7 +531,7 @@ export class PutVideoRewardSettingsDto {
     description: 'Thời điểm hiệu lực của phiên bản cấu hình mới (ISO-8601)',
   })
   @IsOptional()
-  @IsString()
+  @Allow()
   effectiveAt?: string;
 
   @ApiPropertyOptional({

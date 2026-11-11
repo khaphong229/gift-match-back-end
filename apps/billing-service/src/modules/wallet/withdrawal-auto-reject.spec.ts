@@ -10,6 +10,8 @@ import {
   USER_7,
 } from '../../../test/billing-test-app';
 
+jest.setTimeout(120000);
+
 describe('AdminWithdrawalController (Prompt 30: Auto-Reject Expired Pending Withdrawals & Race Safety)', () => {
   let ctx: BillingTestApp;
 

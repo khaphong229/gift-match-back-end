@@ -1,6 +1,9 @@
 import { INestApplication, Type } from '@nestjs/common';
 import request from 'supertest';
 import { BillingAuthModule } from '../src/common/auth/billing-auth.module';
+import { AdminReportingModule } from '../src/modules/admin-reporting/admin-billing-reporting.module';
+import { IntegrationModule } from '../src/modules/integration/integration.module';
+import { JobsModule } from '../src/modules/jobs/jobs.module';
 import { SubscriptionModule } from '../src/modules/subscription/subscription.module';
 import { WalletModule } from '../src/modules/wallet/wallet.module';
 import {
@@ -54,7 +57,15 @@ export async function createModularApp(): Promise<{
   setUserServiceAvailable: (available: boolean) => void;
   userServiceCalls: Array<{ url: string; method?: string; body?: unknown }>;
 }> {
-  return createAppWithMocks({ imports: [SubscriptionModule, WalletModule] });
+  return createAppWithMocks({
+    imports: [
+      IntegrationModule,
+      AdminReportingModule,
+      SubscriptionModule,
+      WalletModule,
+      JobsModule,
+    ],
+  });
 }
 
 export async function createAppWithMocks(options: {

@@ -710,4 +710,11 @@ export class AdminPaymentDetailResponseDto {
 
   @ApiProperty({ example: '2026-11-10T08:15:00.000Z', nullable: true })
   expiresAt!: string | null;
+
+  @ApiPropertyOptional({
+    example: 'billing_db.payment_transaction',
+    description:
+      'Bảng dữ liệu nguồn sự thật (Source of Truth) trong billing_db',
+  })
+  sourceOfTruth?: string;
 }

@@ -1,5 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
+import { redactAdminSensitiveData } from '../../common/utils/admin-redaction.util';
+import {
+  getCurrentAuditRequestId,
+  sanitizeAuditRequestId,
+} from '../../common/utils/audit-request-context.util';
 import { isEncryptedMandateSecret } from '../../common/utils/mandate-crypto.util';
 import { pgErrorCode } from '../wallet/coin-ledger.service';
 import {
@@ -267,8 +272,11 @@ export interface SupportedBankRow {
   source: string;
   enabled: boolean;
   display_order: number | string;
+  note?: string | null;
+  existing_mandate_policy?: string | null;
   version: number | string;
   audit_metadata: Record<string, unknown> | null;
+  audit_trail?: unknown[] | null;
   verified_by: string | null;
   created_by: string | null;
   updated_by: string | null;
@@ -1711,8 +1719,11 @@ export class SubscriptionRepository {
                 source,
                 enabled,
                 display_order,
+                note,
+                existing_mandate_policy,
                 version,
                 audit_metadata,
+                audit_trail,
                 verified_by,
                 created_by,
                 updated_by,
@@ -1726,7 +1737,37 @@ export class SubscriptionRepository {
         bank_bin: String(r.bank_bin),
       }));
     } catch (error: unknown) {
-      if (pgErrorCode(error) !== '42P01') {
+      const code = pgErrorCode(error);
+      if (code === '42703') {
+        const legacyRows: SupportedBankRow[] = await manager.query(
+          `SELECT id,
+                  bank_bin,
+                  bank_code,
+                  bank_name,
+                  short_name,
+                  logo_url,
+                  provider,
+                  provider_supported,
+                  verified_at,
+                  source,
+                  enabled,
+                  display_order,
+                  version,
+                  audit_metadata,
+                  verified_by,
+                  created_by,
+                  updated_by,
+                  created_at,
+                  updated_at
+             FROM supported_bank
+            ORDER BY display_order ASC, bank_bin ASC`,
+        );
+        return legacyRows.map((r) => ({
+          ...r,
+          bank_bin: String(r.bank_bin),
+        }));
+      }
+      if (code !== '42P01') {
         throw error;
       }
       return [...this.fallbackSupportedBanks.values()].sort(
@@ -1758,8 +1799,11 @@ export class SubscriptionRepository {
                 source,
                 enabled,
                 display_order,
+                note,
+                existing_mandate_policy,
                 version,
                 audit_metadata,
+                audit_trail,
                 verified_by,
                 created_by,
                 updated_by,
@@ -1773,11 +1817,237 @@ export class SubscriptionRepository {
       const found = rows[0];
       return found ? { ...found, bank_bin: String(found.bank_bin) } : null;
     } catch (error: unknown) {
-      if (pgErrorCode(error) !== '42P01') {
+      const code = pgErrorCode(error);
+      if (code === '42703') {
+        const legacyRows: SupportedBankRow[] = await manager.query(
+          `SELECT id,
+                  bank_bin,
+                  bank_code,
+                  bank_name,
+                  short_name,
+                  logo_url,
+                  provider,
+                  provider_supported,
+                  verified_at,
+                  source,
+                  enabled,
+                  display_order,
+                  version,
+                  audit_metadata,
+                  verified_by,
+                  created_by,
+                  updated_by,
+                  created_at,
+                  updated_at
+             FROM supported_bank
+            WHERE bank_bin = $1
+            LIMIT 1`,
+          [bankBin],
+        );
+        const found = legacyRows[0];
+        return found ? { ...found, bank_bin: String(found.bank_bin) } : null;
+      }
+      if (code !== '42P01') {
         throw error;
       }
       return this.fallbackSupportedBanks.get(bankBin) ?? null;
     }
+  }
+
+  /**
+   * Tìm bản ghi `supported_bank` theo `id` số nguyên (dành cho Admin CRUD).
+   */
+  async findSupportedBankById(
+    manager: EntityManager,
+    id: number,
+  ): Promise<SupportedBankRow | null> {
+    try {
+      const rows: SupportedBankRow[] = await manager.query(
+        `SELECT id,
+                bank_bin,
+                bank_code,
+                bank_name,
+                short_name,
+                logo_url,
+                provider,
+                provider_supported,
+                verified_at,
+                source,
+                enabled,
+                display_order,
+                note,
+                existing_mandate_policy,
+                version,
+                audit_metadata,
+                audit_trail,
+                verified_by,
+                created_by,
+                updated_by,
+                created_at,
+                updated_at
+           FROM supported_bank
+          WHERE id = $1
+          LIMIT 1`,
+        [id],
+      );
+      const found = rows[0];
+      return found ? { ...found, bank_bin: String(found.bank_bin) } : null;
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42P01') {
+        throw error;
+      }
+      const found = [...this.fallbackSupportedBanks.values()].find(
+        (b) => Number(b.id) === id,
+      );
+      return found ? { ...found, bank_bin: String(found.bank_bin) } : null;
+    }
+  }
+
+  /**
+   * Tạo mới bản ghi `supported_bank` bởi Admin (`POST /admin/direct-debit/banks` hoặc `/sync`).
+   */
+  async insertAdminSupportedBank(
+    manager: EntityManager,
+    params: {
+      bankBin: string;
+      bankCode: string;
+      bankName: string;
+      shortName: string | null;
+      logoUrl: string | null;
+      provider: string;
+      providerSupported: boolean;
+      verifiedAt: Date | null;
+      source: string;
+      enabled: boolean;
+      displayOrder: number;
+      note: string | null;
+      existingMandatePolicy: string;
+      auditMetadata: Record<string, unknown>;
+      auditTrail: unknown[];
+      verifiedBy: string | null;
+      createdBy: string;
+      updatedBy: string;
+      now: Date;
+    },
+  ): Promise<SupportedBankRow> {
+    const rows: SupportedBankRow[] = await manager.query(
+      `INSERT INTO supported_bank
+         (bank_bin, bank_code, bank_name, short_name, logo_url, provider, provider_supported,
+          verified_at, source, enabled, display_order, note, existing_mandate_policy,
+          version, audit_metadata, audit_trail, verified_by, created_by, updated_by, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7,
+               $8, $9, $10, $11, $12, $13,
+               1, $14::jsonb, $15::jsonb, $16, $17, $18, $19, $19)
+       RETURNING id, bank_bin, bank_code, bank_name, short_name, logo_url, provider,
+                 provider_supported, verified_at, source, enabled, display_order, note,
+                 existing_mandate_policy, version, audit_metadata, audit_trail,
+                 verified_by, created_by, updated_by, created_at, updated_at`,
+      [
+        params.bankBin,
+        params.bankCode,
+        params.bankName,
+        params.shortName,
+        params.logoUrl,
+        params.provider,
+        params.providerSupported,
+        params.verifiedAt,
+        params.source,
+        params.enabled,
+        params.displayOrder,
+        params.note,
+        params.existingMandatePolicy,
+        JSON.stringify(params.auditMetadata),
+        JSON.stringify(params.auditTrail),
+        params.verifiedBy,
+        params.createdBy,
+        params.updatedBy,
+        params.now,
+      ],
+    );
+    return {
+      ...rows[0],
+      bank_bin: String(rows[0].bank_bin),
+    };
+  }
+
+  /**
+   * Cập nhật bản ghi `supported_bank` với khoá lạc quan `WHERE id = $1 AND version = $2`.
+   * Trả `null` nếu không khớp `expectedVersion` (stale version / concurrent update).
+   */
+  async updateAdminSupportedBankWithVersion(
+    manager: EntityManager,
+    params: {
+      id: number;
+      expectedVersion: number;
+      bankCode: string;
+      bankName: string;
+      shortName: string | null;
+      logoUrl: string | null;
+      provider: string;
+      providerSupported: boolean;
+      verifiedAt: Date | null;
+      source: string;
+      enabled: boolean;
+      displayOrder: number;
+      note: string | null;
+      existingMandatePolicy: string;
+      auditMetadata: Record<string, unknown>;
+      auditTrail: unknown[];
+      verifiedBy: string | null;
+      updatedBy: string;
+      now: Date;
+    },
+  ): Promise<SupportedBankRow | null> {
+    const rows: SupportedBankRow[] = await manager.query(
+      `UPDATE supported_bank
+          SET bank_code = $3,
+              bank_name = $4,
+              short_name = $5,
+              logo_url = $6,
+              provider = $7,
+              provider_supported = $8,
+              verified_at = $9,
+              source = $10,
+              enabled = $11,
+              display_order = $12,
+              note = $13,
+              existing_mandate_policy = $14,
+              audit_metadata = $15::jsonb,
+              audit_trail = $16::jsonb,
+              verified_by = $17,
+              updated_by = $18,
+              version = version + 1,
+              updated_at = $19
+        WHERE id = $1
+          AND version = $2
+        RETURNING id, bank_bin, bank_code, bank_name, short_name, logo_url, provider,
+                  provider_supported, verified_at, source, enabled, display_order, note,
+                  existing_mandate_policy, version, audit_metadata, audit_trail,
+                  verified_by, created_by, updated_by, created_at, updated_at`,
+      [
+        params.id,
+        params.expectedVersion,
+        params.bankCode,
+        params.bankName,
+        params.shortName,
+        params.logoUrl,
+        params.provider,
+        params.providerSupported,
+        params.verifiedAt,
+        params.source,
+        params.enabled,
+        params.displayOrder,
+        params.note,
+        params.existingMandatePolicy,
+        JSON.stringify(params.auditMetadata),
+        JSON.stringify(params.auditTrail),
+        params.verifiedBy,
+        params.updatedBy,
+        params.now,
+      ],
+    );
+    const updated = rows[0];
+    return updated ? { ...updated, bank_bin: String(updated.bank_bin) } : null;
   }
 
   /**
@@ -3188,13 +3458,14 @@ export class SubscriptionRepository {
   }
 
   /**
-   * Ghi log kiểm toán bất biến vào bảng `billing_audit_log` (M005) khi Admin thay đổi gói Subscription.
+   * Ghi log kiểm toán bất biến vào bảng `billing_audit_log` (M005) khi Admin thay đổi gói Subscription / ngân hàng Direct Debit.
    */
   async insertBillingAuditLog(
     manager: EntityManager,
     params: {
       actorType: string;
       actorId: string;
+      requestId?: string | null;
       action: string;
       entityType: string;
       entityId: string;
@@ -3204,20 +3475,31 @@ export class SubscriptionRepository {
       now: Date;
     },
   ): Promise<void> {
+    const resolvedRequestId =
+      sanitizeAuditRequestId(params.requestId) ??
+      sanitizeAuditRequestId(params.metadata?.requestId) ??
+      getCurrentAuditRequestId();
+    const redactedBefore = params.beforeData
+      ? redactAdminSensitiveData(params.beforeData)
+      : null;
+    const redactedAfter = redactAdminSensitiveData(params.afterData);
+    const redactedMeta = redactAdminSensitiveData(params.metadata);
+
     try {
       await manager.query(
         `INSERT INTO billing_audit_log
-           (actor_type, actor_id, action, entity_type, entity_id, before_data, after_data, metadata, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9)`,
+           (actor_type, actor_id, action, entity_type, entity_id, request_id, before_data, after_data, metadata, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb, $10)`,
         [
           params.actorType,
           params.actorId,
           params.action,
           params.entityType,
           params.entityId,
-          params.beforeData ? JSON.stringify(params.beforeData) : null,
-          JSON.stringify(params.afterData),
-          JSON.stringify(params.metadata),
+          resolvedRequestId,
+          redactedBefore ? JSON.stringify(redactedBefore) : null,
+          JSON.stringify(redactedAfter),
+          JSON.stringify(redactedMeta),
           params.now,
         ],
       );

@@ -1,22 +1,110 @@
-# SVC-5: Billing & Coin Service Context (`apps/billing-service`)
+# SVC-5: Billing & Gift Coin Service Context (`apps/billing-service`)
 
-Kế thừa quy tắc gốc tại [`../../CLAUDE.md`](../../CLAUDE.md) và hướng dẫn tại [`../../docs/services-guide.md`](../../docs/services-guide.md).
+Kế thừa quy tắc toàn dự án tại [`../../CLAUDE.md`](../../CLAUDE.md), [`../../docs/project-rules.md`](../../docs/project-rules.md) và [`../../docs/services-guide.md`](../../docs/services-guide.md). Báo cáo nghiệm thu đầy đủ Prompts 00–40 xem tại [`./IMPLEMENTATION_REPORT.md`](./IMPLEMENTATION_REPORT.md).
 
-## Vai trò & Phạm vi dữ liệu
-- **Phụ trách**: **Phúc** (`M09 Thanh toán gói Subscription VietQR SePay/PayOS` + `M10 Ví Gift Coin, Điểm danh Streak, Lucky Spin`).
-- **Cổng mặc định**: `3005` (`BILLING_SERVICE_PORT`) — **Database riêng**: `billing_db`.
-- **Các bảng thuộc quyền sở hữu của `billing_db`**: `subscription_plan`, `user_subscription`, `payment_transaction`, `user_wallet`, `coin_ledger`, `daily_checkin`, `product_view_session`, `lucky_spin_reward`, `lucky_spin_log`.
-- **File chính**: `src/billing.module.ts` (root), `src/main.ts`, `src/billing-health.controller.ts` (`GET /health`).
-  - `src/modules/subscription/*`: `SubscriptionController` (`/api/v1/subscriptions/*`), `PaymentWebhookController` (`/api/v1/payments/webhook`), `SubscriptionService`, DTO, entity.
-  - `src/modules/wallet/*`: `WalletController` (`/api/v1/wallet/*`), `WalletService`, DTO, entity.
-  - `src/common/{guards,decorators,utils}`: JWT/ADMIN/SERVICE/webhook guard; `src/database/*`: TypeORM, migration.
-  - Tài liệu: `docs/MIGRATIONS.md`, `docs/SECURITY.md`. Regression hợp đồng: `test/billing-contract.regression.spec.ts`.
+---
 
-## Quy tắc nghiệp vụ & Giao tiếp liên Service
-- **Rule 4xx bắt buộc**:
-  - Điểm danh 2 lần trong cùng 1 ngày -> trả lỗi `409 Conflict` (`ALREADY_CHECKED_IN_TODAY`).
-  - Trừ Coin khi `coinBalance < amount` -> trả lỗi `400 Bad Request` (`INSUFFICIENT_COIN_BALANCE`).
-  - Mua trùng gói VIP đang kích hoạt -> trả lỗi `409 Conflict` (`PLAN_ALREADY_ACTIVE`).
-- **Chống xử lý trùng (Idempotency) & Hoàn tác Saga**:
-  - Mọi giao dịch cộng/trừ/hoàn Coin và Webhook thanh toán bắt buộc kiểm tra `idempotencyKey` (hoặc `providerTxId`) để không cộng/trừ trùng lặp khi nhận request retry.
-  - Khi nhận thanh toán gói VIP thành công (`POST /api/v1/payments/webhook`), gọi sang `SVC-1 (user-service)` (`PATCH /api/v1/internal/users/:userId/subscription-tier`) để nâng giới hạn hồ sơ người nhận lên 50.
+## 1. Vai trò, Ranh giới Sở hữu & Kiến trúc Cốt lõi
+
+- **Phụ trách**: **Phúc** (`SVC-5: Billing & Gift Coin Service` — Modules `M09` & `M10`).
+- **Cổng mặc định**: `3005` (`BILLING_SERVICE_PORT`, tự bảo vệ không bị ghi đè bởi `APP_PORT=3001` của `SVC-1`).
+- **Database độc lập (`Database-per-Service`)**: `billing_db` (`BILLING_DATABASE_NAME=billing_db`, khóa cứng `synchronize: false` và `dropSchema: false`, lịch sử migration lưu tại `billing_migrations`).
+- **Cô lập dữ liệu tuyệt đối**:
+  - **CẤM** SQL `JOIN` chéo sang `user_db`, `catalog_db`, `matching_db`, `reminder_db` và **CẤM** khai báo `@ManyToOne` / ORM relation tới Entity của service khác.
+  - Mọi khóa liên kết ngoài (`user_id`, `recipient_id`, `product_id`) lưu dạng scalar (`INT` / `INT[]`) kèm cột `_snapshot` JSONB bất biến.
+  - Mọi giao tiếp HTTP liên service (`SVC-1..4`) **bắt buộc** đi qua `ResilientHttpService` (`@app/common`); kết nối ra cổng thanh toán ngoài (`Tingee`) đi qua `TingeeClient` + `TingeeGatewaySigner`/`TingeeDirectDebitSigner` (`HMAC-SHA512`) riêng biệt.
+
+---
+
+## 2. Cấu trúc Thư mục & Danh sách File Chính
+
+- **Bootstrap & Root**:
+  - `src/main.ts` — Khởi chạy microservice cổng `3005`, gắn Swagger `/docs` (`/docs/json`, `/docs/yaml`) và loại trừ `/health` khỏi tiền tố `/api/v1`.
+  - `src/billing.module.ts` — Root module kết nối `ConfigModule`, `TypeOrmModule`, `BillingHttpModule`, `PaymentAdaptersModule`, `IntegrationModule`, `AdminReportingModule`, `SubscriptionModule`, `WalletModule`, `JobsModule` và chụp `rawBody` cho webhook.
+  - `src/billing-health.controller.ts` — `GET /health` (`VERSION_NEUTRAL`, ngoài `/api/v1`) kiểm tra kết nối thật tới `billing_db` và trạng thái Circuit Breaker.
+- **Cấu hình, Bảo mật & Tiện ích dùng chung (`src/config`, `src/common`, `src/database`)**:
+  - `src/config/{app,database,security,tingee}.config.ts` — Xác thực biến môi trường fail-closed khi khởi động.
+  - `src/common/guards/{jwt-auth,roles-ownership,service-auth,webhook-signature}.guard.ts` & `webhook-verifiers.ts` — Xác thực JWT HS256 (`USER`/`ADMIN`), token nội bộ theo dịch vụ (`SERVICE`) và chữ ký HMAC (`TINGEE`/`SEPAY`/`PAYOS`).
+  - `src/common/utils/{mandate-crypto,log-mask,admin-redaction,structured-logger,return-url,date,numeric.transformer}.ts` — Mã hóa `AES-256-GCM` (`enc:v1:...`), che PII/secret trên log & API Admin, chống SSRF/open-redirect, lịch ngày `Asia/Ho_Chi_Minh`.
+  - `src/database/{typeorm-config.service,data-source,migration-helpers}.ts` & `src/database/migrations/1794096000000..1794096000022-*.ts` — 23 migrations chỉ mở rộng (`M001..M023`), có precheck dữ liệu và chặn `down` khi đã có dữ liệu.
+- **Module M09 — Gói Dịch Vụ, VietQR & Direct Debit (`src/modules/subscription`, `src/modules/tingee`, `src/modules/payments`)**:
+  - `subscription.controller.ts` (gồm `SubscriptionController`, `PaymentWebhookController`, `InternalSubscriptionController`, `AdminPaymentController`, `AdminSubscriptionPlanController`, `AdminDirectDebitBankController`), `subscription.service.ts`, `subscription.repository.ts`, `tingee-webhook.router.ts`, `payment-provider.adapter.ts`.
+  - `tingee/{tingee.client,tingee-signer,tingee-http.transport,tingee.errors,tingee.types}.ts` & `payments/adapters/{tingee-payment-gateway,tingee-direct-debit,tingee-error.mapper}.ts`.
+- **Module M10 — Ví Gift Coin, Nhiệm vụ, Quy đổi, Rút tiền & Voucher (`src/modules/wallet`)**:
+  - Controllers: `wallet.controller.ts`, `reward-video.controller.ts`, `referral.controller.ts`, `voucher.controller.ts`, `admin-coin-governance.controller.ts`, `admin-lucky-spin.controller.ts`, `admin-reward-video.controller.ts`, `admin-withdrawal.controller.ts`, `admin-voucher.controller.ts`.
+  - Core: `coin-ledger.service.ts`, `wallet.service.ts`, `wallet.repository.ts`, `checkin-reward-policy.ts`, `recipient-completed-consumer.adapter.ts`.
+- **Tích hợp Bền vững, Tác vụ Nền & Báo cáo Quản trị (`src/modules/integration`, `src/modules/jobs`, `src/modules/admin-reporting`)**:
+  - `durable-inbox.service.ts`, `durable-outbox.service.ts`, `billing-monitoring.service.ts`.
+  - `billing-jobs.controller.ts`, `billing-jobs.service.ts`, `billing-distributed-lock.service.ts`, `billing-reconciliation.service.ts`.
+  - `admin-billing-reporting.{controller,service,repository}.ts`.
+- **Kiểm thử & Tài liệu chuyên sâu (`test/`, `docs/`)**:
+  - `test/billing-test-app.ts`, `test/billing-contract.regression.spec.ts`, `test/billing-full-flow.e2e.spec.ts`, `test/billing-concurrency-failure.e2e.spec.ts`, `test/billing-final-verification.spec.ts`, `test/billing-full-flow.postgres.integration.spec.ts`, `test/tingee-uat.smoke.spec.ts` + 46 suites `src/**/*.spec.ts`.
+  - `docs/{MIGRATIONS,SECURITY,OPERATIONS_RESILIENCE,SUBSCRIPTION_RECONCILIATION,E2E_CONCURRENCY_TEST_MATRIX}.md`, `AUDIT_P00_P15_PROJECT_RULES.md`, `IMPLEMENTATION_REPORT.md`.
+
+---
+
+## 3. Tổng quan 105 REST Endpoints theo Nhóm Yêu cầu
+
+Tổng cộng **105 endpoints** (`1` `GET /health` ngoài `/api/v1` + `104` endpoints dưới `/api/v1/*`), 100% có `@ApiTags` và `@ApiOperation` tiếng Việt, 0 route trùng lặp:
+
+| Nhóm Requirement | Số lượng | Đường dẫn chính | Actor / Guard |
+|---|---:|---|---|
+| **Health & OpenAPI** | `1` (+ `/docs`) | `GET /health` (ngoài `/api/v1`), `GET /docs`, `GET /docs/json` | Public |
+| **`S01–S16` (+ Webhooks)** | `19` | `/api/v1/subscriptions/{plans,me,checkout,checkout/:orderId,direct-debit/*,trial,change-plan,cancel,auto-renew,payment-method}`, `/api/v1/payments/{history,:paymentId/receipt,:paymentId/status,tingee/*,webhook}` | Public / `@UserOwned` / `@UserAuth` / `@SignedWebhook` |
+| **`W01–W07`** | `10` | `/api/v1/wallet`, `/ledger`, `/checkin/status`, `/checkin`, `/lucky-spin/{config,rewards,history}`, `POST /lucky-spin`, `/product-views/{start,:sessionId/complete}` | Public (config/rewards) / `@UserOwned` / `@UserAuth` |
+| **`V01–V05`** | `5` | `GET /api/v1/videos/feed`, `POST /videos/:videoId/view-sessions`, `POST /videos/view-sessions/:sessionId/{heartbeat,claim}`, `GET /wallet/video-rewards/status` | Public (`feed`) / `@UserAuth` |
+| **`R01–R03`** | `3` | `GET /api/v1/referrals/me`, `POST /referrals/apply`, `GET /referrals/history` | `@UserAuth` |
+| **`C01–C02`** | `2` | `GET /api/v1/wallet/conversion-rate`, `POST /api/v1/wallet/conversion/quote` | `@UserAuth` |
+| **`B01–B03`** | `3` | `GET / POST / DELETE /api/v1/wallet/bank-accounts(/:id)` | `@UserAuth` |
+| **`X01–X03`** | `3` | `POST / GET /api/v1/wallet/withdrawals`, `GET /wallet/withdrawals/:id` | `@UserAuth` |
+| **`Q01–Q04`** | `4` | `GET /api/v1/vouchers`, `GET /vouchers/me`, `GET /vouchers/:id`, `POST /vouchers/:id/redeem` | Public / `@UserAuth` |
+| **`D5` (Internal/Saga)** | `5` | `POST /api/v1/wallet/{deduct,refund,events/recipient-completed}`, `POST /internal/referrals/eligible-event`, `POST /internal/subscriptions/renew` (+ outbound `PATCH /api/v1/internal/users/:userId/subscription-tier` sang `SVC-1`) | `@ServiceOnly` / `@ServiceAuth` |
+| **`A01–A42` + Ops Addenda** | `50` | `/api/v1/admin/{subscription-plans,direct-debit/banks,coin-settings,coin-conversion-rules,withdrawal-settings,lucky-spin/*,reward-videos,video-reward-settings,withdrawals/*,vouchers/*,voucher-redemptions,payments,subscriptions,referrals,wallet/ledger,billing/*}` | `@AdminAuth` |
+
+> Danh mục chi tiết từng endpoint (Method, Path, DTO, Error Codes, Gateway status) xem tại Mục 4 & Mục 5 của [`./IMPLEMENTATION_REPORT.md`](./IMPLEMENTATION_REPORT.md).
+
+---
+
+## 4. Bảng Dữ liệu (`billing_db`) & 23 Safe Migrations (`M001..M023`)
+
+- **9 bảng gốc (`init-multi-db.sql`)**: `subscription_plan`, `user_subscription`, `payment_transaction`, `user_wallet`, `coin_ledger`, `daily_checkin`, `lucky_spin_reward`, `lucky_spin_log`, `product_view_session` (+ `coin_package_order` bảo toàn DDL).
+- **17 bảng mở rộng qua Migrations `M001..M023`**: `idempotency_record`, `coin_reservation`, `inbox_message`, `outbox_event`, `billing_audit_log` (append-only trigger), `supported_bank`, `direct_debit_mandate`, `subscription_renewal_attempt`, `lucky_spin_config`, `video_reward_settings`, `reward_video`, `reward_video_session`, `referral_reward_config`, `referral_code_mapping`, `referral_reward_record`, `coin_conversion_rule`, `coin_conversion_quote`, `user_bank_account`, `coin_withdrawal_request`, `coin_payout_transaction`, `withdrawal_auto_reject_job_lease`, `voucher`, `voucher_code`, `user_voucher`, `voucher_redemption`, `coin_settings`, `withdrawal_settings`, `billing_failed_event_queue`, `billing_job_lock`, `billing_job_execution_log`.
+- **2 view đối soát chỉ đọc (`M006`)**: `v_billing_wallet_reconciliation`, `v_billing_payment_reconciliation`.
+- **Bất biến ví & sổ cái**: `coin_balance = available_coin + locked_coin` (`available_coin` là cột `GENERATED ALWAYS`), `coin_ledger.amount <> 0`, thao tác `LOCK`/`UNLOCK` ghi qua `coin_reservation` (không tạo dòng ledger `0`), mọi cập nhật số dư khóa dòng `SELECT ... FOR UPDATE`.
+
+---
+
+## 5. Danh mục Biến Môi trường (Chỉ nêu tên biến — KHÔNG lưu giá trị bí mật)
+
+- **Cổng & Ứng dụng**: `NODE_ENV`, `BILLING_SERVICE_PORT` (`3005`), `BILLING_HEALTH_DB_TIMEOUT_MS`, `BILLING_RETURN_URL_ALLOWED_HOSTS`, `BILLING_REWARD_VIDEO_ALLOWED_HOSTS`, `BILLING_BACKGROUND_WORKERS_ENABLED`.
+- **Database (`billing_db`)**: `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_USERNAME`, `DATABASE_PASSWORD`, `BILLING_DATABASE_NAME` (`billing_db`), `BILLING_DATABASE_MIGRATIONS_RUN` (`false`), `BILLING_DATABASE_MAX_CONNECTIONS`, `BILLING_DATABASE_CONNECT_TIMEOUT_MS`, `BILLING_DATABASE_STATEMENT_TIMEOUT_MS`, `DATABASE_SSL_ENABLED`, `DATABASE_REJECT_UNAUTHORIZED`, `DATABASE_CA`, `DATABASE_KEY`, `DATABASE_CERT`.
+- **Xác thực, Nội bộ & Mã hóa At-Rest (`AES-256-GCM`)**: `AUTH_JWT_SECRET`, `BILLING_INTERNAL_SERVICE_TOKENS`, `BILLING_OUTBOUND_SERVICE_TOKEN`, `BILLING_ALLOW_LEGACY_UNAUTHENTICATED_SERVICE_CALLS` (chỉ local dev), `BILLING_MANDATE_ENCRYPTION_KEY`, `BILLING_BANK_ACCOUNT_ENCRYPTION_KEY`, `BILLING_VOUCHER_ENCRYPTION_KEY`.
+- **Liên kết Microservices**: `USER_SERVICE_URL` (`:3001`), `CATALOG_SERVICE_URL` (`:3002`), `MATCHING_SERVICE_URL` (`:3003`), `REMINDER_SERVICE_URL` (`:3004`), `BILLING_SERVICE_URL` (`:3005`), `BILLING_SVC4_NOTIFICATION_CONTRACT_ENABLED`.
+- **Provider Thanh toán (`Tingee` / `SePay` / `PayOS`)**: `TINGEE_ENV` (`uat` | `production`), `TINGEE_BASE_URL`, `TINGEE_API_VERSION`, `TINGEE_ALLOWED_HOSTS`, `TINGEE_CLIENT_ID`, `TINGEE_SECRET_TOKEN`, `TINGEE_TIMEOUT_MS`, `TINGEE_MAX_RETRIES`, `SEPAY_WEBHOOK_API_KEY`, `SEPAY_MERCHANT_API_KEY`, `PAYOS_CHECKSUM_KEY`, `PAYOS_API_KEY`, `BILLING_WEBHOOK_MAX_BODY_BYTES`, `BILLING_WEBHOOK_MAX_AGE_SECONDS`, `BILLING_WEBHOOK_MAX_FUTURE_SKEW_SECONDS`.
+- **Cổng Phê duyệt Chính sách Rủi ro Cao (Fail-Closed mặc định `false`)**: `BILLING_TRIAL_ENABLED`, `BILLING_CHANGE_PLAN_PRORATION_POLICY`, `BILLING_PAID_SPIN_POLICY_APPROVED`, `BILLING_VIDEO_REWARD_POLICY_APPROVED`, `BILLING_REFERRAL_REWARD_POLICY_APPROVED`, `BILLING_WITHDRAWABLE_POLICY_ENABLED`, `BILLING_WITHDRAWAL_POLICY_APPROVED`, `BILLING_PROMO_CASHOUT_POLICY_APPROVED`.
+
+---
+
+## 6. Lệnh Kiểm chứng, Triển khai & Handoff Nhanh
+
+```powershell
+# 1. Kiểm tra ESLint (chỉ fix trong phạm vi Billing) & kiểm tra toàn repo
+npx eslint --fix "apps/billing-service/**/*.ts"
+npm run lint
+
+# 2. Biên dịch riêng Billing và toàn bộ 6 ứng dụng
+npm run build:billing
+npm run build
+
+# 3. Chạy toàn bộ Unit / Contract / Full-Flow / Concurrency / Final Verification Tests
+npm test
+
+# 4. Chạy Migration an toàn cho billing_db (Windows PowerShell bắt buộc dùng npm.cmd)
+npm.cmd run typeorm -- --dataSource=apps/billing-service/src/database/data-source.ts migration:show
+npm.cmd run typeorm -- --dataSource=apps/billing-service/src/database/data-source.ts migration:run
+```
+
+- **Lưu ý cho Frontend (FE) & Gateway**:
+  - Mọi request của người dùng gửi `Authorization: Bearer <accessToken>` (không tự dựa vào `x-user-id` giả mạo); các thao tác ghi tiền/Coin/Voucher/Rút tiền nên kèm `Idempotency-Key` (UUID v4).
+  - Sau khi thanh toán VietQR hoặc ủy quyền Direct Debit, FE **không bao giờ** tự kích hoạt gói từ `returnUrl`; luôn gọi `GET /api/v1/subscriptions/checkout/:orderId`, `GET /api/v1/payments/:paymentId/status` hoặc `GET /api/v1/subscriptions/direct-debit/status` để nhận trạng thái đã xác thực từ DB/webhook.
+  - Các nhóm route `/api/v1/videos/*`, `/api/v1/referrals/*`, `/api/v1/vouchers/*` và `/api/v1/admin/*` cần **Phong** bổ sung vào bảng định tuyến `apps/api-gateway` trước khi FE gọi qua cổng `:8080` (xem chi tiết tại [`./IMPLEMENTATION_REPORT.md`](./IMPLEMENTATION_REPORT.md)).

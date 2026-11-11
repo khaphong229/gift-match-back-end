@@ -1,5 +1,7 @@
 import { Module } from '@nestjs/common';
 import { BillingAuthModule } from '../../common/auth/billing-auth.module';
+import { AdminCoinGovernanceController } from './admin-coin-governance.controller';
+import { AdminLuckySpinController } from './admin-lucky-spin.controller';
 import { AdminRewardVideoController } from './admin-reward-video.controller';
 import { AdminVoucherController } from './admin-voucher.controller';
 import { AdminWithdrawalController } from './admin-withdrawal.controller';
@@ -20,6 +22,8 @@ import { WalletService } from './wallet.service';
   imports: [BillingAuthModule],
   controllers: [
     WalletController,
+    AdminCoinGovernanceController,
+    AdminLuckySpinController,
     AdminRewardVideoController,
     AdminWithdrawalController,
     AdminVoucherController,

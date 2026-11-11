@@ -9,11 +9,13 @@ import {
   NotFoundException,
   Optional,
   ServiceUnavailableException,
+  UnprocessableEntityException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
 import { getServiceUrl, ResilientHttpService } from '@app/common';
+import { redactAdminSensitiveData } from '../../common/utils/admin-redaction.util';
 import {
   decryptMandateSecret,
   encryptMandateSecret,
@@ -30,7 +32,10 @@ import { VerifiedWebhookContext } from '../../common/guards/billing-request.type
 import { constantTimeEqualString } from '../../common/guards/guard.util';
 import { sha256Hex } from '../../common/guards/webhook-verifiers';
 import { BillingConfig } from '../../config/billing-config.type';
-import { TingeeDirectDebitAdapter } from '../payments/adapters/tingee-direct-debit.adapter';
+import {
+  TingeeCertifiedDirectDebitBankFeedItem,
+  TingeeDirectDebitAdapter,
+} from '../payments/adapters/tingee-direct-debit.adapter';
 import { pgErrorCode } from '../wallet/coin-ledger.service';
 import {
   CheckoutOrderDetailResponseDto,
@@ -55,13 +60,28 @@ import {
   TingeeGatewayWebhookResponseDto,
 } from './dto/tingee-gateway-webhook.dto';
 import {
+  DirectDebitExistingMandatePolicy,
   DirectDebitSupportedBankItemDto,
   DirectDebitSupportedBanksResponseDto,
   evaluateSupportedBankEligibility,
+  isCertifiedDirectDebitSource,
+  isForbiddenBankingVaSourceOrEndpoint,
+  isValidBankLogoUrl,
   normalizeBankBinString,
   SupportedBankEligibilityOptions,
   SupportedBankSource,
 } from './dto/direct-debit-bank.dto';
+import {
+  AdminCreateDirectDebitBankDto,
+  AdminDirectDebitBankAuditEntryDto,
+  AdminDirectDebitBankItemDto,
+  AdminDirectDebitBankListResponseDto,
+  AdminDirectDebitSyncMode,
+  AdminListDirectDebitBanksQueryDto,
+  AdminSyncDirectDebitBanksDto,
+  AdminSyncDirectDebitBanksResponseDto,
+  AdminUpdateDirectDebitBankDto,
+} from './dto/admin-direct-debit-bank.dto';
 import {
   AuthorizeDirectDebitMandateDto,
   AuthorizeDirectDebitMandateResponseDto,
@@ -118,6 +138,7 @@ import {
   CheckoutPaymentMethod,
   normalizePaymentMethod,
   normalizePaymentProvider,
+  ProviderVerificationStatus,
   SupportedPaymentProvider,
 } from './payment-provider.adapter';
 import { TingeeWebhookRouter } from './tingee-webhook.router';
@@ -420,6 +441,13 @@ export class SubscriptionService {
   private readonly providerAdapter: BillingPaymentProviderAdapter;
   private readonly webhookRouter = new TingeeWebhookRouter();
   private readonly subscriptionRenewalLocks = new Map<number, Promise<void>>();
+  private readonly adminBankSyncIdempotencyCache = new Map<
+    string,
+    {
+      fingerprint: string;
+      response: AdminSyncDirectDebitBanksResponseDto;
+    }
+  >();
 
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
@@ -784,6 +812,9 @@ export class SubscriptionService {
   async assertSupportedDirectDebitBank(
     bankBinInput: unknown,
     manager?: EntityManager,
+    options?: {
+      forExistingActiveMandateRenewal?: boolean;
+    },
   ): Promise<DirectDebitSupportedBankItemDto> {
     const normalizedBin = normalizeBankBinString(bankBinInput);
     if (!normalizedBin) {
@@ -808,9 +839,26 @@ export class SubscriptionService {
       });
     }
 
-    const options = this.resolveSupportedBankEligibilityOptions();
-    const check = evaluateSupportedBankEligibility(row, options);
+    const eligibilityOptions = this.resolveSupportedBankEligibilityOptions();
+    const check = evaluateSupportedBankEligibility(row, eligibilityOptions);
     if (!check.eligible) {
+      const existingMandatePolicy = this.normalizeExistingMandatePolicy(
+        row.existing_mandate_policy,
+      );
+      const inMerchantWhitelist =
+        !Array.isArray(eligibilityOptions.merchantWhitelistBins) ||
+        eligibilityOptions.merchantWhitelistBins.length === 0 ||
+        eligibilityOptions.merchantWhitelistBins.includes(normalizedBin);
+
+      if (
+        options?.forExistingActiveMandateRenewal === true &&
+        check.reasonCode === 'ADMIN_DISABLED' &&
+        existingMandatePolicy === 'ALLOW_EXISTING_ACTIVE_MANDATES' &&
+        inMerchantWhitelist
+      ) {
+        return this.mapSupportedBankRowToDto(row);
+      }
+
       throw new BadRequestException({
         errorCode: 'UNSUPPORTED_DIRECT_DEBIT_BANK',
         reasonCode: check.reasonCode,
@@ -3626,6 +3674,308 @@ export class SubscriptionService {
     });
   }
 
+  /**
+   * Đối soát an toàn một giao dịch `PENDING` từ background job (`PAYMENT_RECONCILIATION` / `STUCK_PENDING`):
+   * - Không bao giờ ghi đè giao dịch đã ở trạng thái `PAID` / `PAID_PENDING_SYNC` / terminal.
+   * - Nếu provider báo `SUCCESS` nhưng thiếu `providerTxId` hoặc lệch `amountPaid` so với `amount`: ghi conflict đối soát, KHÔNG tự động kích hoạt gói.
+   * - Nếu provider báo `UNAVAILABLE` (timeout / 5xx / mất kết nối): giữ nguyên `PENDING` để job lần sau kiểm tra lại, tuyệt đối không đánh dấu `EXPIRED`.
+   * - Nếu đơn đã quá `expires_at` và `allowExpirePastDeadline === true`: chỉ chuyển sang `EXPIRED` khi provider xác thực đơn vẫn ở trạng thái `PENDING` (`verified === true`).
+   */
+  async reconcileSinglePendingPayment(
+    orderIdOrCode: string,
+    options?: {
+      sourceJob?: string;
+      allowExpirePastDeadline?: boolean;
+      now?: Date;
+    },
+  ): Promise<{
+    orderId: string;
+    orderCode: string;
+    userId: number;
+    previousStatus: string;
+    finalStatus: string;
+    providerStatus: ProviderVerificationStatus;
+    verified: boolean;
+    outcome:
+      | 'ACTIVATED_PAID'
+      | 'MARKED_TERMINAL_FROM_PROVIDER'
+      | 'EXPIRED_PAST_DEADLINE'
+      | 'KEPT_PENDING_PROVIDER_UNAVAILABLE'
+      | 'KEPT_PENDING_NOT_DUE_OR_UNCONFIRMED'
+      | 'CONFLICT_RECORDED'
+      | 'SKIPPED_ALREADY_TERMINAL_OR_PAID';
+    subscriptionId: number | null;
+    conflictReason: string | null;
+  }> {
+    const trimmed = orderIdOrCode.trim();
+    const now = options?.now ?? new Date();
+    const sourceJob = options?.sourceJob ?? 'PAYMENT_RECONCILIATION_JOB';
+    const manager = this.dataSource.manager;
+
+    const tx = await this.subscriptionRepository.findPaymentByOrderIdOrCode(
+      manager,
+      trimmed,
+    );
+    if (!tx) {
+      throw new NotFoundException({
+        errorCode: 'CHECKOUT_ORDER_NOT_FOUND',
+        message: `Không tìm thấy lệnh thanh toán '${trimmed}' để đối soát.`,
+      });
+    }
+
+    const previousStatus = tx.status.trim().toUpperCase();
+    const existingSubId =
+      tx.subscription_id !== null && tx.subscription_id !== undefined
+        ? Number(tx.subscription_id)
+        : null;
+
+    if (previousStatus !== 'PENDING') {
+      return {
+        orderId: tx.id,
+        orderCode: tx.order_code,
+        userId: Number(tx.user_id),
+        previousStatus,
+        finalStatus: previousStatus,
+        providerStatus:
+          previousStatus === 'PAID' || previousStatus === 'PAID_PENDING_SYNC'
+            ? 'SUCCESS'
+            : previousStatus === 'FAILED'
+              ? 'FAILED'
+              : 'EXPIRED',
+        verified: true,
+        outcome: 'SKIPPED_ALREADY_TERMINAL_OR_PAID',
+        subscriptionId: existingSubId,
+        conflictReason: null,
+      };
+    }
+
+    const provider = normalizePaymentProvider(tx.provider);
+    const rawPaymentData =
+      typeof tx.payment_data === 'object' && tx.payment_data !== null
+        ? tx.payment_data
+        : {};
+    const rawLink =
+      typeof rawPaymentData.paymentLink === 'object' &&
+      rawPaymentData.paymentLink !== null
+        ? (rawPaymentData.paymentLink as Record<string, unknown>)
+        : null;
+    const providerOrderRef =
+      rawLink && typeof rawLink.providerOrderRef === 'string'
+        ? rawLink.providerOrderRef
+        : null;
+
+    const expectedAmount = Number(tx.amount);
+    const verifyRes = await this.providerAdapter.verifyOrderStatus({
+      orderCode: tx.order_code,
+      provider,
+      expectedAmount,
+      providerOrderRef,
+    });
+
+    if (verifyRes.status === 'UNAVAILABLE') {
+      return {
+        orderId: tx.id,
+        orderCode: tx.order_code,
+        userId: Number(tx.user_id),
+        previousStatus,
+        finalStatus: previousStatus,
+        providerStatus: 'UNAVAILABLE',
+        verified: false,
+        outcome: 'KEPT_PENDING_PROVIDER_UNAVAILABLE',
+        subscriptionId: existingSubId,
+        conflictReason: null,
+      };
+    }
+
+    if (verifyRes.status === 'SUCCESS') {
+      const hasValidTxId =
+        typeof verifyRes.providerTxId === 'string' &&
+        verifyRes.providerTxId.trim().length > 0;
+      const hasExactAmount =
+        verifyRes.amountPaid !== null &&
+        Number.isFinite(verifyRes.amountPaid) &&
+        verifyRes.amountPaid === expectedAmount;
+
+      if (!verifyRes.verified || !hasValidTxId || !hasExactAmount) {
+        const conflictReason = `RECONCILIATION_SUCCESS_VALIDATION_FAILED: verified=${String(verifyRes.verified)}, expectedAmount=${expectedAmount}, actualAmount=${String(verifyRes.amountPaid)}, providerTxId=${String(verifyRes.providerTxId)}`;
+        await this.subscriptionRepository.recordPaymentReconciliationConflict(
+          manager,
+          tx.id,
+          {
+            detectedAt: now.toISOString(),
+            reason: conflictReason,
+            orderCode: tx.order_code,
+            existingStatus: tx.status,
+            incomingStatus: 'SUCCESS',
+            existingProviderTxId: tx.provider_tx_id,
+            incomingProviderTxId: verifyRes.providerTxId,
+            expectedAmount,
+            receivedAmount: verifyRes.amountPaid,
+            source: sourceJob,
+          },
+        );
+        return {
+          orderId: tx.id,
+          orderCode: tx.order_code,
+          userId: Number(tx.user_id),
+          previousStatus,
+          finalStatus: 'PENDING',
+          providerStatus: 'SUCCESS',
+          verified: verifyRes.verified,
+          outcome: 'CONFLICT_RECORDED',
+          subscriptionId: existingSubId,
+          conflictReason,
+        };
+      }
+
+      const activation = await this.activateVerifiedPayment(tx, {
+        providerTxId: verifyRes.providerTxId,
+        amountPaid: verifyRes.amountPaid!,
+        rawPayload: verifyRes.rawResponse ?? {
+          reconciledVia: sourceJob,
+          providerTxId: verifyRes.providerTxId,
+          amountPaid: verifyRes.amountPaid,
+          paidAt: verifyRes.paidAt,
+        },
+        inboxSource: sourceJob,
+        inboxMessageId: `reconcile:${tx.order_code}:${verifyRes.providerTxId}`,
+      });
+
+      return {
+        orderId: tx.id,
+        orderCode: tx.order_code,
+        userId: Number(tx.user_id),
+        previousStatus,
+        finalStatus: activation.paymentStatus,
+        providerStatus: 'SUCCESS',
+        verified: true,
+        outcome: activation.alreadyProcessed
+          ? 'SKIPPED_ALREADY_TERMINAL_OR_PAID'
+          : 'ACTIVATED_PAID',
+        subscriptionId: activation.subscriptionId,
+        conflictReason: null,
+      };
+    }
+
+    if (
+      verifyRes.verified &&
+      (verifyRes.status === 'FAILED' || verifyRes.status === 'EXPIRED')
+    ) {
+      await this.subscriptionRepository.updatePaymentTerminalStatus(
+        manager,
+        tx.id,
+        verifyRes.status,
+      );
+      const reloaded =
+        await this.subscriptionRepository.findPaymentByOrderIdOrCode(
+          manager,
+          tx.id,
+        );
+      const reloadedStatus = reloaded
+        ? reloaded.status.trim().toUpperCase()
+        : verifyRes.status;
+      if (reloadedStatus === 'PAID' || reloadedStatus === 'PAID_PENDING_SYNC') {
+        return {
+          orderId: tx.id,
+          orderCode: tx.order_code,
+          userId: Number(tx.user_id),
+          previousStatus,
+          finalStatus: reloadedStatus,
+          providerStatus: verifyRes.status,
+          verified: true,
+          outcome: 'SKIPPED_ALREADY_TERMINAL_OR_PAID',
+          subscriptionId:
+            reloaded?.subscription_id !== null &&
+            reloaded?.subscription_id !== undefined
+              ? Number(reloaded.subscription_id)
+              : existingSubId,
+          conflictReason: null,
+        };
+      }
+      return {
+        orderId: tx.id,
+        orderCode: tx.order_code,
+        userId: Number(tx.user_id),
+        previousStatus,
+        finalStatus: reloadedStatus,
+        providerStatus: verifyRes.status,
+        verified: true,
+        outcome: 'MARKED_TERMINAL_FROM_PROVIDER',
+        subscriptionId: existingSubId,
+        conflictReason: null,
+      };
+    }
+
+    const isPastDeadline =
+      tx.expires_at !== null &&
+      tx.expires_at !== undefined &&
+      new Date(tx.expires_at).getTime() <= now.getTime();
+
+    if (
+      options?.allowExpirePastDeadline === true &&
+      isPastDeadline &&
+      verifyRes.status === 'PENDING' &&
+      verifyRes.verified === true
+    ) {
+      await this.subscriptionRepository.updatePaymentTerminalStatus(
+        manager,
+        tx.id,
+        'EXPIRED',
+      );
+      const reloaded =
+        await this.subscriptionRepository.findPaymentByOrderIdOrCode(
+          manager,
+          tx.id,
+        );
+      const reloadedStatus = reloaded
+        ? reloaded.status.trim().toUpperCase()
+        : 'EXPIRED';
+      if (reloadedStatus === 'PAID' || reloadedStatus === 'PAID_PENDING_SYNC') {
+        return {
+          orderId: tx.id,
+          orderCode: tx.order_code,
+          userId: Number(tx.user_id),
+          previousStatus,
+          finalStatus: reloadedStatus,
+          providerStatus: 'PENDING',
+          verified: true,
+          outcome: 'SKIPPED_ALREADY_TERMINAL_OR_PAID',
+          subscriptionId:
+            reloaded?.subscription_id !== null &&
+            reloaded?.subscription_id !== undefined
+              ? Number(reloaded.subscription_id)
+              : existingSubId,
+          conflictReason: null,
+        };
+      }
+      return {
+        orderId: tx.id,
+        orderCode: tx.order_code,
+        userId: Number(tx.user_id),
+        previousStatus,
+        finalStatus: reloadedStatus,
+        providerStatus: 'PENDING',
+        verified: true,
+        outcome: 'EXPIRED_PAST_DEADLINE',
+        subscriptionId: existingSubId,
+        conflictReason: null,
+      };
+    }
+
+    return {
+      orderId: tx.id,
+      orderCode: tx.order_code,
+      userId: Number(tx.user_id),
+      previousStatus,
+      finalStatus: 'PENDING',
+      providerStatus: verifyRes.status,
+      verified: verifyRes.verified,
+      outcome: 'KEPT_PENDING_NOT_DUE_OR_UNCONFIRMED',
+      subscriptionId: existingSubId,
+      conflictReason: null,
+    };
+  }
+
   async handleLegacyWebhook(
     body: LegacyPaymentWebhookDto,
     webhookCtx?: VerifiedWebhookContext,
@@ -4440,6 +4790,8 @@ export class SubscriptionService {
           try {
             await this.assertSupportedDirectDebitBank(
               String(candidateMandate.bank_bin),
+              manager,
+              { forExistingActiveMandateRenewal: true },
             );
           } catch {
             return {
@@ -7336,8 +7688,12 @@ export class SubscriptionService {
       },
       signedCallbacks,
       renewalAttempts,
-      reconciliationConflicts,
-      auditMetadataMasked: this.maskObjectForAudit(paymentData),
+      reconciliationConflicts: redactAdminSensitiveData(
+        reconciliationConflicts,
+      ),
+      auditMetadataMasked: redactAdminSensitiveData(
+        this.maskObjectForAudit(paymentData),
+      ),
       createdAt: toIsoOrNull(tx.created_at) ?? new Date().toISOString(),
       paidAt: toIsoOrNull(tx.paid_at),
       expiresAt:
@@ -7345,6 +7701,7 @@ export class SubscriptionService {
         (typeof paymentData.expiresAt === 'string'
           ? paymentData.expiresAt
           : null),
+      sourceOfTruth: 'billing_db.payment_transaction',
     };
   }
 
@@ -8471,5 +8828,1861 @@ export class SubscriptionService {
 
       return this.mapPlanRowToAdminItemDto(updatedRow);
     });
+  }
+
+  private normalizeExistingMandatePolicy(
+    raw: unknown,
+  ): DirectDebitExistingMandatePolicy {
+    return raw === 'ALLOW_EXISTING_ACTIVE_MANDATES'
+      ? 'ALLOW_EXISTING_ACTIVE_MANDATES'
+      : 'PAUSE_RENEWAL_NOTIFY_USER';
+  }
+
+  private parseAndValidateAdminVerifiedAt(raw: unknown): Date | null {
+    if (
+      raw === null ||
+      raw === undefined ||
+      (typeof raw === 'string' && raw.trim() === '')
+    ) {
+      return null;
+    }
+    if (typeof raw !== 'string') {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'INVALID_VERIFIED_AT',
+        message: 'verifiedAt bắt buộc là chuỗi thời gian ISO-8601 hợp lệ.',
+      });
+    }
+    const parsed = new Date(raw.trim());
+    if (Number.isNaN(parsed.getTime())) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'INVALID_VERIFIED_AT',
+        message: 'verifiedAt bắt buộc là chuỗi thời gian ISO-8601 hợp lệ.',
+      });
+    }
+    return parsed;
+  }
+
+  private assertNotBankingVaSource(
+    source: unknown,
+    sourceEndpoint?: unknown,
+    channel?: unknown,
+  ): void {
+    const normalizedChannel =
+      typeof channel === 'string' ? channel.trim().toUpperCase() : '';
+    const isForbiddenChannel =
+      normalizedChannel.length > 0 &&
+      (normalizedChannel === 'VA' ||
+        normalizedChannel === 'BANKING' ||
+        normalizedChannel === 'BANKING_VA' ||
+        normalizedChannel === 'VIRTUAL_ACCOUNT' ||
+        normalizedChannel === 'VIETQR');
+
+    if (
+      isForbiddenBankingVaSourceOrEndpoint(source) ||
+      isForbiddenBankingVaSourceOrEndpoint(sourceEndpoint) ||
+      isForbiddenBankingVaSourceOrEndpoint(channel) ||
+      isForbiddenChannel
+    ) {
+      throw new UnprocessableEntityException({
+        statusCode: 422,
+        errorCode: 'BANKING_VA_SOURCE_NOT_ALLOWED_FOR_DIRECT_DEBIT',
+        message:
+          'Cấm đồng nhất hoặc suy diễn danh sách ngân hàng GET /v1/get-banks (Banking/VA chung) thành hỗ trợ Direct Debit. Chỉ chấp nhận nguồn Direct Debit được Tingee chứng nhận riêng cho merchant.',
+      });
+    }
+  }
+
+  private validateAndNormalizeBankLogoUrlOrThrow(
+    logoUrl: unknown,
+  ): string | null {
+    if (
+      logoUrl === undefined ||
+      logoUrl === null ||
+      (typeof logoUrl === 'string' && logoUrl.trim() === '')
+    ) {
+      return null;
+    }
+    if (!isValidBankLogoUrl(logoUrl)) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'INVALID_BANK_LOGO_URL',
+        message:
+          'logoUrl bắt buộc là URL https:// hợp lệ, không chứa credentials và không trỏ địa chỉ nội bộ.',
+      });
+    }
+    return String(logoUrl).trim();
+  }
+
+  private async buildActiveMandatesByBinMap(
+    manager: EntityManager,
+  ): Promise<Map<string, DirectDebitMandateRow[]>> {
+    const allMandates =
+      await this.subscriptionRepository.findAllDirectDebitMandates(manager);
+    const byBin = new Map<string, DirectDebitMandateRow[]>();
+    for (const mandate of allMandates) {
+      if (String(mandate.status).toUpperCase() !== 'ACTIVE') {
+        continue;
+      }
+      const bin = String(mandate.bank_bin);
+      const list = byBin.get(bin);
+      if (list) {
+        list.push(mandate);
+      } else {
+        byBin.set(bin, [mandate]);
+      }
+    }
+    return byBin;
+  }
+
+  private buildAdminBankStateSnapshot(params: {
+    bankBin: string;
+    bankCode: string;
+    bankName: string;
+    shortName: string | null;
+    logoUrl: string | null;
+    provider: string;
+    providerSupported: boolean;
+    verifiedAt: string | null;
+    verifiedBy: string | null;
+    source: string;
+    enabled: boolean;
+    displayOrder: number;
+    note: string | null;
+    existingMandatePolicy: DirectDebitExistingMandatePolicy;
+    version: number;
+  }): Record<string, unknown> {
+    return {
+      bankBin: params.bankBin,
+      bankCode: params.bankCode,
+      bankName: params.bankName,
+      shortName: params.shortName,
+      logoUrl: params.logoUrl,
+      provider: params.provider,
+      providerSupported: params.providerSupported,
+      verifiedAt: params.verifiedAt,
+      verifiedBy: params.verifiedBy,
+      source: params.source,
+      enabled: params.enabled,
+      displayOrder: params.displayOrder,
+      note: params.note,
+      existingMandatePolicy: params.existingMandatePolicy,
+      version: params.version,
+    };
+  }
+
+  private parseAdminBankAuditTrail(
+    raw: unknown,
+  ): AdminDirectDebitBankAuditEntryDto[] {
+    const arr =
+      typeof raw === 'string'
+        ? (() => {
+            try {
+              const parsed: unknown = JSON.parse(raw);
+              return Array.isArray(parsed) ? parsed : [];
+            } catch {
+              return [];
+            }
+          })()
+        : Array.isArray(raw)
+          ? raw
+          : [];
+
+    const entries: AdminDirectDebitBankAuditEntryDto[] = [];
+    for (const entry of arr) {
+      if (!entry || typeof entry !== 'object') {
+        continue;
+      }
+      const rec = entry as Record<string, unknown>;
+      const rawAction = String(rec.action ?? 'UPDATE');
+      const action: AdminDirectDebitBankAuditEntryDto['action'] =
+        rawAction === 'CREATE' ||
+        rawAction === 'SYNC_IMPORT' ||
+        rawAction === 'SYNC_UPDATE'
+          ? rawAction
+          : 'UPDATE';
+      const impactRaw =
+        rec.existingMandateImpact &&
+        typeof rec.existingMandateImpact === 'object'
+          ? (rec.existingMandateImpact as Record<string, unknown>)
+          : null;
+      entries.push({
+        action,
+        fromVersion:
+          typeof rec.fromVersion === 'number' ? rec.fromVersion : null,
+        toVersion:
+          typeof rec.toVersion === 'number' ? Math.max(1, rec.toVersion) : 1,
+        actorAdminId:
+          typeof rec.actorAdminId === 'number' ? rec.actorAdminId : 0,
+        changedAt:
+          typeof rec.changedAt === 'string'
+            ? rec.changedAt
+            : new Date(0).toISOString(),
+        changedFields: Array.isArray(rec.changedFields)
+          ? rec.changedFields.map((f) => String(f))
+          : [],
+        note: typeof rec.note === 'string' ? rec.note : null,
+        before:
+          rec.before && typeof rec.before === 'object'
+            ? (rec.before as Record<string, unknown>)
+            : null,
+        after:
+          rec.after && typeof rec.after === 'object'
+            ? (rec.after as Record<string, unknown>)
+            : {},
+        existingMandateImpact: impactRaw
+          ? {
+              activeMandateCount: Number(impactRaw.activeMandateCount ?? 0),
+              existingMandatePolicy: this.normalizeExistingMandatePolicy(
+                impactRaw.existingMandatePolicy,
+              ),
+              notificationQueuedCount: Number(
+                impactRaw.notificationQueuedCount ?? 0,
+              ),
+            }
+          : null,
+      });
+    }
+    return entries;
+  }
+
+  private mapSupportedBankRowToAdminItemDto(
+    row: SupportedBankRow,
+    activeMandatesByBin: ReadonlyMap<string, DirectDebitMandateRow[]>,
+    notificationQueuedCount = 0,
+  ): AdminDirectDebitBankItemDto {
+    const options = this.resolveSupportedBankEligibilityOptions();
+    const check = evaluateSupportedBankEligibility(row, options);
+    const bankBin = String(row.bank_bin);
+    const normalizedSource = (
+      typeof row.source === 'string' && row.source.trim().length > 0
+        ? row.source.trim().toUpperCase()
+        : 'MANUAL_DRAFT'
+    ) as SupportedBankSource;
+    const nowIso = new Date().toISOString();
+    const activeMandates = activeMandatesByBin.get(bankBin) ?? [];
+    const auditMetadata =
+      row.audit_metadata && typeof row.audit_metadata === 'object'
+        ? { ...row.audit_metadata }
+        : {};
+    const auditTrail = this.parseAdminBankAuditTrail(row.audit_trail);
+
+    return {
+      id: Number(row.id),
+      bankBin,
+      bankCode: row.bank_code.trim(),
+      bankName: row.bank_name.trim(),
+      shortName: row.short_name ? row.short_name.trim() : null,
+      logoUrl: row.logo_url ? row.logo_url.trim() : null,
+      provider: (row.provider || 'TINGEE').trim().toUpperCase(),
+      providerSupported: Boolean(row.provider_supported),
+      verifiedAt: toIsoOrNull(row.verified_at),
+      verifiedBy: row.verified_by ?? null,
+      source: normalizedSource,
+      enabled: Boolean(row.enabled),
+      displayOrder: Number(row.display_order ?? 100),
+      note: row.note ?? null,
+      existingMandatePolicy: this.normalizeExistingMandatePolicy(
+        row.existing_mandate_policy,
+      ),
+      eligibleForNewLink: check.eligible,
+      eligibilityReasonCode: check.reasonCode,
+      isTestFixture: normalizedSource === 'TEST_ONLY',
+      activeMandateCount: activeMandates.length,
+      notificationQueuedCount,
+      version: Math.max(1, Number(row.version ?? 1)),
+      createdBy: row.created_by ?? null,
+      updatedBy: row.updated_by ?? null,
+      createdAt: toIsoOrNull(row.created_at) ?? nowIso,
+      updatedAt: toIsoOrNull(row.updated_at) ?? nowIso,
+      auditMetadata,
+      auditTrail,
+    };
+  }
+
+  private async queueDisabledBankUserNotices(
+    manager: EntityManager,
+    params: {
+      bankId: number;
+      bankBin: string;
+      bankCode: string;
+      bankName: string;
+      version: number;
+      existingMandatePolicy: DirectDebitExistingMandatePolicy;
+      activeMandates: DirectDebitMandateRow[];
+      note: string | null;
+      now: Date;
+    },
+  ): Promise<number> {
+    if (
+      params.existingMandatePolicy !== 'PAUSE_RENEWAL_NOTIFY_USER' ||
+      params.activeMandates.length === 0
+    ) {
+      return 0;
+    }
+
+    let queued = 0;
+    for (const mandate of params.activeMandates) {
+      await this.subscriptionRepository.insertOutboxEvent(manager, {
+        aggregateType: 'DIRECT_DEBIT_MANDATE',
+        aggregateId: mandate.id,
+        eventType: 'DIRECT_DEBIT_BANK_DISABLED_USER_NOTICE',
+        destination: 'reminder-service',
+        dedupeKey: `dd-bank-disabled-notice:${params.bankBin}:v${params.version}:mandate:${mandate.id}`,
+        status: 'PENDING',
+        createdAt: params.now,
+        payload: {
+          userId: Number(mandate.user_id),
+          mandateId: mandate.id,
+          bankId: params.bankId,
+          bankBin: params.bankBin,
+          bankCode: params.bankCode,
+          bankName: params.bankName,
+          existingMandatePolicy: params.existingMandatePolicy,
+          mandatePreservedStatus: mandate.status,
+          actionRequired: 'CHOOSE_ALTERNATIVE_PAYMENT_METHOD_OR_BANK',
+          adminNote: params.note,
+          notifiedAt: params.now.toISOString(),
+        },
+      });
+      queued += 1;
+    }
+    return queued;
+  }
+
+  /**
+   * `GET /api/v1/admin/direct-debit/banks` (RBAC Admin):
+   * - Xem toàn bộ cấu hình `supported_bank` gồm `providerSupported`, `verifiedAt`, `source`,
+   *   `enabled`, `displayOrder`, `note`, `existingMandatePolicy`, `activeMandateCount`, `version`, `auditTrail`.
+   * - Giữ nguyên `bankBin` dạng chuỗi có chữ số `0` ở đầu.
+   */
+  async listAdminDirectDebitBanks(
+    query: AdminListDirectDebitBanksQueryDto = {},
+  ): Promise<AdminDirectDebitBankListResponseDto> {
+    const options = this.resolveSupportedBankEligibilityOptions();
+    const tingeeCfg = this.configService?.get('tingee', { infer: true });
+    const environment: 'uat' | 'production' =
+      tingeeCfg?.environment ?? (options.isProduction ? 'production' : 'uat');
+
+    const [allRows, activeMandatesByBin] = await Promise.all([
+      this.subscriptionRepository.findAllSupportedBanks(
+        this.dataSource.manager,
+      ),
+      this.buildActiveMandatesByBinMap(this.dataSource.manager),
+    ]);
+
+    const mappedAll = allRows
+      .map((row) =>
+        this.mapSupportedBankRowToAdminItemDto(row, activeMandatesByBin),
+      )
+      .sort(
+        (a, b) =>
+          a.displayOrder - b.displayOrder || a.bankBin.localeCompare(b.bankBin),
+      );
+
+    const normalizedSourceFilter =
+      typeof query.source === 'string' && query.source.trim().length > 0
+        ? query.source.trim().toUpperCase()
+        : null;
+    const normalizedSearch =
+      typeof query.search === 'string' && query.search.trim().length > 0
+        ? query.search.trim().toLowerCase()
+        : null;
+
+    const filtered = mappedAll.filter((item) => {
+      if (query.enabled !== undefined && item.enabled !== query.enabled) {
+        return false;
+      }
+      if (
+        query.providerSupported !== undefined &&
+        item.providerSupported !== query.providerSupported
+      ) {
+        return false;
+      }
+      if (
+        normalizedSourceFilter !== null &&
+        item.source !== normalizedSourceFilter
+      ) {
+        return false;
+      }
+      if (normalizedSearch !== null) {
+        const matched =
+          item.bankBin.toLowerCase().includes(normalizedSearch) ||
+          item.bankCode.toLowerCase().includes(normalizedSearch) ||
+          item.bankName.toLowerCase().includes(normalizedSearch) ||
+          (item.shortName ?? '').toLowerCase().includes(normalizedSearch) ||
+          (item.note ?? '').toLowerCase().includes(normalizedSearch);
+        if (!matched) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    const eligibleProductionCount = mappedAll.filter(
+      (b) => b.eligibleForNewLink && !b.isTestFixture,
+    ).length;
+    const eligibleTotalCount = mappedAll.filter(
+      (b) => b.eligibleForNewLink,
+    ).length;
+
+    let providerBlocker: string | null = null;
+    if (eligibleTotalCount === 0) {
+      providerBlocker =
+        'BLOCKED_MISSING_TINGEE_DIRECT_DEBIT_WHITELIST: Chưa có ngân hàng Direct Debit nào được chứng nhận và bật cho phép liên kết mới.';
+    } else if (eligibleProductionCount === 0) {
+      providerBlocker =
+        'BLOCKED_MISSING_TINGEE_DIRECT_DEBIT_WHITELIST: Chỉ đang có dữ liệu TEST_ONLY phục vụ kiểm thử; chưa có whitelist ngân hàng Direct Debit thật cho Production.';
+    }
+
+    return {
+      items: filtered,
+      total: filtered.length,
+      enabledCount: filtered.filter((b) => b.enabled).length,
+      providerSupportedCount: filtered.filter((b) => b.providerSupported)
+        .length,
+      eligibleForNewLinkCount: filtered.filter((b) => b.eligibleForNewLink)
+        .length,
+      environment,
+      whitelistReady: eligibleProductionCount > 0,
+      providerBlocker,
+    };
+  }
+
+  /**
+   * `POST /api/v1/admin/direct-debit/banks` (RBAC Admin):
+   * - Chỉ cho phép thêm ngân hàng khi có bằng chứng đối tác hỗ trợ Direct Debit thật
+   *   (`providerSupported = true`, `verifiedAt` hợp lệ, `source` chứng nhận Direct Debit).
+   * - CẤM đồng nhất hoặc suy diễn từ `GET /v1/get-banks` Banking/VA (`422 BANKING_VA_SOURCE_NOT_ALLOWED_FOR_DIRECT_DEBIT`).
+   * - Giữ nguyên `bankBin` dạng chuỗi có số `0` đầu; từ chối kiểu `number` (`400 INVALID_BANK_BIN`).
+   */
+  async createAdminDirectDebitBank(
+    adminId: number,
+    dto: AdminCreateDirectDebitBankDto,
+    idempotencyKeyHeader?: string,
+  ): Promise<AdminDirectDebitBankItemDto> {
+    this.assertValidPositiveUserId(adminId);
+
+    const normalizedBin = normalizeBankBinString(dto.bankBin);
+    if (!normalizedBin) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'INVALID_BANK_BIN',
+        message:
+          'bankBin bắt buộc là chuỗi 6..12 chữ số (giữ nguyên chữ số 0 ở đầu, không chấp nhận kiểu number).',
+      });
+    }
+
+    this.assertNotBankingVaSource(dto.source, dto.sourceEndpoint);
+
+    const options = this.resolveSupportedBankEligibilityOptions();
+    const normalizedSource = dto.source.trim().toUpperCase();
+    const verifiedAtDate = this.parseAndValidateAdminVerifiedAt(dto.verifiedAt);
+    const enabled = dto.enabled ?? false;
+
+    if (
+      dto.providerSupported !== true ||
+      !verifiedAtDate ||
+      !isCertifiedDirectDebitSource(normalizedSource, options.isProduction)
+    ) {
+      throw new UnprocessableEntityException({
+        statusCode: 422,
+        errorCode: enabled
+          ? 'UNSUPPORTED_BANK_CANNOT_BE_ENABLED'
+          : 'DIRECT_DEBIT_SUPPORT_PROOF_REQUIRED',
+        bankBin: normalizedBin,
+        message: enabled
+          ? 'Không được phép bật ngân hàng chưa có bằng chứng hỗ trợ Direct Debit hợp lệ (providerSupported=true, verifiedAt hợp lệ và nguồn chứng nhận Direct Debit).'
+          : 'Chỉ được phép thêm ngân hàng vào danh sách Direct Debit khi có bằng chứng hỗ trợ Direct Debit hợp lệ (providerSupported=true, verifiedAt hợp lệ và nguồn chứng nhận Direct Debit).',
+      });
+    }
+
+    if (
+      enabled &&
+      Array.isArray(options.merchantWhitelistBins) &&
+      options.merchantWhitelistBins.length > 0 &&
+      !options.merchantWhitelistBins.includes(normalizedBin)
+    ) {
+      throw new UnprocessableEntityException({
+        statusCode: 422,
+        errorCode: 'UNSUPPORTED_BANK_CANNOT_BE_ENABLED',
+        reasonCode: 'NOT_IN_MERCHANT_WHITELIST',
+        bankBin: normalizedBin,
+        message: `Ngân hàng có BIN '${normalizedBin}' không nằm trong danh sách merchant whitelist Direct Debit nên không thể bật.`,
+      });
+    }
+
+    const bankCode = dto.bankCode.trim().toUpperCase();
+    const bankName = dto.bankName.trim();
+    if (!bankCode || !bankName) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'INVALID_SUPPORTED_BANK_IDENTITY',
+        message: 'bankCode và bankName không được để trống.',
+      });
+    }
+
+    const shortName =
+      typeof dto.shortName === 'string' && dto.shortName.trim().length > 0
+        ? dto.shortName.trim()
+        : null;
+    const logoUrl = this.validateAndNormalizeBankLogoUrlOrThrow(dto.logoUrl);
+    const provider = (dto.provider ?? 'TINGEE').trim().toUpperCase();
+    if (provider !== 'TINGEE') {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'UNSUPPORTED_DIRECT_DEBIT_PROVIDER',
+        message: 'Hiện tại chỉ hỗ trợ đối tác Direct Debit TINGEE.',
+      });
+    }
+
+    const displayOrder = dto.displayOrder ?? 100;
+    const note =
+      typeof dto.note === 'string' && dto.note.trim().length > 0
+        ? dto.note.trim()
+        : null;
+    const existingMandatePolicy = this.normalizeExistingMandatePolicy(
+      dto.existingMandatePolicy,
+    );
+    const verifiedBy =
+      typeof dto.verifiedBy === 'string' && dto.verifiedBy.trim().length > 0
+        ? dto.verifiedBy.trim()
+        : `admin:${adminId}`;
+    const certificationReference =
+      typeof dto.certificationReference === 'string' &&
+      dto.certificationReference.trim().length > 0
+        ? dto.certificationReference.trim()
+        : null;
+
+    const idempotencyKey = this.resolveIdempotencyKey(
+      dto.idempotencyKey,
+      idempotencyKeyHeader,
+    );
+    const requestFingerprint = sha256Hex(
+      JSON.stringify({
+        bankBin: normalizedBin,
+        bankCode,
+        bankName,
+        shortName,
+        logoUrl,
+        provider,
+        verifiedAt: verifiedAtDate.toISOString(),
+        source: normalizedSource,
+        enabled,
+        displayOrder,
+        note,
+        existingMandatePolicy,
+      }),
+    );
+
+    return this.dataSource.transaction(async (manager) => {
+      const now = new Date();
+      const activeMandatesByBin =
+        await this.buildActiveMandatesByBinMap(manager);
+
+      if (idempotencyKey) {
+        const allBanks =
+          await this.subscriptionRepository.findAllSupportedBanks(manager);
+        const matchedByKey = allBanks.find(
+          (row) =>
+            row.audit_metadata &&
+            typeof row.audit_metadata === 'object' &&
+            row.audit_metadata.createIdempotencyKey === idempotencyKey,
+        );
+        if (matchedByKey) {
+          const prevFp =
+            typeof matchedByKey.audit_metadata?.createFingerprint === 'string'
+              ? matchedByKey.audit_metadata.createFingerprint
+              : null;
+          if (prevFp !== requestFingerprint) {
+            throw new ConflictException({
+              statusCode: 409,
+              errorCode: 'IDEMPOTENCY_KEY_PAYLOAD_CONFLICT',
+              message:
+                'Idempotency-Key đã được sử dụng với thông tin ngân hàng Direct Debit khác.',
+            });
+          }
+          return this.mapSupportedBankRowToAdminItemDto(
+            matchedByKey,
+            activeMandatesByBin,
+          );
+        }
+      }
+
+      const existingByBin =
+        await this.subscriptionRepository.findSupportedBankByBin(
+          manager,
+          normalizedBin,
+        );
+      if (existingByBin) {
+        throw new ConflictException({
+          statusCode: 409,
+          errorCode: 'DUPLICATE_SUPPORTED_BANK_BIN',
+          bankBin: normalizedBin,
+          existingBankId: Number(existingByBin.id),
+          message: `Ngân hàng có BIN '${normalizedBin}' đã tồn tại trong danh sách Direct Debit (id=${existingByBin.id}).`,
+        });
+      }
+
+      const actorRef = `admin:${adminId}`;
+      const afterSnapshot = this.buildAdminBankStateSnapshot({
+        bankBin: normalizedBin,
+        bankCode,
+        bankName,
+        shortName,
+        logoUrl,
+        provider,
+        providerSupported: true,
+        verifiedAt: verifiedAtDate.toISOString(),
+        verifiedBy,
+        source: normalizedSource,
+        enabled,
+        displayOrder,
+        note,
+        existingMandatePolicy,
+        version: 1,
+      });
+
+      const auditEntry: AdminDirectDebitBankAuditEntryDto = {
+        action: 'CREATE',
+        fromVersion: null,
+        toVersion: 1,
+        actorAdminId: adminId,
+        changedAt: now.toISOString(),
+        changedFields: [
+          'bankBin',
+          'bankCode',
+          'bankName',
+          'providerSupported',
+          'verifiedAt',
+          'source',
+          'enabled',
+          'displayOrder',
+          'existingMandatePolicy',
+        ],
+        note,
+        before: null,
+        after: afterSnapshot,
+        existingMandateImpact: null,
+      };
+
+      const auditMetadata: Record<string, unknown> = {
+        createdByAdminId: adminId,
+        certificationReference,
+        ...(idempotencyKey
+          ? {
+              createIdempotencyKey: idempotencyKey,
+              createFingerprint: requestFingerprint,
+            }
+          : {}),
+      };
+
+      let createdRow: SupportedBankRow;
+      try {
+        createdRow = await this.subscriptionRepository.insertAdminSupportedBank(
+          manager,
+          {
+            bankBin: normalizedBin,
+            bankCode,
+            bankName,
+            shortName,
+            logoUrl,
+            provider,
+            providerSupported: true,
+            verifiedAt: verifiedAtDate,
+            source: normalizedSource,
+            enabled,
+            displayOrder,
+            note,
+            existingMandatePolicy,
+            auditMetadata,
+            auditTrail: [auditEntry],
+            verifiedBy,
+            createdBy: actorRef,
+            updatedBy: actorRef,
+            now,
+          },
+        );
+      } catch (error: unknown) {
+        if (pgErrorCode(error) === '23505') {
+          throw new ConflictException({
+            statusCode: 409,
+            errorCode: 'DUPLICATE_SUPPORTED_BANK_BIN',
+            bankBin: normalizedBin,
+            message: `Ngân hàng có BIN '${normalizedBin}' đã tồn tại trong danh sách Direct Debit.`,
+          });
+        }
+        throw error;
+      }
+
+      await this.subscriptionRepository.insertBillingAuditLog(manager, {
+        actorType: 'ADMIN',
+        actorId: String(adminId),
+        action: 'SUPPORTED_BANK_CREATED',
+        entityType: 'SUPPORTED_BANK',
+        entityId: String(createdRow.id),
+        beforeData: null,
+        afterData: afterSnapshot,
+        metadata: {
+          bankBin: normalizedBin,
+          source: normalizedSource,
+          enabled,
+          certificationReference,
+        },
+        now,
+      });
+
+      return this.mapSupportedBankRowToAdminItemDto(
+        createdRow,
+        activeMandatesByBin,
+      );
+    });
+  }
+
+  /**
+   * `PATCH /api/v1/admin/direct-debit/banks/:id` (RBAC Admin):
+   * - Yêu cầu `expectedVersion` (optimistic locking -> `409 SUPPORTED_BANK_VERSION_CONFLICT` khi stale/đồng thời).
+   * - Điều chỉnh thứ tự hiển thị (`displayOrder`), ghi chú (`note`), bật/tắt (`enabled`), chính sách xử lý mandate hiện hữu (`existingMandatePolicy`).
+   * - Chặn bật ngân hàng chưa có chứng nhận Direct Debit (`422 UNSUPPORTED_BANK_CANNOT_BE_ENABLED`) hoặc nguồn Banking/VA (`422 BANKING_VA_SOURCE_NOT_ALLOWED_FOR_DIRECT_DEBIT`).
+   * - Khi tắt ngân hàng (`enabled = false`): chặn liên kết mới ngay lập tức, KHÔNG tự xoá hay tự revoke mandate hiện hữu hoặc giao dịch lịch sử,
+   *   và áp dụng chính sách rõ ràng (`PAUSE_RENEWAL_NOTIFY_USER` kèm outbox thông báo user hoặc `ALLOW_EXISTING_ACTIVE_MANDATES`).
+   */
+  async updateAdminDirectDebitBank(
+    adminId: number,
+    idParam: string,
+    dto: AdminUpdateDirectDebitBankDto,
+  ): Promise<AdminDirectDebitBankItemDto> {
+    this.assertValidPositiveUserId(adminId);
+
+    const trimmedId = String(idParam ?? '').trim();
+    if (!/^[1-9][0-9]*$/.test(trimmedId)) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'INVALID_SUPPORTED_BANK_ID',
+        message: 'id ngân hàng bắt buộc là số nguyên dương hợp lệ.',
+      });
+    }
+    const bankId = Number(trimmedId);
+
+    const expectedVersion = dto.expectedVersion ?? dto.version;
+    if (
+      expectedVersion === undefined ||
+      !Number.isInteger(expectedVersion) ||
+      expectedVersion < 1
+    ) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'EXPECTED_VERSION_REQUIRED',
+        message:
+          'Bắt buộc truyền expectedVersion (số nguyên >= 1) để bảo vệ khoá lạc quan khi cập nhật ngân hàng Direct Debit.',
+      });
+    }
+
+    const hasMutableField =
+      dto.bankBin !== undefined ||
+      dto.bankCode !== undefined ||
+      dto.bankName !== undefined ||
+      dto.shortName !== undefined ||
+      dto.logoUrl !== undefined ||
+      dto.providerSupported !== undefined ||
+      dto.verifiedAt !== undefined ||
+      dto.verifiedBy !== undefined ||
+      dto.source !== undefined ||
+      dto.enabled !== undefined ||
+      dto.displayOrder !== undefined ||
+      dto.note !== undefined ||
+      dto.existingMandatePolicy !== undefined ||
+      dto.certificationReference !== undefined;
+
+    if (!hasMutableField) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'NO_UPDATE_FIELDS_PROVIDED',
+        message: 'Cần truyền ít nhất một trường cấu hình cần cập nhật.',
+      });
+    }
+
+    if (dto.source !== undefined) {
+      this.assertNotBankingVaSource(dto.source);
+    }
+
+    return this.dataSource.transaction(async (manager) => {
+      const existing = await this.subscriptionRepository.findSupportedBankById(
+        manager,
+        bankId,
+      );
+      if (!existing) {
+        throw new NotFoundException({
+          statusCode: 404,
+          errorCode: 'SUPPORTED_BANK_NOT_FOUND',
+          bankId,
+          message: `Không tìm thấy cấu hình ngân hàng Direct Debit có id=${bankId}.`,
+        });
+      }
+
+      const currentBankBin = String(existing.bank_bin);
+      if (dto.bankBin !== undefined) {
+        if (
+          typeof dto.bankBin !== 'string' ||
+          dto.bankBin.trim() !== currentBankBin
+        ) {
+          throw new BadRequestException({
+            statusCode: 400,
+            errorCode: 'BANK_BIN_IMMUTABLE',
+            bankBin: currentBankBin,
+            message:
+              'Không được phép thay đổi mã bankBin của bản ghi ngân hàng đã tạo.',
+          });
+        }
+      }
+
+      const currentVersion = Math.max(1, Number(existing.version ?? 1));
+      if (currentVersion !== expectedVersion) {
+        throw new ConflictException({
+          statusCode: 409,
+          errorCode: 'SUPPORTED_BANK_VERSION_CONFLICT',
+          bankId,
+          currentVersion,
+          expectedVersion,
+          message:
+            'Xung đột phiên bản (optimistic locking) khi cập nhật cấu hình ngân hàng Direct Debit.',
+        });
+      }
+
+      const options = this.resolveSupportedBankEligibilityOptions();
+      const now = new Date();
+      const activeMandatesByBin =
+        await this.buildActiveMandatesByBinMap(manager);
+      const currentItem = this.mapSupportedBankRowToAdminItemDto(
+        existing,
+        activeMandatesByBin,
+      );
+
+      const targetBankCode =
+        dto.bankCode !== undefined
+          ? dto.bankCode.trim().toUpperCase()
+          : currentItem.bankCode;
+      const targetBankName =
+        dto.bankName !== undefined ? dto.bankName.trim() : currentItem.bankName;
+      if (!targetBankCode || !targetBankName) {
+        throw new BadRequestException({
+          statusCode: 400,
+          errorCode: 'INVALID_SUPPORTED_BANK_IDENTITY',
+          message: 'bankCode và bankName không được để trống.',
+        });
+      }
+
+      const targetShortName =
+        dto.shortName !== undefined
+          ? dto.shortName && dto.shortName.trim().length > 0
+            ? dto.shortName.trim()
+            : null
+          : currentItem.shortName;
+
+      const targetLogoUrl =
+        dto.logoUrl !== undefined
+          ? this.validateAndNormalizeBankLogoUrlOrThrow(dto.logoUrl)
+          : currentItem.logoUrl;
+
+      const targetProviderSupported =
+        dto.providerSupported !== undefined
+          ? dto.providerSupported
+          : currentItem.providerSupported;
+
+      const targetVerifiedAtDate =
+        dto.verifiedAt !== undefined
+          ? this.parseAndValidateAdminVerifiedAt(dto.verifiedAt)
+          : existing.verified_at
+            ? new Date(existing.verified_at)
+            : null;
+
+      const targetVerifiedBy =
+        dto.verifiedBy !== undefined
+          ? dto.verifiedBy && dto.verifiedBy.trim().length > 0
+            ? dto.verifiedBy.trim()
+            : null
+          : currentItem.verifiedBy;
+
+      const targetSource =
+        dto.source !== undefined
+          ? dto.source.trim().toUpperCase()
+          : currentItem.source;
+
+      const targetEnabled =
+        dto.enabled !== undefined
+          ? dto.enabled
+          : targetProviderSupported === false
+            ? false
+            : currentItem.enabled;
+
+      const targetDisplayOrder =
+        dto.displayOrder !== undefined
+          ? dto.displayOrder
+          : currentItem.displayOrder;
+
+      const targetNote =
+        dto.note !== undefined
+          ? dto.note && dto.note.trim().length > 0
+            ? dto.note.trim()
+            : null
+          : currentItem.note;
+
+      let targetExistingMandatePolicy: DirectDebitExistingMandatePolicy =
+        dto.existingMandatePolicy !== undefined
+          ? this.normalizeExistingMandatePolicy(dto.existingMandatePolicy)
+          : currentItem.existingMandatePolicy;
+
+      if (isForbiddenBankingVaSourceOrEndpoint(targetSource)) {
+        if (dto.source !== undefined || targetEnabled) {
+          throw new UnprocessableEntityException({
+            statusCode: 422,
+            errorCode: 'BANKING_VA_SOURCE_NOT_ALLOWED_FOR_DIRECT_DEBIT',
+            bankBin: currentBankBin,
+            message:
+              'Cấm sử dụng hoặc bật ngân hàng có nguồn từ GET /v1/get-banks (Banking/VA chung) cho Direct Debit.',
+          });
+        }
+      }
+
+      if (targetEnabled) {
+        if (
+          !targetProviderSupported ||
+          !targetVerifiedAtDate ||
+          !isCertifiedDirectDebitSource(targetSource, options.isProduction)
+        ) {
+          throw new UnprocessableEntityException({
+            statusCode: 422,
+            errorCode: 'UNSUPPORTED_BANK_CANNOT_BE_ENABLED',
+            bankBin: currentBankBin,
+            message:
+              'Không được phép bật ngân hàng chưa có bằng chứng hỗ trợ Direct Debit hợp lệ (providerSupported=true, verifiedAt hợp lệ và nguồn chứng nhận Direct Debit).',
+          });
+        }
+
+        if (
+          Array.isArray(options.merchantWhitelistBins) &&
+          options.merchantWhitelistBins.length > 0 &&
+          !options.merchantWhitelistBins.includes(currentBankBin)
+        ) {
+          throw new UnprocessableEntityException({
+            statusCode: 422,
+            errorCode: 'UNSUPPORTED_BANK_CANNOT_BE_ENABLED',
+            reasonCode: 'NOT_IN_MERCHANT_WHITELIST',
+            bankBin: currentBankBin,
+            message: `Ngân hàng có BIN '${currentBankBin}' không nằm trong merchant whitelist Direct Debit nên không thể bật.`,
+          });
+        }
+      } else if (
+        dto.providerSupported === true &&
+        (!targetVerifiedAtDate ||
+          !isCertifiedDirectDebitSource(targetSource, options.isProduction))
+      ) {
+        throw new UnprocessableEntityException({
+          statusCode: 422,
+          errorCode: 'DIRECT_DEBIT_SUPPORT_PROOF_REQUIRED',
+          bankBin: currentBankBin,
+          message:
+            'Khi đánh dấu providerSupported=true bắt buộc có verifiedAt hợp lệ và nguồn chứng nhận Direct Debit.',
+        });
+      }
+
+      if (targetExistingMandatePolicy === 'ALLOW_EXISTING_ACTIVE_MANDATES') {
+        if (!targetProviderSupported || !targetVerifiedAtDate) {
+          if (dto.existingMandatePolicy === 'ALLOW_EXISTING_ACTIVE_MANDATES') {
+            throw new UnprocessableEntityException({
+              statusCode: 422,
+              errorCode:
+                'EXISTING_MANDATE_GRANDFATHER_REQUIRES_PROVIDER_SUPPORT',
+              bankBin: currentBankBin,
+              message:
+                'Chỉ được phép duy trì gia hạn tự động cho mandate hiện hữu (ALLOW_EXISTING_ACTIVE_MANDATES) khi đối tác vẫn hỗ trợ kỹ thuật Direct Debit (providerSupported=true và verifiedAt hợp lệ).',
+            });
+          }
+          targetExistingMandatePolicy = 'PAUSE_RENEWAL_NOTIFY_USER';
+        }
+      }
+
+      const beforeSnapshot = this.buildAdminBankStateSnapshot({
+        bankBin: currentItem.bankBin,
+        bankCode: currentItem.bankCode,
+        bankName: currentItem.bankName,
+        shortName: currentItem.shortName,
+        logoUrl: currentItem.logoUrl,
+        provider: currentItem.provider,
+        providerSupported: currentItem.providerSupported,
+        verifiedAt: currentItem.verifiedAt,
+        verifiedBy: currentItem.verifiedBy,
+        source: currentItem.source,
+        enabled: currentItem.enabled,
+        displayOrder: currentItem.displayOrder,
+        note: currentItem.note,
+        existingMandatePolicy: currentItem.existingMandatePolicy,
+        version: currentVersion,
+      });
+
+      const nextVersion = currentVersion + 1;
+      const targetVerifiedAtIso = targetVerifiedAtDate
+        ? targetVerifiedAtDate.toISOString()
+        : null;
+      const afterSnapshot = this.buildAdminBankStateSnapshot({
+        bankBin: currentBankBin,
+        bankCode: targetBankCode,
+        bankName: targetBankName,
+        shortName: targetShortName,
+        logoUrl: targetLogoUrl,
+        provider: currentItem.provider,
+        providerSupported: targetProviderSupported,
+        verifiedAt: targetVerifiedAtIso,
+        verifiedBy: targetVerifiedBy,
+        source: targetSource,
+        enabled: targetEnabled,
+        displayOrder: targetDisplayOrder,
+        note: targetNote,
+        existingMandatePolicy: targetExistingMandatePolicy,
+        version: nextVersion,
+      });
+
+      const changedFields: string[] = [];
+      if (targetBankCode !== currentItem.bankCode)
+        changedFields.push('bankCode');
+      if (targetBankName !== currentItem.bankName)
+        changedFields.push('bankName');
+      if (targetShortName !== currentItem.shortName)
+        changedFields.push('shortName');
+      if (targetLogoUrl !== currentItem.logoUrl) changedFields.push('logoUrl');
+      if (targetProviderSupported !== currentItem.providerSupported)
+        changedFields.push('providerSupported');
+      if (targetVerifiedAtIso !== currentItem.verifiedAt)
+        changedFields.push('verifiedAt');
+      if (targetVerifiedBy !== currentItem.verifiedBy)
+        changedFields.push('verifiedBy');
+      if (targetSource !== currentItem.source) changedFields.push('source');
+      if (targetEnabled !== currentItem.enabled) changedFields.push('enabled');
+      if (targetDisplayOrder !== currentItem.displayOrder)
+        changedFields.push('displayOrder');
+      if (targetNote !== currentItem.note) changedFields.push('note');
+      if (targetExistingMandatePolicy !== currentItem.existingMandatePolicy) {
+        changedFields.push('existingMandatePolicy');
+      }
+      if (dto.certificationReference !== undefined) {
+        changedFields.push('certificationReference');
+      }
+
+      const activeMandates = activeMandatesByBin.get(currentBankBin) ?? [];
+      const shouldQueueDisabledNotices =
+        !targetEnabled &&
+        targetExistingMandatePolicy === 'PAUSE_RENEWAL_NOTIFY_USER' &&
+        (currentItem.enabled ||
+          currentItem.existingMandatePolicy !== 'PAUSE_RENEWAL_NOTIFY_USER');
+
+      const notificationQueuedCount = shouldQueueDisabledNotices
+        ? await this.queueDisabledBankUserNotices(manager, {
+            bankId,
+            bankBin: currentBankBin,
+            bankCode: targetBankCode,
+            bankName: targetBankName,
+            version: nextVersion,
+            existingMandatePolicy: targetExistingMandatePolicy,
+            activeMandates,
+            note: targetNote,
+            now,
+          })
+        : 0;
+
+      const auditEntry: AdminDirectDebitBankAuditEntryDto = {
+        action: 'UPDATE',
+        fromVersion: currentVersion,
+        toVersion: nextVersion,
+        actorAdminId: adminId,
+        changedAt: now.toISOString(),
+        changedFields,
+        note: targetNote,
+        before: beforeSnapshot,
+        after: afterSnapshot,
+        existingMandateImpact: !targetEnabled
+          ? {
+              activeMandateCount: activeMandates.length,
+              existingMandatePolicy: targetExistingMandatePolicy,
+              notificationQueuedCount,
+            }
+          : null,
+      };
+
+      const nextAuditMetadata: Record<string, unknown> = {
+        ...currentItem.auditMetadata,
+        lastUpdatedByAdminId: adminId,
+        ...(dto.certificationReference !== undefined
+          ? {
+              certificationReference:
+                dto.certificationReference &&
+                dto.certificationReference.trim().length > 0
+                  ? dto.certificationReference.trim()
+                  : null,
+            }
+          : {}),
+      };
+
+      const updatedRow =
+        await this.subscriptionRepository.updateAdminSupportedBankWithVersion(
+          manager,
+          {
+            id: bankId,
+            expectedVersion,
+            bankCode: targetBankCode,
+            bankName: targetBankName,
+            shortName: targetShortName,
+            logoUrl: targetLogoUrl,
+            provider: currentItem.provider,
+            providerSupported: targetProviderSupported,
+            verifiedAt: targetVerifiedAtDate,
+            source: targetSource,
+            enabled: targetEnabled,
+            displayOrder: targetDisplayOrder,
+            note: targetNote,
+            existingMandatePolicy: targetExistingMandatePolicy,
+            auditMetadata: nextAuditMetadata,
+            auditTrail: [...currentItem.auditTrail, auditEntry],
+            verifiedBy: targetVerifiedBy,
+            updatedBy: `admin:${adminId}`,
+            now,
+          },
+        );
+
+      if (!updatedRow) {
+        throw new ConflictException({
+          statusCode: 409,
+          errorCode: 'SUPPORTED_BANK_VERSION_CONFLICT',
+          bankId,
+          expectedVersion,
+          message:
+            'Xung đột phiên bản (optimistic locking) khi cập nhật cấu hình ngân hàng Direct Debit đồng thời.',
+        });
+      }
+
+      await this.subscriptionRepository.insertBillingAuditLog(manager, {
+        actorType: 'ADMIN',
+        actorId: String(adminId),
+        action:
+          currentItem.enabled && !targetEnabled
+            ? 'SUPPORTED_BANK_DISABLED'
+            : !currentItem.enabled && targetEnabled
+              ? 'SUPPORTED_BANK_ENABLED'
+              : 'SUPPORTED_BANK_UPDATED',
+        entityType: 'SUPPORTED_BANK',
+        entityId: String(bankId),
+        beforeData: beforeSnapshot,
+        afterData: afterSnapshot,
+        metadata: {
+          bankBin: currentBankBin,
+          fromVersion: currentVersion,
+          toVersion: nextVersion,
+          changedFields,
+          existingMandatePolicy: targetExistingMandatePolicy,
+          activeMandateCount: activeMandates.length,
+          notificationQueuedCount,
+        },
+        now,
+      });
+
+      return this.mapSupportedBankRowToAdminItemDto(
+        updatedRow,
+        activeMandatesByBin,
+        notificationQueuedCount,
+      );
+    });
+  }
+
+  /**
+   * `POST /api/v1/admin/direct-debit/banks/sync` (RBAC Admin):
+   * - Đồng bộ có kiểm soát từ whitelist kiểm chứng (`CERTIFIED_WHITELIST_IMPORT`) hoặc nguồn Direct Debit riêng của Tingee (`TINGEE_PROVIDER_SYNC`).
+   * - TUYỆT ĐỐI KHÔNG gọi và KHÔNG chấp nhận dữ liệu từ `GET /v1/get-banks` Banking/VA (`422 BANKING_VA_SOURCE_NOT_ALLOWED_FOR_DIRECT_DEBIT`).
+   * - KHÔNG bao giờ tự động bật toàn bộ ngân hàng (`autoEnabledAny: false`; ngân hàng mới nhập luôn `enabled = false`).
+   * - Giữ đầy đủ audit trail và bảo toàn `bankBin` dạng chuỗi có số `0` ở đầu.
+   */
+  async syncAdminDirectDebitBanks(
+    adminId: number,
+    dto: AdminSyncDirectDebitBanksDto,
+    idempotencyKeyHeader?: string,
+  ): Promise<AdminSyncDirectDebitBanksResponseDto> {
+    this.assertValidPositiveUserId(adminId);
+
+    if (
+      dto.autoEnableAll === true ||
+      dto.enableAll === true ||
+      dto.autoEnable === true ||
+      dto.autoEnableAll === 'true' ||
+      dto.enableAll === 'true' ||
+      dto.autoEnable === 'true'
+    ) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'SYNC_AUTO_ENABLE_ALL_FORBIDDEN',
+        message:
+          'Cấm tự động bật toàn bộ ngân hàng trong quá trình đồng bộ (autoEnableAll). Ngân hàng mới đồng bộ luôn ở trạng thái enabled=false để Admin rà soát và bật từng ngân hàng.',
+      });
+    }
+
+    this.assertNotBankingVaSource(dto.source, dto.sourceEndpoint, dto.channel);
+
+    const rawMode = (dto.mode ?? 'CERTIFIED_WHITELIST_IMPORT')
+      .trim()
+      .toUpperCase();
+    if (isForbiddenBankingVaSourceOrEndpoint(rawMode)) {
+      throw new UnprocessableEntityException({
+        statusCode: 422,
+        errorCode: 'BANKING_VA_SOURCE_NOT_ALLOWED_FOR_DIRECT_DEBIT',
+        message:
+          'Cấm sử dụng chế độ đồng bộ từ GET /v1/get-banks (Banking/VA chung) cho Direct Debit.',
+      });
+    }
+    if (
+      rawMode !== 'CERTIFIED_WHITELIST_IMPORT' &&
+      rawMode !== 'TINGEE_PROVIDER_SYNC'
+    ) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'INVALID_DIRECT_DEBIT_SYNC_MODE',
+        message:
+          'mode đồng bộ chỉ chấp nhận CERTIFIED_WHITELIST_IMPORT hoặc TINGEE_PROVIDER_SYNC.',
+      });
+    }
+    const mode: AdminDirectDebitSyncMode = rawMode;
+
+    interface RawSyncCandidate {
+      bankBin: unknown;
+      bankCode: string;
+      bankName: string;
+      shortName?: string | null;
+      logoUrl?: string | null;
+      providerSupported?: boolean;
+      verifiedAt?: string | null;
+      source?: string;
+      sourceEndpoint?: string;
+      channel?: string;
+      displayOrder?: number;
+      note?: string | null;
+      enabled?: unknown;
+      certificationReference?: string | null;
+    }
+
+    let rawCandidates: RawSyncCandidate[];
+    if (mode === 'TINGEE_PROVIDER_SYNC') {
+      if (!this.tingeeDirectDebitAdapter) {
+        throw new ServiceUnavailableException({
+          statusCode: 503,
+          errorCode: 'TINGEE_DIRECT_DEBIT_SYNC_SOURCE_UNAVAILABLE',
+          message:
+            'Adapter Tingee Direct Debit chưa khả dụng để đồng bộ tự động.',
+        });
+      }
+      const feedItems: TingeeCertifiedDirectDebitBankFeedItem[] =
+        await this.tingeeDirectDebitAdapter.fetchCertifiedDirectDebitBanks();
+      if (!Array.isArray(feedItems) || feedItems.length === 0) {
+        throw new BadRequestException({
+          statusCode: 400,
+          errorCode: 'EMPTY_SYNC_WHITELIST',
+          message:
+            'Nguồn đồng bộ Direct Debit của đối tác không trả về ngân hàng nào.',
+        });
+      }
+      rawCandidates = feedItems.map((f) => ({
+        bankBin: f.bankBin,
+        bankCode: f.bankCode,
+        bankName: f.bankName,
+        shortName: f.shortName,
+        logoUrl: f.logoUrl,
+        providerSupported: f.providerSupported,
+        verifiedAt: f.verifiedAt,
+        source: f.source,
+        sourceEndpoint: f.sourceEndpoint,
+        channel: f.channel,
+        certificationReference: f.certificationReference,
+      }));
+    } else {
+      if (!Array.isArray(dto.banks) || dto.banks.length === 0) {
+        throw new BadRequestException({
+          statusCode: 400,
+          errorCode: 'EMPTY_SYNC_WHITELIST',
+          message:
+            'Danh sách banks cần đồng bộ không được để trống ở chế độ CERTIFIED_WHITELIST_IMPORT.',
+        });
+      }
+      rawCandidates = dto.banks.map((b) => ({
+        bankBin: b.bankBin,
+        bankCode: b.bankCode,
+        bankName: b.bankName,
+        shortName: b.shortName,
+        logoUrl: b.logoUrl,
+        providerSupported: b.providerSupported,
+        verifiedAt: b.verifiedAt,
+        source: b.source,
+        displayOrder: b.displayOrder,
+        note: b.note,
+        enabled: b.enabled,
+      }));
+    }
+
+    const options = this.resolveSupportedBankEligibilityOptions();
+    const defaultBatchSource = (
+      dto.source ??
+      (mode === 'TINGEE_PROVIDER_SYNC'
+        ? 'TINGEE_DIRECT_DEBIT_CERTIFIED'
+        : 'MERCHANT_WHITELIST_CERTIFIED')
+    )
+      .trim()
+      .toUpperCase();
+
+    this.assertNotBankingVaSource(defaultBatchSource);
+    if (
+      !isCertifiedDirectDebitSource(defaultBatchSource, options.isProduction)
+    ) {
+      throw new UnprocessableEntityException({
+        statusCode: 422,
+        errorCode: 'UNSUPPORTED_BANK_SYNC_SOURCE',
+        message: `Nguồn đồng bộ '${defaultBatchSource}' không được phép sử dụng cho Direct Debit trong môi trường hiện tại.`,
+      });
+    }
+
+    interface ValidatedSyncItem {
+      bankBin: string;
+      bankCode: string;
+      bankName: string;
+      shortName: string | null;
+      logoUrl: string | null;
+      providerSupported: boolean;
+      verifiedAt: Date | null;
+      source: SupportedBankSource;
+      displayOrder: number | undefined;
+      note: string | null;
+      certificationReference: string | null;
+    }
+
+    const seenBins = new Set<string>();
+    const validatedItems: ValidatedSyncItem[] = [];
+
+    for (const candidate of rawCandidates) {
+      if (candidate.enabled === true || candidate.enabled === 'true') {
+        throw new BadRequestException({
+          statusCode: 400,
+          errorCode: 'SYNC_AUTO_ENABLE_FORBIDDEN',
+          message:
+            'Payload đồng bộ không được phép truyền enabled=true; ngân hàng mới luôn khởi tạo enabled=false để Admin bật thủ công.',
+        });
+      }
+
+      const normalizedBin = normalizeBankBinString(candidate.bankBin);
+      if (!normalizedBin) {
+        throw new BadRequestException({
+          statusCode: 400,
+          errorCode: 'INVALID_BANK_BIN',
+          message:
+            'Mọi bankBin trong danh sách đồng bộ bắt buộc là chuỗi 6..12 chữ số (giữ nguyên chữ số 0 ở đầu, không chấp nhận kiểu number).',
+        });
+      }
+      if (seenBins.has(normalizedBin)) {
+        throw new BadRequestException({
+          statusCode: 400,
+          errorCode: 'DUPLICATE_BANK_BIN_IN_SYNC_PAYLOAD',
+          bankBin: normalizedBin,
+          message: `Trùng lặp bankBin '${normalizedBin}' ngay trong cùng một payload đồng bộ.`,
+        });
+      }
+      seenBins.add(normalizedBin);
+
+      this.assertNotBankingVaSource(
+        candidate.source,
+        candidate.sourceEndpoint,
+        candidate.channel,
+      );
+
+      const itemSourceRaw = (candidate.source ?? defaultBatchSource)
+        .trim()
+        .toUpperCase();
+      if (!isCertifiedDirectDebitSource(itemSourceRaw, options.isProduction)) {
+        throw new UnprocessableEntityException({
+          statusCode: 422,
+          errorCode: 'UNSUPPORTED_BANK_SYNC_SOURCE',
+          bankBin: normalizedBin,
+          message: `Ngân hàng '${normalizedBin}' có nguồn '${itemSourceRaw}' không hợp lệ cho Direct Debit.`,
+        });
+      }
+
+      const providerSupported = candidate.providerSupported ?? true;
+      const verifiedAtDate = this.parseAndValidateAdminVerifiedAt(
+        candidate.verifiedAt ?? dto.verifiedAt,
+      );
+      if (providerSupported && !verifiedAtDate) {
+        throw new UnprocessableEntityException({
+          statusCode: 422,
+          errorCode: 'DIRECT_DEBIT_SUPPORT_PROOF_REQUIRED',
+          bankBin: normalizedBin,
+          message: `Ngân hàng '${normalizedBin}' có providerSupported=true nhưng thiếu mốc verifiedAt xác nhận từ đối tác.`,
+        });
+      }
+
+      const bankCode = candidate.bankCode.trim().toUpperCase();
+      const bankName = candidate.bankName.trim();
+      if (!bankCode || !bankName) {
+        throw new BadRequestException({
+          statusCode: 400,
+          errorCode: 'INVALID_SUPPORTED_BANK_IDENTITY',
+          bankBin: normalizedBin,
+          message: 'bankCode và bankName không được để trống.',
+        });
+      }
+
+      const logoUrl = this.validateAndNormalizeBankLogoUrlOrThrow(
+        candidate.logoUrl,
+      );
+      const shortName =
+        typeof candidate.shortName === 'string' &&
+        candidate.shortName.trim().length > 0
+          ? candidate.shortName.trim()
+          : null;
+      const itemNote =
+        typeof candidate.note === 'string' && candidate.note.trim().length > 0
+          ? candidate.note.trim()
+          : typeof dto.note === 'string' && dto.note.trim().length > 0
+            ? dto.note.trim()
+            : null;
+      const certRef =
+        typeof candidate.certificationReference === 'string' &&
+        candidate.certificationReference.trim().length > 0
+          ? candidate.certificationReference.trim()
+          : typeof dto.certificationReference === 'string' &&
+              dto.certificationReference.trim().length > 0
+            ? dto.certificationReference.trim()
+            : null;
+
+      validatedItems.push({
+        bankBin: normalizedBin,
+        bankCode,
+        bankName,
+        shortName,
+        logoUrl,
+        providerSupported,
+        verifiedAt: providerSupported ? verifiedAtDate : null,
+        source: itemSourceRaw as SupportedBankSource,
+        displayOrder: candidate.displayOrder,
+        note: itemNote,
+        certificationReference: certRef,
+      });
+    }
+
+    const idempotencyKey = this.resolveIdempotencyKey(
+      dto.idempotencyKey,
+      idempotencyKeyHeader,
+    );
+    const syncFingerprint = sha256Hex(
+      JSON.stringify({
+        mode,
+        source: defaultBatchSource,
+        items: validatedItems.map((i) => ({
+          bankBin: i.bankBin,
+          bankCode: i.bankCode,
+          bankName: i.bankName,
+          shortName: i.shortName,
+          logoUrl: i.logoUrl,
+          providerSupported: i.providerSupported,
+          verifiedAt: i.verifiedAt ? i.verifiedAt.toISOString() : null,
+          source: i.source,
+          displayOrder: i.displayOrder ?? null,
+          note: i.note,
+        })),
+      }),
+    );
+
+    if (idempotencyKey) {
+      const cached = this.adminBankSyncIdempotencyCache.get(idempotencyKey);
+      if (cached) {
+        if (cached.fingerprint !== syncFingerprint) {
+          throw new ConflictException({
+            statusCode: 409,
+            errorCode: 'IDEMPOTENCY_KEY_PAYLOAD_CONFLICT',
+            message:
+              'Idempotency-Key đã được sử dụng cho một đợt đồng bộ ngân hàng Direct Debit khác.',
+          });
+        }
+        return {
+          ...cached.response,
+          idempotentReplay: true,
+        };
+      }
+    }
+
+    const verifiedBy =
+      typeof dto.verifiedBy === 'string' && dto.verifiedBy.trim().length > 0
+        ? dto.verifiedBy.trim()
+        : `admin:${adminId}`;
+    const actorRef = `admin:${adminId}`;
+
+    const response = await this.dataSource.transaction(async (manager) => {
+      const now = new Date();
+      const activeMandatesByBin =
+        await this.buildActiveMandatesByBinMap(manager);
+
+      let importedCount = 0;
+      let updatedCount = 0;
+      let unchangedCount = 0;
+      let decertifiedDisabledCount = 0;
+      const resultItems: AdminDirectDebitBankItemDto[] = [];
+
+      for (const item of validatedItems) {
+        const existing =
+          await this.subscriptionRepository.findSupportedBankByBin(
+            manager,
+            item.bankBin,
+          );
+
+        if (!existing) {
+          if (!item.providerSupported || !item.verifiedAt) {
+            throw new UnprocessableEntityException({
+              statusCode: 422,
+              errorCode: 'DIRECT_DEBIT_SUPPORT_PROOF_REQUIRED',
+              bankBin: item.bankBin,
+              message: `Không được phép thêm mới ngân hàng '${item.bankBin}' chưa có chứng nhận hỗ trợ Direct Debit (providerSupported=false).`,
+            });
+          }
+
+          const displayOrder = item.displayOrder ?? 100;
+          const afterSnapshot = this.buildAdminBankStateSnapshot({
+            bankBin: item.bankBin,
+            bankCode: item.bankCode,
+            bankName: item.bankName,
+            shortName: item.shortName,
+            logoUrl: item.logoUrl,
+            provider: 'TINGEE',
+            providerSupported: true,
+            verifiedAt: item.verifiedAt.toISOString(),
+            verifiedBy,
+            source: item.source,
+            enabled: false,
+            displayOrder,
+            note: item.note,
+            existingMandatePolicy: 'PAUSE_RENEWAL_NOTIFY_USER',
+            version: 1,
+          });
+
+          const auditEntry: AdminDirectDebitBankAuditEntryDto = {
+            action: 'SYNC_IMPORT',
+            fromVersion: null,
+            toVersion: 1,
+            actorAdminId: adminId,
+            changedAt: now.toISOString(),
+            changedFields: [
+              'bankBin',
+              'bankCode',
+              'bankName',
+              'providerSupported',
+              'verifiedAt',
+              'source',
+              'enabled',
+            ],
+            note: item.note,
+            before: null,
+            after: afterSnapshot,
+            existingMandateImpact: null,
+          };
+
+          const createdRow =
+            await this.subscriptionRepository.insertAdminSupportedBank(
+              manager,
+              {
+                bankBin: item.bankBin,
+                bankCode: item.bankCode,
+                bankName: item.bankName,
+                shortName: item.shortName,
+                logoUrl: item.logoUrl,
+                provider: 'TINGEE',
+                providerSupported: true,
+                verifiedAt: item.verifiedAt,
+                source: item.source,
+                enabled: false,
+                displayOrder,
+                note: item.note,
+                existingMandatePolicy: 'PAUSE_RENEWAL_NOTIFY_USER',
+                auditMetadata: {
+                  syncedByAdminId: adminId,
+                  syncMode: mode,
+                  certificationReference: item.certificationReference,
+                  ...(idempotencyKey
+                    ? {
+                        lastSyncIdempotencyKey: idempotencyKey,
+                        lastSyncFingerprint: syncFingerprint,
+                      }
+                    : {}),
+                },
+                auditTrail: [auditEntry],
+                verifiedBy,
+                createdBy: actorRef,
+                updatedBy: actorRef,
+                now,
+              },
+            );
+
+          await this.subscriptionRepository.insertBillingAuditLog(manager, {
+            actorType: 'ADMIN',
+            actorId: String(adminId),
+            action: 'SUPPORTED_BANK_SYNC_IMPORTED',
+            entityType: 'SUPPORTED_BANK',
+            entityId: String(createdRow.id),
+            beforeData: null,
+            afterData: afterSnapshot,
+            metadata: {
+              mode,
+              bankBin: item.bankBin,
+              source: item.source,
+              enabled: false,
+              certificationReference: item.certificationReference,
+            },
+            now,
+          });
+
+          importedCount += 1;
+          resultItems.push(
+            this.mapSupportedBankRowToAdminItemDto(
+              createdRow,
+              activeMandatesByBin,
+            ),
+          );
+          continue;
+        }
+
+        const currentItem = this.mapSupportedBankRowToAdminItemDto(
+          existing,
+          activeMandatesByBin,
+        );
+        const currentVersion = currentItem.version;
+        const targetShortName =
+          item.shortName !== null ? item.shortName : currentItem.shortName;
+        const targetLogoUrl =
+          item.logoUrl !== null ? item.logoUrl : currentItem.logoUrl;
+        const targetDisplayOrder =
+          item.displayOrder !== undefined
+            ? item.displayOrder
+            : currentItem.displayOrder;
+        const targetNote = item.note !== null ? item.note : currentItem.note;
+        const targetVerifiedAtIso = item.verifiedAt
+          ? item.verifiedAt.toISOString()
+          : null;
+
+        // Sync KHÔNG bao giờ tự động bật ngân hàng đang tắt; nếu provider ngừng hỗ trợ thì tự động tắt liên kết mới
+        const targetEnabled = item.providerSupported
+          ? currentItem.enabled
+          : false;
+        const targetExistingMandatePolicy: DirectDebitExistingMandatePolicy =
+          item.providerSupported
+            ? currentItem.existingMandatePolicy
+            : 'PAUSE_RENEWAL_NOTIFY_USER';
+
+        const changedFields: string[] = [];
+        if (item.bankCode !== currentItem.bankCode)
+          changedFields.push('bankCode');
+        if (item.bankName !== currentItem.bankName)
+          changedFields.push('bankName');
+        if (targetShortName !== currentItem.shortName)
+          changedFields.push('shortName');
+        if (targetLogoUrl !== currentItem.logoUrl)
+          changedFields.push('logoUrl');
+        if (item.providerSupported !== currentItem.providerSupported)
+          changedFields.push('providerSupported');
+        if (targetVerifiedAtIso !== currentItem.verifiedAt)
+          changedFields.push('verifiedAt');
+        if (item.source !== currentItem.source) changedFields.push('source');
+        if (targetEnabled !== currentItem.enabled)
+          changedFields.push('enabled');
+        if (targetDisplayOrder !== currentItem.displayOrder)
+          changedFields.push('displayOrder');
+        if (targetNote !== currentItem.note) changedFields.push('note');
+        if (targetExistingMandatePolicy !== currentItem.existingMandatePolicy) {
+          changedFields.push('existingMandatePolicy');
+        }
+
+        if (changedFields.length === 0) {
+          unchangedCount += 1;
+          resultItems.push(currentItem);
+          continue;
+        }
+
+        const beforeSnapshot = this.buildAdminBankStateSnapshot({
+          bankBin: currentItem.bankBin,
+          bankCode: currentItem.bankCode,
+          bankName: currentItem.bankName,
+          shortName: currentItem.shortName,
+          logoUrl: currentItem.logoUrl,
+          provider: currentItem.provider,
+          providerSupported: currentItem.providerSupported,
+          verifiedAt: currentItem.verifiedAt,
+          verifiedBy: currentItem.verifiedBy,
+          source: currentItem.source,
+          enabled: currentItem.enabled,
+          displayOrder: currentItem.displayOrder,
+          note: currentItem.note,
+          existingMandatePolicy: currentItem.existingMandatePolicy,
+          version: currentVersion,
+        });
+
+        const nextVersion = currentVersion + 1;
+        const afterSnapshot = this.buildAdminBankStateSnapshot({
+          bankBin: item.bankBin,
+          bankCode: item.bankCode,
+          bankName: item.bankName,
+          shortName: targetShortName,
+          logoUrl: targetLogoUrl,
+          provider: currentItem.provider,
+          providerSupported: item.providerSupported,
+          verifiedAt: targetVerifiedAtIso,
+          verifiedBy,
+          source: item.source,
+          enabled: targetEnabled,
+          displayOrder: targetDisplayOrder,
+          note: targetNote,
+          existingMandatePolicy: targetExistingMandatePolicy,
+          version: nextVersion,
+        });
+
+        const activeMandates = activeMandatesByBin.get(item.bankBin) ?? [];
+        const wasDecertifiedDisable = currentItem.enabled && !targetEnabled;
+        if (wasDecertifiedDisable) {
+          decertifiedDisabledCount += 1;
+        }
+
+        const notificationQueuedCount = wasDecertifiedDisable
+          ? await this.queueDisabledBankUserNotices(manager, {
+              bankId: currentItem.id,
+              bankBin: item.bankBin,
+              bankCode: item.bankCode,
+              bankName: item.bankName,
+              version: nextVersion,
+              existingMandatePolicy: targetExistingMandatePolicy,
+              activeMandates,
+              note: targetNote,
+              now,
+            })
+          : 0;
+
+        const auditEntry: AdminDirectDebitBankAuditEntryDto = {
+          action: 'SYNC_UPDATE',
+          fromVersion: currentVersion,
+          toVersion: nextVersion,
+          actorAdminId: adminId,
+          changedAt: now.toISOString(),
+          changedFields,
+          note: targetNote,
+          before: beforeSnapshot,
+          after: afterSnapshot,
+          existingMandateImpact: wasDecertifiedDisable
+            ? {
+                activeMandateCount: activeMandates.length,
+                existingMandatePolicy: targetExistingMandatePolicy,
+                notificationQueuedCount,
+              }
+            : null,
+        };
+
+        const updatedRow =
+          await this.subscriptionRepository.updateAdminSupportedBankWithVersion(
+            manager,
+            {
+              id: currentItem.id,
+              expectedVersion: currentVersion,
+              bankCode: item.bankCode,
+              bankName: item.bankName,
+              shortName: targetShortName,
+              logoUrl: targetLogoUrl,
+              provider: currentItem.provider,
+              providerSupported: item.providerSupported,
+              verifiedAt: item.verifiedAt,
+              source: item.source,
+              enabled: targetEnabled,
+              displayOrder: targetDisplayOrder,
+              note: targetNote,
+              existingMandatePolicy: targetExistingMandatePolicy,
+              auditMetadata: {
+                ...currentItem.auditMetadata,
+                lastSyncedByAdminId: adminId,
+                lastSyncMode: mode,
+                ...(item.certificationReference
+                  ? { certificationReference: item.certificationReference }
+                  : {}),
+                ...(idempotencyKey
+                  ? {
+                      lastSyncIdempotencyKey: idempotencyKey,
+                      lastSyncFingerprint: syncFingerprint,
+                    }
+                  : {}),
+              },
+              auditTrail: [...currentItem.auditTrail, auditEntry],
+              verifiedBy,
+              updatedBy: actorRef,
+              now,
+            },
+          );
+
+        if (!updatedRow) {
+          throw new ConflictException({
+            statusCode: 409,
+            errorCode: 'SUPPORTED_BANK_VERSION_CONFLICT',
+            bankId: currentItem.id,
+            expectedVersion: currentVersion,
+            message:
+              'Xung đột phiên bản (optimistic locking) khi đồng bộ cấu hình ngân hàng Direct Debit.',
+          });
+        }
+
+        await this.subscriptionRepository.insertBillingAuditLog(manager, {
+          actorType: 'ADMIN',
+          actorId: String(adminId),
+          action: wasDecertifiedDisable
+            ? 'SUPPORTED_BANK_SYNC_DECERTIFIED_DISABLED'
+            : 'SUPPORTED_BANK_SYNC_UPDATED',
+          entityType: 'SUPPORTED_BANK',
+          entityId: String(currentItem.id),
+          beforeData: beforeSnapshot,
+          afterData: afterSnapshot,
+          metadata: {
+            mode,
+            bankBin: item.bankBin,
+            fromVersion: currentVersion,
+            toVersion: nextVersion,
+            changedFields,
+            notificationQueuedCount,
+          },
+          now,
+        });
+
+        updatedCount += 1;
+        resultItems.push(
+          this.mapSupportedBankRowToAdminItemDto(
+            updatedRow,
+            activeMandatesByBin,
+            notificationQueuedCount,
+          ),
+        );
+      }
+
+      return {
+        mode,
+        source: defaultBatchSource as SupportedBankSource,
+        importedCount,
+        updatedCount,
+        unchangedCount,
+        decertifiedDisabledCount,
+        autoEnabledAny: false as const,
+        idempotentReplay: false,
+        syncedAt: now.toISOString(),
+        items: resultItems,
+      };
+    });
+
+    if (idempotencyKey) {
+      this.adminBankSyncIdempotencyCache.set(idempotencyKey, {
+        fingerprint: syncFingerprint,
+        response,
+      });
+    }
+
+    return response;
   }
 }

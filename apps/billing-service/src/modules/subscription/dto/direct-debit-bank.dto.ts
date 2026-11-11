@@ -25,8 +25,45 @@ export const FORBIDDEN_VA_INFERENCE_SOURCES: readonly string[] = Object.freeze([
   'TINGEE_GET_BANKS_VA',
   'TINGEE_GET_BANKS_VA_UNVERIFIED',
   'GET_BANKS_VA',
+  'GET_BANKS',
   'VIETQR_GENERAL',
+  'BANKING_VA',
+  'VIRTUAL_ACCOUNT',
 ]);
+
+export type DirectDebitExistingMandatePolicy =
+  | 'PAUSE_RENEWAL_NOTIFY_USER'
+  | 'ALLOW_EXISTING_ACTIVE_MANDATES';
+
+export const DIRECT_DEBIT_EXISTING_MANDATE_POLICIES: readonly DirectDebitExistingMandatePolicy[] =
+  Object.freeze([
+    'PAUSE_RENEWAL_NOTIFY_USER',
+    'ALLOW_EXISTING_ACTIVE_MANDATES',
+  ]);
+
+/**
+ * Phát hiện mọi nguồn hoặc đường dẫn endpoint thuộc danh sách ngân hàng Banking/VA chung
+ * (`GET /v1/get-banks`) — tuyệt đối cấm dùng làm bằng chứng hỗ trợ Direct Debit.
+ */
+export function isForbiddenBankingVaSourceOrEndpoint(value: unknown): boolean {
+  if (typeof value !== 'string') {
+    return false;
+  }
+  const normalized = value.trim().toUpperCase();
+  if (normalized.length === 0) {
+    return false;
+  }
+  if (FORBIDDEN_VA_INFERENCE_SOURCES.includes(normalized)) {
+    return true;
+  }
+  return (
+    normalized.includes('/V1/GET-BANKS') ||
+    normalized.includes('GET-BANKS') ||
+    normalized.includes('GET_BANKS') ||
+    normalized.includes('BANKING_VA') ||
+    normalized.includes('VIRTUAL_ACCOUNT')
+  );
+}
 
 const BANK_BIN_PATTERN = /^[0-9]{6,12}$/;
 const PRIVATE_OR_LOCAL_HOST_PATTERN =

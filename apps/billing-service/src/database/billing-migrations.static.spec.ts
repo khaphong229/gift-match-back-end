@@ -97,6 +97,11 @@ describe('Billing migrations (static safety checks)', () => {
       'BillingCoinWithdrawalAndPayout1794096000015',
       'BillingVoucherAndRedemption1794096000016',
       'BillingSubscriptionPlanAdminConfig1794096000017',
+      'BillingSupportedBankAdminGovernance1794096000018',
+      'BillingAdminCoinAndWithdrawalSettings1794096000019',
+      'BillingAdminLuckySpinGovernance1794096000020',
+      'BillingAdminReportingAuditIndexes1794096000021',
+      'BillingIntegrationOutboxJobsAndLocks1794096000022',
     ]);
   });
 

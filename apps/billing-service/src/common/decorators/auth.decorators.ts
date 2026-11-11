@@ -1,4 +1,4 @@
-import { applyDecorators, UseGuards } from '@nestjs/common';
+import { applyDecorators, UseGuards, UseInterceptors } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiForbiddenResponse,
@@ -17,6 +17,7 @@ import {
   SERVICE_TOKEN_HEADER,
 } from '../guards/service-auth.guard';
 import { WebhookSignatureGuard } from '../guards/webhook-signature.guard';
+import { BillingAuditRequestContextInterceptor } from '../utils/audit-request-context.util';
 import {
   OwnershipPolicy,
   OwnershipSource,
@@ -41,6 +42,7 @@ export function UserAuth(options: UserAuthOptions = {}) {
       allowAdmin: options.allowAdmin ?? false,
     }),
     UseGuards(BillingJwtAuthGuard, BillingRolesGuard, BillingOwnershipGuard),
+    UseInterceptors(BillingAuditRequestContextInterceptor),
     ApiBearerAuth(),
     ApiUnauthorizedResponse({
       description: 'Thiếu/sai JWT (MISSING_JWT, INVALID_JWT, JWT_EXPIRED)',
@@ -67,6 +69,7 @@ export function ServiceAuth(
       allowLegacyLocal: options.allowLegacyLocal ?? false,
     }),
     UseGuards(BillingServiceAuthGuard),
+    UseInterceptors(BillingAuditRequestContextInterceptor),
     ApiHeader({
       name: SERVICE_NAME_HEADER,
       required: true,
@@ -120,6 +123,7 @@ export function SignedWebhook(provider: WebhookProviderSelector = 'AUTO') {
   return applyDecorators(
     WebhookProviderPolicy(provider),
     UseGuards(WebhookSignatureGuard),
+    UseInterceptors(BillingAuditRequestContextInterceptor),
     ...headers,
     ApiUnauthorizedResponse({
       description:

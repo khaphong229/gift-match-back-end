@@ -733,6 +733,13 @@ export class AdminWithdrawalItemDto extends WithdrawalItemDto {
 
   @ApiProperty({ type: [AdminWithdrawalAuditEntryDto] })
   auditTrail!: AdminWithdrawalAuditEntryDto[];
+
+  @ApiPropertyOptional({
+    example: 'billing_db.coin_withdrawal_request',
+    description:
+      'Bảng dữ liệu nguồn sự thật (Source of Truth) trong billing_db',
+  })
+  sourceOfTruth?: string;
 }
 
 export class AdminWithdrawalListResponseDto {
