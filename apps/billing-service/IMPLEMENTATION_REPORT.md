@@ -43,25 +43,26 @@
 1. **Tài liệu & Cấu hình cấp dịch vụ (`9` files)**:
    - `CLAUDE.md`, `AGENTS.md`, `IMPLEMENTATION_REPORT.md`, `AUDIT_P00_P15_PROJECT_RULES.md`, `tsconfig.app.json`
    - `docs/MIGRATIONS.md`, `docs/SECURITY.md`, `docs/OPERATIONS_RESILIENCE.md`, `docs/SUBSCRIPTION_RECONCILIATION.md`, `docs/E2E_CONCURRENCY_TEST_MATRIX.md`
-2. **Bootstrap, Config, Common Guards/Utils & Database/Migrations (`55` files)**:
-   - `src/main.ts`, `src/billing.module.ts`, `src/billing-health.controller.ts` (+ `.spec.ts`), `src/billing-auth.e2e.spec.ts`
-   - `src/config/{app,database,security,tingee}.config.ts` + `*-config.type.ts` + `.spec.ts`
-   - `src/common/auth/billing-auth.module.ts`, `src/common/decorators/{auth,auth-metadata,principal}.decorator.ts`, `src/common/guards/{jwt-auth,roles-ownership,service-auth,webhook-signature}.guard.ts`, `webhook-verifiers.ts`, `guard.util.ts`, `auth-guards.spec.ts`
-   - `src/common/http/{billing-http.module,raw-body.util}.ts`, `src/common/swagger-tags.ts`, `src/common/utils/{admin-redaction,audit-request-context,date,env,log-mask,mandate-crypto,numeric.transformer,return-url,structured-logger}.ts` (+ `.spec.ts`)
-   - `src/database/{data-source,typeorm-config.service,migration-helpers}.ts` (+ `.spec.ts`, smoke/integration specs) & `23` file migrations `src/database/migrations/1794096000000..1794096000022-*.ts`
-3. **Module M09 — Subscription, Payments & Tingee (`39` files)**:
-   - `src/modules/tingee/{tingee.module,tingee.client,tingee-signer,tingee-http.transport,tingee.errors,tingee.types,tingee.spec}.ts`
-   - `src/modules/payments/adapters/{payment-adapters.module,tingee-payment-gateway.adapter,tingee-direct-debit.adapter,tingee-error.mapper,tingee-adapters.spec,index}.ts`
-   - `src/modules/subscription/{subscription.module,subscription.controller,subscription.service,subscription.repository,subscription-entitlement.policy,payment-provider.adapter,tingee-webhook.router}.ts`, `entities/*` (`3` entities), `dto/*` (`11` DTO files), và `7` bộ `.spec.ts`.
-4. **Module M10 — Wallet, Gamification, Video, Referral, Conversion, Withdrawal & Voucher (`53` files)**:
+2. **Bootstrap, Config, Common Guards/Utils & Database/Migrations (`43` files trong `src/`)**:
+   - `src/main.ts`, `src/billing.module.ts`, `src/billing-health.controller.ts`
+   - `src/config/{app,database,security,tingee}.config.ts` + `*-config.type.ts`
+   - `src/common/auth/billing-auth.module.ts`, `src/common/decorators/{auth,auth-metadata,principal}.decorator.ts`, `src/common/guards/{jwt-auth,roles-ownership,service-auth,webhook-signature}.guard.ts`, `webhook-verifiers.ts`, `guard.util.ts`
+   - `src/common/http/{billing-http.module,raw-body.util}.ts`, `src/common/swagger-tags.ts`, `src/common/utils/{admin-redaction,audit-request-context,date,env,log-mask,mandate-crypto,numeric.transformer,return-url,structured-logger}.ts`
+   - `src/database/{data-source,typeorm-config.service,migration-helpers}.ts` & `23` file migrations `src/database/migrations/1794096000000..1794096000022-*.ts`
+3. **Module M09 — Subscription, Payments & Tingee (`32` files trong `src/`)**:
+   - `src/modules/tingee/{tingee.module,tingee.client,tingee-signer,tingee-http.transport,tingee.errors,tingee.types}.ts`
+   - `src/modules/payments/adapters/{payment-adapters.module,tingee-payment-gateway.adapter,tingee-direct-debit.adapter,tingee-error.mapper,index}.ts`
+   - `src/modules/subscription/{subscription.module,subscription.controller,subscription.service,subscription.repository,subscription-entitlement.policy,payment-provider.adapter,tingee-webhook.router}.ts`, `entities/*` (`3` entities), và `dto/*` (`11` DTO files).
+4. **Module M10 — Wallet, Gamification, Video, Referral, Conversion, Withdrawal & Voucher (`33` files trong `src/`)**:
    - `src/modules/wallet/{wallet.module,wallet.controller,reward-video.controller,referral.controller,voucher.controller,admin-coin-governance.controller,admin-lucky-spin.controller,admin-reward-video.controller,admin-withdrawal.controller,admin-voucher.controller}.ts`
-   - `src/modules/wallet/{wallet.service,wallet.repository,coin-ledger.service,checkin-reward-policy,recipient-completed-consumer.adapter}.ts`, `entities/*` (`6` entities), `dto/*` (`11` DTO files), và `16` bộ `.spec.ts`.
-5. **Module Integration, Jobs & Admin Reporting (`20` files)**:
+   - `src/modules/wallet/{wallet.service,wallet.repository,coin-ledger.service,checkin-reward-policy,recipient-completed-consumer.adapter}.ts`, `entities/*` (`6` entities), và `dto/*` (`11` DTO files).
+5. **Module Integration, Jobs & Admin Reporting (`18` files trong `src/`)**:
    - `src/modules/integration/{integration.module,durable-inbox.service,durable-outbox.service,billing-monitoring.service,billing-integration.repository,dto/billing-integration.dto}.ts`
-   - `src/modules/jobs/{jobs.module,billing-jobs.controller,billing-jobs.service,billing-jobs.repository,billing-distributed-lock.service,billing-reconciliation.service,dto/billing-jobs.dto,billing-integration-jobs-resilience.spec}.ts`
-   - `src/modules/admin-reporting/{admin-billing-reporting.module,admin-billing-reporting.controller,admin-billing-reporting.service,admin-billing-reporting.repository,dto/admin-billing-reporting.dto,admin-billing-reporting.spec}.ts`
-6. **Bộ Kiểm thử E2E / Contract / Concurrency / Final Verification (`8` files trong `test/`)**:
-   - `test/billing-test-app.ts`, `test/contract-scenario.ts`, `test/billing-contract.regression.spec.ts`, `test/billing-full-flow.e2e.spec.ts`, `test/billing-concurrency-failure.e2e.spec.ts`, `test/billing-final-verification.spec.ts`, `test/billing-full-flow.postgres.integration.spec.ts`, `test/tingee-uat.smoke.spec.ts`.
+   - `src/modules/jobs/{jobs.module,billing-jobs.controller,billing-jobs.service,billing-jobs.repository,billing-distributed-lock.service,billing-reconciliation.service,dto/billing-jobs.dto}.ts`
+   - `src/modules/admin-reporting/{admin-billing-reporting.module,admin-billing-reporting.controller,admin-billing-reporting.service,admin-billing-reporting.repository,dto/admin-billing-reporting.dto}.ts`
+6. **Bộ Kiểm thử Unit / Contract / E2E / Concurrency / Final Verification (`56` files tập trung trong `test/`)**:
+   - Hạ tầng & E2E gốc: `test/billing-test-app.ts`, `test/contract-scenario.ts`, `test/billing-contract.regression.spec.ts`, `test/billing-full-flow.e2e.spec.ts`, `test/billing-concurrency-failure.e2e.spec.ts`, `test/billing-final-verification.spec.ts`, `test/billing-full-flow.postgres.integration.spec.ts`, `test/tingee-uat.smoke.spec.ts`, `test/billing-auth.e2e.spec.ts`, `test/billing-health.controller.spec.ts`.
+   - Kiểm thử theo module đối xứng `src/`: `test/common/**` (`4` suites), `test/config/**` (`2` suites), `test/database/**` (`4` suites), `test/modules/**` (`36` suites gồm `subscription`, `wallet`, `tingee`, `payments`, `jobs`, `admin-reporting`, `entities/schema`).
 
 ---
 

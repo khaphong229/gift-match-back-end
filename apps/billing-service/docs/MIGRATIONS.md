@@ -93,10 +93,10 @@ Muốn tự chạy migration khi khởi động app thì đặt `BILLING_DATABAS
 
 ```powershell
 # Static (luôn chạy trong npm test): thứ tự/tên migration, không DROP/TRUNCATE/DELETE bảng gốc, không backfill
-npx jest apps/billing-service/src/database/billing-migrations.static.spec.ts
+npx jest apps/billing-service/test/database/billing-migrations.static.spec.ts
 
 # Up/down trên DATABASE TẠM billing_mig_test_<ts> (cần Postgres local và quyền CREATEDB; DB tạm bị xoá sau test)
-$env:BILLING_DB_MIGRATION_TEST='true'; npx jest apps/billing-service/src/database/billing-migrations.integration.spec.ts
+$env:BILLING_DB_MIGRATION_TEST='true'; npx jest apps/billing-service/test/database/billing-migrations.integration.spec.ts
 ```
 
 ## 6. Đối soát read-only (không tự sửa)

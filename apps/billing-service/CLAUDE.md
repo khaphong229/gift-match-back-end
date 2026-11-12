@@ -38,7 +38,7 @@ Kế thừa quy tắc toàn dự án tại [`../../CLAUDE.md`](../../CLAUDE.md),
   - `billing-jobs.controller.ts`, `billing-jobs.service.ts`, `billing-distributed-lock.service.ts`, `billing-reconciliation.service.ts`.
   - `admin-billing-reporting.{controller,service,repository}.ts`.
 - **Kiểm thử & Tài liệu chuyên sâu (`test/`, `docs/`)**:
-  - `test/billing-test-app.ts`, `test/billing-contract.regression.spec.ts`, `test/billing-full-flow.e2e.spec.ts`, `test/billing-concurrency-failure.e2e.spec.ts`, `test/billing-final-verification.spec.ts`, `test/billing-full-flow.postgres.integration.spec.ts`, `test/tingee-uat.smoke.spec.ts` + 46 suites `src/**/*.spec.ts`.
+  - Toàn bộ `54` suites kiểm thử (`*.spec.ts`) đặt tập trung trong `test/` (`test/billing-test-app.ts`, `test/contract-scenario.ts`, `test/billing-contract.regression.spec.ts`, `test/billing-full-flow.e2e.spec.ts`, `test/billing-concurrency-failure.e2e.spec.ts`, `test/billing-final-verification.spec.ts`, `test/billing-full-flow.postgres.integration.spec.ts`, `test/tingee-uat.smoke.spec.ts`, `test/billing-auth.e2e.spec.ts`, `test/billing-health.controller.spec.ts` + `46` suites theo cấu trúc module dưới `test/{common,config,database,modules}/**/*.spec.ts`); thư mục `src/` chỉ chứa mã nguồn sản xuất.
   - `docs/{MIGRATIONS,SECURITY,OPERATIONS_RESILIENCE,SUBSCRIPTION_RECONCILIATION,E2E_CONCURRENCY_TEST_MATRIX}.md`, `AUDIT_P00_P15_PROJECT_RULES.md`, `IMPLEMENTATION_REPORT.md`.
 
 ---
