@@ -8,7 +8,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ResilientHttpService } from '@app/common';
-import { assertSafeOutboundUrl } from '../../common/utils/return-url.util';
+import { buildSubscriptionTransferContent } from '../../common/utils/transfer-content.util';
 import { BillingConfig } from '../../config/billing-config.type';
 import { TINGEE_CLIENT, TingeeClient } from '../tingee/tingee.client';
 
@@ -18,11 +18,7 @@ export const CHECKOUT_PAYMENT_METHODS = [
 ] as const;
 export type CheckoutPaymentMethod = (typeof CHECKOUT_PAYMENT_METHODS)[number];
 
-export const SUPPORTED_PAYMENT_PROVIDERS = [
-  'SEPAY',
-  'PAYOS',
-  'TINGEE',
-] as const;
+export const SUPPORTED_PAYMENT_PROVIDERS = ['TINGEE'] as const;
 export type SupportedPaymentProvider =
   (typeof SUPPORTED_PAYMENT_PROVIDERS)[number];
 
@@ -32,6 +28,8 @@ export interface CreatePaymentLinkRequest {
   orderCode: string;
   userId: number;
   planCode: string;
+  planName?: string;
+  transferContent?: string;
   amount: number;
   currency: 'VND';
   provider: SupportedPaymentProvider;
@@ -45,6 +43,12 @@ export interface CreatePaymentLinkResult {
   providerOrderRef: string;
   checkoutUrl: string;
   qrCodeUrl: string;
+  qrCode?: string | null;
+  qrCodeImage?: string | null;
+  qrAccount?: string | null;
+  bankName?: string | null;
+  referenceLabelCode?: string | null;
+  transferContent?: string;
   expiresAt: string;
   mode: 'LIVE' | 'UAT_FIXTURE';
 }
@@ -58,12 +62,19 @@ export interface CreateDirectDebitAttemptRequest {
   provider: SupportedPaymentProvider;
   mandateId: string;
   autoRenewConsent: boolean;
+  subscriptionId?: string | null;
+  tokenRef?: string | null;
+  bankBin?: string | null;
+  bankCode?: string | null;
+  description?: string;
 }
 
 export interface CreateDirectDebitAttemptResult {
   provider: SupportedPaymentProvider;
   providerAttemptId: string;
-  status: 'PENDING';
+  status: 'PENDING' | 'SUCCEEDED';
+  providerTxId?: string | null;
+  requiresReconciliation?: boolean;
   attemptNumber: 1;
   mode: 'LIVE' | 'UAT_FIXTURE';
 }
@@ -105,11 +116,6 @@ export interface PaymentProviderTransport {
   ): Promise<ProviderOrderVerifyResult>;
 }
 
-const DEFAULT_ALLOWED_PROVIDER_HOSTS: readonly string[] = Object.freeze([
-  'my.sepay.vn',
-  'api.payos.vn',
-]);
-
 export function normalizePaymentMethod(
   raw: string | undefined | null,
 ): CheckoutPaymentMethod {
@@ -131,32 +137,41 @@ export function normalizePaymentProvider(
   raw: string | undefined | null,
 ): SupportedPaymentProvider {
   if (raw === undefined || raw === null || raw === '') {
-    return 'SEPAY';
+    return 'TINGEE';
   }
   const normalized = raw.trim().toUpperCase();
-  if (
-    normalized === 'SEPAY' ||
-    normalized === 'PAYOS' ||
-    normalized === 'TINGEE'
-  ) {
-    return normalized;
+  if (normalized === 'TINGEE') {
+    return 'TINGEE';
   }
   throw new BadRequestException({
     errorCode: 'UNSUPPORTED_PAYMENT_PROVIDER',
     message:
-      'Nhà cung cấp thanh toán không hợp lệ. Chỉ hỗ trợ SEPAY, PAYOS hoặc TINGEE.',
+      'Nhà cung cấp thanh toán không hợp lệ. Hệ thống hiện chỉ hỗ trợ duy nhất cổng thanh toán TINGEE.',
   });
 }
 
 /**
- * Adapter giao tiếp với cổng thanh toán (SePay / PayOS) cho 2 phương thức duy nhất:
- * - `BANK_TRANSFER`: tạo payment-link & mã VietQR ở trạng thái `PENDING`.
- * - `DIRECT_DEBIT`: tạo lệnh thu kỳ đầu (`attemptNumber = 1`) trên mandate `ACTIVE` ở trạng thái `PENDING`.
+ * Chuẩn hoá giá trị `provider` đọc từ bản ghi lịch sử trong DB (tương thích ngược các dòng cũ trước khi chuyển hẳn sang Tingee).
+ */
+export function normalizeStoredPaymentProvider(
+  raw: string | undefined | null,
+): SupportedPaymentProvider {
+  if (raw && raw.trim().toUpperCase() === 'TINGEE') {
+    return 'TINGEE';
+  }
+  return 'TINGEE';
+}
+
+/**
+ * Adapter giao tiếp độc quyền với Tingee Open API (`v1`) cho 2 phương thức thanh toán:
+ * - `BANK_TRANSFER`: kết hợp Tingee Dynamic VietQR (`POST /v1/generate-viet-qr` để quét QR trực tiếp trong ứng dụng)
+ *   và Tingee Payment Gateway (`POST /v1/payment-gateway/create-link` cho `checkoutUrl`).
+ * - `DIRECT_DEBIT`: tạo lệnh thu kỳ đầu (`POST /v1/direct-debit/payment-bill`, `attemptNumber = 1`) trên mandate `ACTIVE`.
  *
  * Bảo mật & an toàn môi trường:
- * - Production fail-closed: nếu thiếu credential/transport thật trên Production, từ chối bằng `503 PAYMENT_PROVIDER_NOT_CONFIGURED`.
+ * - Production fail-closed: nếu thiếu credential Tingee thật trên Production, từ chối bằng `503 PAYMENT_PROVIDER_NOT_CONFIGURED`.
  * - Tuyệt đối không tự tạo thanh toán thành công giả (`SUCCESS` giả).
- * - Ở môi trường local/test/UAT khi chưa có credential thật, dùng fixture transport an toàn (luôn khởi tạo ở trạng thái `PENDING`).
+ * - Ở môi trường local/test/UAT khi chưa cấu hình credential thật, dùng fixture Tingee UAT an toàn (luôn khởi tạo `PENDING`).
  */
 @Injectable()
 export class BillingPaymentProviderAdapter implements PaymentProviderTransport {
@@ -167,7 +182,7 @@ export class BillingPaymentProviderAdapter implements PaymentProviderTransport {
   >();
 
   constructor(
-    private readonly resilientHttp: ResilientHttpService,
+    private readonly _resilientHttp: ResilientHttpService,
     @Optional()
     private readonly configService?: ConfigService<BillingConfig, true>,
     @Optional()
@@ -184,36 +199,6 @@ export class BillingPaymentProviderAdapter implements PaymentProviderTransport {
       return appCfg.isProduction;
     }
     return process.env.NODE_ENV === 'production';
-  }
-
-  private resolveLiveProviderEndpoint(
-    provider: SupportedPaymentProvider,
-  ): { baseUrl: string; apiKey: string } | null {
-    const baseUrl =
-      provider === 'SEPAY'
-        ? process.env.SEPAY_PAYMENT_API_URL?.trim()
-        : process.env.PAYOS_PAYMENT_API_URL?.trim();
-    const apiKey =
-      provider === 'SEPAY'
-        ? process.env.SEPAY_MERCHANT_API_KEY?.trim()
-        : process.env.PAYOS_API_KEY?.trim();
-
-    if (!baseUrl || !apiKey) {
-      return null;
-    }
-    return { baseUrl, apiKey };
-  }
-
-  private resolveAllowedOutboundHosts(): readonly string[] {
-    const raw = process.env.BILLING_PROVIDER_OUTBOUND_ALLOWED_HOSTS?.trim();
-    if (!raw) {
-      return DEFAULT_ALLOWED_PROVIDER_HOSTS;
-    }
-    const parsed = raw
-      .split(',')
-      .map((h) => h.trim().toLowerCase())
-      .filter((h) => h.length > 0);
-    return parsed.length > 0 ? parsed : DEFAULT_ALLOWED_PROVIDER_HOSTS;
   }
 
   /**
@@ -240,102 +225,95 @@ export class BillingPaymentProviderAdapter implements PaymentProviderTransport {
       return this.customTransport.createPaymentLink(req);
     }
 
-    if (req.provider === 'TINGEE' && this.tingeeClient?.isConfigured) {
+    const tingeeCfg = this.configService?.get('tingee', { infer: true });
+    const transferContent =
+      req.transferContent && req.transferContent.trim().length > 0
+        ? req.transferContent.trim()
+        : buildSubscriptionTransferContent({
+            prefix: tingeeCfg?.vietQr.transferContentPrefix,
+            planCode: req.planCode,
+            planName: req.planName,
+            orderCode: req.orderCode,
+          });
+
+    if (this.tingeeClient?.isConfigured) {
       const link = await this.tingeeClient.createPaymentLink({
         requestId: req.orderCode,
         orderId: req.orderCode,
         amount: req.amount,
-        description: `GiftMatch ${req.planCode} ${req.orderCode}`,
+        description: transferContent,
         returnUrl: req.returnUrl ?? undefined,
         cancelUrl: req.cancelUrl ?? undefined,
       });
-      const qrCodeUrl =
-        link.qrCodeUrl ??
-        `https://img.vietqr.io/image/MB-0987654321-compact2.png?amount=${req.amount}&addInfo=${req.orderCode}`;
+
+      let qrCode: string | null = null;
+      let qrCodeImage: string | null = link.qrCodeUrl ?? null;
+      let qrAccount: string | null = null;
+      let referenceLabelCode: string | null = null;
+      const bankName: string | null = tingeeCfg?.vietQr.bankName ?? null;
+
+      if (
+        tingeeCfg?.vietQr.enabled &&
+        tingeeCfg.vietQr.accountNumber &&
+        typeof this.tingeeClient.generateVietQr === 'function'
+      ) {
+        const vietQr = await this.tingeeClient.generateVietQr({
+          requestId: `VQR-${req.orderCode}`,
+          bankName: tingeeCfg.vietQr.bankName ?? undefined,
+          bankBin: tingeeCfg.vietQr.bankBin ?? undefined,
+          accountNumber: tingeeCfg.vietQr.accountNumber,
+          amount: req.amount,
+          content: transferContent,
+        });
+        qrCode = vietQr.qrCode;
+        qrCodeImage = vietQr.qrCodeImage ?? qrCodeImage;
+        qrAccount = vietQr.qrAccount;
+        referenceLabelCode = vietQr.referenceLabelCode;
+      }
+
+      const qrCodeUrl = qrCodeImage ?? link.qrCodeUrl ?? link.checkoutUrl;
       return {
         provider: 'TINGEE',
         providerOrderRef: link.providerRef ?? req.orderCode,
         checkoutUrl: link.checkoutUrl,
         qrCodeUrl,
+        qrCode,
+        qrCodeImage,
+        qrAccount,
+        bankName,
+        referenceLabelCode,
+        transferContent,
         expiresAt: req.expiresAt,
-        mode: 'LIVE',
-      };
-    }
-
-    const live = this.resolveLiveProviderEndpoint(req.provider);
-    if (live) {
-      const targetUrl = assertSafeOutboundUrl(
-        `${live.baseUrl.replace(/\/+$/, '')}/v1/payment-links`,
-        this.resolveAllowedOutboundHosts(),
-      );
-      const response = await this.resilientHttp.request<{
-        providerOrderRef?: string;
-        checkoutUrl?: string;
-        qrCodeUrl?: string;
-        expiresAt?: string;
-      }>({
-        serviceName: `payment-provider-${req.provider.toLowerCase()}`,
-        url: targetUrl.toString(),
-        method: 'POST',
-        headers: { Authorization: `Bearer ${live.apiKey}` },
-        body: {
-          orderCode: req.orderCode,
-          amount: req.amount,
-          currency: req.currency,
-          returnUrl: req.returnUrl,
-          cancelUrl: req.cancelUrl,
-          expiresAt: req.expiresAt,
-        },
-        timeoutMs: 3000,
-        maxRetries: 1,
-      });
-      const data = response.data ?? {};
-      const qrCodeUrl =
-        typeof data.qrCodeUrl === 'string' && data.qrCodeUrl.length > 0
-          ? data.qrCodeUrl
-          : `https://img.vietqr.io/image/MB-0987654321-compact2.png?amount=${req.amount}&addInfo=${req.orderCode}`;
-      const checkoutUrl =
-        typeof data.checkoutUrl === 'string' && data.checkoutUrl.length > 0
-          ? data.checkoutUrl
-          : qrCodeUrl;
-      return {
-        provider: req.provider,
-        providerOrderRef:
-          typeof data.providerOrderRef === 'string' &&
-          data.providerOrderRef.length > 0
-            ? data.providerOrderRef
-            : `${req.provider.toLowerCase()}-link-${req.orderCode}`,
-        checkoutUrl,
-        qrCodeUrl,
-        expiresAt:
-          typeof data.expiresAt === 'string' && data.expiresAt.length > 0
-            ? data.expiresAt
-            : req.expiresAt,
         mode: 'LIVE',
       };
     }
 
     if (this.isProduction()) {
       this.logger.error(
-        `Từ chối tạo payment-link trên Production do thiếu cấu hình kết nối cho provider ${req.provider}.`,
+        'Từ chối tạo payment-link/VietQR trên Production do thiếu cấu hình kết nối Tingee.',
       );
       throw new ServiceUnavailableException({
         errorCode: 'PAYMENT_PROVIDER_NOT_CONFIGURED',
-        message: `Cổng thanh toán ${req.provider} chưa được cấu hình đầy đủ trên môi trường Production.`,
+        message:
+          'Cổng thanh toán TINGEE chưa được cấu hình đầy đủ trên môi trường Production.',
       });
     }
 
-    const qrCodeUrl = `https://img.vietqr.io/image/MB-0987654321-compact2.png?amount=${req.amount}&addInfo=${req.orderCode}`;
-    const checkoutUrl =
-      req.provider === 'PAYOS'
-        ? `https://pay.payos.vn/web/${req.orderCode}`
-        : qrCodeUrl;
+    const checkoutUrl = `https://uat-checkout.tingee.vn/pay/${req.orderCode}?amount=${req.amount}`;
+    const qrCodeUrl = `https://uat-qr.tingee.vn/vietqr/${req.orderCode}.png?amount=${req.amount}&content=${encodeURIComponent(transferContent)}`;
+    const qrCode = `00020101021238570010A000000727012700069704220113VQR${req.orderCode}530370454${String(req.amount).length.toString().padStart(2, '0')}${req.amount}5802VN62${String(transferContent.length + 4).padStart(2, '0')}08${String(transferContent.length).padStart(2, '0')}${transferContent}6304TING`;
 
     return Promise.resolve({
-      provider: req.provider,
-      providerOrderRef: `${req.provider.toLowerCase()}-uat-link-${req.orderCode}`,
+      provider: 'TINGEE',
+      providerOrderRef: `tingee-uat-link-${req.orderCode}`,
       checkoutUrl,
       qrCodeUrl,
+      qrCode,
+      qrCodeImage: qrCodeUrl,
+      qrAccount: `VQR${req.orderCode}`,
+      bankName: tingeeCfg?.vietQr.bankName ?? 'MB',
+      referenceLabelCode: req.orderCode,
+      transferContent,
       expiresAt: req.expiresAt,
       mode: 'UAT_FIXTURE',
     });
@@ -348,38 +326,66 @@ export class BillingPaymentProviderAdapter implements PaymentProviderTransport {
       return this.customTransport.createDirectDebitAttempt(req);
     }
 
-    const live = this.resolveLiveProviderEndpoint(req.provider);
-    if (live) {
-      const targetUrl = assertSafeOutboundUrl(
-        `${live.baseUrl.replace(/\/+$/, '')}/v1/direct-debit/attempts`,
-        this.resolveAllowedOutboundHosts(),
-      );
-      const response = await this.resilientHttp.request<{
-        providerAttemptId?: string;
-      }>({
-        serviceName: `payment-provider-${req.provider.toLowerCase()}`,
-        url: targetUrl.toString(),
-        method: 'POST',
-        headers: { Authorization: `Bearer ${live.apiKey}` },
-        body: {
-          orderCode: req.orderCode,
-          amount: req.amount,
-          currency: req.currency,
-          mandateId: req.mandateId,
-          attemptNumber: 1,
-        },
-        timeoutMs: 3000,
-        maxRetries: 1,
+    if (
+      this.tingeeClient?.isConfigured &&
+      typeof this.tingeeClient.chargePaymentBillSafely === 'function' &&
+      req.subscriptionId &&
+      req.tokenRef
+    ) {
+      const description =
+        req.description && req.description.trim().length > 0
+          ? req.description.trim()
+          : buildSubscriptionTransferContent({
+              planCode: req.planCode,
+              orderCode: req.orderCode,
+            });
+
+      const safeCharge = await this.tingeeClient.chargePaymentBillSafely({
+        requestId: req.orderCode,
+        subscriptionId: req.subscriptionId,
+        tokenRef: req.tokenRef,
+        amount: req.amount,
+        description,
+        partnerCode: req.bankBin ?? undefined,
+        serviceProviderName: req.bankCode ?? undefined,
       });
-      const providerAttemptId =
-        typeof response.data?.providerAttemptId === 'string' &&
-        response.data.providerAttemptId.length > 0
-          ? response.data.providerAttemptId
-          : `${req.provider.toLowerCase()}-dd-${req.orderCode}-1`;
+
+      const txStatus = safeCharge.transaction?.status ?? 'UNKNOWN';
+      const txId = safeCharge.transaction?.transactionId ?? null;
+
+      if (txStatus === 'FAILED' && !safeCharge.requiresReconciliation) {
+        throw new BadRequestException({
+          errorCode: 'DIRECT_DEBIT_INITIAL_CHARGE_DECLINED',
+          message:
+            'Ngân hàng/Tingee đã từ chối lệnh trích nợ kỳ đầu trên tài khoản liên kết.',
+        });
+      }
+
+      if (
+        txStatus === 'SUCCESS' &&
+        !safeCharge.requiresReconciliation &&
+        (safeCharge.transaction?.amount === null ||
+          safeCharge.transaction?.amount === undefined ||
+          safeCharge.transaction.amount === req.amount)
+      ) {
+        const resolvedTxId = txId ?? `TINGEE-DD-${req.orderCode}`;
+        return {
+          provider: 'TINGEE',
+          providerAttemptId: resolvedTxId,
+          status: 'SUCCEEDED',
+          providerTxId: resolvedTxId,
+          requiresReconciliation: false,
+          attemptNumber: 1,
+          mode: 'LIVE',
+        };
+      }
+
       return {
-        provider: req.provider,
-        providerAttemptId,
+        provider: 'TINGEE',
+        providerAttemptId: txId ?? `tingee-dd-${req.orderCode}-1`,
         status: 'PENDING',
+        providerTxId: txId,
+        requiresReconciliation: safeCharge.requiresReconciliation,
         attemptNumber: 1,
         mode: 'LIVE',
       };
@@ -387,17 +393,18 @@ export class BillingPaymentProviderAdapter implements PaymentProviderTransport {
 
     if (this.isProduction()) {
       this.logger.error(
-        `Từ chối tạo lệnh thu DIRECT_DEBIT trên Production do thiếu cấu hình kết nối cho provider ${req.provider}.`,
+        'Từ chối tạo lệnh thu DIRECT_DEBIT trên Production do thiếu cấu hình kết nối Tingee hoặc thiếu thông tin uỷ quyền đã xác thực.',
       );
       throw new ServiceUnavailableException({
         errorCode: 'PAYMENT_PROVIDER_NOT_CONFIGURED',
-        message: `Cổng thanh toán ${req.provider} chưa được cấu hình đầy đủ trên môi trường Production.`,
+        message:
+          'Cổng thanh toán TINGEE Direct Debit chưa được cấu hình đầy đủ trên môi trường Production.',
       });
     }
 
     return Promise.resolve({
-      provider: req.provider,
-      providerAttemptId: `${req.provider.toLowerCase()}-uat-dd-${req.orderCode}-1`,
+      provider: 'TINGEE',
+      providerAttemptId: `tingee-uat-dd-${req.orderCode}-1`,
       status: 'PENDING',
       attemptNumber: 1,
       mode: 'UAT_FIXTURE',
@@ -418,8 +425,61 @@ export class BillingPaymentProviderAdapter implements PaymentProviderTransport {
       }
     }
 
-    if (req.provider === 'TINGEE' && this.tingeeClient?.isConfigured) {
+    if (this.tingeeClient?.isConfigured) {
       try {
+        if (typeof this.tingeeClient.getGatewayLinkStatus === 'function') {
+          try {
+            const linkStatus = await this.tingeeClient.getGatewayLinkStatus({
+              requestId: req.orderCode,
+              orderId: req.orderCode,
+            });
+            const upperProviderStatus = (linkStatus.providerStatus ?? '')
+              .trim()
+              .toUpperCase();
+            if (
+              linkStatus.status === 'SUCCESS' ||
+              linkStatus.status === 'FAILED'
+            ) {
+              const mappedStatus: ProviderVerificationStatus =
+                linkStatus.status === 'SUCCESS'
+                  ? 'SUCCESS'
+                  : upperProviderStatus === 'EXPIRED' ||
+                      upperProviderStatus === 'TIMEOUT'
+                    ? 'EXPIRED'
+                    : 'FAILED';
+              const amountPaid = linkStatus.amount ?? null;
+              const verified =
+                mappedStatus === 'SUCCESS'
+                  ? typeof linkStatus.transactionId === 'string' &&
+                    linkStatus.transactionId.trim().length > 0 &&
+                    amountPaid !== null &&
+                    amountPaid === req.expectedAmount
+                  : true;
+              return {
+                provider: 'TINGEE',
+                orderCode: req.orderCode,
+                status: mappedStatus,
+                verified,
+                providerTxId: linkStatus.transactionId,
+                amountPaid,
+                paidAt:
+                  mappedStatus === 'SUCCESS' && verified
+                    ? new Date().toISOString()
+                    : null,
+                rawResponse: {
+                  code: linkStatus.rawCode,
+                  orderId: req.orderCode,
+                  transactionId: linkStatus.transactionId,
+                  providerStatus: linkStatus.providerStatus,
+                  amount: linkStatus.amount,
+                },
+              };
+            }
+          } catch {
+            // Nếu đơn thanh toán qua VietQR/Direct Debit không nằm trên gateway link, fallback sang getTransactionStatus
+          }
+        }
+
         const tx = await this.tingeeClient.getTransactionStatus({
           requestId: req.orderCode,
           transactionId: req.providerOrderRef ?? undefined,
@@ -432,19 +492,21 @@ export class BillingPaymentProviderAdapter implements PaymentProviderTransport {
               : 'PENDING';
         const amountPaid = tx.amount ?? null;
         const verified =
-          status === 'SUCCESS' &&
-          typeof tx.transactionId === 'string' &&
-          tx.transactionId.trim().length > 0 &&
-          amountPaid !== null &&
-          amountPaid === req.expectedAmount;
+          status === 'SUCCESS'
+            ? typeof tx.transactionId === 'string' &&
+              tx.transactionId.trim().length > 0 &&
+              amountPaid !== null &&
+              amountPaid === req.expectedAmount
+            : status === 'FAILED' || status === 'PENDING';
         return {
           provider: 'TINGEE',
           orderCode: req.orderCode,
           status,
-          verified,
+          verified: status === 'SUCCESS' ? verified : true,
           providerTxId: tx.transactionId,
           amountPaid,
-          paidAt: verified ? new Date().toISOString() : null,
+          paidAt:
+            status === 'SUCCESS' && verified ? new Date().toISOString() : null,
           rawResponse: {
             code: tx.rawCode,
             transactionId: tx.transactionId,
@@ -469,80 +531,9 @@ export class BillingPaymentProviderAdapter implements PaymentProviderTransport {
       }
     }
 
-    const live = this.resolveLiveProviderEndpoint(req.provider);
-    if (live) {
-      try {
-        const targetUrl = assertSafeOutboundUrl(
-          `${live.baseUrl.replace(/\/+$/, '')}/v1/orders/${encodeURIComponent(req.orderCode)}`,
-          this.resolveAllowedOutboundHosts(),
-        );
-        const response = await this.resilientHttp.request<{
-          status?: string;
-          verified?: boolean;
-          providerTxId?: string;
-          amountPaid?: number;
-          paidAt?: string;
-        }>({
-          serviceName: `payment-provider-${req.provider.toLowerCase()}`,
-          url: targetUrl.toString(),
-          method: 'GET',
-          headers: { Authorization: `Bearer ${live.apiKey}` },
-          timeoutMs: 2500,
-          maxRetries: 1,
-        });
-        const data = response.data ?? {};
-        const rawStatus = (data.status ?? 'PENDING').trim().toUpperCase();
-        const status: ProviderVerificationStatus =
-          rawStatus === 'SUCCESS' || rawStatus === 'PAID'
-            ? 'SUCCESS'
-            : rawStatus === 'FAILED'
-              ? 'FAILED'
-              : rawStatus === 'EXPIRED'
-                ? 'EXPIRED'
-                : 'PENDING';
-        const amountPaid =
-          typeof data.amountPaid === 'number' &&
-          Number.isFinite(data.amountPaid)
-            ? data.amountPaid
-            : null;
-        const verified =
-          Boolean(data.verified) &&
-          status === 'SUCCESS' &&
-          typeof data.providerTxId === 'string' &&
-          data.providerTxId.trim().length > 0 &&
-          amountPaid !== null &&
-          amountPaid >= req.expectedAmount;
-
-        return {
-          provider: req.provider,
-          orderCode: req.orderCode,
-          status,
-          verified,
-          providerTxId:
-            typeof data.providerTxId === 'string' ? data.providerTxId : null,
-          amountPaid,
-          paidAt: typeof data.paidAt === 'string' ? data.paidAt : null,
-          rawResponse: data as Record<string, unknown>,
-        };
-      } catch (error: unknown) {
-        this.logger.warn(
-          `Không thể đối soát tức thời đơn ${req.orderCode} với provider ${req.provider}: ${error instanceof Error ? error.message : 'unknown error'}`,
-        );
-        return {
-          provider: req.provider,
-          orderCode: req.orderCode,
-          status: 'UNAVAILABLE',
-          verified: false,
-          providerTxId: null,
-          amountPaid: null,
-          paidAt: null,
-        };
-      }
-    }
-
     // Khi chưa cấu hình live endpoint: tuyệt đối không tạo fake SUCCESS
     return Promise.resolve({
-      provider: req.provider,
+      provider: 'TINGEE',
       orderCode: req.orderCode,
       status: 'PENDING',
       verified: false,

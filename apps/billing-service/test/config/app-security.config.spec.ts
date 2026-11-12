@@ -38,8 +38,9 @@ describe('buildSecurityConfig', () => {
       allowLegacyUnauthenticatedServiceCalls: false,
       returnUrlAllowedHosts: [],
     });
-    expect(config.webhook.sepayApiKeyDigest).toBeNull();
-    expect(config.webhook.payosChecksumKey).toBeNull();
+    expect(config.webhook.tingeeWebhookClientId).toBeNull();
+    expect(config.webhook.tingeeWebhookSecretToken).toBeNull();
+    expect(config.webhook.allowLegacyMockWebhook).toBe(false);
   });
 
   it('should never fall back to the gateway default secret', () => {

@@ -23,45 +23,45 @@ Kế thừa quy tắc toàn dự án tại [`../../CLAUDE.md`](../../CLAUDE.md),
   - `src/billing.module.ts` — Root module kết nối `ConfigModule`, `TypeOrmModule`, `BillingHttpModule`, `PaymentAdaptersModule`, `IntegrationModule`, `AdminReportingModule`, `SubscriptionModule`, `WalletModule`, `JobsModule` và chụp `rawBody` cho webhook.
   - `src/billing-health.controller.ts` — `GET /health` (`VERSION_NEUTRAL`, ngoài `/api/v1`) kiểm tra kết nối thật tới `billing_db` và trạng thái Circuit Breaker.
 - **Cấu hình, Bảo mật & Tiện ích dùng chung (`src/config`, `src/common`, `src/database`)**:
-  - `src/config/{app,database,security,tingee}.config.ts` — Xác thực biến môi trường fail-closed khi khởi động.
-  - `src/common/guards/{jwt-auth,roles-ownership,service-auth,webhook-signature}.guard.ts` & `webhook-verifiers.ts` — Xác thực JWT HS256 (`USER`/`ADMIN`), token nội bộ theo dịch vụ (`SERVICE`) và chữ ký HMAC (`TINGEE`/`SEPAY`/`PAYOS`).
-  - `src/common/utils/{mandate-crypto,log-mask,admin-redaction,structured-logger,return-url,date,numeric.transformer}.ts` — Mã hóa `AES-256-GCM` (`enc:v1:...`), che PII/secret trên log & API Admin, chống SSRF/open-redirect, lịch ngày `Asia/Ho_Chi_Minh`.
+  - `src/config/{app,database,security,tingee}.config.ts` — Xác thực biến môi trường fail-closed khi khởi động (`TINGEE` độc quyền).
+  - `src/common/guards/{jwt-auth,roles-ownership,service-auth,webhook-signature}.guard.ts` & `webhook-verifiers.ts` — Xác thực JWT HS256 (`USER`/`ADMIN`), token nội bộ theo dịch vụ (`SERVICE`) và chữ ký `HMAC-SHA512` của `TINGEE` (kèm `LEGACY_MOCK` chỉ cho local/test).
+  - `src/common/utils/{mandate-crypto,log-mask,admin-redaction,structured-logger,return-url,date,transfer-content,numeric.transformer}.ts` — Mã hóa `AES-256-GCM` (`enc:v1:...`), che PII/secret trên log & API Admin, chống SSRF/open-redirect, lịch ngày `Asia/Ho_Chi_Minh` kèm phép cộng Tháng Lịch thực tế (`30`/`31`/`28`/`29` ngày + `billingAnchorDay`), và sinh/trích xuất nội dung chuyển khoản cố định kèm mã đối soát (`GIFTMATCH <TEN_GOI> GM...`, `GIFTMATCH RUTCOIN WD...`).
   - `src/database/{typeorm-config.service,data-source,migration-helpers}.ts` & `src/database/migrations/1794096000000..1794096000022-*.ts` — 23 migrations chỉ mở rộng (`M001..M023`), có precheck dữ liệu và chặn `down` khi đã có dữ liệu.
 - **Module M09 — Gói Dịch Vụ, VietQR & Direct Debit (`src/modules/subscription`, `src/modules/tingee`, `src/modules/payments`)**:
   - `subscription.controller.ts` (gồm `SubscriptionController`, `PaymentWebhookController`, `InternalSubscriptionController`, `AdminPaymentController`, `AdminSubscriptionPlanController`, `AdminDirectDebitBankController`), `subscription.service.ts`, `subscription.repository.ts`, `tingee-webhook.router.ts`, `payment-provider.adapter.ts`.
-  - `tingee/{tingee.client,tingee-signer,tingee-http.transport,tingee.errors,tingee.types}.ts` & `payments/adapters/{tingee-payment-gateway,tingee-direct-debit,tingee-error.mapper}.ts`.
-- **Module M10 — Ví Gift Coin, Nhiệm vụ, Quy đổi, Rút tiền & Voucher (`src/modules/wallet`)**:
-  - Controllers: `wallet.controller.ts`, `reward-video.controller.ts`, `referral.controller.ts`, `voucher.controller.ts`, `admin-coin-governance.controller.ts`, `admin-lucky-spin.controller.ts`, `admin-reward-video.controller.ts`, `admin-withdrawal.controller.ts`, `admin-voucher.controller.ts`.
+  - `tingee/{tingee.client,tingee-signer,tingee-http.transport,tingee.errors,tingee.types}.ts` & `payments/adapters/{tingee-payment-gateway,tingee-direct-debit,tingee-payout,tingee-error.mapper}.ts`.
+- **Module M10 — Ví Gift Coin, Nhiệm vụ, Quy đổi, Rút tiền Chi hộ Tự động & Voucher (`src/modules/wallet`)**:
+  - Controllers: `wallet.controller.ts`, `reward-video.controller.ts`, `referral.controller.ts`, `voucher.controller.ts`, `admin-coin-governance.controller.ts`, `admin-lucky-spin.controller.ts`, `admin-reward-video.controller.ts`, `admin-withdrawal.controller.ts`, `tingee-payout-webhook.controller.ts`, `admin-voucher.controller.ts`.
   - Core: `coin-ledger.service.ts`, `wallet.service.ts`, `wallet.repository.ts`, `checkin-reward-policy.ts`, `recipient-completed-consumer.adapter.ts`.
 - **Tích hợp Bền vững, Tác vụ Nền & Báo cáo Quản trị (`src/modules/integration`, `src/modules/jobs`, `src/modules/admin-reporting`)**:
   - `durable-inbox.service.ts`, `durable-outbox.service.ts`, `billing-monitoring.service.ts`.
   - `billing-jobs.controller.ts`, `billing-jobs.service.ts`, `billing-distributed-lock.service.ts`, `billing-reconciliation.service.ts`.
   - `admin-billing-reporting.{controller,service,repository}.ts`.
 - **Kiểm thử & Tài liệu chuyên sâu (`test/`, `docs/`)**:
-  - Toàn bộ `54` suites kiểm thử (`*.spec.ts`) đặt tập trung trong `test/` (`test/billing-test-app.ts`, `test/contract-scenario.ts`, `test/billing-contract.regression.spec.ts`, `test/billing-full-flow.e2e.spec.ts`, `test/billing-concurrency-failure.e2e.spec.ts`, `test/billing-final-verification.spec.ts`, `test/billing-full-flow.postgres.integration.spec.ts`, `test/tingee-uat.smoke.spec.ts`, `test/billing-auth.e2e.spec.ts`, `test/billing-health.controller.spec.ts` + `46` suites theo cấu trúc module dưới `test/{common,config,database,modules}/**/*.spec.ts`); thư mục `src/` chỉ chứa mã nguồn sản xuất.
-  - `docs/{MIGRATIONS,SECURITY,OPERATIONS_RESILIENCE,SUBSCRIPTION_RECONCILIATION,E2E_CONCURRENCY_TEST_MATRIX}.md`, `AUDIT_P00_P15_PROJECT_RULES.md`, `IMPLEMENTATION_REPORT.md`.
+  - Toàn bộ `55` suites kiểm thử (`*.spec.ts`) đặt tập trung trong `test/` (`test/billing-test-app.ts`, `test/contract-scenario.ts`, `test/billing-contract.regression.spec.ts`, `test/billing-full-flow.e2e.spec.ts`, `test/billing-concurrency-failure.e2e.spec.ts`, `test/billing-final-verification.spec.ts`, `test/billing-full-flow.postgres.integration.spec.ts`, `test/tingee-uat.smoke.spec.ts`, `test/tingee-full-automation.e2e.spec.ts`, `test/billing-auth.e2e.spec.ts`, `test/billing-health.controller.spec.ts` + `45` suites theo cấu trúc module dưới `test/{common,config,database,modules}/**/*.spec.ts`); thư mục `src/` chỉ chứa mã nguồn sản xuất.
+  - `docs/{MIGRATIONS,SECURITY,OPERATIONS_RESILIENCE,SUBSCRIPTION_RECONCILIATION,E2E_CONCURRENCY_TEST_MATRIX,TINGEE_FULL_MIGRATION_HANDOFF}.md`, `AUDIT_P00_P15_PROJECT_RULES.md`, `IMPLEMENTATION_REPORT.md`.
 
 ---
 
-## 3. Tổng quan 105 REST Endpoints theo Nhóm Yêu cầu
+## 3. Tổng quan 107 REST Endpoints theo Nhóm Yêu cầu
 
-Tổng cộng **105 endpoints** (`1` `GET /health` ngoài `/api/v1` + `104` endpoints dưới `/api/v1/*`), 100% có `@ApiTags` và `@ApiOperation` tiếng Việt, 0 route trùng lặp:
+Tổng cộng **107 endpoints** (`1` `GET /health` ngoài `/api/v1` + `106` endpoints dưới `/api/v1/*`), 100% có `@ApiTags` và `@ApiOperation` tiếng Việt, 0 route trùng lặp:
 
 | Nhóm Requirement | Số lượng | Đường dẫn chính | Actor / Guard |
 |---|---:|---|---|
 | **Health & OpenAPI** | `1` (+ `/docs`) | `GET /health` (ngoài `/api/v1`), `GET /docs`, `GET /docs/json` | Public |
-| **`S01–S16` (+ Webhooks)** | `19` | `/api/v1/subscriptions/{plans,me,checkout,checkout/:orderId,direct-debit/*,trial,change-plan,cancel,auto-renew,payment-method}`, `/api/v1/payments/{history,:paymentId/receipt,:paymentId/status,tingee/*,webhook}` | Public / `@UserOwned` / `@UserAuth` / `@SignedWebhook` |
+| **`S01–S16` (+ Webhooks)** | `20` | `/api/v1/subscriptions/{plans,me,checkout,checkout/:orderId,direct-debit/*,trial,change-plan,cancel,auto-renew,payment-method}`, `/api/v1/payments/{history,:paymentId/receipt,:paymentId/status,tingee/gateway-webhook,tingee/direct-debit-webhook,tingee/payout-webhook,webhook}` | Public / `@UserOwned` / `@UserAuth` / `@SignedWebhook` |
 | **`W01–W07`** | `10` | `/api/v1/wallet`, `/ledger`, `/checkin/status`, `/checkin`, `/lucky-spin/{config,rewards,history}`, `POST /lucky-spin`, `/product-views/{start,:sessionId/complete}` | Public (config/rewards) / `@UserOwned` / `@UserAuth` |
 | **`V01–V05`** | `5` | `GET /api/v1/videos/feed`, `POST /videos/:videoId/view-sessions`, `POST /videos/view-sessions/:sessionId/{heartbeat,claim}`, `GET /wallet/video-rewards/status` | Public (`feed`) / `@UserAuth` |
 | **`R01–R03`** | `3` | `GET /api/v1/referrals/me`, `POST /referrals/apply`, `GET /referrals/history` | `@UserAuth` |
 | **`C01–C02`** | `2` | `GET /api/v1/wallet/conversion-rate`, `POST /api/v1/wallet/conversion/quote` | `@UserAuth` |
-| **`B01–B03`** | `3` | `GET / POST / DELETE /api/v1/wallet/bank-accounts(/:id)` | `@UserAuth` |
+| **`B01–B04`** | `4` | `GET /api/v1/wallet/bank-accounts/supported-banks`, `GET / POST / DELETE /api/v1/wallet/bank-accounts(/:id)` | `@UserAuth` |
 | **`X01–X03`** | `3` | `POST / GET /api/v1/wallet/withdrawals`, `GET /wallet/withdrawals/:id` | `@UserAuth` |
 | **`Q01–Q04`** | `4` | `GET /api/v1/vouchers`, `GET /vouchers/me`, `GET /vouchers/:id`, `POST /vouchers/:id/redeem` | Public / `@UserAuth` |
 | **`D5` (Internal/Saga)** | `5` | `POST /api/v1/wallet/{deduct,refund,events/recipient-completed}`, `POST /internal/referrals/eligible-event`, `POST /internal/subscriptions/renew` (+ outbound `PATCH /api/v1/internal/users/:userId/subscription-tier` sang `SVC-1`) | `@ServiceOnly` / `@ServiceAuth` |
 | **`A01–A42` + Ops Addenda** | `50` | `/api/v1/admin/{subscription-plans,direct-debit/banks,coin-settings,coin-conversion-rules,withdrawal-settings,lucky-spin/*,reward-videos,video-reward-settings,withdrawals/*,vouchers/*,voucher-redemptions,payments,subscriptions,referrals,wallet/ledger,billing/*}` | `@AdminAuth` |
 
-> Danh mục chi tiết từng endpoint (Method, Path, DTO, Error Codes, Gateway status) xem tại Mục 4 & Mục 5 của [`./IMPLEMENTATION_REPORT.md`](./IMPLEMENTATION_REPORT.md).
+> Danh mục chi tiết từng endpoint (Method, Path, DTO, Error Codes, Gateway status) xem tại Mục 4 & Mục 5 của [`./IMPLEMENTATION_REPORT.md`](./IMPLEMENTATION_REPORT.md) và hướng dẫn bàn giao Tingee tại [`./docs/TINGEE_FULL_MIGRATION_HANDOFF.md`](./docs/TINGEE_FULL_MIGRATION_HANDOFF.md).
 
 ---
 
@@ -80,7 +80,7 @@ Tổng cộng **105 endpoints** (`1` `GET /health` ngoài `/api/v1` + `104` endp
 - **Database (`billing_db`)**: `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_USERNAME`, `DATABASE_PASSWORD`, `BILLING_DATABASE_NAME` (`billing_db`), `BILLING_DATABASE_MIGRATIONS_RUN` (`false`), `BILLING_DATABASE_MAX_CONNECTIONS`, `BILLING_DATABASE_CONNECT_TIMEOUT_MS`, `BILLING_DATABASE_STATEMENT_TIMEOUT_MS`, `DATABASE_SSL_ENABLED`, `DATABASE_REJECT_UNAUTHORIZED`, `DATABASE_CA`, `DATABASE_KEY`, `DATABASE_CERT`.
 - **Xác thực, Nội bộ & Mã hóa At-Rest (`AES-256-GCM`)**: `AUTH_JWT_SECRET`, `BILLING_INTERNAL_SERVICE_TOKENS`, `BILLING_OUTBOUND_SERVICE_TOKEN`, `BILLING_ALLOW_LEGACY_UNAUTHENTICATED_SERVICE_CALLS` (chỉ local dev), `BILLING_MANDATE_ENCRYPTION_KEY`, `BILLING_BANK_ACCOUNT_ENCRYPTION_KEY`, `BILLING_VOUCHER_ENCRYPTION_KEY`.
 - **Liên kết Microservices**: `USER_SERVICE_URL` (`:3001`), `CATALOG_SERVICE_URL` (`:3002`), `MATCHING_SERVICE_URL` (`:3003`), `REMINDER_SERVICE_URL` (`:3004`), `BILLING_SERVICE_URL` (`:3005`), `BILLING_SVC4_NOTIFICATION_CONTRACT_ENABLED`.
-- **Provider Thanh toán (`Tingee` / `SePay` / `PayOS`)**: `TINGEE_ENV` (`uat` | `production`), `TINGEE_BASE_URL`, `TINGEE_API_VERSION`, `TINGEE_ALLOWED_HOSTS`, `TINGEE_CLIENT_ID`, `TINGEE_SECRET_TOKEN`, `TINGEE_TIMEOUT_MS`, `TINGEE_MAX_RETRIES`, `SEPAY_WEBHOOK_API_KEY`, `SEPAY_MERCHANT_API_KEY`, `PAYOS_CHECKSUM_KEY`, `PAYOS_API_KEY`, `BILLING_WEBHOOK_MAX_BODY_BYTES`, `BILLING_WEBHOOK_MAX_AGE_SECONDS`, `BILLING_WEBHOOK_MAX_FUTURE_SKEW_SECONDS`.
+- **Provider Thanh toán & Chi hộ (`Tingee` độc quyền — đã gỡ bỏ `SePay` / `PayOS`)**: `TINGEE_ENV` (`uat` | `production`), `TINGEE_BASE_URL`, `TINGEE_API_VERSION`, `TINGEE_ALLOWED_HOSTS`, `TINGEE_CLIENT_ID`, `TINGEE_SECRET_TOKEN`, `TINGEE_WEBHOOK_CLIENT_ID`, `TINGEE_WEBHOOK_SECRET_TOKEN`, `TINGEE_TIMEOUT_MS`, `TINGEE_MAX_RETRIES`, `TINGEE_TRANSFER_CONTENT_PREFIX`, `TINGEE_VIETQR_ENABLED`, `TINGEE_VIETQR_BANK_NAME`, `TINGEE_VIETQR_BANK_BIN`, `TINGEE_VIETQR_ACCOUNT_NUMBER`, `TINGEE_PAYOUT_ENABLED`, `TINGEE_PAYOUT_AUTO_ON_APPROVE`, `TINGEE_PAYOUT_BANK_BIN`, `TINGEE_PAYOUT_DEBIT_ACCOUNT_NUMBER`, `BILLING_WEBHOOK_MAX_BODY_BYTES`, `BILLING_WEBHOOK_MAX_AGE_SECONDS`, `BILLING_WEBHOOK_MAX_FUTURE_SKEW_SECONDS`.
 - **Cổng Phê duyệt Chính sách Rủi ro Cao (Fail-Closed mặc định `false`)**: `BILLING_TRIAL_ENABLED`, `BILLING_CHANGE_PLAN_PRORATION_POLICY`, `BILLING_PAID_SPIN_POLICY_APPROVED`, `BILLING_VIDEO_REWARD_POLICY_APPROVED`, `BILLING_REFERRAL_REWARD_POLICY_APPROVED`, `BILLING_WITHDRAWABLE_POLICY_ENABLED`, `BILLING_WITHDRAWAL_POLICY_APPROVED`, `BILLING_PROMO_CASHOUT_POLICY_APPROVED`.
 
 ---

@@ -93,6 +93,15 @@ describe('Signed Tingee Gateway Webhook, Inbox & Reconciliation (M09 Prompt 14)'
     subscriptionRepo = app.get(SubscriptionRepository);
     tingeeClient = app.get<TingeeClient>(TINGEE_CLIENT);
 
+    jest.spyOn(tingeeClient, 'createPaymentLink').mockImplementation((req) =>
+      Promise.resolve({
+        checkoutUrl: `https://uat-pay.tingee.vn/checkout/${req.orderId}?amount=${req.amount}`,
+        qrCodeUrl: `https://uat-pay.tingee.vn/qr/${req.orderId}.png?amount=${req.amount}`,
+        providerRef: req.orderId,
+        rawCode: '00',
+      }),
+    );
+
     jest.spyOn(testApp.http, 'request').mockImplementation((reqOpts) => {
       if (reqOpts.serviceName === 'user-service') {
         svc1Calls.push({
@@ -138,7 +147,7 @@ describe('Signed Tingee Gateway Webhook, Inbox & Reconciliation (M09 Prompt 14)'
       .set('Authorization', bearer(USER_7))
       .send({
         planCode: 'PLUS_MONTHLY',
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         paymentMethod: 'BANK_TRANSFER',
       })
       .expect(201);
@@ -296,7 +305,7 @@ describe('Signed Tingee Gateway Webhook, Inbox & Reconciliation (M09 Prompt 14)'
       .set('Authorization', bearer(USER_7))
       .send({
         planCode: 'PLUS_MONTHLY',
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         paymentMethod: 'BANK_TRANSFER',
       })
       .expect(201);
@@ -374,7 +383,7 @@ describe('Signed Tingee Gateway Webhook, Inbox & Reconciliation (M09 Prompt 14)'
       .set('Authorization', bearer(USER_7))
       .send({
         planCode: 'PLUS_MONTHLY',
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         paymentMethod: 'BANK_TRANSFER',
       })
       .expect(201);
@@ -518,7 +527,7 @@ describe('Signed Tingee Gateway Webhook, Inbox & Reconciliation (M09 Prompt 14)'
       .set('Authorization', bearer(USER_2))
       .send({
         planCode: 'PLUS_MONTHLY',
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         paymentMethod: 'BANK_TRANSFER',
       })
       .expect(201);

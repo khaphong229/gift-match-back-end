@@ -282,7 +282,7 @@ describe('Direct Debit Certified Supported Banks — GET /api/v1/subscriptions/d
     subscriptionRepo.registerMandateFixture({
       mandateId: 'MANDATE-UNKNOWN-BANK-01',
       userId: USER_7.id,
-      provider: 'SEPAY',
+      provider: 'TINGEE',
       status: 'ACTIVE',
       authorizedAt: '2026-11-01T00:00:00.000Z',
       bankBin: '970499',
@@ -295,7 +295,7 @@ describe('Direct Debit Certified Supported Banks — GET /api/v1/subscriptions/d
       .send({
         planCode: 'PLUS_MONTHLY',
         paymentMethod: 'DIRECT_DEBIT',
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         mandateId: 'MANDATE-UNKNOWN-BANK-01',
       })
       .expect(400);

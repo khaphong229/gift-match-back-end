@@ -8,12 +8,11 @@ import {
   createBillingTestApp,
   createInMemoryWalletDataSource,
   DEFAULT_SIM_PLANS,
+  signTingeeWebhookRequest,
   SimPaymentTransactionRow,
   SimPlanRow,
   SimUserSubscriptionRow,
-  TEST_SEPAY_KEY,
   USER_7,
-  vietnamNow,
 } from '../../billing-test-app';
 import { SubscriptionModule } from '../../../src/modules/subscription/subscription.module';
 import { SubscriptionService } from '../../../src/modules/subscription/subscription.service';
@@ -300,7 +299,7 @@ describe('Subscription Plans DB, Me & Entitlement Snapshots (M09 Prompt 11)', ()
     const checkoutPlus = await request(server)
       .post('/api/v1/subscriptions/checkout')
       .set('Authorization', bearer(USER_7))
-      .send({ planCode: 'PLUS_MONTHLY', provider: 'SEPAY' })
+      .send({ planCode: 'PLUS_MONTHLY', provider: 'TINGEE' })
       .expect(201);
 
     const meWhilePending = await request(server)
@@ -332,22 +331,27 @@ describe('Subscription Plans DB, Me & Entitlement Snapshots (M09 Prompt 11)', ()
         planCode: 'PLUS_MONTHLY',
         tier: 'PLUS',
         amount: 49000,
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         status: 'PENDING',
       },
     });
 
     // 3. Webhook thanh toán thành công cho PLUS_MONTHLY -> kích hoạt ACTIVE (tier='PLUS', quota=50, syncStatus='SYNCED')
+    const signedPlus = signTingeeWebhookRequest(
+      {
+        orderCode: String(checkoutPlus.body.orderCode),
+        amountPaid: 49000,
+        currency: 'VND',
+        providerTxId: 'FT-PLUS-7',
+        paymentStatus: 'SUCCESS',
+        code: '00',
+      },
+      { eventId: 'evt-9001' },
+    );
     await request(server)
       .post('/api/v1/payments/webhook')
-      .set('Authorization', `Apikey ${TEST_SEPAY_KEY}`)
-      .send({
-        id: 9001,
-        transactionDate: vietnamNow(-2),
-        orderCode: checkoutPlus.body.orderCode,
-        amountPaid: 49000,
-        providerTxId: 'FT-PLUS-7',
-      })
+      .set(signedPlus.headers)
+      .send(signedPlus.rawBody)
       .expect(200);
 
     const meActivePlus = await request(server)
@@ -367,7 +371,7 @@ describe('Subscription Plans DB, Me & Entitlement Snapshots (M09 Prompt 11)', ()
       isPaidEntitlement: true,
       syncStatus: 'SYNCED',
       autoRenew: true,
-      preferredProvider: 'SEPAY',
+      preferredProvider: 'TINGEE',
       entitlement: {
         tier: 'PLUS',
         planCode: 'PLUS_MONTHLY',
@@ -395,7 +399,7 @@ describe('Subscription Plans DB, Me & Entitlement Snapshots (M09 Prompt 11)', ()
           expires_at: expiresAt,
           auto_renew: true,
           next_billing_at: expiresAt,
-          preferred_provider: 'SEPAY',
+          preferred_provider: 'TINGEE',
           renewal_metadata: {
             syncStatus: 'PENDING_SYNC',
             paymentMethod: {
@@ -407,7 +411,7 @@ describe('Subscription Plans DB, Me & Entitlement Snapshots (M09 Prompt 11)', ()
             mandate: {
               mandateId: 'MDT-SECRET-99887766',
               mandateToken: 'super-secret-raw-mandate-token',
-              provider: 'SEPAY',
+              provider: 'TINGEE',
               status: 'ACTIVE',
               authorizedAt: '2026-11-08T00:00:00.000Z',
             },
@@ -440,9 +444,9 @@ describe('Subscription Plans DB, Me & Entitlement Snapshots (M09 Prompt 11)', ()
         billingCycleDays: 365,
       },
       autoRenew: true,
-      preferredProvider: 'SEPAY',
+      preferredProvider: 'TINGEE',
       paymentMethod: {
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         type: 'DIRECT_DEBIT',
         bankCode: 'MB',
         maskedAccount: '******4321',
@@ -450,7 +454,7 @@ describe('Subscription Plans DB, Me & Entitlement Snapshots (M09 Prompt 11)', ()
       },
       mandate: {
         mandateIdMasked: '************7766',
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         status: 'ACTIVE',
         authorizedAt: '2026-11-08T00:00:00.000Z',
       },
@@ -511,7 +515,7 @@ describe('Subscription Plans DB, Me & Entitlement Snapshots (M09 Prompt 11)', ()
           expires_at: expiresAt,
           auto_renew: true,
           next_billing_at: expiresAt,
-          preferred_provider: 'SEPAY',
+          preferred_provider: 'TINGEE',
           renewal_metadata: null,
           cancelled_at: null,
           created_at: startedAt,

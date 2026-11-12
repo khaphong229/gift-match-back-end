@@ -9,8 +9,7 @@ import {
   bearer,
   createBillingTestApp,
   createInMemoryWalletDataSource,
-  TEST_SEPAY_KEY,
-  vietnamNow,
+  signTingeeWebhookRequest,
 } from '../../billing-test-app';
 import { CheckoutOrderDetailResponseDto } from '../../../src/modules/subscription/dto/checkout-subscription.dto';
 import {
@@ -71,22 +70,27 @@ describe('Prompt 20: Payment History, Receipt, Status, and Admin Payment Details
       .send({
         planCode: 'PLUS_MONTHLY',
         paymentMethod: 'BANK_TRANSFER',
-        provider: 'SEPAY',
+        provider: 'TINGEE',
       });
     expect(checkout601A.status).toBe(201);
     const orderCode601A = (checkout601A.body as { orderCode: string })
       .orderCode;
 
-    const webhook601A = await request(app.getHttpServer())
-      .post('/api/v1/payments/webhook')
-      .set('Authorization', `Apikey ${TEST_SEPAY_KEY}`)
-      .send({
-        id: 88001,
-        transactionDate: vietnamNow(-5),
+    const signed601A = signTingeeWebhookRequest(
+      {
         orderCode: orderCode601A,
         amountPaid: 49000,
+        currency: 'VND',
         providerTxId: 'FT-601-A',
-      });
+        paymentStatus: 'SUCCESS',
+        code: '00',
+      },
+      { eventId: 'evt-88001' },
+    );
+    const webhook601A = await request(app.getHttpServer())
+      .post('/api/v1/payments/webhook')
+      .set(signed601A.headers)
+      .send(signed601A.rawBody);
     expect(webhook601A.status).toBe(200);
 
     // 2. Seed thêm 1 giao dịch RENEWAL (DIRECT_DEBIT = 49,000 VND) cho User 601 có chứa trường nhạy cảm trong payment_data để kiểm tra mask
@@ -135,7 +139,7 @@ describe('Prompt 20: Payment History, Receipt, Status, and Admin Payment Details
       .send({
         planCode: 'PRO_YEARLY',
         paymentMethod: 'BANK_TRANSFER',
-        provider: 'SEPAY',
+        provider: 'TINGEE',
       });
     expect(checkout602.status).toBe(201);
 
@@ -186,7 +190,7 @@ describe('Prompt 20: Payment History, Receipt, Status, and Admin Payment Details
       .send({
         planCode: 'PLUS_MONTHLY',
         paymentMethod: 'BANK_TRANSFER',
-        provider: 'SEPAY',
+        provider: 'TINGEE',
       });
     expect(checkout610.status).toBe(201);
     const orderCode610 = (checkout610.body as { orderCode: string }).orderCode;
@@ -201,16 +205,21 @@ describe('Prompt 20: Payment History, Receipt, Status, and Admin Payment Details
     );
 
     // 3. Xác nhận thanh toán qua webhook đã ký
-    const webhook610 = await request(app.getHttpServer())
-      .post('/api/v1/payments/webhook')
-      .set('Authorization', `Apikey ${TEST_SEPAY_KEY}`)
-      .send({
-        id: 88010,
-        transactionDate: vietnamNow(-5),
+    const signed610 = signTingeeWebhookRequest(
+      {
         orderCode: orderCode610,
         amountPaid: 49000,
+        currency: 'VND',
         providerTxId: 'FT-610-PAID',
-      });
+        paymentStatus: 'SUCCESS',
+        code: '00',
+      },
+      { eventId: 'evt-88010' },
+    );
+    const webhook610 = await request(app.getHttpServer())
+      .post('/api/v1/payments/webhook')
+      .set(signed610.headers)
+      .send(signed610.rawBody);
     expect(webhook610.status).toBe(200);
 
     // 4. User khác (611) cố tình đọc receipt của User 610 -> 403 FORBIDDEN_PAYMENT_OWNER
@@ -246,21 +255,26 @@ describe('Prompt 20: Payment History, Receipt, Status, and Admin Payment Details
       .send({
         planCode: 'PLUS_MONTHLY',
         paymentMethod: 'BANK_TRANSFER',
-        provider: 'SEPAY',
+        provider: 'TINGEE',
       });
     expect(checkout620.status).toBe(201);
     const orderCode620 = (checkout620.body as { orderCode: string }).orderCode;
 
-    const webhook620 = await request(app.getHttpServer())
-      .post('/api/v1/payments/webhook')
-      .set('Authorization', `Apikey ${TEST_SEPAY_KEY}`)
-      .send({
-        id: 88020,
-        transactionDate: vietnamNow(-5),
+    const signed620 = signTingeeWebhookRequest(
+      {
         orderCode: orderCode620,
         amountPaid: 49000,
+        currency: 'VND',
         providerTxId: 'FT-620-PAID',
-      });
+        paymentStatus: 'SUCCESS',
+        code: '00',
+      },
+      { eventId: 'evt-88020' },
+    );
+    const webhook620 = await request(app.getHttpServer())
+      .post('/api/v1/payments/webhook')
+      .set(signed620.headers)
+      .send(signed620.rawBody);
     expect(webhook620.status).toBe(200);
 
     // 2. Admin đổi giá gói PLUS_MONTHLY trong bảng subscription_plan lên 79,000 VND và đổi features max_recipients = 80

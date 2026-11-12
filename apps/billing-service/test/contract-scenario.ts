@@ -11,10 +11,9 @@ import {
   bearer,
   createBillingTestApp,
   MATCHING_SERVICE_HEADERS,
-  TEST_SEPAY_KEY,
+  signTingeeWebhookRequest,
   USER_7,
   USER_SERVICE_HEADERS,
-  vietnamNow,
 } from './billing-test-app';
 
 export interface ContractStep {
@@ -33,7 +32,7 @@ export function normalize(value: unknown): unknown {
       return '<iso-timestamp>';
     }
     return value
-      .replace(/GM7\d{6}/g, '<orderCode>')
+      .replace(/GM[0-9A-Z]{7,12}/g, '<orderCode>')
       .replace(
         /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/g,
         '<iso-timestamp>',
@@ -114,13 +113,25 @@ export async function createAppWithMocks(options: {
   };
 }
 
-let sepayEventId = 1000;
-function sepayWebhook(app: INestApplication, body: Record<string, unknown>) {
-  sepayEventId += 1;
+let tingeeEventSeq = 1000;
+function tingeeWebhook(app: INestApplication, body: Record<string, unknown>) {
+  tingeeEventSeq += 1;
+  const signed = signTingeeWebhookRequest(
+    {
+      orderCode: body.orderCode,
+      amountPaid: body.amountPaid,
+      providerTxId: body.providerTxId,
+      currency: 'VND',
+      paymentStatus: 'SUCCESS',
+      code: '00',
+    },
+    { eventId: `evt-contract-${tingeeEventSeq}` },
+  );
   return request(app.getHttpServer())
     .post('/api/v1/payments/webhook')
-    .set('authorization', `Apikey ${TEST_SEPAY_KEY}`)
-    .send({ id: sepayEventId, transactionDate: vietnamNow(-5), ...body });
+    .set('content-type', 'application/json')
+    .set(signed.headers)
+    .send(signed.rawBody);
 }
 
 /**
@@ -146,26 +157,26 @@ export async function runContractScenario(
     request(server)
       .post('/api/v1/subscriptions/checkout')
       .set('authorization', userAuth)
-      .send({ userId: 7, planCode: 'PLUS_MONTHLY', provider: 'SEPAY' }),
+      .send({ userId: 7, planCode: 'PLUS_MONTHLY', provider: 'TINGEE' }),
   );
   await record(
     'checkout invalid plan',
     request(server)
       .post('/api/v1/subscriptions/checkout')
       .set('authorization', userAuth)
-      .send({ planCode: 'GOLD', provider: 'SEPAY' }),
+      .send({ planCode: 'GOLD', provider: 'TINGEE' }),
   );
   await record(
     'checkout FREE',
     request(server)
       .post('/api/v1/subscriptions/checkout')
       .set('authorization', userAuth)
-      .send({ planCode: 'FREE', provider: 'SEPAY' }),
+      .send({ planCode: 'FREE', provider: 'TINGEE' }),
   );
   const orderCode = String((checkout.body as { orderCode: string }).orderCode);
   await record(
     'webhook paid',
-    sepayWebhook(harness.app, {
+    tingeeWebhook(harness.app, {
       orderCode,
       amountPaid: 49000,
       providerTxId: 'FT-1',
@@ -173,7 +184,7 @@ export async function runContractScenario(
   );
   await record(
     'webhook replay',
-    sepayWebhook(harness.app, {
+    tingeeWebhook(harness.app, {
       orderCode,
       amountPaid: 49000,
       providerTxId: 'FT-1',
@@ -184,11 +195,11 @@ export async function runContractScenario(
     request(server)
       .post('/api/v1/subscriptions/checkout')
       .set('authorization', userAuth)
-      .send({ planCode: 'PLUS_MONTHLY', provider: 'SEPAY' }),
+      .send({ planCode: 'PLUS_MONTHLY', provider: 'TINGEE' }),
   );
   await record(
     'webhook unknown order',
-    sepayWebhook(harness.app, {
+    tingeeWebhook(harness.app, {
       orderCode: 'GM0000000',
       amountPaid: 1,
       providerTxId: 'FT-2',
@@ -199,12 +210,12 @@ export async function runContractScenario(
     request(server)
       .post('/api/v1/subscriptions/checkout')
       .set('authorization', userAuth)
-      .send({ planCode: 'PRO_YEARLY', provider: 'PAYOS' }),
+      .send({ planCode: 'PRO_YEARLY', provider: 'TINGEE' }),
   );
   harness.setUserServiceAvailable(false);
   await record(
     'webhook paid, SVC-1 down',
-    sepayWebhook(harness.app, {
+    tingeeWebhook(harness.app, {
       orderCode: String((pro.body as { orderCode: string }).orderCode),
       amountPaid: 399000,
       providerTxId: 'FT-3',

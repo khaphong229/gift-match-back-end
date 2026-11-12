@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { BadRequestException } from '@nestjs/common';
+import { computeNextSubscriptionCycleEnd } from '../../common/utils/date.util';
 import {
   CheckoutPaymentMethod,
   SupportedPaymentProvider,
@@ -223,9 +224,10 @@ export function buildPlanEntitlementSnapshot(
 ): SubscriptionEntitlementSnapshot {
   const version = Math.max(1, Math.trunc(planVersion ?? plan.version ?? 1));
   const estimatedStartAt = capturedAt.toISOString();
-  const estimatedExpiresAt = new Date(
-    capturedAt.getTime() + plan.billingCycleDays * 24 * 60 * 60 * 1000,
-  ).toISOString();
+  const estimatedExpiresAt = computeNextSubscriptionCycleEnd(
+    capturedAt,
+    plan.billingCycleDays,
+  ).nextDate.toISOString();
 
   return {
     planId: plan.id,
@@ -362,7 +364,7 @@ export function extractMaskedPaymentMethod(
   ]);
   const methodType =
     readStringField(rawPaymentMethod, ['type', 'methodType', 'method_type']) ??
-    (provider === 'SEPAY' ? 'BANK_TRANSFER_VIETQR' : 'PAYMENT_LINK');
+    'BANK_TRANSFER_VIETQR';
 
   return {
     provider,
@@ -405,7 +407,7 @@ export function extractMaskedMandate(
   const provider =
     readStringField(rawMandate, ['provider']) ??
     preferredProvider?.trim() ??
-    'SEPAY';
+    'TINGEE';
   const status =
     readStringField(rawMandate, [
       'status',

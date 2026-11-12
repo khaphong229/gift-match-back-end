@@ -45,7 +45,6 @@ import {
   UnlinkDirectDebitMandateDto,
   UnlinkDirectDebitMandateResponseDto,
 } from './dto/direct-debit-mandate.dto';
-import { LegacyPaymentWebhookDto } from './dto/legacy-payment-webhook.dto';
 import {
   SubscriptionMeQueryDto,
   SubscriptionMeResponseDto,
@@ -97,7 +96,6 @@ import {
 } from './dto/admin-direct-debit-bank.dto';
 import {
   CheckoutResult,
-  LegacyWebhookResult,
   SubscriptionPlanView,
   SubscriptionService,
 } from './subscription.service';
@@ -617,14 +615,15 @@ export class PaymentWebhookController {
   @SignedWebhook('AUTO')
   @ApiOperation({
     summary:
-      'M09: Webhook thanh toán alias có kiểm soát (SePay/PayOS/Tingee đã ký hoặc mock nội bộ local/test; không dùng JWT) -> kích hoạt gói & đồng bộ sang SVC-1',
+      'M09: Webhook thanh toán Tingee / VietQR tự động (HMAC-SHA512 trên raw body + timestamp UTC+7 hoặc UAT mock; tự động bóc tách mã đối soát GM... và đồng bộ sang SVC-1)',
   })
+  @ApiOkResponse({ type: TingeeGatewayWebhookResponseDto })
   @ApiResponse({ status: 400, description: 'ORDER_CODE_NOT_FOUND' })
   handlePaymentWebhook(
-    @Body() body: LegacyPaymentWebhookDto,
+    @Body() body: TingeeGatewayWebhookDto,
     @Req() req: BillingRequest,
-  ): Promise<LegacyWebhookResult> {
-    return this.subscriptionService.handleLegacyWebhook(
+  ): Promise<TingeeGatewayWebhookResponseDto> {
+    return this.subscriptionService.handleTingeeGatewayWebhook(
       body,
       req.billingWebhook,
     );

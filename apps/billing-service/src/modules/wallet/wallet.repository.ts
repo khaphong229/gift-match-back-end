@@ -7,6 +7,7 @@ import {
 } from '../../common/utils/audit-request-context.util';
 import type { DbNumericValue } from '../../common/utils/numeric.transformer';
 import { normalizeDbNumeric } from '../../common/utils/numeric.transformer';
+import { unwrapReturningRows } from '../../common/utils/typeorm-query.util';
 import { COIN_REASON_CODE_PATTERN, pgErrorCode } from './coin-ledger.service';
 import {
   GetLuckySpinHistoryQueryDto,
@@ -178,6 +179,15 @@ function toWalletReadModel(row: WalletRow): WalletReadModel {
  */
 @Injectable()
 export class WalletRepository {
+  private async queryReturning<T>(
+    manager: EntityManager,
+    sql: string,
+    parameters?: unknown[],
+  ): Promise<T[]> {
+    const raw: unknown = await manager.query(sql, parameters);
+    return unwrapReturningRows<T>(raw);
+  }
+
   async findWallet(
     manager: EntityManager,
     userId: number,
@@ -1252,7 +1262,8 @@ export class WalletRepository {
     sessionId: string,
     completedAt: Date,
   ): Promise<boolean> {
-    const rows: Array<{ id: string }> = await manager.query(
+    const rows = await this.queryReturning<{ id: string }>(
+      manager,
       `UPDATE product_view_session
           SET completed_at = $2,
               is_rewarded = TRUE
@@ -1435,7 +1446,8 @@ export class WalletRepository {
     manager: EntityManager,
     input: UpdateRewardVideoInput,
   ): Promise<RewardVideoRow | null> {
-    const rows: RewardVideoRow[] = await manager.query(
+    const rows = await this.queryReturning<RewardVideoRow>(
+      manager,
       `UPDATE reward_video
           SET title = $3,
               description = $4,
@@ -1582,7 +1594,8 @@ export class WalletRepository {
     expectedVersion?: number,
   ): Promise<boolean> {
     if (expectedVersion !== undefined) {
-      const rows: Array<{ id: number | string }> = await manager.query(
+      const rows = await this.queryReturning<{ id: number | string }>(
+        manager,
         `UPDATE video_reward_settings
             SET status = 'ARCHIVED',
                 updated_at = $1
@@ -1876,7 +1889,8 @@ export class WalletRepository {
     manager: EntityManager,
     input: UpdateRewardVideoSessionHeartbeatInput,
   ): Promise<RewardVideoSessionRow | null> {
-    const rows: RewardVideoSessionRow[] = await manager.query(
+    const rows = await this.queryReturning<RewardVideoSessionRow>(
+      manager,
       `UPDATE reward_video_session
           SET watched_seconds = $2,
               last_heartbeat_at = $3,
@@ -1919,7 +1933,8 @@ export class WalletRepository {
     manager: EntityManager,
     input: MarkRewardVideoSessionRewardedInput,
   ): Promise<boolean> {
-    const rows: Array<{ id: string }> = await manager.query(
+    const rows = await this.queryReturning<{ id: string }>(
+      manager,
       `UPDATE reward_video_session
           SET status = 'COMPLETED',
               is_rewarded = TRUE,
@@ -2927,7 +2942,8 @@ export class WalletRepository {
       now: Date;
     },
   ): Promise<UserBankAccountRow | null> {
-    const rows: UserBankAccountRow[] = await manager.query(
+    const rows = await this.queryReturning<UserBankAccountRow>(
+      manager,
       `UPDATE user_bank_account
           SET status = 'DISABLED',
               disabled_at = COALESCE(disabled_at, $3),
@@ -3008,7 +3024,8 @@ export class WalletRepository {
       now: Date;
     },
   ): Promise<CoinConversionQuoteRow | null> {
-    const rows: CoinConversionQuoteRow[] = await manager.query(
+    const rows = await this.queryReturning<CoinConversionQuoteRow>(
+      manager,
       `UPDATE coin_conversion_quote
           SET status = 'USED',
               used_at = $2,
@@ -3064,11 +3081,12 @@ export class WalletRepository {
     lockedCoin: number;
     availableCoin: number;
   } | null> {
-    const walletRows: Array<{
+    const walletRows = await this.queryReturning<{
       coin_balance: number | string;
       locked_coin: number | string;
       available_coin: number | string;
-    }> = await manager.query(
+    }>(
+      manager,
       `UPDATE user_wallet
           SET locked_coin = locked_coin + $2,
               version = version + 1,
@@ -3684,11 +3702,12 @@ export class WalletRepository {
     lockedCoin: number;
     availableCoin: number;
   } | null> {
-    const reservationRows: Array<{
+    const reservationRows = await this.queryReturning<{
       id: string;
       status: string;
       amount: number | string;
-    }> = await manager.query(
+    }>(
+      manager,
       `UPDATE coin_reservation
           SET status = 'RELEASED',
               released_at = $2,
@@ -3703,11 +3722,12 @@ export class WalletRepository {
       return null;
     }
 
-    const walletRows: Array<{
+    const walletRows = await this.queryReturning<{
       coin_balance: number | string;
       locked_coin: number | string;
       available_coin: number | string;
-    }> = await manager.query(
+    }>(
+      manager,
       `UPDATE user_wallet
           SET locked_coin = locked_coin - $2,
               version = version + 1,
@@ -3768,11 +3788,12 @@ export class WalletRepository {
       return null;
     }
 
-    const walletRows: Array<{
+    const walletRows = await this.queryReturning<{
       coin_balance: number | string;
       locked_coin: number | string;
       available_coin: number | string;
-    }> = await manager.query(
+    }>(
+      manager,
       `UPDATE user_wallet
           SET coin_balance = coin_balance - $2,
               locked_coin = locked_coin - $2,
@@ -3829,7 +3850,8 @@ export class WalletRepository {
     );
     const captureLedgerId = String(ledgerRows[0].id);
 
-    const updatedReservationRows: Array<{ id: string }> = await manager.query(
+    const updatedReservationRows = await this.queryReturning<{ id: string }>(
+      manager,
       `UPDATE coin_reservation
           SET status = 'CAPTURED',
               capture_ledger_id = $2,
@@ -3860,7 +3882,8 @@ export class WalletRepository {
     manager: EntityManager,
     input: UpdateCoinWithdrawalStateCasInput,
   ): Promise<CoinWithdrawalRequestRow | null> {
-    const rows: CoinWithdrawalRequestRow[] = await manager.query(
+    const rows = await this.queryReturning<CoinWithdrawalRequestRow>(
+      manager,
       `UPDATE coin_withdrawal_request
           SET status = $4,
               timeline = $5::jsonb,
@@ -4031,7 +4054,8 @@ export class WalletRepository {
       return rows[0];
     }
 
-    const rows: CoinPayoutTransactionRow[] = await manager.query(
+    const rows = await this.queryReturning<CoinPayoutTransactionRow>(
+      manager,
       `UPDATE coin_payout_transaction
           SET provider = $2,
               provider_tx_id = $3,
@@ -4073,6 +4097,210 @@ export class WalletRepository {
       ],
     );
     return rows[0];
+  }
+
+  /**
+   * Đọc danh sách ngân hàng đã được Admin cấu hình trong bảng `supported_bank`
+   * để đồng bộ whitelist ngân hàng khi khách hàng thêm tài khoản ngân hàng thụ hưởng (`wallet/bank-accounts`).
+   */
+  async findAllConfiguredSupportedBanks(
+    manager: EntityManager,
+  ): Promise<WalletSupportedBankRow[]> {
+    try {
+      const rows: WalletSupportedBankRow[] = await manager.query(
+        `SELECT bank_bin,
+                bank_code,
+                bank_name,
+                short_name,
+                logo_url,
+                provider,
+                provider_supported,
+                source,
+                enabled,
+                display_order
+           FROM supported_bank
+          ORDER BY display_order ASC, bank_bin ASC`,
+      );
+      return rows.map((row) => ({
+        ...row,
+        bank_bin: String(row.bank_bin),
+      }));
+    } catch (error: unknown) {
+      const code = pgErrorCode(error);
+      if (code === '42P01') {
+        return [];
+      }
+      if (code === '42703') {
+        try {
+          const fallbackRows: WalletSupportedBankRow[] = await manager.query(
+            `SELECT bank_bin,
+                    bank_code,
+                    bank_name,
+                    short_name,
+                    logo_url,
+                    provider,
+                    enabled,
+                    display_order
+               FROM supported_bank
+              ORDER BY display_order ASC, bank_bin ASC`,
+          );
+          return fallbackRows.map((row) => ({
+            ...row,
+            bank_bin: String(row.bank_bin),
+          }));
+        } catch (fallbackErr: unknown) {
+          if (pgErrorCode(fallbackErr) === '42P01') {
+            return [];
+          }
+          throw fallbackErr;
+        }
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Tìm các giao dịch chi hộ tự động Tingee Direct Link đang ở trạng thái chờ đối soát (`PROCESSING` / `UNCERTAIN_PENDING_RECONCILE`).
+   */
+  async findPendingTingeePayoutTransactions(
+    manager: EntityManager,
+    limit: number,
+  ): Promise<CoinPayoutTransactionRow[]> {
+    const safeLimit = Math.max(1, Math.min(200, Math.trunc(limit)));
+    try {
+      const rows: CoinPayoutTransactionRow[] = await manager.query(
+        `SELECT id,
+                withdrawal_id,
+                user_id,
+                provider,
+                provider_tx_id,
+                amount_vnd,
+                status,
+                beneficiary_snapshot,
+                provider_payload,
+                error_code,
+                error_message,
+                idempotency_key,
+                initiated_at,
+                completed_at,
+                created_at,
+                updated_at
+           FROM coin_payout_transaction
+          WHERE provider = 'TINGEE'
+            AND status IN ('PROCESSING', 'UNCERTAIN_PENDING_RECONCILE')
+          ORDER BY created_at ASC, id ASC
+          LIMIT $1`,
+        [safeLimit],
+      );
+      return rows
+        .filter((row) => {
+          const provider = String(row.provider ?? '').toUpperCase();
+          const status = String(row.status ?? '').toUpperCase();
+          return (
+            provider === 'TINGEE' &&
+            (status === 'PROCESSING' ||
+              status === 'UNCERTAIN_PENDING_RECONCILE')
+          );
+        })
+        .slice(0, safeLimit);
+    } catch (error: unknown) {
+      if (pgErrorCode(error) === '42P01') {
+        return [];
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Tra cứu giao dịch chi hộ Tingee (`coin_payout_transaction`) phục vụ đối soát Webhook Direct Link
+   * theo `withdrawalId`, `providerTxId`, `originalRequestId` hoặc mã tham chiếu `WD...`.
+   */
+  async findTingeePayoutTransactionForWebhook(
+    manager: EntityManager,
+    lookup: {
+      withdrawalId?: string | null;
+      providerTxId?: string | null;
+      originalRequestId?: string | null;
+      payoutReferenceCode?: string | null;
+    },
+  ): Promise<CoinPayoutTransactionRow | null> {
+    if (lookup.withdrawalId) {
+      const byWithdrawal = await this.findCoinPayoutTransactionByWithdrawalId(
+        manager,
+        lookup.withdrawalId,
+      );
+      if (byWithdrawal) {
+        return byWithdrawal;
+      }
+    }
+
+    try {
+      const rows: CoinPayoutTransactionRow[] = await manager.query(
+        `SELECT id,
+                withdrawal_id,
+                user_id,
+                provider,
+                provider_tx_id,
+                amount_vnd,
+                status,
+                beneficiary_snapshot,
+                provider_payload,
+                error_code,
+                error_message,
+                idempotency_key,
+                initiated_at,
+                completed_at,
+                created_at,
+                updated_at
+           FROM coin_payout_transaction
+          WHERE provider = 'TINGEE'
+          ORDER BY created_at DESC, id DESC
+          LIMIT 200`,
+      );
+
+      const normalizedTxId = lookup.providerTxId?.trim() || null;
+      const normalizedReqId = lookup.originalRequestId?.trim() || null;
+      const normalizedRefCode =
+        lookup.payoutReferenceCode?.trim().toUpperCase() || null;
+
+      for (const row of rows) {
+        if (String(row.provider ?? '').toUpperCase() !== 'TINGEE') {
+          continue;
+        }
+        if (normalizedTxId && row.provider_tx_id === normalizedTxId) {
+          return row;
+        }
+        if (normalizedReqId && row.idempotency_key === normalizedReqId) {
+          return row;
+        }
+        const payload =
+          row.provider_payload && typeof row.provider_payload === 'object'
+            ? row.provider_payload
+            : null;
+        if (
+          normalizedReqId &&
+          payload &&
+          typeof payload.providerRequestId === 'string' &&
+          payload.providerRequestId === normalizedReqId
+        ) {
+          return row;
+        }
+        if (
+          normalizedRefCode &&
+          payload &&
+          typeof payload.payoutReferenceCode === 'string' &&
+          payload.payoutReferenceCode.toUpperCase() === normalizedRefCode
+        ) {
+          return row;
+        }
+      }
+      return null;
+    } catch (error: unknown) {
+      if (pgErrorCode(error) === '42P01') {
+        return null;
+      }
+      throw error;
+    }
   }
 
   /**
@@ -4135,9 +4363,12 @@ export class WalletRepository {
       return { acquired: false, holderWorkerId: row.worker_id };
     }
 
-    const updatedRows: Array<{ job_name: string; worker_id: string }> =
-      await manager.query(
-        `UPDATE withdrawal_auto_reject_job_lease
+    const updatedRows = await this.queryReturning<{
+      job_name: string;
+      worker_id: string;
+    }>(
+      manager,
+      `UPDATE withdrawal_auto_reject_job_lease
             SET worker_id = $2,
                 lease_until = $3,
                 last_run_at = $4,
@@ -4146,14 +4377,14 @@ export class WalletRepository {
           WHERE job_name = $1
             AND version = $5
         RETURNING job_name, worker_id`,
-        [
-          input.jobName,
-          input.workerId,
-          input.leaseUntil,
-          input.now,
-          Number(row.version),
-        ],
-      );
+      [
+        input.jobName,
+        input.workerId,
+        input.leaseUntil,
+        input.now,
+        Number(row.version),
+      ],
+    );
     if (!updatedRows[0]) {
       return { acquired: false, holderWorkerId: row.worker_id ?? null };
     }
@@ -4550,7 +4781,8 @@ export class WalletRepository {
     manager: EntityManager,
     input: UpdateVoucherCasInput,
   ): Promise<VoucherRow | null> {
-    const rows: VoucherRow[] = await manager.query(
+    const rows = await this.queryReturning<VoucherRow>(
+      manager,
       `UPDATE voucher
           SET title = $3,
               description = $4,
@@ -5218,7 +5450,8 @@ export class WalletRepository {
       now: Date;
     },
   ): Promise<VoucherCodeRow | null> {
-    const rows: VoucherCodeRow[] = await manager.query(
+    const rows = await this.queryReturning<VoucherCodeRow>(
+      manager,
       `UPDATE voucher_code
           SET status = 'ISSUED',
               issued_to_user_id = $3,
@@ -5259,7 +5492,8 @@ export class WalletRepository {
       now: Date;
     },
   ): Promise<VoucherRow | null> {
-    const rows: VoucherRow[] = await manager.query(
+    const rows = await this.queryReturning<VoucherRow>(
+      manager,
       `UPDATE voucher
           SET available_quantity = available_quantity - 1,
               issued_count = issued_count + 1,
@@ -6450,7 +6684,8 @@ export class WalletRepository {
     manager: EntityManager,
     input: UpdateDraftLuckySpinConfigInput,
   ): Promise<LuckySpinConfigRow | null> {
-    const rows: LuckySpinConfigRow[] = await manager.query(
+    const rows = await this.queryReturning<LuckySpinConfigRow>(
+      manager,
       `UPDATE lucky_spin_config
           SET title = $2,
               name = $2,
@@ -6515,7 +6750,8 @@ export class WalletRepository {
     manager: EntityManager,
     now: Date,
   ): Promise<number | null> {
-    const rows: Array<{ version: number | string }> = await manager.query(
+    const rows = await this.queryReturning<{ version: number | string }>(
+      manager,
       `UPDATE lucky_spin_config
           SET status = 'ARCHIVED',
               updated_at = $1
@@ -6533,7 +6769,8 @@ export class WalletRepository {
     manager: EntityManager,
     input: PublishDraftLuckySpinConfigInput,
   ): Promise<LuckySpinConfigRow | null> {
-    const rows: LuckySpinConfigRow[] = await manager.query(
+    const rows = await this.queryReturning<LuckySpinConfigRow>(
+      manager,
       `UPDATE lucky_spin_config
           SET status = 'PUBLISHED',
               slots_snapshot = $2::jsonb,
@@ -6717,7 +6954,8 @@ export class WalletRepository {
     manager: EntityManager,
     input: UpdateLuckySpinRewardSlotInput,
   ): Promise<LuckySpinRewardRow | null> {
-    const rows: LuckySpinRewardRow[] = await manager.query(
+    const rows = await this.queryReturning<LuckySpinRewardRow>(
+      manager,
       `UPDATE lucky_spin_reward
           SET label = $3,
               name = $3,
@@ -6775,7 +7013,8 @@ export class WalletRepository {
     id: number,
     configVersion: number,
   ): Promise<boolean> {
-    const rows: Array<{ id: number | string }> = await manager.query(
+    const rows = await this.queryReturning<{ id: number | string }>(
+      manager,
       `DELETE FROM lucky_spin_reward
         WHERE id = $1
           AND config_version = $2
@@ -7452,6 +7691,19 @@ export interface InsertCoinConversionQuoteInput {
   requestFingerprint: string | null;
   expiresAt: Date;
   now: Date;
+}
+
+export interface WalletSupportedBankRow {
+  bank_bin: string;
+  bank_code: string;
+  bank_name: string;
+  short_name?: string | null;
+  logo_url?: string | null;
+  provider?: string | null;
+  provider_supported?: boolean;
+  source?: string | null;
+  enabled: boolean;
+  display_order?: number | string | null;
 }
 
 export interface UserBankAccountRow {

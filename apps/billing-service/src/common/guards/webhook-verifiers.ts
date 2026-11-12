@@ -1,14 +1,13 @@
-import { createHash, createHmac } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { TingeeSecret } from '../../config/tingee-config.type';
 import {
   formatTingeeRequestTimestamp,
   verifyTingeeSignature,
 } from '../../modules/tingee/tingee-signer';
-import { constantTimeEqualDigest, constantTimeEqualString } from './guard.util';
+import { constantTimeEqualString } from './guard.util';
 
 /**
- * Bộ xác minh chữ ký webhook theo từng provider. KHÔNG dùng JWT.
- * Định dạng dựa trên tài liệu công khai của provider; cần xác nhận lại bằng sandbox/UAT (credential chưa có).
+ * Bộ xác minh chữ ký webhook chuẩn Tingee Open API (`HMAC-SHA512`). KHÔNG dùng JWT.
  */
 
 export type WebhookVerifyFailure =
@@ -79,143 +78,6 @@ export function sha256Hex(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
-/**
- * SePay: header `Authorization: Apikey <API_KEY>` (kiểu chứng thực API Key của SePay webhook).
- * Lưu ý: API key không ký nội dung body => chống replay dựa vào cửa sổ thời gian + dedupe theo `id` giao dịch.
- */
-export function verifySepayWebhook(
-  authorizationHeader: string | undefined,
-  body: unknown,
-  apiKeyDigest: Buffer | null,
-  rawBodyText?: string | null,
-): WebhookVerifyResult {
-  if (!apiKeyDigest) {
-    return { ok: false, reason: 'WEBHOOK_PROVIDER_NOT_CONFIGURED' };
-  }
-  const match = authorizationHeader
-    ? /^Apikey (\S+)$/.exec(authorizationHeader.trim())
-    : null;
-  if (!match) {
-    return { ok: false, reason: 'WEBHOOK_SIGNATURE_MISSING' };
-  }
-  if (!constantTimeEqualDigest(match[1], apiKeyDigest)) {
-    return { ok: false, reason: 'WEBHOOK_SIGNATURE_INVALID' };
-  }
-  const payload = asRecord(body);
-  if (!payload) {
-    return { ok: false, reason: 'WEBHOOK_PAYLOAD_INVALID' };
-  }
-  const timestamp = parseVietnamDateTime(payload.transactionDate);
-  if (!timestamp) {
-    return { ok: false, reason: 'WEBHOOK_TIMESTAMP_MISSING' };
-  }
-  const id = payload.id;
-  const serialized = rawBodyText ?? JSON.stringify(payload);
-  return {
-    ok: true,
-    eventId:
-      typeof id === 'number' || typeof id === 'string' ? String(id) : null,
-    providerTimestamp: timestamp,
-    rawBodyText: serialized,
-    payloadHash: sha256Hex(serialized),
-  };
-}
-
-function sortObjectByKey(value: unknown): unknown {
-  const record = asRecord(value);
-  if (!record) {
-    return value;
-  }
-  return Object.keys(record)
-    .sort()
-    .reduce<Record<string, unknown>>((acc, key) => {
-      acc[key] = record[key];
-      return acc;
-    }, {});
-}
-
-/**
- * Chuỗi ký PayOS: các khoá của `data` sắp xếp theo alphabet, nối `key=value` bằng `&`;
- * null/undefined/"null"/"undefined" => chuỗi rỗng; mảng => JSON của các phần tử đã sắp xếp khoá.
- */
-export function buildPayosSignaturePayload(
-  data: Record<string, unknown>,
-): string {
-  return Object.keys(data)
-    .sort()
-    .filter((key) => data[key] !== undefined)
-    .map((key) => {
-      let value: unknown = data[key];
-      if (Array.isArray(value)) {
-        value = JSON.stringify(value.map((item) => sortObjectByKey(item)));
-      }
-      if (
-        value === null ||
-        value === undefined ||
-        value === 'undefined' ||
-        value === 'null'
-      ) {
-        value = '';
-      }
-      return `${key}=${String(value)}`;
-    })
-    .join('&');
-}
-
-export function computePayosSignature(
-  data: Record<string, unknown>,
-  checksumKey: string,
-): string {
-  return createHmac('sha256', checksumKey)
-    .update(buildPayosSignaturePayload(data), 'utf8')
-    .digest('hex');
-}
-
-/** PayOS: body `{ code, desc, success, data, signature }`, signature = HMAC-SHA256(checksumKey, data). */
-export function verifyPayosWebhook(
-  body: unknown,
-  checksumKey: string | null,
-  rawBodyText?: string | null,
-): WebhookVerifyResult {
-  if (!checksumKey) {
-    return { ok: false, reason: 'WEBHOOK_PROVIDER_NOT_CONFIGURED' };
-  }
-  const payload = asRecord(body);
-  const data = payload ? asRecord(payload.data) : null;
-  const signature = payload?.signature;
-  if (
-    !payload ||
-    !data ||
-    typeof signature !== 'string' ||
-    signature.length === 0
-  ) {
-    return { ok: false, reason: 'WEBHOOK_SIGNATURE_MISSING' };
-  }
-  const expected = computePayosSignature(data, checksumKey);
-  if (!constantTimeEqualString(signature.toLowerCase(), expected)) {
-    return { ok: false, reason: 'WEBHOOK_SIGNATURE_INVALID' };
-  }
-  const timestamp = parseVietnamDateTime(data.transactionDateTime);
-  if (!timestamp) {
-    return { ok: false, reason: 'WEBHOOK_TIMESTAMP_MISSING' };
-  }
-  const orderCode = data.orderCode;
-  const reference = data.reference;
-  const eventId =
-    (typeof orderCode === 'number' || typeof orderCode === 'string') &&
-    typeof reference === 'string'
-      ? `${String(orderCode)}:${reference}`
-      : null;
-  const serialized = rawBodyText ?? JSON.stringify(payload);
-  return {
-    ok: true,
-    eventId,
-    providerTimestamp: timestamp,
-    rawBodyText: serialized,
-    payloadHash: sha256Hex(serialized),
-  };
-}
-
 export interface TingeeWebhookVerifyConfig {
   configured: boolean;
   clientId: string | null;
@@ -226,6 +88,7 @@ export interface TingeeWebhookHeaders {
   signature?: string;
   timestamp?: string;
   clientId?: string;
+  requestId?: string;
 }
 
 function readOptionalString(
@@ -248,10 +111,12 @@ function readOptionalString(
 }
 
 /**
- * Tingee Gateway Webhook:
+ * Tingee Webhook (`HMAC-SHA512`):
  * - Đọc trực tiếp `rawBodyText` để tính `HMAC-SHA512(secretToken, "${timestamp}:${rawBodyText}")`.
  * - So sánh chữ ký và `clientId`/`merchantId` bằng thuật toán constant-time.
  * - Kiểm tra `x-request-timestamp` định dạng `yyyyMMddHHmmssSSS` (UTC+7).
+ * - Trích xuất `eventId` ưu tiên từ header `x-request-id` (theo chuẩn IPN của Tingee),
+ *   sau đó fallback về `eventId` / `requestId` / `webhookId` / `transactionCode` trong payload.
  */
 export function verifyTingeeWebhook(
   headers: TingeeWebhookHeaders,
@@ -339,9 +204,23 @@ export function verifyTingeeWebhook(
     return { ok: false, reason: 'WEBHOOK_MERCHANT_MISMATCH' };
   }
 
+  const headerRequestId = headers.requestId?.trim() || null;
   const eventId =
-    readOptionalString(payload, 'eventId', 'requestId', 'webhookId') ??
-    readOptionalString(nestedData, 'eventId', 'requestId', 'webhookId');
+    headerRequestId ??
+    readOptionalString(
+      payload,
+      'eventId',
+      'requestId',
+      'webhookId',
+      'transactionCode',
+    ) ??
+    readOptionalString(
+      nestedData,
+      'eventId',
+      'requestId',
+      'webhookId',
+      'transactionCode',
+    );
 
   return {
     ok: true,

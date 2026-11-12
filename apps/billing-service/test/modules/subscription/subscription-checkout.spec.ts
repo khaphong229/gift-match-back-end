@@ -8,12 +8,11 @@ import {
   createBillingTestApp,
   createInMemoryWalletDataSource,
   DEFAULT_SIM_PLANS,
+  signTingeeWebhookRequest,
   SimPaymentTransactionRow,
   SimPlanRow,
   SimUserSubscriptionRow,
-  TEST_SEPAY_KEY,
   USER_7,
-  vietnamNow,
 } from '../../billing-test-app';
 import { BillingPaymentProviderAdapter } from '../../../src/modules/subscription/payment-provider.adapter';
 import { SubscriptionModule } from '../../../src/modules/subscription/subscription.module';
@@ -92,7 +91,7 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
     subscriptionRepo.registerMandateFixture({
       mandateId: 'MDT-ACTIVE-USER7-01',
       userId: 7,
-      provider: 'SEPAY',
+      provider: 'TINGEE',
       status: 'ACTIVE',
       authorizedAt: '2026-11-01T00:00:00.000Z',
       bankCode: 'MB',
@@ -106,7 +105,7 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
       .set('Authorization', bearer(USER_7))
       .send({
         planCode: 'PLUS_MONTHLY',
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         paymentMethod: 'BANK_TRANSFER',
       })
       .expect(201);
@@ -116,13 +115,13 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
       planCode: 'PLUS_MONTHLY',
       amount: 49000,
       currency: 'VND',
-      provider: 'SEPAY',
+      provider: 'TINGEE',
       paymentMethod: 'BANK_TRANSFER',
       status: 'PENDING',
       autoRenew: false,
       autoRenewConsent: false,
       paymentLink: {
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         qrCodeUrl: expect.stringContaining('amount=49000'),
         checkoutUrl: expect.stringContaining('amount=49000'),
       },
@@ -135,7 +134,7 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
       .set('Authorization', bearer(USER_7))
       .send({
         planCode: 'PRO_YEARLY',
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         paymentMethod: 'DIRECT_DEBIT',
         mandateId: 'MDT-ACTIVE-USER7-01',
       })
@@ -146,7 +145,7 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
       planCode: 'PRO_YEARLY',
       amount: 399000,
       currency: 'VND',
-      provider: 'SEPAY',
+      provider: 'TINGEE',
       paymentMethod: 'DIRECT_DEBIT',
       status: 'PENDING',
       autoRenew: false,
@@ -159,7 +158,7 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
         mandateIdMasked: expect.stringMatching(/^\*+7-01$/),
       },
       mandate: {
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         status: 'ACTIVE',
         mandateIdMasked: expect.stringMatching(/^\*+7-01$/),
       },
@@ -183,7 +182,7 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
         .set('Authorization', bearer(USER_7))
         .send({
           planCode: 'PLUS_MONTHLY',
-          provider: 'SEPAY',
+          provider: 'TINGEE',
           paymentMethod: invalidMethod,
         })
         .expect(400);
@@ -217,11 +216,11 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
           expires_at: expiredDate,
           auto_renew: false,
           next_billing_at: null,
-          preferred_provider: 'SEPAY',
+          preferred_provider: 'TINGEE',
           renewal_metadata: {
             mandate: {
               mandateId: 'MDT-REVOKED-7777',
-              provider: 'SEPAY',
+              provider: 'TINGEE',
               status: 'REVOKED',
               authorizedAt: '2026-08-01T00:00:00.000Z',
             },
@@ -239,11 +238,11 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
           expires_at: expiredDate,
           auto_renew: false,
           next_billing_at: null,
-          preferred_provider: 'SEPAY',
+          preferred_provider: 'TINGEE',
           renewal_metadata: {
             mandate: {
               mandateId: 'MDT-OTHER-USER2-8888',
-              provider: 'SEPAY',
+              provider: 'TINGEE',
               status: 'ACTIVE',
               authorizedAt: '2026-08-01T00:00:00.000Z',
             },
@@ -262,7 +261,7 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
       .set('Authorization', bearer(USER_7))
       .send({
         planCode: 'PLUS_MONTHLY',
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         paymentMethod: 'DIRECT_DEBIT',
         mandateId: 'MDT-REVOKED-7777',
       })
@@ -275,7 +274,7 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
       .set('Authorization', bearer(USER_7))
       .send({
         planCode: 'PLUS_MONTHLY',
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         paymentMethod: 'DIRECT_DEBIT',
       })
       .expect(400);
@@ -287,7 +286,7 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
       .set('Authorization', bearer(USER_7))
       .send({
         planCode: 'PLUS_MONTHLY',
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         paymentMethod: 'DIRECT_DEBIT',
         mandateId: 'MDT-DOES-NOT-EXIST',
       })
@@ -300,7 +299,7 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
       .set('Authorization', bearer(USER_7))
       .send({
         planCode: 'PLUS_MONTHLY',
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         paymentMethod: 'DIRECT_DEBIT',
         mandateId: 'MDT-OTHER-USER2-8888',
       })
@@ -311,7 +310,7 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
     subscriptionRepo.registerMandateFixture({
       mandateId: 'MDT-ACTIVE-7999',
       userId: 7,
-      provider: 'SEPAY',
+      provider: 'TINGEE',
       status: 'ACTIVE',
       authorizedAt: '2026-11-08T00:00:00.000Z',
     });
@@ -321,7 +320,7 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
       .set('Authorization', bearer(USER_7))
       .send({
         planCode: 'PLUS_MONTHLY',
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         paymentMethod: 'DIRECT_DEBIT',
         mandateId: 'MDT-ACTIVE-7999',
         autoRenewConsent: true,
@@ -364,7 +363,7 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
       .set('Authorization', bearer(USER_7))
       .send({
         planCode: 'PLUS_MONTHLY',
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         paymentMethod: 'BANK_TRANSFER',
         amount: 1000,
         price: 1000,
@@ -416,7 +415,7 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
       .set('Idempotency-Key', idemKey)
       .send({
         planCode: 'PLUS_MONTHLY',
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         paymentMethod: 'BANK_TRANSFER',
         returnUrl: 'https://app.giftmatch.vn/billing/return',
       })
@@ -433,7 +432,7 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
       .set('Idempotency-Key', idemKey)
       .send({
         planCode: 'PLUS_MONTHLY',
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         paymentMethod: 'BANK_TRANSFER',
         returnUrl: 'https://app.giftmatch.vn/billing/return',
       })
@@ -458,7 +457,7 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
       .set('Idempotency-Key', idemKey)
       .send({
         planCode: 'PRO_YEARLY',
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         paymentMethod: 'BANK_TRANSFER',
         returnUrl: 'https://app.giftmatch.vn/billing/return',
       })
@@ -476,7 +475,7 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
       .set('Authorization', bearer(USER_7))
       .send({
         planCode: 'PLUS_MONTHLY',
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         paymentMethod: 'BANK_TRANSFER',
         returnUrl: 'https://evil-phishing.example.com/steal',
       })
@@ -489,7 +488,7 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
       .set('Authorization', bearer(USER_7))
       .send({
         planCode: 'PLUS_MONTHLY',
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         paymentMethod: 'BANK_TRANSFER',
         returnUrl: 'https://app.giftmatch.vn/payment/callback',
       })
@@ -559,7 +558,7 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
       .set('Authorization', bearer(USER_2))
       .send({
         planCode: 'PLUS_MONTHLY',
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         paymentMethod: 'BANK_TRANSFER',
       })
       .expect(201);
@@ -580,7 +579,7 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
 
     // 2. Provider trả về status='SUCCESS' nhưng verified=false (chưa xác minh chữ ký/số tiền) -> KHÔNG kích hoạt
     providerAdapter.setMockOrderVerification(orderCode, {
-      provider: 'SEPAY',
+      provider: 'TINGEE',
       orderCode,
       status: 'SUCCESS',
       verified: false,
@@ -600,11 +599,11 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
 
     // 3. Provider xác nhận verified=true, status='SUCCESS', amountPaid=49000 -> đối soát kích hoạt gói an toàn
     providerAdapter.setMockOrderVerification(orderCode, {
-      provider: 'SEPAY',
+      provider: 'TINGEE',
       orderCode,
       status: 'SUCCESS',
       verified: true,
-      providerTxId: 'VERIFIED-SEPAY-TX-202',
+      providerTxId: 'VERIFIED-TINGEE-TX-202',
       amountPaid: 49000,
       paidAt: new Date().toISOString(),
     });
@@ -625,21 +624,28 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
     });
 
     // 4. Nếu sau đó webhook đến trễ cho cùng orderCode -> không kích hoạt trùng lặp (paid order không nhân đôi)
-    const lateWebhook = await request(server)
-      .post('/api/v1/payments/webhook')
-      .set('Authorization', `Apikey ${TEST_SEPAY_KEY}`)
-      .send({
-        id: 9500,
-        transactionDate: vietnamNow(-3),
+    const signedLate = signTingeeWebhookRequest(
+      {
         orderCode,
         amountPaid: 49000,
-        providerTxId: 'VERIFIED-SEPAY-TX-202',
-      })
+        currency: 'VND',
+        providerTxId: 'VERIFIED-TINGEE-TX-202',
+        paymentStatus: 'SUCCESS',
+        code: '00',
+      },
+      { eventId: 'evt-late-9500' },
+    );
+    const lateWebhook = await request(server)
+      .post('/api/v1/payments/webhook')
+      .set(signedLate.headers)
+      .send(signedLate.rawBody)
       .expect(200);
 
-    expect(lateWebhook.body).toEqual({
+    expect(lateWebhook.body).toMatchObject({
+      code: '02',
       status: 'ALREADY_PROCESSED_IDEMPOTENT',
-      providerTxId: 'VERIFIED-SEPAY-TX-202',
+      providerTxId: 'VERIFIED-TINGEE-TX-202',
+      idempotentReplay: true,
     });
 
     const user2Subs = await subscriptionRepo.findUserSubscriptions(
@@ -663,7 +669,7 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
       .set('Authorization', bearer(USER_7))
       .send({
         planCode: 'PLUS_MONTHLY',
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         paymentMethod: 'BANK_TRANSFER',
       })
       .expect(503);

@@ -129,6 +129,11 @@ const EXPECTED_BILLING_ENDPOINTS: ReadonlyArray<{
   },
   { reqId: 'WH03', method: 'POST', openApiPath: '/api/v1/payments/webhook' },
   {
+    reqId: 'WH04',
+    method: 'POST',
+    openApiPath: '/api/v1/payments/tingee/payout-webhook',
+  },
+  {
     reqId: 'D5-RENEW',
     method: 'POST',
     openApiPath: '/api/v1/internal/subscriptions/renew',
@@ -219,7 +224,12 @@ const EXPECTED_BILLING_ENDPOINTS: ReadonlyArray<{
     openApiPath: '/api/v1/wallet/conversion/quote',
   },
 
-  // B01–B03: User Bank Accounts
+  // B01–B04: User Bank Accounts & Allowed Banks
+  {
+    reqId: 'B04',
+    method: 'GET',
+    openApiPath: '/api/v1/wallet/bank-accounts/supported-banks',
+  },
   { reqId: 'B01', method: 'GET', openApiPath: '/api/v1/wallet/bank-accounts' },
   {
     reqId: 'B02',
@@ -524,8 +534,8 @@ describe('[FINAL VERIFICATION — PROMPT 40] API Catalog, OpenAPI Swagger, Scope
     }
   });
 
-  it('should register all 105 expected REST endpoints across S01-S16, W01-W07, V01-V05, R01-R03, C01-C02, B01-B03, X01-X03, Q01-Q04, A01-A42, D5 and Ops addenda without duplicate routes', () => {
-    expect(EXPECTED_BILLING_ENDPOINTS).toHaveLength(105);
+  it('should register all 107 expected REST endpoints across S01-S16, W01-W07, V01-V05, R01-R03, C01-C02, B01-B04, X01-X03, Q01-Q04, A01-A42, D5 and Ops addenda without duplicate routes', () => {
+    expect(EXPECTED_BILLING_ENDPOINTS).toHaveLength(107);
 
     const verbs: readonly HttpVerb[] = [
       'get',
@@ -551,7 +561,7 @@ describe('[FINAL VERIFICATION — PROMPT 40] API Catalog, OpenAPI Swagger, Scope
     // 1. Không trùng lặp trong danh mục chuẩn
     expect(new Set(expectedKeys).size).toBe(expectedKeys.length);
 
-    // 2. Khớp chính xác 105/105 endpoints (không thiếu route yêu cầu, không dư route mồ côi)
+    // 2. Khớp chính xác 107/107 endpoints (không thiếu route yêu cầu, không dư route mồ côi)
     expect([...actualKeys].sort()).toEqual([...expectedKeys].sort());
 
     // 3. Kiểm tra không có hai handler trùng (method, path) trong Express router stack
@@ -590,7 +600,7 @@ describe('[FINAL VERIFICATION — PROMPT 40] API Catalog, OpenAPI Swagger, Scope
     expect(duplicateExpressRoutes).toEqual([]);
   });
 
-  it('should serve GET /health outside /api/v1 and OpenAPI /docs + /docs/json with @ApiTags and Vietnamese @ApiOperation summaries on all 105 endpoints', async () => {
+  it('should serve GET /health outside /api/v1 and OpenAPI /docs + /docs/json with @ApiTags and Vietnamese @ApiOperation summaries on all 107 endpoints', async () => {
     const server = app.getHttpServer() as Parameters<typeof request>[0];
 
     const healthRes = await request(server).get('/health').expect(200);
@@ -761,7 +771,7 @@ describe('[FINAL VERIFICATION — PROMPT 40] API Catalog, OpenAPI Swagger, Scope
     }
 
     expect(healthRoutes).toBe(1);
-    expect(routedByGatewayPrefix).toBe(41);
+    expect(routedByGatewayPrefix).toBe(43);
     expect(missingClientRoutes).toBe(11); // /videos/* (4) + /referrals/* (3) + /vouchers/* (4)
     expect(missingAdminRoutes).toBe(50); // /admin/*
     expect(internalOnlyRoutes).toBe(2); // /internal/subscriptions/renew + /internal/referrals/eligible-event
@@ -771,6 +781,6 @@ describe('[FINAL VERIFICATION — PROMPT 40] API Catalog, OpenAPI Swagger, Scope
         missingClientRoutes +
         missingAdminRoutes +
         internalOnlyRoutes,
-    ).toBe(105);
+    ).toBe(107);
   });
 });

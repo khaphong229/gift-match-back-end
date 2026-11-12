@@ -9,6 +9,7 @@ import { buildDatabaseConfig } from '../src/config/database.config';
 import {
   BILLING_ENTITY_GLOB,
   BILLING_MIGRATION_GLOB,
+  BILLING_MIGRATIONS_TABLE,
 } from '../src/database/typeorm-config.service';
 import { AdminReportingModule } from '../src/modules/admin-reporting/admin-billing-reporting.module';
 import { IntegrationModule } from '../src/modules/integration/integration.module';
@@ -20,9 +21,8 @@ import {
   bearer,
   createBillingTestApp,
   MATCHING_SERVICE_HEADERS,
-  TEST_SEPAY_KEY,
+  signTingeeWebhookRequest,
   USER_7,
-  vietnamNow,
 } from './billing-test-app';
 
 /**
@@ -101,6 +101,7 @@ describePgFullE2E(
         database: tempDbName,
         entities: [BILLING_ENTITY_GLOB],
         migrations: [BILLING_MIGRATION_GLOB],
+        migrationsTableName: BILLING_MIGRATIONS_TABLE,
         synchronize: false,
         extra: { max: 10, options: '-c timezone=UTC' },
       });
@@ -123,7 +124,7 @@ describePgFullE2E(
 
     it('should apply all 23 Billing migrations cleanly on disposable PostgreSQL and serve Swagger /docs', async () => {
       const executedMigrations: Array<{ name: string }> = await testDs.query(
-        'SELECT name FROM billing_schema_migrations ORDER BY id ASC',
+        `SELECT name FROM ${BILLING_MIGRATIONS_TABLE} ORDER BY id ASC`,
       );
       expect(executedMigrations.length).toBeGreaterThanOrEqual(23);
 
@@ -269,22 +270,28 @@ describePgFullE2E(
         .set('Authorization', bearer(USER_7))
         .send({
           planCode: 'PLUS_MONTHLY',
-          provider: 'SEPAY',
+          provider: 'TINGEE',
           paymentMethod: 'BANK_TRANSFER',
         })
         .expect(201);
       const orderCode = String(checkout.body.orderCode);
 
-      await request(server1)
-        .post('/api/v1/payments/webhook')
-        .set('Authorization', `Apikey ${TEST_SEPAY_KEY}`)
-        .send({
-          id: 88001,
-          transactionDate: vietnamNow(-2),
+      const signedPgWebhook = signTingeeWebhookRequest(
+        {
           orderCode,
           amountPaid: 49000,
           providerTxId: 'PG-FT-88001',
-        })
+          currency: 'VND',
+          paymentStatus: 'SUCCESS',
+          code: '00',
+        },
+        { eventId: 'evt-pg-88001' },
+      );
+      await request(server1)
+        .post('/api/v1/payments/webhook')
+        .set('Content-Type', 'application/json')
+        .set(signedPgWebhook.headers)
+        .send(signedPgWebhook.rawBody)
         .expect(200);
 
       await app1.app.close();

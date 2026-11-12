@@ -6,6 +6,7 @@ import {
   sanitizeAuditRequestId,
 } from '../../common/utils/audit-request-context.util';
 import { isEncryptedMandateSecret } from '../../common/utils/mandate-crypto.util';
+import { unwrapReturningRows } from '../../common/utils/typeorm-query.util';
 import { pgErrorCode } from '../wallet/coin-ledger.service';
 import {
   CheckoutPaymentLinkDto,
@@ -433,7 +434,7 @@ function extractMandateRecordFromRow(
   const provider =
     readObjString(rawMandate, ['provider']) ??
     row.preferred_provider?.trim() ??
-    'SEPAY';
+    'TINGEE';
   const status =
     readObjString(rawMandate, ['status', 'mandateStatus', 'mandate_status']) ??
     'ACTIVE';
@@ -905,6 +906,12 @@ export class SubscriptionRepository {
       provider: string;
       paymentMethod?: CheckoutPaymentMethod;
       qrCodeUrl: string;
+      qrCode?: string | null;
+      qrCodeImage?: string | null;
+      qrAccount?: string | null;
+      bankName?: string | null;
+      referenceLabelCode?: string | null;
+      transferContent?: string | null;
       checkoutUrl?: string | null;
       returnUrl?: string | null;
       cancelUrl?: string | null;
@@ -915,6 +922,7 @@ export class SubscriptionRepository {
       paymentLink?: CheckoutPaymentLinkDto | null;
       directDebitAttempt?: DirectDebitAttemptDto | null;
       mandate?: MaskedMandateView | null;
+      mandateId?: string | null;
       createdAt: Date;
     },
   ): Promise<{ id: string; snapshot: SubscriptionEntitlementSnapshot }> {
@@ -932,6 +940,12 @@ export class SubscriptionRepository {
     const autoRenewConsent = Boolean(params.autoRenewConsent);
     const paymentData: Record<string, unknown> = {
       qrCodeUrl: params.qrCodeUrl,
+      qrCode: params.qrCode ?? null,
+      qrCodeImage: params.qrCodeImage ?? null,
+      qrAccount: params.qrAccount ?? null,
+      bankName: params.bankName ?? null,
+      referenceLabelCode: params.referenceLabelCode ?? null,
+      transferContent: params.transferContent ?? null,
       checkoutUrl: params.checkoutUrl ?? params.qrCodeUrl,
       paymentMethod,
       autoRenewConsent,
@@ -943,6 +957,7 @@ export class SubscriptionRepository {
       paymentLink: params.paymentLink ?? null,
       directDebitAttempt: params.directDebitAttempt ?? null,
       mandate: params.mandate ?? null,
+      mandateId: params.mandateId ?? null,
       planSnapshot: snapshot,
     };
 
@@ -1193,6 +1208,8 @@ export class SubscriptionRepository {
       paymentStatus: 'PAID' | 'PAID_PENDING_SYNC';
       syncStatus: 'SYNCED' | 'PENDING_SYNC';
       autoRenew?: boolean;
+      billingAnchorDay?: number | null;
+      mandateId?: string | null;
       startedAt: Date;
       expiresAt: Date;
       rawWebhookPayload: Record<string, unknown>;
@@ -1201,11 +1218,24 @@ export class SubscriptionRepository {
   ): Promise<number> {
     const autoRenew = params.autoRenew ?? true;
     const nextBillingAt = autoRenew ? params.expiresAt : null;
-    const renewalMetadata = {
+    const renewalMetadata: Record<string, unknown> = {
       syncStatus: params.syncStatus,
       entitlementSnapshot: params.entitlementSnapshot,
       lastPaymentId: params.paymentId,
       lastProviderTxId: params.providerTxId,
+      ...(typeof params.billingAnchorDay === 'number'
+        ? { billingAnchorDay: params.billingAnchorDay }
+        : {}),
+      ...(params.mandateId
+        ? {
+            mandateId: params.mandateId,
+            mandate: {
+              mandateId: params.mandateId,
+              provider: 'TINGEE',
+              status: 'ACTIVE',
+            },
+          }
+        : {}),
     };
 
     const insertedSubs: Array<{ id: number | string }> = await manager.query(
@@ -1998,8 +2028,9 @@ export class SubscriptionRepository {
       now: Date;
     },
   ): Promise<SupportedBankRow | null> {
-    const rows: SupportedBankRow[] = await manager.query(
-      `UPDATE supported_bank
+    const rows = unwrapReturningRows<SupportedBankRow>(
+      await manager.query(
+        `UPDATE supported_bank
           SET bank_code = $3,
               bank_name = $4,
               short_name = $5,
@@ -2024,27 +2055,28 @@ export class SubscriptionRepository {
                   provider_supported, verified_at, source, enabled, display_order, note,
                   existing_mandate_policy, version, audit_metadata, audit_trail,
                   verified_by, created_by, updated_by, created_at, updated_at`,
-      [
-        params.id,
-        params.expectedVersion,
-        params.bankCode,
-        params.bankName,
-        params.shortName,
-        params.logoUrl,
-        params.provider,
-        params.providerSupported,
-        params.verifiedAt,
-        params.source,
-        params.enabled,
-        params.displayOrder,
-        params.note,
-        params.existingMandatePolicy,
-        JSON.stringify(params.auditMetadata),
-        JSON.stringify(params.auditTrail),
-        params.verifiedBy,
-        params.updatedBy,
-        params.now,
-      ],
+        [
+          params.id,
+          params.expectedVersion,
+          params.bankCode,
+          params.bankName,
+          params.shortName,
+          params.logoUrl,
+          params.provider,
+          params.providerSupported,
+          params.verifiedAt,
+          params.source,
+          params.enabled,
+          params.displayOrder,
+          params.note,
+          params.existingMandatePolicy,
+          JSON.stringify(params.auditMetadata),
+          JSON.stringify(params.auditTrail),
+          params.verifiedBy,
+          params.updatedBy,
+          params.now,
+        ],
+      ),
     );
     const updated = rows[0];
     return updated ? { ...updated, bank_bin: String(updated.bank_bin) } : null;
@@ -2546,8 +2578,9 @@ export class SubscriptionRepository {
     };
 
     try {
-      const rows: DirectDebitMandateRow[] = await manager.query(
-        `UPDATE direct_debit_mandate
+      const rows = unwrapReturningRows<DirectDebitMandateRow>(
+        await manager.query(
+          `UPDATE direct_debit_mandate
             SET subscription_id = $2,
                 encrypted_token_ref = $3,
                 masked_account = $4,
@@ -2574,26 +2607,27 @@ export class SubscriptionRepository {
                     requires_reconciliation, last_reconciliation_error,
                     activated_at, revoked_at, revoke_reason, expires_at,
                     audit_metadata, created_at, updated_at`,
-        [
-          mandateId,
-          merged.subscription_id,
-          merged.encrypted_token_ref,
-          merged.masked_account,
-          merged.account_holder_name,
-          merged.authorization_url,
-          merged.status,
-          merged.activation_source,
-          merged.requires_account_confirmation_per_charge,
-          merged.charge_confirmation_state,
-          merged.requires_reconciliation,
-          merged.last_reconciliation_error,
-          merged.activated_at,
-          merged.revoked_at,
-          merged.revoke_reason,
-          merged.expires_at,
-          JSON.stringify(merged.audit_metadata ?? {}),
-          now,
-        ],
+          [
+            mandateId,
+            merged.subscription_id,
+            merged.encrypted_token_ref,
+            merged.masked_account,
+            merged.account_holder_name,
+            merged.authorization_url,
+            merged.status,
+            merged.activation_source,
+            merged.requires_account_confirmation_per_charge,
+            merged.charge_confirmation_state,
+            merged.requires_reconciliation,
+            merged.last_reconciliation_error,
+            merged.activated_at,
+            merged.revoked_at,
+            merged.revoke_reason,
+            merged.expires_at,
+            JSON.stringify(merged.audit_metadata ?? {}),
+            now,
+          ],
+        ),
       );
       return rows[0] ? this.normalizeMandateRow(rows[0]) : merged;
     } catch (error: unknown) {
@@ -2948,8 +2982,9 @@ export class SubscriptionRepository {
   ): Promise<SubscriptionRenewalAttemptRow | null> {
     const now = patch.updatedAt ?? new Date();
     try {
-      const rows: SubscriptionRenewalAttemptRow[] = await manager.query(
-        `UPDATE subscription_renewal_attempt
+      const rows = unwrapReturningRows<SubscriptionRenewalAttemptRow>(
+        await manager.query(
+          `UPDATE subscription_renewal_attempt
             SET provider_tx_id = COALESCE($2, provider_tx_id),
                 payment_transaction_id = COALESCE($3, payment_transaction_id),
                 status = COALESCE($4, status),
@@ -2966,19 +3001,20 @@ export class SubscriptionRepository {
                     amount, currency, price_snapshot, status, failure_code, failure_message,
                     worker_id, lease_until, next_retry_at, period_start_at, period_end_at,
                     completed_at, created_at, updated_at`,
-        [
-          attemptId,
-          patch.providerTxId ?? null,
-          patch.paymentTransactionId ?? null,
-          patch.status ?? null,
-          patch.failureCode ?? null,
-          patch.failureMessage ?? null,
-          patch.workerId ?? null,
-          patch.leaseUntil ?? null,
-          patch.nextRetryAt ?? null,
-          patch.completedAt ?? null,
-          now,
-        ],
+          [
+            attemptId,
+            patch.providerTxId ?? null,
+            patch.paymentTransactionId ?? null,
+            patch.status ?? null,
+            patch.failureCode ?? null,
+            patch.failureMessage ?? null,
+            patch.workerId ?? null,
+            patch.leaseUntil ?? null,
+            patch.nextRetryAt ?? null,
+            patch.completedAt ?? null,
+            now,
+          ],
+        ),
       );
       return rows[0] ? this.normalizeRenewalAttemptRow(rows[0]) : null;
     } catch (error: unknown) {
@@ -3415,8 +3451,9 @@ export class SubscriptionRepository {
       now: Date;
     },
   ): Promise<PlanRow | null> {
-    const rows: PlanRow[] = await manager.query(
-      `UPDATE subscription_plan
+    const rows = unwrapReturningRows<PlanRow>(
+      await manager.query(
+        `UPDATE subscription_plan
           SET tier = $3,
               name = $4,
               description = $5,
@@ -3437,22 +3474,23 @@ export class SubscriptionRepository {
                   trial_days, features, is_active, effective_at,
                   created_by_admin_id, updated_by_admin_id, audit_trail,
                   version, deleted_at, created_at, updated_at`,
-      [
-        params.id,
-        params.expectedVersion,
-        params.tier,
-        params.name,
-        params.description,
-        params.priceVnd,
-        params.billingCycleDays,
-        params.trialDays,
-        JSON.stringify(params.features),
-        params.isActive,
-        params.effectiveAt,
-        params.updatedByAdminId,
-        JSON.stringify(params.auditTrail),
-        params.now,
-      ],
+        [
+          params.id,
+          params.expectedVersion,
+          params.tier,
+          params.name,
+          params.description,
+          params.priceVnd,
+          params.billingCycleDays,
+          params.trialDays,
+          JSON.stringify(params.features),
+          params.isActive,
+          params.effectiveAt,
+          params.updatedByAdminId,
+          JSON.stringify(params.auditTrail),
+          params.now,
+        ],
+      ),
     );
     return rows[0] ?? null;
   }

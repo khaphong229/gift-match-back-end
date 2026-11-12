@@ -36,10 +36,9 @@ import {
   createInMemoryWalletDataSource,
   DEFAULT_SIM_PLANS,
   MATCHING_SERVICE_HEADERS,
+  signTingeeWebhookRequest,
   TEST_JWT_SECRET,
-  TEST_SEPAY_KEY,
   USER_7,
-  vietnamNow,
 } from './billing-test-app';
 
 jest.setTimeout(180000);
@@ -163,6 +162,27 @@ describe('[CONTRACT + CONCURRENCY / CHAOS E2E] Billing Concurrency, Restart Pers
           source: 'TINGEE_DIRECT_DEBIT_CERTIFIED',
           enabled: true,
           display_order: 1,
+          version: 1,
+          audit_metadata: null,
+          verified_by: 'tingee-uat',
+          created_by: 'system',
+          updated_by: 'system',
+          created_at: new Date('2026-01-15T00:00:00.000Z'),
+          updated_at: new Date('2026-01-15T00:00:00.000Z'),
+        },
+        {
+          id: 2,
+          bank_bin: '970407',
+          bank_code: 'TCB',
+          bank_name: 'Techcombank',
+          short_name: 'TCB',
+          logo_url: null,
+          provider: 'TINGEE',
+          provider_supported: true,
+          verified_at: new Date('2026-01-15T00:00:00.000Z'),
+          source: 'TINGEE_DIRECT_DEBIT_CERTIFIED',
+          enabled: true,
+          display_order: 2,
           version: 1,
           audit_metadata: null,
           verified_by: 'tingee-uat',
@@ -504,23 +524,29 @@ describe('[CONTRACT + CONCURRENCY / CHAOS E2E] Billing Concurrency, Restart Pers
       .set('Authorization', bearer(USER_7))
       .send({
         planCode: 'PLUS_MONTHLY',
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         paymentMethod: 'BANK_TRANSFER',
       })
       .expect(201);
     const orderCode = String(checkoutRes.body.orderCode);
 
     // Thanh toán thành công khi SVC-1 lỗi: KHÔNG bao giờ hoàn tiền đã thu, trả PAID_PENDING_SYNC và giữ gói ACTIVE
-    const webhookRes = await request(server1)
-      .post('/api/v1/payments/webhook')
-      .set('Authorization', `Apikey ${TEST_SEPAY_KEY}`)
-      .send({
-        id: 77001,
-        transactionDate: vietnamNow(-3),
+    const signedRestartWh = signTingeeWebhookRequest(
+      {
         orderCode,
         amountPaid: 49000,
         providerTxId: 'FT-RESTART-77001',
-      })
+        currency: 'VND',
+        paymentStatus: 'SUCCESS',
+        code: '00',
+      },
+      { eventId: 'evt-restart-77001' },
+    );
+    const webhookRes = await request(server1)
+      .post('/api/v1/payments/webhook')
+      .set('Content-Type', 'application/json')
+      .set(signedRestartWh.headers)
+      .send(signedRestartWh.rawBody)
       .expect(200);
     expect(webhookRes.body.subscriptionStatus).toBe('PAID_PENDING_SYNC');
 
@@ -644,6 +670,27 @@ describe('[CONTRACT + CONCURRENCY / CHAOS E2E] Billing Concurrency, Restart Pers
           created_at: new Date('2026-01-15T00:00:00.000Z'),
           updated_at: new Date('2026-01-15T00:00:00.000Z'),
         },
+        {
+          id: 2,
+          bank_bin: '970407',
+          bank_code: 'TCB',
+          bank_name: 'Techcombank',
+          short_name: 'TCB',
+          logo_url: null,
+          provider: 'TINGEE',
+          provider_supported: true,
+          verified_at: new Date('2026-01-15T00:00:00.000Z'),
+          source: 'TINGEE_DIRECT_DEBIT_CERTIFIED',
+          enabled: true,
+          display_order: 2,
+          version: 1,
+          audit_metadata: null,
+          verified_by: 'tingee-uat',
+          created_by: 'system',
+          updated_by: 'system',
+          created_at: new Date('2026-01-15T00:00:00.000Z'),
+          updated_at: new Date('2026-01-15T00:00:00.000Z'),
+        },
       ],
     );
 
@@ -670,14 +717,14 @@ describe('[CONTRACT + CONCURRENCY / CHAOS E2E] Billing Concurrency, Restart Pers
         .set('Authorization', bearer(USER_7))
         .send({
           planCode: 'PLUS_MONTHLY',
-          provider: 'SEPAY',
+          provider: 'TINGEE',
           paymentMethod: 'BANK_TRANSFER',
         })
         .expect(201);
       const unavailableOrder = String(checkout.body.orderCode);
 
       paymentAdapter.setMockOrderVerification(unavailableOrder, {
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         orderCode: unavailableOrder,
         status: 'UNAVAILABLE',
         verified: false,

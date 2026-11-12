@@ -53,6 +53,7 @@ const EXPECTED_ROUTES = [
   'POST /api/v1/admin/direct-debit/banks/sync',
   'POST /api/v1/payments/tingee/gateway-webhook',
   'POST /api/v1/payments/tingee/direct-debit-webhook',
+  'POST /api/v1/payments/tingee/payout-webhook',
   'POST /api/v1/payments/webhook',
   'GET /api/v1/wallet',
   'GET /api/v1/wallet/ledger',
@@ -90,6 +91,7 @@ const EXPECTED_ROUTES = [
   'GET /api/v1/wallet/video-rewards/status',
   'GET /api/v1/wallet/conversion-rate',
   'POST /api/v1/wallet/conversion/quote',
+  'GET /api/v1/wallet/bank-accounts/supported-banks',
   'GET /api/v1/wallet/bank-accounts',
   'POST /api/v1/wallet/bank-accounts',
   'DELETE /api/v1/wallet/bank-accounts/:id',
@@ -237,10 +239,10 @@ describe('Billing contract regression (modular controllers)', () => {
         userId: 7,
         planCode: 'PLUS_MONTHLY',
         amount: 49000,
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         status: 'PENDING',
         qrCodeUrl:
-          'https://img.vietqr.io/image/MB-0987654321-compact2.png?amount=49000&addInfo=<orderCode>',
+          'https://uat-qr.tingee.vn/vietqr/<orderCode>.png?amount=49000&content=GIFTMATCH%20PLUS%20MONTHLY%20<orderCode>',
         createdAt: '<iso-timestamp>',
       });
       expect(byName['checkout invalid plan'].body).toMatchObject({
@@ -249,15 +251,23 @@ describe('Billing contract regression (modular controllers)', () => {
       expect(byName['checkout PLUS again'].body).toMatchObject({
         errorCode: 'PLAN_ALREADY_ACTIVE',
       });
-      expect(byName['webhook paid'].body).toEqual({
+      expect(byName['webhook paid'].body).toMatchObject({
+        code: '00',
+        status: 'PROCESSED',
         orderCode: '<orderCode>',
         userId: 7,
+        providerTxId: 'FT-1',
         subscriptionStatus: 'PAID',
         expiresAt: '<iso-timestamp>',
+        idempotentReplay: false,
       });
-      expect(byName['webhook replay'].body).toEqual({
+      expect(byName['webhook replay'].body).toMatchObject({
+        code: '02',
         status: 'ALREADY_PROCESSED_IDEMPOTENT',
+        orderCode: '<orderCode>',
         providerTxId: 'FT-1',
+        subscriptionStatus: 'PAID',
+        idempotentReplay: true,
       });
       expect(byName['webhook unknown order'].body).toMatchObject({
         errorCode: 'ORDER_CODE_NOT_FOUND',

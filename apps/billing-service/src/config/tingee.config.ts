@@ -2,16 +2,21 @@ import { registerAs } from '@nestjs/config';
 import {
   BillingConfigValidationError,
   EnvSource,
+  parseEnvBoolean,
   parseEnvInteger,
   readEnvSecret,
   readEnvString,
   resolveNodeEnv,
 } from '../common/utils/env.util';
+import { maskBankAccount } from '../common/utils/mandate-crypto.util';
+import { DEFAULT_TRANSFER_CONTENT_PREFIX } from '../common/utils/transfer-content.util';
 import {
   TingeeApiVersion,
   TingeeConfig,
   TingeeEnvironment,
+  TingeePayoutConfig,
   TingeeSecret,
+  TingeeVietQrConfig,
 } from './tingee-config.type';
 
 /** Host chính thức theo tài liệu Tingee Open API. */
@@ -173,6 +178,104 @@ function parseBoundedInteger(
   return value;
 }
 
+function parseVietQrConfig(
+  env: EnvSource,
+  configured: boolean,
+  issues: string[],
+): TingeeVietQrConfig {
+  const bankName = readEnvString(env, 'TINGEE_VIETQR_BANK_NAME') ?? null;
+  const bankBin = readEnvString(env, 'TINGEE_VIETQR_BANK_BIN') ?? null;
+  const accountNumber =
+    readEnvString(env, 'TINGEE_VIETQR_ACCOUNT_NUMBER') ?? null;
+
+  if (bankBin !== null && !/^[0-9]{6,12}$/.test(bankBin)) {
+    issues.push('TINGEE_VIETQR_BANK_BIN phải là chuỗi từ 6 đến 12 chữ số');
+  }
+  if (
+    accountNumber !== null &&
+    !/^[A-Za-z0-9]{4,30}$/.test(accountNumber.trim())
+  ) {
+    issues.push(
+      'TINGEE_VIETQR_ACCOUNT_NUMBER phải là chuỗi chữ-số từ 4 đến 30 ký tự',
+    );
+  }
+  const hasBankIdentity = bankName !== null || bankBin !== null;
+  if (hasBankIdentity !== (accountNumber !== null)) {
+    issues.push(
+      'TINGEE_VIETQR_ACCOUNT_NUMBER phải được khai báo cùng TINGEE_VIETQR_BANK_NAME hoặc TINGEE_VIETQR_BANK_BIN',
+    );
+  }
+
+  const rawPrefix =
+    readEnvString(env, 'TINGEE_TRANSFER_CONTENT_PREFIX')?.toUpperCase() ??
+    DEFAULT_TRANSFER_CONTENT_PREFIX;
+  if (!/^[A-Z0-9]{2,16}$/.test(rawPrefix)) {
+    issues.push(
+      'TINGEE_TRANSFER_CONTENT_PREFIX chỉ gồm chữ in hoa A-Z và số 0-9 (2..16 ký tự)',
+    );
+  }
+
+  return {
+    enabled: configured && hasBankIdentity && accountNumber !== null,
+    bankName,
+    bankBin,
+    accountNumber,
+    transferContentPrefix: rawPrefix,
+  };
+}
+
+function parsePayoutConfig(
+  env: EnvSource,
+  configured: boolean,
+  issues: string[],
+): TingeePayoutConfig {
+  const bankBin = readEnvString(env, 'TINGEE_PAYOUT_BANK_BIN') ?? null;
+  const rawDebitAccount =
+    readEnvSecret(env, 'TINGEE_PAYOUT_DEBIT_ACCOUNT_NUMBER') ?? null;
+
+  if (bankBin !== null && !/^[0-9]{6,12}$/.test(bankBin)) {
+    issues.push('TINGEE_PAYOUT_BANK_BIN phải là chuỗi từ 6 đến 12 chữ số');
+  }
+  if (
+    rawDebitAccount !== null &&
+    !/^[A-Za-z0-9]{6,30}$/.test(rawDebitAccount.trim())
+  ) {
+    issues.push(
+      'TINGEE_PAYOUT_DEBIT_ACCOUNT_NUMBER phải là chuỗi chữ-số từ 6 đến 30 ký tự',
+    );
+  }
+  if ((bankBin === null) !== (rawDebitAccount === null)) {
+    issues.push(
+      'TINGEE_PAYOUT_BANK_BIN và TINGEE_PAYOUT_DEBIT_ACCOUNT_NUMBER phải được khai báo cùng nhau',
+    );
+  }
+
+  const hasSourceAccount = bankBin !== null && rawDebitAccount !== null;
+  const explicitEnabled = parseEnvBoolean(env, 'TINGEE_PAYOUT_ENABLED', issues);
+  if (explicitEnabled === true && (!configured || !hasSourceAccount)) {
+    issues.push(
+      'TINGEE_PAYOUT_ENABLED=true yêu cầu đủ TINGEE_CLIENT_ID, TINGEE_SECRET_TOKEN, TINGEE_PAYOUT_BANK_BIN và TINGEE_PAYOUT_DEBIT_ACCOUNT_NUMBER',
+    );
+  }
+  const enabled =
+    explicitEnabled !== undefined
+      ? explicitEnabled && configured && hasSourceAccount
+      : configured && hasSourceAccount;
+
+  const autoDispatchOnApprove =
+    parseEnvBoolean(env, 'TINGEE_PAYOUT_AUTO_ON_APPROVE', issues) ?? true;
+
+  return {
+    enabled,
+    bankBin,
+    debitAccountNumber:
+      rawDebitAccount === null ? null : new TingeeSecret(rawDebitAccount),
+    maskedDebitAccount:
+      rawDebitAccount === null ? null : maskBankAccount(rawDebitAccount),
+    autoDispatchOnApprove,
+  };
+}
+
 /**
  * Cấu hình Tingee typed:
  * - Thiếu cả client id + secret ⇒ `configured=false` (adapter fail closed, KHÔNG fixture thành công).
@@ -206,6 +309,9 @@ export function buildTingeeConfig(env: EnvSource): TingeeConfig {
   if (isProduction && configured && environment !== 'production') {
     issues.push('NODE_ENV=production bắt buộc TINGEE_ENV=production');
   }
+
+  const vietQr = parseVietQrConfig(env, configured, issues);
+  const payout = parsePayoutConfig(env, configured, issues);
 
   const timeoutMs = parseBoundedInteger(
     env,
@@ -247,6 +353,8 @@ export function buildTingeeConfig(env: EnvSource): TingeeConfig {
     timeoutMs,
     maxRetries,
     retryBaseDelayMs,
+    vietQr,
+    payout,
   };
 }
 

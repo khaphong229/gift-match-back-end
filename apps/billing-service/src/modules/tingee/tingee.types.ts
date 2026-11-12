@@ -1,26 +1,40 @@
 /**
  * Endpoint Tingee Open API v1 (theo tài liệu chính thức Tingee Open API).
- * Tách rõ 2 kênh:
- * - GATEWAY: tạo link thanh toán (chuyển khoản / VietQR).
+ * Tách rõ 3 kênh:
+ * - GATEWAY: tạo link thanh toán & sinh mã Dynamic VietQR.
  * - DIRECT_DEBIT: đăng ký ủy quyền trích nợ, thu tiền theo hóa đơn, tra cứu, hủy.
+ * - PAYOUT: chi hộ tự động Direct Link (chuyển khoản ngân hàng 24/7 & truy vấn trạng thái).
  */
-export type TingeeChannel = 'GATEWAY' | 'DIRECT_DEBIT';
+export type TingeeChannel = 'GATEWAY' | 'DIRECT_DEBIT' | 'PAYOUT';
 export type TingeeHttpMethod = 'GET' | 'POST' | 'DELETE';
 
 export interface TingeeEndpointSpec {
   readonly channel: TingeeChannel;
   readonly method: TingeeHttpMethod;
   readonly path: string;
-  /** true nếu gửi lại cùng request không thể gây trừ tiền/ tạo nghĩa vụ mới. */
+  /** true nếu gửi lại cùng request không thể gây trừ tiền / chuyển tiền lần 2. */
   readonly safeToRetry: boolean;
 }
 
 export const TINGEE_ENDPOINTS = {
+  generateVietQr: {
+    channel: 'GATEWAY',
+    method: 'POST',
+    path: '/v1/generate-viet-qr',
+    // Sinh mã QR động chỉ đọc/tạo chuỗi QR, không trừ tiền.
+    safeToRetry: true,
+  },
   gatewayCreateLink: {
     channel: 'GATEWAY',
     method: 'POST',
     path: '/v1/payment-gateway/create-link',
     // Tạo link không trừ tiền; gửi lại cùng requestId/orderId.
+    safeToRetry: true,
+  },
+  gatewayGetLinkStatus: {
+    channel: 'GATEWAY',
+    method: 'POST',
+    path: '/v1/payment-gateway/get-link-status',
     safeToRetry: true,
   },
   directDebitRegister: {
@@ -55,6 +69,19 @@ export const TINGEE_ENDPOINTS = {
     path: '/v1/direct-debit/delete-subscription',
     safeToRetry: false,
   },
+  directLinkCreateTransfer: {
+    channel: 'PAYOUT',
+    method: 'POST',
+    path: '/v1/direct-link/create-transfer',
+    // CHI HỘ CHUYỂN TIỀN THẬT ⇒ tuyệt đối không retry mù; bắt buộc đối soát transaction-inquiry!
+    safeToRetry: false,
+  },
+  directLinkTransactionInquiry: {
+    channel: 'PAYOUT',
+    method: 'POST',
+    path: '/v1/direct-link/transaction-inquiry',
+    safeToRetry: true,
+  },
 } as const satisfies Record<string, TingeeEndpointSpec>;
 
 export type TingeeEndpointName = keyof typeof TINGEE_ENDPOINTS;
@@ -65,6 +92,7 @@ export const TINGEE_SUCCESS_CODE = '00';
 export const TINGEE_HEADER_CLIENT_ID = 'x-client-id';
 export const TINGEE_HEADER_TIMESTAMP = 'x-request-timestamp';
 export const TINGEE_HEADER_SIGNATURE = 'x-signature';
+export const TINGEE_HEADER_REQUEST_ID = 'x-request-id';
 
 /** Envelope chuẩn: `{ code, message, data }`. */
 export interface TingeeEnvelope<T> {
@@ -73,7 +101,24 @@ export interface TingeeEnvelope<T> {
   data: T;
 }
 
-// ---------- Gateway ----------
+// ---------- Dynamic VietQR & Gateway ----------
+export interface TingeeGenerateVietQrRequest {
+  requestId?: string;
+  bankName?: string;
+  bankBin?: string;
+  accountNumber: string;
+  amount: number;
+  content: string;
+}
+
+export interface TingeeGenerateVietQrResult {
+  qrCode: string | null;
+  qrCodeImage: string | null;
+  qrAccount: string | null;
+  referenceLabelCode: string | null;
+  rawCode: string;
+}
+
 export interface TingeeCreateLinkRequest {
   requestId: string;
   orderId: string;
@@ -88,6 +133,11 @@ export interface TingeeCreateLinkResult {
   qrCodeUrl: string | null;
   providerRef: string | null;
   rawCode: string;
+}
+
+export interface TingeeGatewayLinkStatusRequest {
+  requestId: string;
+  orderId: string;
 }
 
 // ---------- Direct Debit ----------
@@ -175,6 +225,49 @@ export interface TingeeSafeChargeResult {
   outcome: 'ACCEPTED' | 'RECONCILED' | 'UNKNOWN';
   transaction: TingeeTransactionResult | null;
   /** true ⇒ không được tạo charge mới cho kỳ này cho tới khi đối soát xong. */
+  requiresReconciliation: boolean;
+  reconcileAttempted: boolean;
+}
+
+// ---------- Direct Link (Chi hộ / Payout) ----------
+export type TingeePayoutStatus =
+  | 'SUCCEEDED'
+  | 'PROCESSING'
+  | 'FAILED'
+  | 'UNKNOWN';
+
+export interface TingeeDirectLinkCreateTransferRequest {
+  requestId: string;
+  bankBin: string;
+  debitAccountNumber: string;
+  beneficiaryBankBin: string;
+  beneficiaryAccountNumber: string;
+  beneficiaryAccountName: string;
+  amount: number;
+  content: string;
+}
+
+export interface TingeeDirectLinkInquiryRequest {
+  requestId: string;
+  originalRequestId: string;
+  bankBin: string;
+  debitAccountNumber: string;
+  transactionId?: string | null;
+}
+
+export interface TingeeDirectLinkTransferResult {
+  requestId: string;
+  transactionId: string | null;
+  status: TingeePayoutStatus;
+  providerStatus: string | null;
+  amount: number | null;
+  rawCode: string;
+}
+
+/** Kết quả chi hộ an toàn (không bao giờ gửi lại create-transfer khi lỗi mạng/timeout). */
+export interface TingeeSafePayoutResult {
+  outcome: 'ACCEPTED' | 'RECONCILED' | 'UNKNOWN';
+  transfer: TingeeDirectLinkTransferResult | null;
   requiresReconciliation: boolean;
   reconcileAttempted: boolean;
 }

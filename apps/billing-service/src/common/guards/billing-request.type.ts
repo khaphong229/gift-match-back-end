@@ -28,7 +28,7 @@ export interface BillingServicePrincipal {
 
 export type BillingPrincipal = BillingUserPrincipal | BillingServicePrincipal;
 
-export type WebhookProvider = 'SEPAY' | 'PAYOS' | 'TINGEE' | 'LEGACY_MOCK';
+export type WebhookProvider = 'TINGEE' | 'LEGACY_MOCK';
 
 export interface VerifiedWebhookContext {
   provider: WebhookProvider;

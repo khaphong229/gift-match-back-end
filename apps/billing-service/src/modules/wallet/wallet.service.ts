@@ -19,6 +19,7 @@ import {
   redactAdminSensitiveData,
   redactAdminText,
 } from '../../common/utils/admin-redaction.util';
+import type { VerifiedWebhookContext } from '../../common/guards/billing-request.type';
 import {
   BILLING_CALENDAR_TIME_ZONE,
   toCalendarDate,
@@ -28,8 +29,14 @@ import {
   encryptMandateSecret,
   isEncryptedMandateSecret,
 } from '../../common/utils/mandate-crypto.util';
+import {
+  buildPayoutTransferContent,
+  extractPayoutReferenceFromContent,
+  generatePayoutReferenceCode,
+} from '../../common/utils/transfer-content.util';
 import { BillingConfig } from '../../config/billing-config.type';
 import { DurableInboxService } from '../integration/durable-inbox.service';
+import { TingeePayoutAdapter } from '../payments/adapters/tingee-payout.adapter';
 import {
   buildCheckinRewardSchedule,
   CheckinRewardPolicy,
@@ -134,6 +141,8 @@ import {
   ListUserBankAccountsQueryDto,
   UserBankAccountItemDto,
   UserBankAccountListResponseDto,
+  WalletSupportedBankItemDto,
+  WalletSupportedBankListResponseDto,
   WithdrawalBankRecipientSnapshot,
 } from './dto/bank-account.dto';
 import {
@@ -148,7 +157,10 @@ import {
   AdminWithdrawalListResponseDto,
   CreateWithdrawalRequestDto,
   ListWithdrawalsQueryDto,
+  PayoutReconciliationRunResult,
   RunWithdrawalAutoRejectJobDto,
+  TingeePayoutWebhookDto,
+  TingeePayoutWebhookResponseDto,
   WITHDRAWAL_STATUSES,
   WithdrawalAutoRejectAlertDto,
   WithdrawalAutoRejectJobResponseDto,
@@ -543,6 +555,8 @@ export class WalletService {
     private readonly http?: ResilientHttpService,
     @Optional()
     private readonly durableInbox?: DurableInboxService,
+    @Optional()
+    private readonly tingeePayoutAdapter?: TingeePayoutAdapter,
   ) {}
 
   private async inTransaction<T>(
@@ -5279,6 +5293,61 @@ export class WalletService {
   }
 
   /**
+   * M10: `GET /api/v1/wallet/bank-accounts/supported-banks`
+   * Trả danh sách các ngân hàng đang được Admin cấu hình cho phép (`supported_bank.enabled = true`,
+   * loại bỏ nguồn `TEST_ONLY` trên Production) để khách hàng lựa chọn khi thêm tài khoản thụ hưởng.
+   */
+  async listSupportedBanksForUserBankAccount(): Promise<WalletSupportedBankListResponseDto> {
+    const configuredBanks =
+      await this.walletRepository.findAllConfiguredSupportedBanks(
+        this.dataSource.manager,
+      );
+    const isProduction =
+      this.configService?.get('app', { infer: true })?.isProduction ??
+      process.env.NODE_ENV === 'production';
+    const enforced =
+      configuredBanks.length > 0 ||
+      process.env.BILLING_ENFORCE_SUPPORTED_BANK_FOR_WALLET === 'true';
+
+    const items: WalletSupportedBankItemDto[] = configuredBanks
+      .filter(
+        (row) =>
+          Boolean(row.enabled) &&
+          !(
+            isProduction &&
+            String(row.source ?? '').toUpperCase() === 'TEST_ONLY'
+          ),
+      )
+      .map((row) => {
+        const bankBin = String(row.bank_bin);
+        return {
+          bankBIN: bankBin,
+          bankBin,
+          bankCode: String(row.bank_code ?? bankBin),
+          bankName: String(row.bank_name ?? row.bank_code ?? bankBin),
+          shortName:
+            typeof row.short_name === 'string' &&
+            row.short_name.trim().length > 0
+              ? row.short_name.trim()
+              : null,
+          logoUrl:
+            typeof row.logo_url === 'string' &&
+            /^https:\/\//i.test(row.logo_url.trim())
+              ? row.logo_url.trim()
+              : null,
+          provider: String(row.provider ?? 'TINGEE'),
+          displayOrder: Number(row.display_order ?? 100),
+        };
+      });
+
+    return {
+      enforced,
+      total: items.length,
+      items,
+    };
+  }
+
+  /**
    * M10 (P27): `GET /api/v1/wallet/bank-accounts`
    * Trả danh sách tài khoản ngân hàng của người dùng (`userId` từ JWT).
    * - Kiểm tra khóa mã hóa từ biến môi trường (`resolveBankAccountEncryptionKey`); nếu thiếu trên Production
@@ -5475,6 +5544,37 @@ export class WalletService {
         }
       }
 
+      const configuredBanks =
+        await this.walletRepository.findAllConfiguredSupportedBanks(manager);
+      const enforceSupportedBank =
+        configuredBanks.length > 0 ||
+        process.env.BILLING_ENFORCE_SUPPORTED_BANK_FOR_WALLET === 'true';
+      const isProduction =
+        this.configService?.get('app', { infer: true })?.isProduction ??
+        process.env.NODE_ENV === 'production';
+      const matchedSupportedBank =
+        configuredBanks.find((bank) => String(bank.bank_bin) === bankBin) ??
+        null;
+
+      if (enforceSupportedBank) {
+        const isAllowedBank =
+          matchedSupportedBank !== null &&
+          Boolean(matchedSupportedBank.enabled) &&
+          !(
+            isProduction &&
+            String(matchedSupportedBank.source ?? '').toUpperCase() ===
+              'TEST_ONLY'
+          );
+        if (!isAllowedBank) {
+          throw new UnprocessableEntityException({
+            errorCode: 'UNSUPPORTED_USER_BANK_BIN',
+            message:
+              'Ngân hàng này hiện chưa được Admin cấu hình cho phép liên kết tài khoản thụ hưởng.',
+            bankBIN: bankBin,
+          });
+        }
+      }
+
       const duplicateActive =
         await this.walletRepository.findActiveUserBankAccountByDedupe(
           manager,
@@ -5520,6 +5620,8 @@ export class WalletService {
           auditMetadata: {
             encryptionScheme: 'AES-256-GCM:enc:v1',
             verificationSource: 'NONE_PROVIDER_NOT_VERIFIED',
+            supportedBankChecked: enforceSupportedBank,
+            supportedBankCode: matchedSupportedBank?.bank_code ?? null,
             createdAtIso: now.toISOString(),
           },
           now,
@@ -6753,7 +6855,7 @@ export class WalletService {
       (typeof dto.note === 'string' && dto.note.trim()) ||
       'Admin đã phê duyệt yêu cầu rút tiền.';
 
-    return this.inTransaction(async (manager) => {
+    const approvedResult = await this.inTransaction(async (manager) => {
       const row = await this.walletRepository.findCoinWithdrawalByIdForUpdate(
         manager,
         trimmedId,
@@ -6869,6 +6971,21 @@ export class WalletService {
 
       return mappedResult;
     });
+
+    if (
+      dto.skipAutoPayout !== true &&
+      this.tingeePayoutAdapter?.isConfigured &&
+      this.tingeePayoutAdapter.autoDispatchOnApprove
+    ) {
+      return this.executeAutomaticTingeePayout(trimmedId, {
+        actorAdminId: normalizedAdminId,
+        actorType: 'ADMIN',
+        actorId: `ADMIN:${normalizedAdminId}`,
+        reason: reasonNote,
+      });
+    }
+
+    return approvedResult;
   }
 
   /**
@@ -7050,15 +7167,48 @@ export class WalletService {
   ): Promise<AdminWithdrawalItemDto> {
     const normalizedAdminId = this.validateAdminActorId(adminUserId);
     const trimmedId = this.validateWithdrawalUuid(withdrawalId);
+    const requestedChannel =
+      typeof dto.payoutChannel === 'string' &&
+      dto.payoutChannel.trim().length > 0
+        ? dto.payoutChannel.trim().toUpperCase()
+        : null;
+
+    if (
+      dto.manualFallback !== true &&
+      this.tingeePayoutAdapter?.isConfigured &&
+      (requestedChannel === null || requestedChannel === 'TINGEE')
+    ) {
+      const autoReasonNote =
+        (typeof dto.reason === 'string' && dto.reason.trim()) ||
+        (typeof dto.note === 'string' && dto.note.trim()) ||
+        'Admin kích hoạt chi hộ tự động qua Tingee Direct Link.';
+      return this.executeAutomaticTingeePayout(trimmedId, {
+        actorAdminId: normalizedAdminId,
+        actorType: 'ADMIN',
+        actorId: `ADMIN:${normalizedAdminId}`,
+        reason: autoReasonNote,
+        expectedStatus: dto.expectedStatus,
+        expectedVersion: dto.expectedVersion,
+      });
+    }
+
+    if (
+      requestedChannel === 'TINGEE' &&
+      dto.manualFallback !== true &&
+      !this.tingeePayoutAdapter?.isConfigured
+    ) {
+      throw new ServiceUnavailableException({
+        errorCode: 'TINGEE_PAYOUT_NOT_CONFIGURED',
+        message:
+          'Kênh chi hộ tự động Tingee Direct Link chưa được cấu hình hoặc đang tạm tắt.',
+      });
+    }
+
     const reasonNote =
       (typeof dto.reason === 'string' && dto.reason.trim()) ||
       (typeof dto.note === 'string' && dto.note.trim()) ||
       'Admin bắt đầu phiên chi trả ngân hàng thủ công (PROCESSING_PAYOUT).';
-    const providerChannel =
-      typeof dto.payoutChannel === 'string' &&
-      dto.payoutChannel.trim().length > 0
-        ? dto.payoutChannel.trim().toUpperCase()
-        : 'MANUAL_BANK_TRANSFER';
+    const providerChannel = requestedChannel ?? 'MANUAL_BANK_TRANSFER';
 
     return this.inTransaction(async (manager) => {
       const row = await this.walletRepository.findCoinWithdrawalByIdForUpdate(
@@ -7573,6 +7723,1558 @@ export class WalletService {
       }
       throw error;
     }
+  }
+
+  /**
+   * M10: Thực thi chi hộ tự động qua Tingee Direct Link (`POST /v1/direct-link/create-transfer`, `safeToRetry = false`).
+   * - Bước 1 (DB tx ngắn): Khóa lệnh rút tiền `APPROVED`, giải mã `accountNumberEncrypted` trong RAM,
+   *   lưu bản ghi `coin_payout_transaction` (`provider = 'TINGEE'`, `status = 'PROCESSING'`) và chuyển `APPROVED -> PROCESSING_PAYOUT`.
+   * - Bước 2 (Ngoài DB tx): Gọi `TingeePayoutAdapter.initiateTransferSafely` (tuyệt đối không gửi lại `create-transfer` khi timeout).
+   * - Bước 3 (DB tx ngắn):
+   *   + `SUCCEEDED` -> khóa ví, trừ dứt điểm `locked_coin` & `coin_balance`, ghi sổ cái âm `COIN_WITHDRAWAL`, chuyển `PAID`.
+   *   + `PROCESSING` / `UNKNOWN` -> giữ `PROCESSING_PAYOUT` + `UNCERTAIN_PENDING_RECONCILE` chờ worker đối soát `transaction-inquiry` hoặc webhook.
+   *   + `FAILED` xác định (trước khi trích nợ) -> đánh dấu giao dịch chi hộ `FAILED` và hoàn trạng thái về `APPROVED` (giữ nguyên khóa Coin để Admin kiểm tra).
+   */
+  async executeAutomaticTingeePayout(
+    withdrawalId: string,
+    actor: {
+      actorAdminId: number | null;
+      actorType?: string;
+      actorId?: string;
+      reason?: string;
+      expectedStatus?: WithdrawalStatus;
+      expectedVersion?: number;
+    },
+  ): Promise<AdminWithdrawalItemDto> {
+    if (!this.tingeePayoutAdapter?.isConfigured) {
+      throw new ServiceUnavailableException({
+        errorCode: 'TINGEE_PAYOUT_NOT_CONFIGURED',
+        message:
+          'Kênh chi hộ tự động Tingee Direct Link chưa được cấu hình hoặc đang tạm tắt.',
+      });
+    }
+
+    const trimmedId = this.validateWithdrawalUuid(withdrawalId);
+    const encryptionKey = this.resolveBankAccountEncryptionKey();
+    const actorType =
+      actor.actorType ?? (actor.actorAdminId !== null ? 'ADMIN' : 'SYSTEM_JOB');
+    const actorId =
+      actor.actorId ??
+      (actor.actorAdminId !== null
+        ? `ADMIN:${actor.actorAdminId}`
+        : 'SYSTEM:TINGEE_AUTO_PAYOUT_WORKER');
+    const reasonNote =
+      actor.reason?.trim() || 'Thực thi chi hộ tự động qua Tingee Direct Link.';
+
+    const tingeeCfg = this.configService?.get('tingee', { infer: true });
+    const contentPrefix =
+      tingeeCfg?.vietQr.transferContentPrefix ?? 'GIFTMATCH';
+
+    type ClaimedPayoutAction =
+      | { kind: 'REPLAY_PAID'; item: AdminWithdrawalItemDto }
+      | { kind: 'INQUIRE_EXISTING' }
+      | {
+          kind: 'DISPATCH';
+          withdrawalId: string;
+          userId: number;
+          amountVnd: number;
+          beneficiaryBankBin: string;
+          beneficiaryAccountNumber: string;
+          beneficiaryAccountName: string;
+          providerRequestId: string;
+          payoutReferenceCode: string;
+          transferContent: string;
+          attemptNo: number;
+        };
+
+    const claimed: ClaimedPayoutAction = await this.inTransaction(
+      async (manager) => {
+        const row = await this.walletRepository.findCoinWithdrawalByIdForUpdate(
+          manager,
+          trimmedId,
+        );
+        if (!row) {
+          throw new NotFoundException({
+            errorCode: 'WITHDRAWAL_NOT_FOUND',
+            message: `Không tìm thấy yêu cầu rút tiền #${trimmedId}.`,
+          });
+        }
+
+        const currentStatus = String(
+          row.status,
+        ).toUpperCase() as WithdrawalStatus;
+        const currentVersion = Number(row.version ?? 1);
+        const existingPayoutTx =
+          await this.walletRepository.findCoinPayoutTransactionByWithdrawalId(
+            manager,
+            row.id,
+          );
+
+        if (currentStatus === 'PAID') {
+          const wallet = await this.walletRepository.findWallet(
+            manager,
+            Number(row.user_id),
+          );
+          return {
+            kind: 'REPLAY_PAID',
+            item: this.mapAdminWithdrawalItemDto(
+              row,
+              wallet,
+              existingPayoutTx,
+              true,
+            ),
+          };
+        }
+
+        if (
+          currentStatus === 'PROCESSING_PAYOUT' &&
+          existingPayoutTx &&
+          String(existingPayoutTx.provider ?? '').toUpperCase() === 'TINGEE'
+        ) {
+          return { kind: 'INQUIRE_EXISTING' };
+        }
+
+        this.assertExpectedWithdrawalStateAndVersion(
+          currentStatus,
+          currentVersion,
+          actor.expectedStatus,
+          actor.expectedVersion,
+        );
+
+        if (currentStatus !== 'APPROVED') {
+          throw new ConflictException({
+            errorCode: 'INVALID_WITHDRAWAL_STATE_TRANSITION',
+            message: `Chỉ có thể thực thi chi hộ tự động từ trạng thái APPROVED (trạng thái hiện tại: ${currentStatus}).`,
+            currentStatus,
+            targetStatus: 'PROCESSING_PAYOUT',
+          });
+        }
+
+        const rawBank =
+          row.bank_account_snapshot &&
+          typeof row.bank_account_snapshot === 'object'
+            ? row.bank_account_snapshot
+            : {};
+        const encryptedAccountNumber =
+          typeof rawBank.accountNumberEncrypted === 'string'
+            ? rawBank.accountNumberEncrypted
+            : '';
+        if (!isEncryptedMandateSecret(encryptedAccountNumber)) {
+          throw new ServiceUnavailableException({
+            errorCode: 'BANK_ACCOUNT_CIPHERTEXT_CORRUPTED',
+            message:
+              'Snapshot số tài khoản thụ hưởng không hợp lệ; tạm dừng chi hộ tự động để bảo vệ an toàn.',
+          });
+        }
+        const beneficiaryAccountNumber = decryptMandateSecret(
+          encryptedAccountNumber,
+          encryptionKey,
+        );
+        const beneficiaryBankBin = String(
+          rawBank.bankBIN ?? rawBank.bankBin ?? '',
+        ).trim();
+        const beneficiaryAccountName = String(rawBank.accountName ?? '').trim();
+        if (!beneficiaryBankBin || !beneficiaryAccountName) {
+          throw new UnprocessableEntityException({
+            errorCode: 'INVALID_PAYOUT_BENEFICIARY_SNAPSHOT',
+            message:
+              'Thiếu mã BIN hoặc tên chủ tài khoản thụ hưởng trong snapshot rút tiền.',
+          });
+        }
+
+        const existingPayload =
+          existingPayoutTx?.provider_payload &&
+          typeof existingPayoutTx.provider_payload === 'object'
+            ? existingPayoutTx.provider_payload
+            : null;
+        const previousAttemptNo = Number(existingPayload?.attemptNo ?? 0);
+        const attemptNo =
+          existingPayoutTx &&
+          String(existingPayoutTx.status ?? '').toUpperCase() === 'FAILED'
+            ? Math.max(1, previousAttemptNo) + 1
+            : 1;
+        const compactId = row.id.replace(/-/g, '');
+        const providerRequestId =
+          attemptNo === 1
+            ? `wd_payout_${compactId}`
+            : `wd_payout_${compactId}_r${attemptNo}`;
+        const payoutReferenceCode =
+          attemptNo === 1 &&
+          typeof existingPayload?.payoutReferenceCode === 'string' &&
+          existingPayload.payoutReferenceCode.trim().length > 0
+            ? existingPayload.payoutReferenceCode.trim().toUpperCase()
+            : generatePayoutReferenceCode();
+        const transferContent = buildPayoutTransferContent({
+          prefix: contentPrefix,
+          referenceCode: payoutReferenceCode,
+        });
+
+        const now = new Date();
+        const maskedBeneficiarySnapshot = this.extractMaskedBankSnapshot(row);
+
+        const payoutTx =
+          await this.walletRepository.upsertCoinPayoutTransaction(manager, {
+            id: existingPayoutTx?.id ?? randomUUID(),
+            withdrawalId: row.id,
+            userId: Number(row.user_id),
+            provider: 'TINGEE',
+            providerTxId: null,
+            amountVnd: Number(row.net_vnd),
+            status: 'PROCESSING',
+            beneficiarySnapshot: {
+              ...maskedBeneficiarySnapshot,
+              dispatchedAt: now.toISOString(),
+            },
+            providerPayload: {
+              mode: 'TINGEE_DIRECT_LINK_AUTO_PAYOUT',
+              providerRequestId,
+              payoutReferenceCode,
+              transferContent,
+              attemptNo,
+              actorType,
+              actorId,
+            },
+            errorCode: null,
+            errorMessage: null,
+            idempotencyKey: providerRequestId,
+            initiatedAt: now,
+            completedAt: null,
+            now,
+          });
+
+        const updatedTimeline = this.appendWithdrawalAuditEntry(row.timeline, {
+          status: 'PROCESSING_PAYOUT',
+          fromStatus: 'APPROVED',
+          toStatus: 'PROCESSING_PAYOUT',
+          action: 'TINGEE_AUTO_PAYOUT_DISPATCHED',
+          actorAdminId: actor.actorAdminId,
+          actorType,
+          actorId,
+          reason: reasonNote,
+          note: `Đã gửi lệnh chi hộ tự động Tingee Direct Link (${Number(row.net_vnd)} VNĐ, mã đối soát ${payoutReferenceCode}).`,
+          at: now.toISOString(),
+        });
+
+        const updated =
+          await this.walletRepository.updateCoinWithdrawalStateCas(manager, {
+            id: row.id,
+            fromStatus: 'APPROVED',
+            expectedVersion: currentVersion,
+            toStatus: 'PROCESSING_PAYOUT',
+            timeline: updatedTimeline,
+            rejectReason: row.reject_reason ?? null,
+            reviewedByAdminId:
+              row.reviewed_by_admin_id !== null &&
+              row.reviewed_by_admin_id !== undefined
+                ? Number(row.reviewed_by_admin_id)
+                : actor.actorAdminId,
+            reviewedAt: row.reviewed_at ? new Date(row.reviewed_at) : now,
+            completedAt: null,
+            paidAt: null,
+            bankTransferReference: null,
+            payoutEvidence: {
+              provider: 'TINGEE',
+              mode: 'TINGEE_DIRECT_LINK_AUTO_PAYOUT',
+              providerRequestId,
+              payoutReferenceCode,
+              transferContent,
+              reconciliationStatus: 'PROCESSING',
+            },
+            captureLedgerId: null,
+            now,
+          });
+        if (!updated) {
+          throw new ConflictException({
+            errorCode: 'WITHDRAWAL_CONCURRENT_STATE_CONFLICT',
+            message:
+              'Trạng thái hoặc phiên bản của yêu cầu rút tiền vừa bị thay đổi bởi một tác vụ đồng thời khác.',
+          });
+        }
+
+        await this.walletRepository.insertAdminGovernanceAuditLog(manager, {
+          adminUserId: actor.actorAdminId,
+          actorType,
+          actorId,
+          action: 'DISPATCH_TINGEE_AUTO_PAYOUT',
+          entityType: 'COIN_PAYOUT_TRANSACTION',
+          entityId: payoutTx.id,
+          beforeData: {
+            withdrawalId: row.id,
+            withdrawalStatus: currentStatus,
+            version: currentVersion,
+          },
+          afterData: {
+            withdrawalId: row.id,
+            withdrawalStatus: 'PROCESSING_PAYOUT',
+            payoutTransactionId: payoutTx.id,
+            provider: 'TINGEE',
+            providerRequestId,
+            payoutReferenceCode,
+            amountVnd: Number(row.net_vnd),
+          },
+          metadata: {
+            withdrawalId: row.id,
+            userId: Number(row.user_id),
+            amountVnd: Number(row.net_vnd),
+            payoutReferenceCode,
+            transferContent,
+          },
+          now,
+        });
+
+        return {
+          kind: 'DISPATCH',
+          withdrawalId: row.id,
+          userId: Number(row.user_id),
+          amountVnd: Number(row.net_vnd),
+          beneficiaryBankBin,
+          beneficiaryAccountNumber,
+          beneficiaryAccountName,
+          providerRequestId,
+          payoutReferenceCode,
+          transferContent,
+          attemptNo,
+        };
+      },
+    );
+
+    if (claimed.kind === 'REPLAY_PAID') {
+      return claimed.item;
+    }
+    if (claimed.kind === 'INQUIRE_EXISTING') {
+      return this.inquireAndSettleSingleTingeePayout(trimmedId, {
+        actorAdminId: actor.actorAdminId,
+        actorType,
+        actorId,
+      });
+    }
+
+    try {
+      const safeResult = await this.tingeePayoutAdapter.initiateTransferSafely({
+        requestId: claimed.providerRequestId,
+        beneficiaryBankBin: claimed.beneficiaryBankBin,
+        beneficiaryAccountNumber: claimed.beneficiaryAccountNumber,
+        beneficiaryAccountName: claimed.beneficiaryAccountName,
+        amountVnd: claimed.amountVnd,
+        content: claimed.transferContent,
+      });
+
+      const tx = safeResult.transfer;
+      if (
+        tx &&
+        tx.status === 'SUCCEEDED' &&
+        !safeResult.requiresReconciliation
+      ) {
+        const providerRef = tx.transactionId || claimed.payoutReferenceCode;
+        return await this.settleTingeePayoutSucceededInTx({
+          withdrawalId: claimed.withdrawalId,
+          providerTxId: providerRef,
+          providerRequestId: claimed.providerRequestId,
+          payoutReferenceCode: claimed.payoutReferenceCode,
+          transferContent: claimed.transferContent,
+          paidAt: new Date(),
+          actorAdminId: actor.actorAdminId,
+          actorType,
+          actorId,
+          providerPayloadExtra: {
+            outcome: safeResult.outcome,
+            providerCode: tx.rawCode,
+            providerStatus: tx.providerStatus,
+          },
+        });
+      }
+
+      if (tx && tx.status === 'FAILED' && !safeResult.requiresReconciliation) {
+        return await this.revertFailedTingeePayoutToApprovedInTx({
+          withdrawalId: claimed.withdrawalId,
+          providerRequestId: claimed.providerRequestId,
+          payoutReferenceCode: claimed.payoutReferenceCode,
+          transferContent: claimed.transferContent,
+          attemptNo: claimed.attemptNo,
+          errorCode: tx.rawCode || 'TINGEE_PAYOUT_REJECTED',
+          errorMessage: redactAdminText(
+            tx.providerStatus || 'Tingee Direct Link từ chối lệnh chi hộ.',
+          ),
+          actorAdminId: actor.actorAdminId,
+          actorType,
+          actorId,
+        });
+      }
+
+      return await this.holdTingeePayoutForReconciliationInTx({
+        withdrawalId: claimed.withdrawalId,
+        providerTxId: tx?.transactionId ?? null,
+        providerRequestId: claimed.providerRequestId,
+        payoutReferenceCode: claimed.payoutReferenceCode,
+        transferContent: claimed.transferContent,
+        attemptNo: claimed.attemptNo,
+        payoutStatus:
+          safeResult.outcome === 'UNKNOWN' || tx?.status === 'UNKNOWN'
+            ? 'UNCERTAIN_PENDING_RECONCILE'
+            : 'PROCESSING',
+        actorAdminId: actor.actorAdminId,
+        actorType,
+        actorId,
+        note:
+          safeResult.outcome === 'UNKNOWN'
+            ? 'Kết quả chi hộ Tingee Direct Link chưa xác định sau đối soát tức thời; giữ PROCESSING_PAYOUT chờ worker đối soát nền (không gọi lại create-transfer).'
+            : 'Giao dịch chi hộ Tingee Direct Link đang được ngân hàng xử lý (PROCESSING); chờ đối soát nền hoặc webhook.',
+      });
+    } catch (error: unknown) {
+      const responseObj =
+        error instanceof HttpException ? error.getResponse() : null;
+      const errCode =
+        responseObj &&
+        typeof responseObj === 'object' &&
+        'errorCode' in responseObj &&
+        typeof (responseObj as { errorCode?: unknown }).errorCode === 'string'
+          ? (responseObj as { errorCode: string }).errorCode
+          : null;
+      const providerCode =
+        responseObj &&
+        typeof responseObj === 'object' &&
+        'providerCode' in responseObj &&
+        typeof (responseObj as { providerCode?: unknown }).providerCode ===
+          'string'
+          ? (responseObj as { providerCode: string }).providerCode
+          : null;
+      const isDeterministicPreDebitRejection =
+        errCode === 'PAYMENT_PROVIDER_REJECTED' ||
+        errCode === 'PAYMENT_PROVIDER_NOT_CONFIGURED' ||
+        errCode === 'TINGEE_PAYOUT_NOT_CONFIGURED';
+
+      if (isDeterministicPreDebitRejection) {
+        return this.revertFailedTingeePayoutToApprovedInTx({
+          withdrawalId: claimed.withdrawalId,
+          providerRequestId: claimed.providerRequestId,
+          payoutReferenceCode: claimed.payoutReferenceCode,
+          transferContent: claimed.transferContent,
+          attemptNo: claimed.attemptNo,
+          errorCode: providerCode ?? errCode ?? 'PAYMENT_PROVIDER_REJECTED',
+          errorMessage: redactAdminText(
+            error instanceof Error
+              ? error.message
+              : 'Tingee từ chối yêu cầu chi hộ trước bước trích nợ.',
+          ),
+          actorAdminId: actor.actorAdminId,
+          actorType,
+          actorId,
+        });
+      }
+
+      return this.holdTingeePayoutForReconciliationInTx({
+        withdrawalId: claimed.withdrawalId,
+        providerTxId: null,
+        providerRequestId: claimed.providerRequestId,
+        payoutReferenceCode: claimed.payoutReferenceCode,
+        transferContent: claimed.transferContent,
+        attemptNo: claimed.attemptNo,
+        payoutStatus: 'UNCERTAIN_PENDING_RECONCILE',
+        actorAdminId: actor.actorAdminId,
+        actorType,
+        actorId,
+        note: 'Gặp lỗi mạng/cổng mơ hồ khi gọi chi hộ Tingee Direct Link; giữ nguyên PROCESSING_PAYOUT chờ đối soát transaction-inquiry.',
+      });
+    }
+  }
+
+  /**
+   * Đối soát một giao dịch chi hộ Tingee đang ở trạng thái `PROCESSING` / `UNCERTAIN_PENDING_RECONCILE`
+   * thông qua `POST /v1/direct-link/transaction-inquiry` (`safeToRetry = true`).
+   */
+  async inquireAndSettleSingleTingeePayout(
+    withdrawalId: string,
+    actor: {
+      actorAdminId: number | null;
+      actorType?: string;
+      actorId?: string;
+    } = { actorAdminId: null },
+  ): Promise<AdminWithdrawalItemDto> {
+    if (!this.tingeePayoutAdapter?.isConfigured) {
+      throw new ServiceUnavailableException({
+        errorCode: 'TINGEE_PAYOUT_NOT_CONFIGURED',
+        message:
+          'Kênh chi hộ tự động Tingee Direct Link chưa được cấu hình hoặc đang tạm tắt.',
+      });
+    }
+
+    const trimmedId = this.validateWithdrawalUuid(withdrawalId);
+    const actorType =
+      actor.actorType ?? (actor.actorAdminId !== null ? 'ADMIN' : 'SYSTEM_JOB');
+    const actorId =
+      actor.actorId ??
+      (actor.actorAdminId !== null
+        ? `ADMIN:${actor.actorAdminId}`
+        : 'SYSTEM:PAYOUT_RECONCILIATION_JOB');
+
+    const [row, payoutTx] = await Promise.all([
+      this.walletRepository.findCoinWithdrawalById(
+        this.dataSource.manager,
+        trimmedId,
+      ),
+      this.walletRepository.findCoinPayoutTransactionByWithdrawalId(
+        this.dataSource.manager,
+        trimmedId,
+      ),
+    ]);
+    if (!row) {
+      throw new NotFoundException({
+        errorCode: 'WITHDRAWAL_NOT_FOUND',
+        message: `Không tìm thấy yêu cầu rút tiền #${trimmedId}.`,
+      });
+    }
+    if (String(row.status).toUpperCase() === 'PAID') {
+      const wallet = await this.walletRepository.findWallet(
+        this.dataSource.manager,
+        Number(row.user_id),
+      );
+      return this.mapAdminWithdrawalItemDto(row, wallet, payoutTx, true);
+    }
+
+    const payload =
+      payoutTx?.provider_payload &&
+      typeof payoutTx.provider_payload === 'object'
+        ? payoutTx.provider_payload
+        : null;
+    const originalRequestId =
+      (typeof payload?.providerRequestId === 'string' &&
+        payload.providerRequestId.trim()) ||
+      payoutTx?.idempotency_key ||
+      `wd_payout_${row.id.replace(/-/g, '')}`;
+    const payoutReferenceCode =
+      (typeof payload?.payoutReferenceCode === 'string' &&
+        payload.payoutReferenceCode.trim().toUpperCase()) ||
+      generatePayoutReferenceCode();
+    const transferContent =
+      (typeof payload?.transferContent === 'string' &&
+        payload.transferContent.trim()) ||
+      buildPayoutTransferContent({ referenceCode: payoutReferenceCode });
+    const attemptNo = Math.max(1, Number(payload?.attemptNo ?? 1));
+
+    const inquiry = await this.tingeePayoutAdapter.inquireTransferStatus({
+      inquiryRequestId: `${originalRequestId}_inq_${Date.now()}`,
+      originalRequestId,
+      transactionId: payoutTx?.provider_tx_id ?? null,
+    });
+
+    if (inquiry.status === 'SUCCEEDED') {
+      if (
+        inquiry.amount !== null &&
+        Math.abs(inquiry.amount - Number(row.net_vnd)) > 0.001
+      ) {
+        throw new BadRequestException({
+          errorCode: 'PAYOUT_INQUIRY_AMOUNT_MISMATCH',
+          message:
+            'Số tiền đối soát chi hộ từ Tingee không khớp với netVnd của lệnh rút tiền.',
+        });
+      }
+      const providerRef = inquiry.transactionId || payoutReferenceCode;
+      return this.settleTingeePayoutSucceededInTx({
+        withdrawalId: row.id,
+        providerTxId: providerRef,
+        providerRequestId: originalRequestId,
+        payoutReferenceCode,
+        transferContent,
+        paidAt: new Date(),
+        actorAdminId: actor.actorAdminId,
+        actorType,
+        actorId,
+        providerPayloadExtra: {
+          outcome: 'RECONCILED_BY_INQUIRY',
+          providerCode: inquiry.rawCode,
+          providerStatus: inquiry.providerStatus,
+        },
+      });
+    }
+
+    if (inquiry.status === 'FAILED') {
+      return this.revertFailedTingeePayoutToApprovedInTx({
+        withdrawalId: row.id,
+        providerRequestId: originalRequestId,
+        payoutReferenceCode,
+        transferContent,
+        attemptNo,
+        errorCode: inquiry.rawCode || 'TINGEE_PAYOUT_FAILED_ON_INQUIRY',
+        errorMessage: redactAdminText(
+          inquiry.providerStatus ||
+            'Giao dịch chi hộ xác nhận thất bại qua transaction-inquiry.',
+        ),
+        actorAdminId: actor.actorAdminId,
+        actorType,
+        actorId,
+      });
+    }
+
+    return this.holdTingeePayoutForReconciliationInTx({
+      withdrawalId: row.id,
+      providerTxId: inquiry.transactionId ?? payoutTx?.provider_tx_id ?? null,
+      providerRequestId: originalRequestId,
+      payoutReferenceCode,
+      transferContent,
+      attemptNo,
+      payoutStatus:
+        inquiry.status === 'UNKNOWN'
+          ? 'UNCERTAIN_PENDING_RECONCILE'
+          : 'PROCESSING',
+      actorAdminId: actor.actorAdminId,
+      actorType,
+      actorId,
+      note: 'Giao dịch chi hộ Tingee vẫn đang xử lý khi truy vấn transaction-inquiry.',
+    });
+  }
+
+  /**
+   * M10: Worker đối soát định kỳ giao dịch chi hộ tự động Tingee Direct Link (`PAYOUT_RECONCILIATION`):
+   * 1. Truy vấn `transaction-inquiry` cho các bản ghi `PROCESSING` / `UNCERTAIN_PENDING_RECONCILE`.
+   * 2. Nếu bật `autoDispatchOnApprove`, tự động gửi chi hộ cho các lệnh `APPROVED` chưa từng có bản ghi `coin_payout_transaction`.
+   */
+  async reconcilePendingTingeePayouts(options?: {
+    batchSize?: number;
+    workerId?: string;
+    leaseDurationSeconds?: number;
+  }): Promise<PayoutReconciliationRunResult> {
+    const now = new Date();
+    if (!this.tingeePayoutAdapter?.isConfigured) {
+      return {
+        evaluatedAt: now.toISOString(),
+        configured: false,
+        inquiredCount: 0,
+        settledPaidCount: 0,
+        revertedApprovedCount: 0,
+        stillProcessingCount: 0,
+        dispatchedApprovedCount: 0,
+        errorCount: 0,
+      };
+    }
+
+    const batchSize = Math.max(1, Math.min(100, options?.batchSize ?? 25));
+    const workerId =
+      options?.workerId?.trim() || `payout-reconcile-${process.pid}`;
+    const leaseSeconds = Math.max(
+      5,
+      Math.min(300, options?.leaseDurationSeconds ?? 45),
+    );
+    const leaseUntil = new Date(now.getTime() + leaseSeconds * 1000);
+
+    try {
+      const lease = await this.inTransaction((manager) =>
+        this.walletRepository.acquireWithdrawalAutoRejectJobLease(manager, {
+          jobName: 'TINGEE_PAYOUT_RECONCILIATION',
+          workerId,
+          now,
+          leaseUntil,
+        }),
+      );
+      if (!lease.acquired) {
+        return {
+          evaluatedAt: now.toISOString(),
+          configured: true,
+          inquiredCount: 0,
+          settledPaidCount: 0,
+          revertedApprovedCount: 0,
+          stillProcessingCount: 0,
+          dispatchedApprovedCount: 0,
+          errorCount: 0,
+        };
+      }
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42P01') {
+        throw error;
+      }
+    }
+
+    let inquiredCount = 0;
+    let settledPaidCount = 0;
+    let revertedApprovedCount = 0;
+    let stillProcessingCount = 0;
+    let dispatchedApprovedCount = 0;
+    let errorCount = 0;
+
+    const pendingPayouts =
+      await this.walletRepository.findPendingTingeePayoutTransactions(
+        this.dataSource.manager,
+        batchSize,
+      );
+
+    for (const payoutRow of pendingPayouts) {
+      inquiredCount += 1;
+      try {
+        const result = await this.inquireAndSettleSingleTingeePayout(
+          payoutRow.withdrawal_id,
+          {
+            actorAdminId: null,
+            actorType: 'SYSTEM_JOB',
+            actorId: `SYSTEM:${workerId}`,
+          },
+        );
+        if (result.status === 'PAID') {
+          settledPaidCount += 1;
+        } else if (result.status === 'APPROVED') {
+          revertedApprovedCount += 1;
+        } else {
+          stillProcessingCount += 1;
+        }
+      } catch (error: unknown) {
+        errorCount += 1;
+        this.logger.warn(
+          `Đối soát chi hộ Tingee thất bại cho withdrawal=${payoutRow.withdrawal_id}: ${redactAdminText(error instanceof Error ? error.message : 'UNKNOWN_ERROR')}`,
+        );
+      }
+    }
+
+    if (this.tingeePayoutAdapter.autoDispatchOnApprove) {
+      const approvedPage =
+        await this.walletRepository.findAdminCoinWithdrawalsPage(
+          this.dataSource.manager,
+          {
+            page: 1,
+            limit: batchSize,
+            status: 'APPROVED',
+          },
+        );
+      for (const approvedRow of approvedPage.rows) {
+        try {
+          const existingTx =
+            await this.walletRepository.findCoinPayoutTransactionByWithdrawalId(
+              this.dataSource.manager,
+              approvedRow.id,
+            );
+          if (existingTx) {
+            continue;
+          }
+          const dispatched = await this.executeAutomaticTingeePayout(
+            approvedRow.id,
+            {
+              actorAdminId: null,
+              actorType: 'SYSTEM_JOB',
+              actorId: `SYSTEM:${workerId}`,
+              reason:
+                'Worker đối soát tự động phát lệnh chi hộ cho yêu cầu rút tiền đã APPROVED.',
+            },
+          );
+          dispatchedApprovedCount += 1;
+          if (dispatched.status === 'PAID') {
+            settledPaidCount += 1;
+          }
+        } catch (error: unknown) {
+          errorCount += 1;
+          this.logger.warn(
+            `Tự động phát lệnh chi hộ Tingee thất bại cho withdrawal=${approvedRow.id}: ${redactAdminText(error instanceof Error ? error.message : 'UNKNOWN_ERROR')}`,
+          );
+        }
+      }
+    }
+
+    return {
+      evaluatedAt: now.toISOString(),
+      configured: true,
+      inquiredCount,
+      settledPaidCount,
+      revertedApprovedCount,
+      stillProcessingCount,
+      dispatchedApprovedCount,
+      errorCount,
+    };
+  }
+
+  /**
+   * M10: Xử lý Webhook đối soát chi hộ tự động từ Tingee Direct Link (`POST /api/v1/payments/tingee/payout-webhook`).
+   * Đã được bảo vệ bởi `@SignedWebhook('TINGEE')` (HMAC-SHA512 trên raw body + timestamp UTC+7).
+   */
+  async handleTingeePayoutWebhook(
+    body: TingeePayoutWebhookDto,
+    webhookCtx?: VerifiedWebhookContext,
+  ): Promise<TingeePayoutWebhookResponseDto> {
+    const nested =
+      body.data && typeof body.data === 'object' ? body.data : null;
+    const pickStr = (direct: unknown, nestedVal: unknown): string | null => {
+      if (typeof direct === 'string' && direct.trim().length > 0) {
+        return direct.trim();
+      }
+      if (typeof nestedVal === 'string' && nestedVal.trim().length > 0) {
+        return nestedVal.trim();
+      }
+      return null;
+    };
+
+    const requestId = pickStr(body.requestId, nested?.requestId);
+    const originalRequestId =
+      pickStr(body.originalRequestId, nested?.originalRequestId) ?? requestId;
+    const explicitWithdrawalId = pickStr(
+      body.withdrawalId,
+      nested?.withdrawalId,
+    );
+    const transactionId = pickStr(body.transactionId, nested?.transactionId);
+    const refTransactionId = pickStr(
+      body.refTransactionId,
+      nested?.refTransactionId,
+    );
+    const rawStatus = pickStr(body.status, nested?.status);
+    const rawCode = pickStr(body.code, nested?.code);
+    const rawMessage = pickStr(body.message, nested?.message);
+    const rawContent = pickStr(body.content, nested?.content);
+    const rawTxDate = pickStr(body.transactionDate, nested?.transactionDate);
+    const rawAmount =
+      typeof body.amount === 'number' && Number.isFinite(body.amount)
+        ? body.amount
+        : typeof nested?.amount === 'number' && Number.isFinite(nested.amount)
+          ? nested.amount
+          : typeof nested?.amount === 'string' &&
+              nested.amount.trim().length > 0 &&
+              Number.isFinite(Number(nested.amount))
+            ? Number(nested.amount)
+            : null;
+
+    const payoutReferenceCode = extractPayoutReferenceFromContent(rawContent);
+    const parsedUuidFromReqId = this.extractUuidFromPayoutRequestId(
+      originalRequestId ?? requestId,
+    );
+    const candidateWithdrawalId = explicitWithdrawalId ?? parsedUuidFromReqId;
+
+    const matchedPayoutTx =
+      await this.walletRepository.findTingeePayoutTransactionForWebhook(
+        this.dataSource.manager,
+        {
+          withdrawalId:
+            candidateWithdrawalId &&
+            UUID_V4_OR_GENERIC_PATTERN.test(candidateWithdrawalId)
+              ? candidateWithdrawalId
+              : null,
+          providerTxId: transactionId ?? refTransactionId,
+          originalRequestId,
+          payoutReferenceCode,
+        },
+      );
+
+    const targetWithdrawalId =
+      matchedPayoutTx?.withdrawal_id ??
+      (candidateWithdrawalId &&
+      UUID_V4_OR_GENERIC_PATTERN.test(candidateWithdrawalId)
+        ? candidateWithdrawalId
+        : null);
+
+    if (!targetWithdrawalId) {
+      return {
+        code: '00',
+        message: 'Không tìm thấy giao dịch chi hộ tương ứng; bỏ qua an toàn.',
+        status: 'IGNORED',
+        withdrawalId: null,
+        withdrawalStatus: null,
+        providerTxId: transactionId ?? refTransactionId ?? null,
+        idempotentReplay: false,
+        reconciliationRequired: false,
+      };
+    }
+
+    const withdrawalRow = await this.walletRepository.findCoinWithdrawalById(
+      this.dataSource.manager,
+      targetWithdrawalId,
+    );
+    if (!withdrawalRow) {
+      return {
+        code: '00',
+        message: 'Không tìm thấy lệnh rút tiền tương ứng; bỏ qua an toàn.',
+        status: 'IGNORED',
+        withdrawalId: null,
+        withdrawalStatus: null,
+        providerTxId: transactionId ?? refTransactionId ?? null,
+        idempotentReplay: false,
+        reconciliationRequired: false,
+      };
+    }
+
+    if (
+      rawAmount !== null &&
+      Math.abs(rawAmount - Number(withdrawalRow.net_vnd)) > 0.001
+    ) {
+      throw new BadRequestException({
+        errorCode: 'PAYOUT_WEBHOOK_AMOUNT_MISMATCH',
+        message:
+          'Số tiền trong webhook chi hộ Tingee không khớp với netVnd của lệnh rút tiền.',
+      });
+    }
+
+    const normalizedOutcome = this.classifyTingeePayoutWebhookOutcome(
+      rawStatus,
+      rawCode,
+    );
+    const payloadObj =
+      matchedPayoutTx?.provider_payload &&
+      typeof matchedPayoutTx.provider_payload === 'object'
+        ? matchedPayoutTx.provider_payload
+        : null;
+    const effectiveRequestId =
+      originalRequestId ??
+      (typeof payloadObj?.providerRequestId === 'string'
+        ? payloadObj.providerRequestId
+        : `wd_payout_${withdrawalRow.id.replace(/-/g, '')}`);
+    const effectiveRefCode =
+      payoutReferenceCode ??
+      (typeof payloadObj?.payoutReferenceCode === 'string'
+        ? payloadObj.payoutReferenceCode
+        : generatePayoutReferenceCode());
+    const effectiveTransferContent =
+      rawContent ??
+      (typeof payloadObj?.transferContent === 'string'
+        ? payloadObj.transferContent
+        : buildPayoutTransferContent({ referenceCode: effectiveRefCode }));
+    const attemptNo = Math.max(1, Number(payloadObj?.attemptNo ?? 1));
+
+    if (String(withdrawalRow.status).toUpperCase() === 'PAID') {
+      return {
+        code: '00',
+        message: 'Lệnh rút tiền đã ở trạng thái PAID (idempotent replay).',
+        status: 'PROCESSED',
+        withdrawalId: withdrawalRow.id,
+        withdrawalStatus: 'PAID',
+        providerTxId:
+          withdrawalRow.bank_transfer_reference ??
+          matchedPayoutTx?.provider_tx_id ??
+          transactionId ??
+          null,
+        idempotentReplay: true,
+        reconciliationRequired: false,
+      };
+    }
+
+    if (normalizedOutcome === 'SUCCEEDED') {
+      const providerRef = transactionId || refTransactionId || effectiveRefCode;
+      const parsedPaidAt =
+        rawTxDate && !Number.isNaN(new Date(rawTxDate).getTime())
+          ? new Date(rawTxDate)
+          : new Date();
+      const settled = await this.settleTingeePayoutSucceededInTx({
+        withdrawalId: withdrawalRow.id,
+        providerTxId: providerRef,
+        providerRequestId: effectiveRequestId,
+        payoutReferenceCode: effectiveRefCode,
+        transferContent: effectiveTransferContent,
+        paidAt: parsedPaidAt,
+        actorAdminId: null,
+        actorType: 'WEBHOOK',
+        actorId: `WEBHOOK:${webhookCtx?.provider ?? 'TINGEE'}`,
+        providerPayloadExtra: {
+          outcome: 'SETTLED_BY_PAYOUT_WEBHOOK',
+          providerCode: rawCode ?? '00',
+          providerMessage: redactAdminText(rawMessage ?? 'Thành công'),
+          refTransactionId,
+        },
+      });
+      return {
+        code: '00',
+        message: 'Đã đối soát hoàn tất giao dịch chi hộ Tingee Direct Link.',
+        status: 'PROCESSED',
+        withdrawalId: settled.id,
+        withdrawalStatus: settled.status,
+        providerTxId: settled.bankTransferReference,
+        idempotentReplay: settled.idempotentReplay,
+        reconciliationRequired: false,
+      };
+    }
+
+    if (normalizedOutcome === 'FAILED') {
+      const reverted = await this.revertFailedTingeePayoutToApprovedInTx({
+        withdrawalId: withdrawalRow.id,
+        providerRequestId: effectiveRequestId,
+        payoutReferenceCode: effectiveRefCode,
+        transferContent: effectiveTransferContent,
+        attemptNo,
+        errorCode: rawCode ?? 'TINGEE_PAYOUT_WEBHOOK_FAILED',
+        errorMessage: redactAdminText(
+          rawMessage ?? 'Webhook Tingee báo giao dịch chi hộ thất bại.',
+        ),
+        actorAdminId: null,
+        actorType: 'WEBHOOK',
+        actorId: `WEBHOOK:${webhookCtx?.provider ?? 'TINGEE'}`,
+      });
+      return {
+        code: '00',
+        message:
+          'Đã ghi nhận giao dịch chi hộ thất bại và giữ khóa Coin ở trạng thái APPROVED để Admin kiểm tra.',
+        status: 'REVERTED_TO_APPROVED',
+        withdrawalId: reverted.id,
+        withdrawalStatus: reverted.status,
+        providerTxId: transactionId ?? refTransactionId ?? null,
+        idempotentReplay: false,
+        reconciliationRequired: false,
+      };
+    }
+
+    const held = await this.holdTingeePayoutForReconciliationInTx({
+      withdrawalId: withdrawalRow.id,
+      providerTxId: transactionId ?? refTransactionId ?? null,
+      providerRequestId: effectiveRequestId,
+      payoutReferenceCode: effectiveRefCode,
+      transferContent: effectiveTransferContent,
+      attemptNo,
+      payoutStatus: 'PROCESSING',
+      actorAdminId: null,
+      actorType: 'WEBHOOK',
+      actorId: `WEBHOOK:${webhookCtx?.provider ?? 'TINGEE'}`,
+      note: 'Nhận webhook chi hộ Tingee ở trạng thái đang xử lý; giữ PROCESSING_PAYOUT chờ xác nhận cuối.',
+    });
+    return {
+      code: '00',
+      message: 'Giao dịch chi hộ vẫn đang xử lý; chờ đối soát hoàn tất.',
+      status: 'HELD_FOR_RECONCILIATION',
+      withdrawalId: held.id,
+      withdrawalStatus: held.status,
+      providerTxId: transactionId ?? refTransactionId ?? null,
+      idempotentReplay: false,
+      reconciliationRequired: true,
+    };
+  }
+
+  private extractUuidFromPayoutRequestId(
+    rawRequestId: string | null | undefined,
+  ): string | null {
+    if (typeof rawRequestId !== 'string') {
+      return null;
+    }
+    const match = /^wd_payout_([0-9a-f]{32})(?:_r\d+)?$/i.exec(
+      rawRequestId.trim(),
+    );
+    if (!match) {
+      return null;
+    }
+    const hex = match[1].toLowerCase();
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+  }
+
+  private classifyTingeePayoutWebhookOutcome(
+    rawStatus: string | null,
+    rawCode: string | null,
+  ): 'SUCCEEDED' | 'FAILED' | 'PROCESSING' {
+    const upper = rawStatus?.trim().toUpperCase() ?? '';
+    if (
+      upper === 'SUCCEEDED' ||
+      upper === 'SUCCESS' ||
+      upper === 'COMPLETED' ||
+      upper === 'PAID' ||
+      upper === 'DONE'
+    ) {
+      return 'SUCCEEDED';
+    }
+    if (
+      upper === 'FAILED' ||
+      upper === 'FAIL' ||
+      upper === 'ERROR' ||
+      upper === 'REJECTED' ||
+      upper === 'CANCELLED' ||
+      upper === 'CANCELED'
+    ) {
+      return 'FAILED';
+    }
+    if (
+      upper === 'PROCESSING' ||
+      upper === 'PENDING' ||
+      upper === 'IN_PROGRESS' ||
+      upper === 'QUEUED'
+    ) {
+      return 'PROCESSING';
+    }
+    if (rawCode === '00' && upper === '') {
+      return 'SUCCEEDED';
+    }
+    return 'PROCESSING';
+  }
+
+  private async settleTingeePayoutSucceededInTx(input: {
+    withdrawalId: string;
+    providerTxId: string;
+    providerRequestId: string;
+    payoutReferenceCode: string;
+    transferContent: string;
+    paidAt: Date;
+    actorAdminId: number | null;
+    actorType: string;
+    actorId: string;
+    providerPayloadExtra?: Record<string, unknown>;
+  }): Promise<AdminWithdrawalItemDto> {
+    return this.inTransaction(async (manager) => {
+      const row = await this.walletRepository.findCoinWithdrawalByIdForUpdate(
+        manager,
+        input.withdrawalId,
+      );
+      if (!row) {
+        throw new NotFoundException({
+          errorCode: 'WITHDRAWAL_NOT_FOUND',
+          message: `Không tìm thấy yêu cầu rút tiền #${input.withdrawalId}.`,
+        });
+      }
+
+      const currentStatus = String(
+        row.status,
+      ).toUpperCase() as WithdrawalStatus;
+      const currentVersion = Number(row.version ?? 1);
+      const ownerUserId = Number(row.user_id);
+      const existingPayoutTx =
+        await this.walletRepository.findCoinPayoutTransactionByWithdrawalId(
+          manager,
+          row.id,
+        );
+
+      if (currentStatus === 'PAID') {
+        const wallet = await this.walletRepository.findWallet(
+          manager,
+          ownerUserId,
+        );
+        return this.mapAdminWithdrawalItemDto(
+          row,
+          wallet,
+          existingPayoutTx,
+          true,
+        );
+      }
+
+      if (
+        currentStatus !== 'PROCESSING_PAYOUT' &&
+        currentStatus !== 'APPROVED'
+      ) {
+        throw new ConflictException({
+          errorCode: 'INVALID_WITHDRAWAL_STATE_TRANSITION',
+          message: `Không thể quyết toán PAID cho lệnh rút tiền ở trạng thái ${currentStatus}.`,
+          currentStatus,
+          targetStatus: 'PAID',
+        });
+      }
+
+      const existingByRef =
+        await this.walletRepository.findCoinWithdrawalByTransferReference(
+          manager,
+          input.providerTxId,
+        );
+      const uniqueBankTransferRef =
+        existingByRef && existingByRef.id !== row.id
+          ? `${input.providerTxId}-${input.payoutReferenceCode}`
+          : input.providerTxId;
+
+      const now = new Date();
+      const coinAmount = Number(row.coin_amount);
+      const maskedBeneficiarySnapshot = this.extractMaskedBankSnapshot(row);
+
+      await this.coinLedger.lockWallet(manager, ownerUserId);
+
+      const captured =
+        await this.walletRepository.captureWalletCoinsForPaidWithdrawal(
+          manager,
+          {
+            userId: ownerUserId,
+            reservationId: row.reservation_id,
+            withdrawalId: row.id,
+            coinAmount,
+            bankTransferReference: uniqueBankTransferRef,
+            now,
+          },
+        );
+      if (!captured) {
+        throw new ConflictException({
+          errorCode: 'WITHDRAWAL_RESERVATION_ALREADY_SETTLED',
+          message:
+            'Bản ghi giữ chỗ Coin của yêu cầu rút tiền này không còn ở trạng thái ACTIVE; nghiêm cấm trừ trùng lặp.',
+        });
+      }
+
+      const evidencePayload: Record<string, unknown> = {
+        provider: 'TINGEE',
+        mode: 'TINGEE_DIRECT_LINK_AUTO_PAYOUT',
+        providerRequestId: input.providerRequestId,
+        providerTxId: input.providerTxId,
+        payoutReferenceCode: input.payoutReferenceCode,
+        transferContent: input.transferContent,
+        settledAt: input.paidAt.toISOString(),
+        ...(input.providerPayloadExtra ?? {}),
+      };
+
+      const payoutTx = await this.walletRepository.upsertCoinPayoutTransaction(
+        manager,
+        {
+          id: existingPayoutTx?.id ?? randomUUID(),
+          withdrawalId: row.id,
+          userId: ownerUserId,
+          provider: 'TINGEE',
+          providerTxId: uniqueBankTransferRef,
+          amountVnd: Number(row.net_vnd),
+          status: 'SUCCEEDED',
+          beneficiarySnapshot: { ...maskedBeneficiarySnapshot },
+          providerPayload: redactAdminSensitiveData(evidencePayload),
+          errorCode: null,
+          errorMessage: null,
+          idempotencyKey: input.providerRequestId,
+          initiatedAt: existingPayoutTx?.initiated_at
+            ? new Date(existingPayoutTx.initiated_at)
+            : now,
+          completedAt: input.paidAt,
+          now,
+        },
+      );
+
+      const updatedTimeline = this.appendWithdrawalAuditEntry(row.timeline, {
+        status: 'PAID',
+        fromStatus: currentStatus,
+        toStatus: 'PAID',
+        action: 'TINGEE_AUTO_PAYOUT_SETTLED_PAID',
+        actorAdminId: input.actorAdminId,
+        actorType: input.actorType,
+        actorId: input.actorId,
+        reason: 'Chi hộ tự động Tingee Direct Link hoàn tất thành công.',
+        note: `Đã chi hộ tự động ${Number(row.net_vnd)} VNĐ qua Tingee Direct Link (mã GD: ${uniqueBankTransferRef}, nội dung: ${input.transferContent}) và trừ dứt điểm ${coinAmount} Gift Coin.`,
+        at: now.toISOString(),
+      });
+
+      const updated = await this.walletRepository.updateCoinWithdrawalStateCas(
+        manager,
+        {
+          id: row.id,
+          fromStatus: currentStatus,
+          expectedVersion: currentVersion,
+          toStatus: 'PAID',
+          timeline: updatedTimeline,
+          rejectReason: null,
+          reviewedByAdminId:
+            row.reviewed_by_admin_id !== null &&
+            row.reviewed_by_admin_id !== undefined
+              ? Number(row.reviewed_by_admin_id)
+              : input.actorAdminId,
+          reviewedAt: row.reviewed_at ? new Date(row.reviewed_at) : now,
+          completedAt: now,
+          paidAt: input.paidAt,
+          bankTransferReference: uniqueBankTransferRef,
+          payoutEvidence: redactAdminSensitiveData(evidencePayload),
+          captureLedgerId: captured.captureLedgerId,
+          now,
+        },
+      );
+      if (!updated) {
+        throw new ConflictException({
+          errorCode: 'WITHDRAWAL_CONCURRENT_STATE_CONFLICT',
+          message:
+            'Trạng thái hoặc phiên bản của yêu cầu rút tiền vừa bị thay đổi bởi một tác vụ đồng thời khác.',
+        });
+      }
+
+      await this.walletRepository.insertAdminGovernanceAuditLog(manager, {
+        adminUserId: input.actorAdminId,
+        actorType: input.actorType,
+        actorId: input.actorId,
+        action: 'SETTLE_TINGEE_AUTO_PAYOUT_PAID',
+        entityType: 'COIN_PAYOUT_TRANSACTION',
+        entityId: payoutTx.id,
+        beforeData: {
+          withdrawalId: row.id,
+          withdrawalStatus: currentStatus,
+          version: currentVersion,
+        },
+        afterData: {
+          withdrawalId: row.id,
+          withdrawalStatus: 'PAID',
+          payoutTransactionId: payoutTx.id,
+          provider: 'TINGEE',
+          bankTransferReference: uniqueBankTransferRef,
+          captureLedgerId: captured.captureLedgerId,
+        },
+        metadata: {
+          withdrawalId: row.id,
+          userId: ownerUserId,
+          coinAmount,
+          amountVnd: Number(row.net_vnd),
+          payoutReferenceCode: input.payoutReferenceCode,
+        },
+        now,
+      });
+
+      return this.mapAdminWithdrawalItemDto(
+        updated,
+        {
+          coinBalance: captured.coinBalance,
+          lockedCoin: captured.lockedCoin,
+          availableCoin: captured.availableCoin,
+        },
+        payoutTx,
+        false,
+      );
+    });
+  }
+
+  private async holdTingeePayoutForReconciliationInTx(input: {
+    withdrawalId: string;
+    providerTxId: string | null;
+    providerRequestId: string;
+    payoutReferenceCode: string;
+    transferContent: string;
+    attemptNo: number;
+    payoutStatus: 'PROCESSING' | 'UNCERTAIN_PENDING_RECONCILE';
+    actorAdminId: number | null;
+    actorType: string;
+    actorId: string;
+    note: string;
+  }): Promise<AdminWithdrawalItemDto> {
+    return this.inTransaction(async (manager) => {
+      const row = await this.walletRepository.findCoinWithdrawalByIdForUpdate(
+        manager,
+        input.withdrawalId,
+      );
+      if (!row) {
+        throw new NotFoundException({
+          errorCode: 'WITHDRAWAL_NOT_FOUND',
+          message: `Không tìm thấy yêu cầu rút tiền #${input.withdrawalId}.`,
+        });
+      }
+
+      const currentStatus = String(
+        row.status,
+      ).toUpperCase() as WithdrawalStatus;
+      const currentVersion = Number(row.version ?? 1);
+      const ownerUserId = Number(row.user_id);
+      const existingPayoutTx =
+        await this.walletRepository.findCoinPayoutTransactionByWithdrawalId(
+          manager,
+          row.id,
+        );
+
+      if (currentStatus === 'PAID') {
+        const wallet = await this.walletRepository.findWallet(
+          manager,
+          ownerUserId,
+        );
+        return this.mapAdminWithdrawalItemDto(
+          row,
+          wallet,
+          existingPayoutTx,
+          true,
+        );
+      }
+
+      const now = new Date();
+      const maskedBeneficiarySnapshot = this.extractMaskedBankSnapshot(row);
+      const payoutTx = await this.walletRepository.upsertCoinPayoutTransaction(
+        manager,
+        {
+          id: existingPayoutTx?.id ?? randomUUID(),
+          withdrawalId: row.id,
+          userId: ownerUserId,
+          provider: 'TINGEE',
+          providerTxId:
+            input.providerTxId ?? existingPayoutTx?.provider_tx_id ?? null,
+          amountVnd: Number(row.net_vnd),
+          status: input.payoutStatus,
+          beneficiarySnapshot: { ...maskedBeneficiarySnapshot },
+          providerPayload: {
+            mode: 'TINGEE_DIRECT_LINK_AUTO_PAYOUT',
+            providerRequestId: input.providerRequestId,
+            payoutReferenceCode: input.payoutReferenceCode,
+            transferContent: input.transferContent,
+            attemptNo: input.attemptNo,
+            reconciliationStatus: input.payoutStatus,
+          },
+          errorCode:
+            input.payoutStatus === 'UNCERTAIN_PENDING_RECONCILE'
+              ? 'TINGEE_PAYOUT_PENDING_RECONCILIATION'
+              : null,
+          errorMessage:
+            input.payoutStatus === 'UNCERTAIN_PENDING_RECONCILE'
+              ? redactAdminText(input.note)
+              : null,
+          idempotencyKey: input.providerRequestId,
+          initiatedAt: existingPayoutTx?.initiated_at
+            ? new Date(existingPayoutTx.initiated_at)
+            : now,
+          completedAt: null,
+          now,
+        },
+      );
+
+      const updatedTimeline = this.appendWithdrawalAuditEntry(row.timeline, {
+        status: 'PROCESSING_PAYOUT',
+        fromStatus: currentStatus,
+        toStatus: 'PROCESSING_PAYOUT',
+        action: 'TINGEE_AUTO_PAYOUT_HELD_FOR_RECONCILIATION',
+        actorAdminId: input.actorAdminId,
+        actorType: input.actorType,
+        actorId: input.actorId,
+        reason: input.note,
+        note: input.note,
+        at: now.toISOString(),
+      });
+
+      const updated = await this.walletRepository.updateCoinWithdrawalStateCas(
+        manager,
+        {
+          id: row.id,
+          fromStatus: currentStatus,
+          expectedVersion: currentVersion,
+          toStatus: 'PROCESSING_PAYOUT',
+          timeline: updatedTimeline,
+          rejectReason: row.reject_reason ?? null,
+          reviewedByAdminId:
+            row.reviewed_by_admin_id !== null &&
+            row.reviewed_by_admin_id !== undefined
+              ? Number(row.reviewed_by_admin_id)
+              : input.actorAdminId,
+          reviewedAt: row.reviewed_at ? new Date(row.reviewed_at) : now,
+          completedAt: null,
+          paidAt: null,
+          bankTransferReference: null,
+          payoutEvidence: {
+            provider: 'TINGEE',
+            mode: 'TINGEE_DIRECT_LINK_AUTO_PAYOUT',
+            providerRequestId: input.providerRequestId,
+            payoutReferenceCode: input.payoutReferenceCode,
+            transferContent: input.transferContent,
+            reconciliationStatus: input.payoutStatus,
+          },
+          captureLedgerId: null,
+          now,
+        },
+      );
+
+      const wallet = await this.walletRepository.findWallet(
+        manager,
+        ownerUserId,
+      );
+      return this.mapAdminWithdrawalItemDto(
+        updated ?? row,
+        wallet,
+        payoutTx,
+        false,
+      );
+    });
+  }
+
+  private async revertFailedTingeePayoutToApprovedInTx(input: {
+    withdrawalId: string;
+    providerRequestId: string;
+    payoutReferenceCode: string;
+    transferContent: string;
+    attemptNo: number;
+    errorCode: string;
+    errorMessage: string;
+    actorAdminId: number | null;
+    actorType: string;
+    actorId: string;
+  }): Promise<AdminWithdrawalItemDto> {
+    return this.inTransaction(async (manager) => {
+      const row = await this.walletRepository.findCoinWithdrawalByIdForUpdate(
+        manager,
+        input.withdrawalId,
+      );
+      if (!row) {
+        throw new NotFoundException({
+          errorCode: 'WITHDRAWAL_NOT_FOUND',
+          message: `Không tìm thấy yêu cầu rút tiền #${input.withdrawalId}.`,
+        });
+      }
+
+      const currentStatus = String(
+        row.status,
+      ).toUpperCase() as WithdrawalStatus;
+      const currentVersion = Number(row.version ?? 1);
+      const ownerUserId = Number(row.user_id);
+      const existingPayoutTx =
+        await this.walletRepository.findCoinPayoutTransactionByWithdrawalId(
+          manager,
+          row.id,
+        );
+
+      if (currentStatus === 'PAID') {
+        const wallet = await this.walletRepository.findWallet(
+          manager,
+          ownerUserId,
+        );
+        return this.mapAdminWithdrawalItemDto(
+          row,
+          wallet,
+          existingPayoutTx,
+          true,
+        );
+      }
+
+      const now = new Date();
+      const maskedBeneficiarySnapshot = this.extractMaskedBankSnapshot(row);
+      const payoutTx = await this.walletRepository.upsertCoinPayoutTransaction(
+        manager,
+        {
+          id: existingPayoutTx?.id ?? randomUUID(),
+          withdrawalId: row.id,
+          userId: ownerUserId,
+          provider: 'TINGEE',
+          providerTxId: existingPayoutTx?.provider_tx_id ?? null,
+          amountVnd: Number(row.net_vnd),
+          status: 'FAILED',
+          beneficiarySnapshot: { ...maskedBeneficiarySnapshot },
+          providerPayload: {
+            mode: 'TINGEE_DIRECT_LINK_AUTO_PAYOUT',
+            providerRequestId: input.providerRequestId,
+            payoutReferenceCode: input.payoutReferenceCode,
+            transferContent: input.transferContent,
+            attemptNo: input.attemptNo,
+            failedAt: now.toISOString(),
+          },
+          errorCode: input.errorCode,
+          errorMessage: redactAdminText(input.errorMessage),
+          idempotencyKey: input.providerRequestId,
+          initiatedAt: existingPayoutTx?.initiated_at
+            ? new Date(existingPayoutTx.initiated_at)
+            : now,
+          completedAt: now,
+          now,
+        },
+      );
+
+      const updatedTimeline = this.appendWithdrawalAuditEntry(row.timeline, {
+        status: 'APPROVED',
+        fromStatus: currentStatus,
+        toStatus: 'APPROVED',
+        action: 'TINGEE_AUTO_PAYOUT_FAILED_REVERTED_TO_APPROVED',
+        actorAdminId: input.actorAdminId,
+        actorType: input.actorType,
+        actorId: input.actorId,
+        reason: input.errorMessage,
+        note: `Chi hộ tự động Tingee Direct Link bị từ chối (${input.errorCode}); giữ khóa Coin ở trạng thái APPROVED để Admin kiểm tra hoặc chi hộ lại.`,
+        at: now.toISOString(),
+      });
+
+      const updated = await this.walletRepository.updateCoinWithdrawalStateCas(
+        manager,
+        {
+          id: row.id,
+          fromStatus: currentStatus,
+          expectedVersion: currentVersion,
+          toStatus: 'APPROVED',
+          timeline: updatedTimeline,
+          rejectReason: row.reject_reason ?? null,
+          reviewedByAdminId:
+            row.reviewed_by_admin_id !== null &&
+            row.reviewed_by_admin_id !== undefined
+              ? Number(row.reviewed_by_admin_id)
+              : input.actorAdminId,
+          reviewedAt: row.reviewed_at ? new Date(row.reviewed_at) : now,
+          completedAt: null,
+          paidAt: null,
+          bankTransferReference: null,
+          payoutEvidence: {
+            provider: 'TINGEE',
+            mode: 'TINGEE_DIRECT_LINK_AUTO_PAYOUT',
+            providerRequestId: input.providerRequestId,
+            payoutReferenceCode: input.payoutReferenceCode,
+            lastFailureCode: input.errorCode,
+          },
+          captureLedgerId: null,
+          now,
+        },
+      );
+
+      const wallet = await this.walletRepository.findWallet(
+        manager,
+        ownerUserId,
+      );
+      return this.mapAdminWithdrawalItemDto(
+        updated ?? row,
+        wallet,
+        payoutTx,
+        false,
+      );
+    });
   }
 
   private validateAdminActorId(adminUserId: number): number {

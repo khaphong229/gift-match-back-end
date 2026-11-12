@@ -1,6 +1,5 @@
 import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
-import { computePayosSignature } from '../src/common/guards/webhook-verifiers';
 import { BillingAuthModule } from '../src/common/auth/billing-auth.module';
 import { SubscriptionModule } from '../src/modules/subscription/subscription.module';
 import { WalletModule } from '../src/modules/wallet/wallet.module';
@@ -9,10 +8,9 @@ import {
   bearer,
   createBillingTestApp,
   MATCHING_SERVICE_HEADERS,
-  TEST_PAYOS_KEY,
+  signTingeeWebhookRequest,
   USER_7,
   USER_SERVICE_HEADERS,
-  vietnamNow,
 } from './billing-test-app';
 
 async function createApp(
@@ -98,7 +96,7 @@ describe('Billing HTTP auth boundary (e2e, real JWT)', () => {
     const crossCheckout = await request(app.getHttpServer())
       .post('/api/v1/subscriptions/checkout')
       .set('authorization', bearer(USER_7))
-      .send({ userId: 2, planCode: 'PLUS_MONTHLY', provider: 'SEPAY' });
+      .send({ userId: 2, planCode: 'PLUS_MONTHLY', provider: 'TINGEE' });
     expect(crossCheckout.status).toBe(403);
   });
 
@@ -163,21 +161,23 @@ describe('Billing HTTP auth boundary (e2e, real JWT)', () => {
       });
     expect(jwtAsWebhook.status).toBe(401);
 
-    const data = {
-      orderCode: 1,
-      amount: 49000,
-      reference: 'FT1',
-      transactionDateTime: vietnamNow(),
-    };
+    const signedPayload = signTingeeWebhookRequest(
+      {
+        orderCode: 'GM7000001',
+        amountPaid: 49000,
+        providerTxId: 'FT1',
+        currency: 'VND',
+        paymentStatus: 'SUCCESS',
+        code: '00',
+      },
+      { eventId: 'evt-auth-e2e-1' },
+    );
     const signed = await request(app.getHttpServer())
       .post('/api/v1/payments/webhook')
-      .send({
-        code: '00',
-        success: true,
-        data,
-        signature: computePayosSignature(data, TEST_PAYOS_KEY),
-      });
-    // Qua được trust boundary; mapping payload PayOS -> đơn hàng thuộc prompt thanh toán.
+      .set('content-type', 'application/json')
+      .set(signedPayload.headers)
+      .send(signedPayload.rawBody);
+    // Qua được trust boundary HMAC-SHA512 của Tingee (đơn không tồn tại -> 400 ORDER_CODE_NOT_FOUND, không phải 401).
     expect(signed.status).not.toBe(401);
   });
 });

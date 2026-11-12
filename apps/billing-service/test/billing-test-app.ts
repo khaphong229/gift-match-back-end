@@ -25,8 +25,34 @@ import { buildAppConfig } from '../src/config/app.config';
 import { buildDatabaseConfig } from '../src/config/database.config';
 import { buildSecurityConfig } from '../src/config/security.config';
 import { buildTingeeConfig } from '../src/config/tingee.config';
+import {
+  computeTingeeSignature,
+  formatTingeeRequestTimestamp,
+} from '../src/modules/tingee/tingee-signer';
+
+/**
+ * Cô lập môi trường Jest khỏi các biến `BILLING_*` / `TINGEE_*` nạp tự động từ `.env`
+ * qua `@app/common` (`dotenv/config`), giữ nguyên các cờ opt-in chạy integration test.
+ */
+const PRESERVED_TEST_ENV_FLAGS = new Set([
+  'BILLING_DB_FULL_E2E_TEST',
+  'BILLING_MIGRATION_TEST',
+  'BILLING_SMOKE_TEST',
+]);
+for (const key of Object.keys(process.env)) {
+  if (
+    (key.startsWith('BILLING_') || key.startsWith('TINGEE_')) &&
+    !PRESERVED_TEST_ENV_FLAGS.has(key)
+  ) {
+    delete process.env[key];
+  }
+}
 
 /** Giá trị CHỈ dùng cho test (không phải credential thật). */
+if (typeof jest !== 'undefined') {
+  jest.setTimeout(60000);
+}
+
 export const TEST_JWT_SECRET = 'billing-test-only-jwt-secret-0123456789ab';
 export const TEST_MATCHING_TOKEN =
   'billing-test-only-matching-token-0123456789';
@@ -36,8 +62,41 @@ export const TEST_CATALOG_SVC_TOKEN =
   'billing-test-only-catalog-svc-token-0123456789';
 export const TEST_REMINDER_SVC_TOKEN =
   'billing-test-only-reminder-svc-token-0123456789';
-export const TEST_SEPAY_KEY = 'billing-test-only-sepay-key-0123456789';
-export const TEST_PAYOS_KEY = 'billing-test-only-payos-checksum-0123456789';
+export const TEST_TINGEE_CLIENT_ID = 'billing-test-only-tingee-client-01';
+export const TEST_TINGEE_SECRET =
+  'billing-test-only-tingee-webhook-secret-012345';
+
+export function signTingeeWebhookRequest(
+  payload: Record<string, unknown> | string,
+  options?: {
+    secretToken?: string;
+    at?: Date;
+    eventId?: string;
+  },
+): {
+  rawBody: string;
+  timestamp: string;
+  signature: string;
+  headers: Record<string, string>;
+} {
+  const rawBody =
+    typeof payload === 'string' ? payload : JSON.stringify(payload);
+  const timestamp = formatTingeeRequestTimestamp(options?.at ?? new Date());
+  const signature = computeTingeeSignature(
+    options?.secretToken ?? TEST_TINGEE_SECRET,
+    timestamp,
+    rawBody,
+  );
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'x-request-timestamp': timestamp,
+    'x-signature': signature,
+  };
+  if (options?.eventId) {
+    headers['x-request-id'] = options.eventId;
+  }
+  return { rawBody, timestamp, signature, headers };
+}
 
 export const MATCHING_SERVICE_HEADERS = {
   'x-internal-service-name': 'matching-service',
@@ -71,8 +130,18 @@ export function buildTestConfig(
       `catalog-service:${TEST_CATALOG_SVC_TOKEN}`,
       `reminder-service:${TEST_REMINDER_SVC_TOKEN}`,
     ].join(','),
-    SEPAY_WEBHOOK_API_KEY: TEST_SEPAY_KEY,
-    PAYOS_CHECKSUM_KEY: TEST_PAYOS_KEY,
+    TINGEE_WEBHOOK_CLIENT_ID:
+      'TINGEE_WEBHOOK_CLIENT_ID' in extraEnv
+        ? extraEnv.TINGEE_WEBHOOK_CLIENT_ID
+        : 'TINGEE_CLIENT_ID' in extraEnv
+          ? extraEnv.TINGEE_CLIENT_ID
+          : TEST_TINGEE_CLIENT_ID,
+    TINGEE_WEBHOOK_SECRET_TOKEN:
+      'TINGEE_WEBHOOK_SECRET_TOKEN' in extraEnv
+        ? extraEnv.TINGEE_WEBHOOK_SECRET_TOKEN
+        : 'TINGEE_SECRET_TOKEN' in extraEnv
+          ? extraEnv.TINGEE_SECRET_TOKEN
+          : TEST_TINGEE_SECRET,
     ...extraEnv,
   };
   return new ConfigService<BillingConfig, true>({
@@ -5235,7 +5304,7 @@ export function createInMemoryWalletDataSource(
           expires_at: expiresAt,
           auto_renew: autoRenew,
           next_billing_at: nextBillingAt,
-          preferred_provider: params[4] ? String(params[4]) : 'SEPAY',
+          preferred_provider: params[4] ? String(params[4]) : 'TINGEE',
           renewal_metadata: parsedMeta,
           cancelled_at: null,
           created_at: startedAt,
@@ -5640,6 +5709,28 @@ export function createInMemoryWalletDataSource(
           foundSub.renewal_metadata = meta;
           foundSub.updated_at =
             params[1] instanceof Date ? params[1] : new Date(String(params[1]));
+        } else if (
+          foundSub &&
+          normalized.includes(
+            'SET started_at = $2, expires_at = $3, next_billing_at = $3',
+          )
+        ) {
+          foundSub.started_at =
+            params[1] instanceof Date ? params[1] : new Date(String(params[1]));
+          const nextDue =
+            params[2] instanceof Date ? params[2] : new Date(String(params[2]));
+          foundSub.expires_at = nextDue;
+          foundSub.next_billing_at = nextDue;
+          if (params[3] !== undefined && params[3] !== null) {
+            const incomingMeta =
+              typeof params[3] === 'string'
+                ? (JSON.parse(params[3]) as Record<string, unknown>)
+                : (params[3] as Record<string, unknown>);
+            foundSub.renewal_metadata = {
+              ...(foundSub.renewal_metadata ?? {}),
+              ...incomingMeta,
+            };
+          }
         }
         return Promise.resolve([]);
       }
@@ -10776,7 +10867,7 @@ export async function createBillingTestApp(options: {
     const swaggerBuilder = new DocumentBuilder()
       .setTitle('GiftMatch — SVC-5: Billing & Gift Coin Service API')
       .setDescription(
-        'Microservice M09 (Thanh toán gói Subscription VietQR SePay/PayOS/Tingee) & M10 (Ví Gift Coin)',
+        'Microservice M09 (Thanh toán gói Subscription VietQR & Direct Debit Tingee) & M10 (Ví Gift Coin & Chi hộ tự động Tingee)',
       )
       .setVersion('1.0.0')
       .addBearerAuth({
@@ -10817,7 +10908,7 @@ export function bearer(
 export const USER_7 = { id: 7, role: { id: 2 }, sessionId: 1 };
 export const ADMIN_1 = { id: 1, role: { id: 1 }, sessionId: 2 };
 
-/** "YYYY-MM-DD HH:mm:ss" theo giờ Việt Nam (định dạng timestamp SePay/PayOS). */
+/** "YYYY-MM-DD HH:mm:ss" theo giờ Việt Nam (UTC+7). */
 export function vietnamNow(offsetSeconds = 0): string {
   return new Date(Date.now() + offsetSeconds * 1000 + 7 * 3600 * 1000)
     .toISOString()

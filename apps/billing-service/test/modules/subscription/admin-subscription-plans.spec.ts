@@ -9,13 +9,12 @@ import {
   createBillingTestApp,
   createInMemoryWalletDataSource,
   DEFAULT_SIM_PLANS,
+  signTingeeWebhookRequest,
   SimDirectDebitMandateRow,
   SimPlanRow,
   TEST_JWT_SECRET,
-  TEST_SEPAY_KEY,
   USER_7,
   USER_SERVICE_HEADERS,
-  vietnamNow,
 } from '../../billing-test-app';
 import { SubscriptionModule } from '../../../src/modules/subscription/subscription.module';
 
@@ -441,7 +440,7 @@ describe('Admin Subscription Plans CRUD, Pricing/Version/EffectiveAt & Snapshot 
       .send({
         planCode: 'PLUS_MONTHLY',
         paymentMethod: 'BANK_TRANSFER',
-        provider: 'SEPAY',
+        provider: 'TINGEE',
       })
       .expect(201);
 
@@ -456,20 +455,25 @@ describe('Admin Subscription Plans CRUD, Pricing/Version/EffectiveAt & Snapshot 
       .send({
         planCode: 'PLUS_MONTHLY',
         paymentMethod: 'BANK_TRANSFER',
-        provider: 'SEPAY',
+        provider: 'TINGEE',
       })
       .expect(201);
 
+    const signedPaid = signTingeeWebhookRequest(
+      {
+        orderCode: String(paidCheckout.body.orderCode),
+        amountPaid: 49000,
+        currency: 'VND',
+        providerTxId: 'FT-USER2-INITIAL-49K',
+        paymentStatus: 'SUCCESS',
+        code: '00',
+      },
+      { eventId: 'evt-8801' },
+    );
     await request(server)
       .post('/api/v1/payments/webhook')
-      .set('Authorization', `Apikey ${TEST_SEPAY_KEY}`)
-      .send({
-        id: 8801,
-        transactionDate: vietnamNow(-1),
-        orderCode: paidCheckout.body.orderCode,
-        amountPaid: 49000,
-        providerTxId: 'FT-USER2-INITIAL-49K',
-      })
+      .set(signedPaid.headers)
+      .send(signedPaid.rawBody)
       .expect(200);
 
     // 3. Admin increases PLUS_MONTHLY price from 49,000 VND to 79,000 VND and changes name & maxRecipients (50 -> 80)
