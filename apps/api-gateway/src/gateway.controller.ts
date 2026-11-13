@@ -121,6 +121,34 @@ export class GatewayController {
       defaultBaseUrl: 'http://localhost:3005',
       requiresJwt: false,
     },
+    {
+      prefix: '/api/v1/videos',
+      serviceName: 'billing-service',
+      baseUrlEnv: 'BILLING_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3005',
+      requiresJwt: false,
+    },
+    {
+      prefix: '/api/v1/referrals',
+      serviceName: 'billing-service',
+      baseUrlEnv: 'BILLING_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3005',
+      requiresJwt: false,
+    },
+    {
+      prefix: '/api/v1/vouchers',
+      serviceName: 'billing-service',
+      baseUrlEnv: 'BILLING_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3005',
+      requiresJwt: false,
+    },
+    {
+      prefix: '/api/v1/admin',
+      serviceName: 'billing-service',
+      baseUrlEnv: 'BILLING_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3005',
+      requiresJwt: true,
+    },
   ];
 
   constructor(

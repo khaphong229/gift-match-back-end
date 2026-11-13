@@ -743,8 +743,12 @@ describe('[FINAL VERIFICATION — PROMPT 40] API Catalog, OpenAPI Swagger, Scope
       billingPrefixes.push(match[1]);
     }
     expect(billingPrefixes.sort()).toEqual([
+      '/api/v1/admin',
       '/api/v1/payments',
+      '/api/v1/referrals',
       '/api/v1/subscriptions',
+      '/api/v1/videos',
+      '/api/v1/vouchers',
       '/api/v1/wallet',
     ]);
 
@@ -771,9 +775,9 @@ describe('[FINAL VERIFICATION — PROMPT 40] API Catalog, OpenAPI Swagger, Scope
     }
 
     expect(healthRoutes).toBe(1);
-    expect(routedByGatewayPrefix).toBe(43);
-    expect(missingClientRoutes).toBe(11); // /videos/* (4) + /referrals/* (3) + /vouchers/* (4)
-    expect(missingAdminRoutes).toBe(50); // /admin/*
+    expect(routedByGatewayPrefix).toBe(104);
+    expect(missingClientRoutes).toBe(0);
+    expect(missingAdminRoutes).toBe(0);
     expect(internalOnlyRoutes).toBe(2); // /internal/subscriptions/renew + /internal/referrals/eligible-event
     expect(
       healthRoutes +
