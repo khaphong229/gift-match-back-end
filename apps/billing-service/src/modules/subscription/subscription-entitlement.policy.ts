@@ -9,7 +9,22 @@ import {
 export const SUBSCRIPTION_TIERS = ['FREE', 'PLUS', 'PRO'] as const;
 export type SubscriptionTier = (typeof SUBSCRIPTION_TIERS)[number];
 
-export const KNOWN_PLAN_CODES = ['FREE', 'PLUS_MONTHLY', 'PRO_YEARLY'] as const;
+/**
+ * Gói trả phí chuẩn hóa duy nhất cho luồng tạo/cập nhật mới của Admin:
+ * chỉ có hạng `PRO` với 2 chu kỳ Gói Tháng (`MONTHLY` / 30 ngày) & Gói Năm (`YEARLY` / 365 ngày).
+ * (`PLUS` chỉ giữ trong `SUBSCRIPTION_TIERS` để đọc snapshot giao dịch lịch sử.)
+ */
+export const ADMIN_ALLOWED_PAID_TIERS = ['PRO'] as const;
+export type AdminAllowedPaidTier = (typeof ADMIN_ALLOWED_PAID_TIERS)[number];
+
+export const ADMIN_ALLOWED_PAID_CYCLE_DAYS = [30, 365] as const;
+
+export const KNOWN_PLAN_CODES = [
+  'FREE',
+  'PRO_MONTHLY',
+  'PRO_YEARLY',
+  'PLUS_MONTHLY',
+] as const;
 export type KnownPlanCode = (typeof KNOWN_PLAN_CODES)[number];
 
 export interface SubscriptionPlanFeatures {
@@ -78,8 +93,9 @@ export interface MaskedMandateView {
 export const PLAN_CODE_TO_TIER_MAP: Readonly<Record<string, SubscriptionTier>> =
   Object.freeze({
     FREE: 'FREE',
-    PLUS_MONTHLY: 'PLUS',
+    PRO_MONTHLY: 'PRO',
     PRO_YEARLY: 'PRO',
+    PLUS_MONTHLY: 'PLUS',
   });
 
 /**

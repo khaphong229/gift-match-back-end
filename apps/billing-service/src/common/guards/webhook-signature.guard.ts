@@ -12,6 +12,7 @@ import {
   TINGEE_HEADER_CLIENT_ID,
   TINGEE_HEADER_SIGNATURE,
   TINGEE_HEADER_TIMESTAMP,
+  TINGEE_HEADER_WEBHOOK_TYPE,
 } from '../../modules/tingee/tingee.types';
 import {
   BILLING_WEBHOOK_KEY,
@@ -20,7 +21,12 @@ import {
 import { extractRawBodyText } from '../http/raw-body.util';
 import { BillingRequest, WebhookProvider } from './billing-request.type';
 import { authError, isLoopbackAddress, readHeader } from './guard.util';
-import { sha256Hex, verifyTingeeWebhook } from './webhook-verifiers';
+import {
+  sha256Hex,
+  TINGEE_URL_VALIDATION_MAX_BODY_BYTES,
+  verifyTingeeUrlValidation,
+  verifyTingeeWebhook,
+} from './webhook-verifiers';
 
 export const LEGACY_MOCK_WEBHOOK_HEADER = 'x-legacy-mock-webhook';
 export const TINGEE_HEADER_REQUEST_ID = 'x-request-id';
@@ -44,6 +50,9 @@ export class WebhookSignatureGuard implements CanActivate {
 
   canActivate(context: ExecutionContext): boolean {
     const request = context.switchToHttp().getRequest<BillingRequest>();
+    request.billingWebhook = undefined;
+    request.billingWebhookUrlValidation = undefined;
+
     const security = this.configService.get('security', { infer: true });
     const appCfg = this.configService.get('app', { infer: true });
     const tingeeCfg = this.configService.get('tingee', { infer: true });
@@ -87,6 +96,10 @@ export class WebhookSignatureGuard implements CanActivate {
       request.headers,
       TINGEE_HEADER_REQUEST_ID,
     );
+    const tingeeWebhookType = readHeader(
+      request.headers,
+      TINGEE_HEADER_WEBHOOK_TYPE,
+    );
     const legacyMockHeader = readHeader(
       request.headers,
       LEGACY_MOCK_WEBHOOK_HEADER,
@@ -106,6 +119,68 @@ export class WebhookSignatureGuard implements CanActivate {
         'WEBHOOK_SIGNATURE_MISSING',
         'Webhook public không chấp nhận JWT USER; bắt buộc chữ ký HMAC-SHA512 của Tingee.',
       );
+    }
+
+    // Xử lý challenge xác thực URL webhook của Tingee (`webhook-type: url-validation` / `event: "url-validation"`):
+    // Tính `encryptedToken = HMAC-SHA256(webhookSecretToken, plainToken)` và chặn không cho đi vào xử lý giao dịch.
+    if (selector === 'TINGEE' || selector === 'AUTO') {
+      const queryRecord =
+        typeof request.query === 'object' && request.query !== null
+          ? (request.query as Record<string, unknown>)
+          : null;
+      const queryPlainToken =
+        typeof queryRecord?.plainToken === 'string'
+          ? queryRecord.plainToken
+          : undefined;
+      const verifySecretToken =
+        webhook.tingeeWebhookVerifySecretToken ??
+        webhook.tingeeWebhookSecretToken ??
+        tingeeCfg?.secretToken ??
+        null;
+
+      const urlValidation = verifyTingeeUrlValidation(
+        {
+          webhookType: tingeeWebhookType,
+          queryPlainToken,
+        },
+        rawBodyText,
+        body,
+        {
+          secretToken: verifySecretToken,
+          verifyClientId: webhook.tingeeWebhookVerifyClientId ?? null,
+        },
+      );
+
+      if (urlValidation.isUrlValidation) {
+        if (
+          (Number.isFinite(declaredLength) &&
+            declaredLength > TINGEE_URL_VALIDATION_MAX_BODY_BYTES) ||
+          measuredLength > TINGEE_URL_VALIDATION_MAX_BODY_BYTES
+        ) {
+          throw authError(
+            HttpStatus.PAYLOAD_TOO_LARGE,
+            'WEBHOOK_PAYLOAD_TOO_LARGE',
+            'Payload xác thực URL webhook vượt quá giới hạn 16 KB của Tingee.',
+          );
+        }
+        if (!urlValidation.ok) {
+          this.logger.warn(
+            `Từ chối challenge url-validation webhook Tingee: ${urlValidation.reason}`,
+          );
+          const status =
+            urlValidation.reason === 'WEBHOOK_PAYLOAD_INVALID' ||
+            urlValidation.reason === 'WEBHOOK_MERCHANT_MISMATCH'
+              ? HttpStatus.BAD_REQUEST
+              : HttpStatus.UNAUTHORIZED;
+          throw authError(
+            status,
+            urlValidation.reason,
+            'Yêu cầu xác thực URL webhook Tingee không hợp lệ.',
+          );
+        }
+        request.billingWebhookUrlValidation = urlValidation.response;
+        return true;
+      }
     }
 
     let provider: WebhookProvider | null = null;

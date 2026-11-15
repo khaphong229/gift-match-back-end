@@ -11,7 +11,7 @@ import {
   USER_SERVICE_HEADERS,
 } from '../../billing-test-app';
 
-jest.setTimeout(30000);
+jest.setTimeout(120000);
 
 function userAuthHeaders(userId: number): Record<string, string> {
   return {

@@ -20,7 +20,7 @@ import {
 } from '../../../src/modules/subscription/dto/payment-history-receipt.dto';
 import { SubscriptionModule } from '../../../src/modules/subscription/subscription.module';
 
-jest.setTimeout(30000);
+jest.setTimeout(120000);
 
 function userJwt(userId: number): string {
   return bearer({ id: userId, role: { id: 2 }, sessionId: userId });

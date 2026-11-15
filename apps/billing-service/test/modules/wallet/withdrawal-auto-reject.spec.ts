@@ -209,13 +209,13 @@ describe('AdminWithdrawalController (Prompt 30: Auto-Reject Expired Pending With
     await request(httpServer)
       .post(`/api/v1/admin/withdrawals/${wApproved}/approve`)
       .set('Authorization', bearer(ADMIN_1))
-      .send({ reason: 'Duyệt đơn wApproved' })
+      .send({ reason: 'Duyệt đơn wApproved', skipAutoPayout: true })
       .expect(200);
 
     await request(httpServer)
       .post(`/api/v1/admin/withdrawals/${wProcessing}/approve`)
       .set('Authorization', bearer(ADMIN_1))
-      .send({ reason: 'Duyệt đơn wProcessing' })
+      .send({ reason: 'Duyệt đơn wProcessing', skipAutoPayout: true })
       .expect(200);
     await request(httpServer)
       .post(`/api/v1/admin/withdrawals/${wProcessing}/start-payout`)
@@ -226,7 +226,7 @@ describe('AdminWithdrawalController (Prompt 30: Auto-Reject Expired Pending With
     await request(httpServer)
       .post(`/api/v1/admin/withdrawals/${wPaid}/approve`)
       .set('Authorization', bearer(ADMIN_1))
-      .send({ reason: 'Duyệt đơn wPaid' })
+      .send({ reason: 'Duyệt đơn wPaid', skipAutoPayout: true })
       .expect(200);
     await request(httpServer)
       .post(`/api/v1/admin/withdrawals/${wPaid}/start-payout`)
@@ -474,7 +474,7 @@ describe('AdminWithdrawalController (Prompt 30: Auto-Reject Expired Pending With
     const lateApproveRes = await request(httpServer)
       .post(`/api/v1/admin/withdrawals/${wRaceReject}/approve`)
       .set('Authorization', bearer(ADMIN_1))
-      .send({ reason: 'Cố duyệt sau khi đã bị từ chối' })
+      .send({ reason: 'Cố duyệt sau khi đã bị từ chối', skipAutoPayout: true })
       .expect(409);
     expect(lateApproveRes.body.errorCode).toBe(
       'INVALID_WITHDRAWAL_STATE_TRANSITION',

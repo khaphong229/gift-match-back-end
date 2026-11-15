@@ -210,7 +210,28 @@ describe('AdminWithdrawalController (Prompt 29: Admin Withdrawal Approve/Reject/
       'INVALID_WITHDRAWAL_STATE_TRANSITION',
     );
 
-    // 4. Kiểm tra expectedStatus và expectedVersion sai sẽ bị từ chối 409
+    // 4. Fail-closed khi chưa cấu hình Tingee Payout mà gọi approve mặc định (không truyền skipAutoPayout=true)
+    const unconfiguredAutoPayout = await request(httpServer)
+      .post(`/api/v1/admin/withdrawals/${withdrawalId}/approve`)
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        reason: 'Duyệt chi hộ tự động khi chưa cấu hình Tingee Payout',
+        expectedStatus: 'PENDING',
+        expectedVersion: 1,
+      })
+      .expect(503);
+    expect(unconfiguredAutoPayout.body.errorCode).toBe(
+      'TINGEE_PAYOUT_NOT_CONFIGURED',
+    );
+
+    const stillPendingAfter503 = await request(httpServer)
+      .get(`/api/v1/admin/withdrawals/${withdrawalId}`)
+      .set('Authorization', bearer(ADMIN_1))
+      .expect(200);
+    expect(stillPendingAfter503.body.status).toBe('PENDING');
+    expect(stillPendingAfter503.body.version).toBe(1);
+
+    // Kiểm tra expectedStatus và expectedVersion sai sẽ bị từ chối 409
     const wrongExpectedVersion = await request(httpServer)
       .post(`/api/v1/admin/withdrawals/${withdrawalId}/approve`)
       .set('Authorization', bearer(ADMIN_1))
@@ -218,6 +239,7 @@ describe('AdminWithdrawalController (Prompt 29: Admin Withdrawal Approve/Reject/
         reason: 'Sai version',
         expectedStatus: 'PENDING',
         expectedVersion: 99,
+        skipAutoPayout: true,
       })
       .expect(409);
     expect(wrongExpectedVersion.body.errorCode).toBe(
@@ -238,6 +260,7 @@ describe('AdminWithdrawalController (Prompt 29: Admin Withdrawal Approve/Reject/
           reason: 'Admin A duyệt đồng thời',
           expectedStatus: 'PENDING',
           expectedVersion: 1,
+          skipAutoPayout: true,
         }),
       request(httpServer)
         .post(`/api/v1/admin/withdrawals/${raceWithdrawalId}/reject`)
@@ -294,6 +317,7 @@ describe('AdminWithdrawalController (Prompt 29: Admin Withdrawal Approve/Reject/
         reason: 'Hợp lệ, duyệt chi trả.',
         expectedStatus: 'PENDING',
         expectedVersion: 1,
+        skipAutoPayout: true,
       })
       .expect(200);
     expect(approveRes.body.status).toBe('APPROVED');
@@ -371,7 +395,7 @@ describe('AdminWithdrawalController (Prompt 29: Admin Withdrawal Approve/Reject/
     await request(httpServer)
       .post(`/api/v1/admin/withdrawals/${withdrawalId}/approve`)
       .set('Authorization', bearer(ADMIN_1))
-      .send({ reason: 'Duyệt' })
+      .send({ reason: 'Duyệt', skipAutoPayout: true })
       .expect(200);
 
     await request(httpServer)
@@ -448,7 +472,7 @@ describe('AdminWithdrawalController (Prompt 29: Admin Withdrawal Approve/Reject/
     await request(httpServer)
       .post(`/api/v1/admin/withdrawals/${withdrawalId}/approve`)
       .set('Authorization', bearer(ADMIN_1))
-      .send({ reason: 'Duyệt lệnh rút 120 Coin' })
+      .send({ reason: 'Duyệt lệnh rút 120 Coin', skipAutoPayout: true })
       .expect(200);
 
     await request(httpServer)
@@ -527,7 +551,7 @@ describe('AdminWithdrawalController (Prompt 29: Admin Withdrawal Approve/Reject/
       await request(httpServer)
         .post(`/api/v1/admin/withdrawals/${id}/approve`)
         .set('Authorization', bearer(ADMIN_1))
-        .send({ reason: 'Duyệt' })
+        .send({ reason: 'Duyệt', skipAutoPayout: true })
         .expect(200);
 
       await request(httpServer)

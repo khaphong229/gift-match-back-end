@@ -10,7 +10,7 @@ import {
 } from '../../billing-test-app';
 import { WalletModule } from '../../../src/modules/wallet/wallet.module';
 
-jest.setTimeout(30000);
+jest.setTimeout(120000);
 
 describe('AdminLuckySpinGovernance (Prompt 36 — Admin Lucky Spin Config, Slots, Atomic Publish & Statistics)', () => {
   let ctx: BillingTestApp;

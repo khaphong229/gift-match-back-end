@@ -1,9 +1,14 @@
 import { createHash } from 'node:crypto';
 import { TingeeSecret } from '../../config/tingee-config.type';
 import {
+  computeTingeeUrlValidationToken,
   formatTingeeRequestTimestamp,
   verifyTingeeSignature,
 } from '../../modules/tingee/tingee-signer';
+import {
+  TINGEE_WEBHOOK_TYPE_URL_VALIDATION,
+  TingeeUrlValidationResponse,
+} from '../../modules/tingee/tingee.types';
 import { constantTimeEqualString } from './guard.util';
 
 /**
@@ -230,5 +235,196 @@ export function verifyTingeeWebhook(
     payloadHash: sha256Hex(rawBodyText),
     merchantId: config.clientId,
     parsedBody: payload,
+  };
+}
+
+/** Giới hạn kích thước body tối đa cho request `url-validation` theo tài liệu Tingee (16 KB). */
+export const TINGEE_URL_VALIDATION_MAX_BODY_BYTES = 16 * 1024;
+export const TINGEE_PLAIN_TOKEN_MAX_LENGTH = 512;
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
+
+export interface TingeeUrlValidationHeaders {
+  webhookType?: string;
+  queryPlainToken?: string;
+}
+
+export interface TingeeUrlValidationVerifyConfig {
+  secretToken: TingeeSecret | string | null;
+  verifyClientId?: string | null;
+}
+
+export type TingeeUrlValidationCheckResult =
+  | { isUrlValidation: false }
+  | {
+      isUrlValidation: true;
+      ok: true;
+      response: TingeeUrlValidationResponse;
+    }
+  | {
+      isUrlValidation: true;
+      ok: false;
+      reason: WebhookVerifyFailure;
+    };
+
+function hasUsableSecret(
+  secret: TingeeSecret | string | null | undefined,
+): secret is TingeeSecret | string {
+  if (!secret) {
+    return false;
+  }
+  if (typeof secret === 'string') {
+    return secret.trim().length > 0;
+  }
+  return secret.length > 0;
+}
+
+/**
+ * Xác thực challenge URL webhook Tingee (`webhook-type: url-validation` / `event: "url-validation"`):
+ * - Tính `encryptedToken = HMAC-SHA256(secretToken, plainToken)` dạng hex thường.
+ * - Fail-closed nếu chưa cấu hình Webhook Secret Token hoặc `plainToken` thiếu/sai định dạng.
+ * - Chỉ nhận diện đúng challenge `url-validation`; mọi webhook giao dịch tiếp tục đi qua `verifyTingeeWebhook` (`HMAC-SHA512`).
+ */
+export function verifyTingeeUrlValidation(
+  headers: TingeeUrlValidationHeaders,
+  rawBodyText: string | null,
+  body: unknown,
+  config: TingeeUrlValidationVerifyConfig | null | undefined,
+): TingeeUrlValidationCheckResult {
+  const rawWebhookType = headers.webhookType?.trim();
+  const normalizedWebhookType = rawWebhookType?.toLowerCase();
+  const hasUrlValidationHeader =
+    normalizedWebhookType === TINGEE_WEBHOOK_TYPE_URL_VALIDATION;
+
+  let payload: Record<string, unknown> | null = null;
+  const bodyRecord = asRecord(body);
+
+  if (rawBodyText !== null && rawBodyText.trim() !== '') {
+    let parsedRaw: unknown = null;
+    try {
+      parsedRaw = JSON.parse(rawBodyText);
+    } catch {
+      return hasUrlValidationHeader
+        ? {
+            isUrlValidation: true,
+            ok: false,
+            reason: 'WEBHOOK_PAYLOAD_INVALID',
+          }
+        : { isUrlValidation: false };
+    }
+    payload = asRecord(parsedRaw);
+    if (!payload) {
+      return hasUrlValidationHeader
+        ? {
+            isUrlValidation: true,
+            ok: false,
+            reason: 'WEBHOOK_PAYLOAD_INVALID',
+          }
+        : { isUrlValidation: false };
+    }
+  } else {
+    payload = bodyRecord;
+  }
+
+  const rawEvent = payload?.event;
+  const hasUrlValidationEvent =
+    typeof rawEvent === 'string' &&
+    rawEvent.trim() === TINGEE_WEBHOOK_TYPE_URL_VALIDATION;
+
+  if (!hasUrlValidationHeader && !hasUrlValidationEvent) {
+    return { isUrlValidation: false };
+  }
+
+  if (
+    rawWebhookType !== undefined &&
+    rawWebhookType !== '' &&
+    !hasUrlValidationHeader
+  ) {
+    return {
+      isUrlValidation: true,
+      ok: false,
+      reason: 'WEBHOOK_PAYLOAD_INVALID',
+    };
+  }
+
+  if (
+    payload !== null &&
+    payload.event !== undefined &&
+    payload.event !== TINGEE_WEBHOOK_TYPE_URL_VALIDATION
+  ) {
+    return {
+      isUrlValidation: true,
+      ok: false,
+      reason: 'WEBHOOK_PAYLOAD_INVALID',
+    };
+  }
+
+  if (
+    payload !== null &&
+    bodyRecord !== null &&
+    Object.keys(bodyRecord).length > 0 &&
+    JSON.stringify(bodyRecord) !== JSON.stringify(payload)
+  ) {
+    return {
+      isUrlValidation: true,
+      ok: false,
+      reason: 'WEBHOOK_PAYLOAD_INVALID',
+    };
+  }
+
+  const candidatePlainToken =
+    payload?.plainToken !== undefined
+      ? payload.plainToken
+      : hasUrlValidationHeader
+        ? headers.queryPlainToken
+        : undefined;
+
+  if (
+    typeof candidatePlainToken !== 'string' ||
+    candidatePlainToken.length === 0 ||
+    candidatePlainToken.length > TINGEE_PLAIN_TOKEN_MAX_LENGTH ||
+    candidatePlainToken.trim() !== candidatePlainToken ||
+    CONTROL_CHAR_PATTERN.test(candidatePlainToken)
+  ) {
+    return {
+      isUrlValidation: true,
+      ok: false,
+      reason: 'WEBHOOK_PAYLOAD_INVALID',
+    };
+  }
+
+  if (!config || !hasUsableSecret(config.secretToken)) {
+    return {
+      isUrlValidation: true,
+      ok: false,
+      reason: 'WEBHOOK_PROVIDER_NOT_CONFIGURED',
+    };
+  }
+
+  const expectedVerifyClientId = config.verifyClientId?.trim() || null;
+  const payloadClientId = readOptionalString(payload, 'clientId');
+  if (
+    expectedVerifyClientId !== null &&
+    payloadClientId !== null &&
+    !constantTimeEqualString(payloadClientId, expectedVerifyClientId)
+  ) {
+    return {
+      isUrlValidation: true,
+      ok: false,
+      reason: 'WEBHOOK_MERCHANT_MISMATCH',
+    };
+  }
+
+  const encryptedToken = computeTingeeUrlValidationToken(
+    config.secretToken,
+    candidatePlainToken,
+  );
+
+  return {
+    isUrlValidation: true,
+    ok: true,
+    response: {
+      plainToken: candidatePlainToken,
+      encryptedToken,
+    },
   };
 }

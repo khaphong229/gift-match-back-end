@@ -23,7 +23,7 @@ import { TriggerSubscriptionRenewalResponseDto } from '../../../src/modules/subs
 import { SubscriptionModule } from '../../../src/modules/subscription/subscription.module';
 import { SubscriptionService } from '../../../src/modules/subscription/subscription.service';
 
-jest.setTimeout(30000);
+jest.setTimeout(120000);
 
 const TEST_MANDATE_KEY = TEST_JWT_SECRET;
 

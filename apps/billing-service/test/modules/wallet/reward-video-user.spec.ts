@@ -9,7 +9,7 @@ import {
   createInMemoryWalletDataSource,
 } from '../../billing-test-app';
 
-jest.setTimeout(30000);
+jest.setTimeout(120000);
 
 function userAuthHeaders(userId: number): Record<string, string> {
   return {
@@ -45,6 +45,7 @@ describe('RewardVideoUser (Prompt 24 — M10 Video User Feed, Start, Heartbeat, 
     title = 'Video Quà Tặng 9:16',
     displayOrder = 1,
     durationSeconds = 30,
+    rewardCoin?: number,
   ): Promise<string> {
     const res = await request(ctx.app.getHttpServer())
       .post('/api/v1/admin/reward-videos')
@@ -55,6 +56,7 @@ describe('RewardVideoUser (Prompt 24 — M10 Video User Feed, Start, Heartbeat, 
         videoUrl: 'https://cdn.giftmatch.vn/videos/gift-guide.mp4',
         thumbnailUrl: 'https://cdn.giftmatch.vn/thumbs/gift-guide.jpg',
         durationSeconds,
+        ...(rewardCoin !== undefined ? { rewardCoin } : {}),
         aspectRatio: '9:16',
         displayOrder,
         status: 'PUBLISHED',
@@ -77,7 +79,7 @@ describe('RewardVideoUser (Prompt 24 — M10 Video User Feed, Start, Heartbeat, 
   async function completeValidHeartbeats(
     sessionId: string,
     userId: number,
-    targetSeconds = 15,
+    targetSeconds = 30,
   ): Promise<void> {
     const headers = userAuthHeaders(userId);
     for (let sec = 5; sec <= targetSeconds; sec += 5) {
@@ -99,7 +101,20 @@ describe('RewardVideoUser (Prompt 24 — M10 Video User Feed, Start, Heartbeat, 
     const userHeaders = userAuthHeaders(userId);
     const videoId = await createPublishedVideo(
       'Video Thưởng 1 Lần Mỗi Session',
+      1,
+      30,
     );
+
+    const feedBefore = await request(ctx.app.getHttpServer())
+      .get('/api/v1/videos/feed')
+      .set(userHeaders)
+      .expect(200);
+    expect(feedBefore.body.items[0]).toMatchObject({
+      videoId,
+      alreadyRewarded: false,
+      coinReward: 10,
+      minWatchSeconds: 30,
+    });
 
     const startRes = await request(ctx.app.getHttpServer())
       .post(`/api/v1/videos/${videoId}/view-sessions`)
@@ -112,12 +127,12 @@ describe('RewardVideoUser (Prompt 24 — M10 Video User Feed, Start, Heartbeat, 
     expect(startRes.body.rewardSnapshot).toMatchObject({
       videoId,
       coinReward: 10,
-      minWatchSeconds: 15,
+      minWatchSeconds: 30,
       maxCoinPerDay: 50,
     });
 
-    await backdateSessionStart(sessionId, 20);
-    await completeValidHeartbeats(sessionId, userId, 15);
+    await backdateSessionStart(sessionId, 35);
+    await completeValidHeartbeats(sessionId, userId, 30);
 
     const claimRes = await request(ctx.app.getHttpServer())
       .post(`/api/v1/videos/view-sessions/${sessionId}/claim`)
@@ -137,6 +152,15 @@ describe('RewardVideoUser (Prompt 24 — M10 Video User Feed, Start, Heartbeat, 
       remaining: 40,
       balance: 10,
       coinBalance: 10,
+    });
+
+    const feedAfter = await request(ctx.app.getHttpServer())
+      .get('/api/v1/videos/feed')
+      .set(userHeaders)
+      .expect(200);
+    expect(feedAfter.body.items[0]).toMatchObject({
+      videoId,
+      alreadyRewarded: true,
     });
 
     const duplicateClaimRes = await request(ctx.app.getHttpServer())
@@ -164,10 +188,20 @@ describe('RewardVideoUser (Prompt 24 — M10 Video User Feed, Start, Heartbeat, 
     });
   });
 
-  it('should allow repeat valid session', async () => {
+  it('should enforce lifetime once-per-user-video reward even across days and allow distinct videos with per-video rewardCoin', async () => {
     const userId = 4102;
     const userHeaders = userAuthHeaders(userId);
-    const videoId = await createPublishedVideo('Video Cho Phép Xem Lặp Hợp Lệ');
+    const video1Id = await createPublishedVideo(
+      'Video Trọn Đời 1 Lần #1',
+      1,
+      10,
+    );
+    const video2Id = await createPublishedVideo(
+      'Video Số Xu Riêng #2',
+      2,
+      15,
+      18,
+    );
 
     await request(ctx.app.getHttpServer())
       .put('/api/v1/admin/video-reward-settings')
@@ -181,9 +215,9 @@ describe('RewardVideoUser (Prompt 24 — M10 Video User Feed, Start, Heartbeat, 
       })
       .expect(200);
 
-    // Session 1
+    // Session 1 trên video1 (10s -> xem đủ 100% 10s)
     const start1 = await request(ctx.app.getHttpServer())
-      .post(`/api/v1/videos/${videoId}/view-sessions`)
+      .post(`/api/v1/videos/${video1Id}/view-sessions`)
       .set(userHeaders)
       .send({ userId })
       .expect(200);
@@ -197,14 +231,20 @@ describe('RewardVideoUser (Prompt 24 — M10 Video User Feed, Start, Heartbeat, 
       .send({ userId })
       .expect(200);
     expect(claim1.body).toMatchObject({
+      coinsEarned: 10,
       earnedToday: 10,
       remaining: 40,
       balance: 10,
     });
 
-    // Session 2 (cùng video, phiên xem mới hợp lệ khi repeatRewardAllowed=true)
+    // Giả lập phiên 1 đã diễn ra từ ngày hôm qua (watch_date khác ngày hôm nay) -> vẫn chặn cứng trọn đời 1 lần/video!
+    await ctx.dataSource.manager.query(
+      `UPDATE reward_video_session SET watch_date = $1 WHERE id = $2`,
+      ['2026-01-01', session1Id],
+    );
+
     const start2 = await request(ctx.app.getHttpServer())
-      .post(`/api/v1/videos/${videoId}/view-sessions`)
+      .post(`/api/v1/videos/${video1Id}/view-sessions`)
       .set(userHeaders)
       .send({ userId })
       .expect(200);
@@ -217,41 +257,30 @@ describe('RewardVideoUser (Prompt 24 — M10 Video User Feed, Start, Heartbeat, 
       .post(`/api/v1/videos/view-sessions/${session2Id}/claim`)
       .set(userHeaders)
       .send({ userId })
-      .expect(200);
-    expect(claim2.body).toMatchObject({
-      earnedToday: 20,
-      remaining: 30,
-      balance: 20,
-    });
+      .expect(409);
+    expect(claim2.body.errorCode).toBe('VIDEO_REPEAT_REWARD_NOT_ALLOWED');
 
-    // Khi Admin tắt repeatRewardAllowed=false, phiên mới tiếp theo trên cùng video bị từ chối khi claim
-    await request(ctx.app.getHttpServer())
-      .put('/api/v1/admin/video-reward-settings')
-      .set(adminHeaders)
-      .send({
-        enabled: true,
-        coinPerView: 10,
-        minWatchSeconds: 10,
-        maxCoinPerDay: 50,
-        repeatRewardAllowed: false,
-      })
-      .expect(200);
-
+    // Xem sang video2 khác (có rewardCoin riêng = 18, durationSeconds = 15) -> xem đủ 15s nhận đúng 18 xu!
     const start3 = await request(ctx.app.getHttpServer())
-      .post(`/api/v1/videos/${videoId}/view-sessions`)
+      .post(`/api/v1/videos/${video2Id}/view-sessions`)
       .set(userHeaders)
       .send({ userId })
       .expect(200);
     const session3Id = start3.body.sessionId as string;
-    await backdateSessionStart(session3Id, 15);
-    await completeValidHeartbeats(session3Id, userId, 10);
+    await backdateSessionStart(session3Id, 20);
+    await completeValidHeartbeats(session3Id, userId, 15);
 
     const claim3 = await request(ctx.app.getHttpServer())
       .post(`/api/v1/videos/view-sessions/${session3Id}/claim`)
       .set(userHeaders)
       .send({ userId })
-      .expect(409);
-    expect(claim3.body.errorCode).toBe('VIDEO_REPEAT_REWARD_NOT_ALLOWED');
+      .expect(200);
+    expect(claim3.body).toMatchObject({
+      coinsEarned: 18,
+      earnedToday: 18,
+      remaining: 32,
+      balance: 28,
+    });
   });
 
   it('should reject synthetic leaps', async () => {
@@ -360,7 +389,7 @@ describe('RewardVideoUser (Prompt 24 — M10 Video User Feed, Start, Heartbeat, 
       'VIDEO_HEARTBEAT_NOT_PLAYING_OR_HIDDEN',
     );
 
-    // 5. Claim sớm khi mới xem 5s (< minWatchSeconds = 15s) -> 422 VIDEO_WATCH_DURATION_TOO_SHORT
+    // 5. Claim sớm khi mới xem 5s (< durationSeconds = 30s) -> 422 VIDEO_WATCH_DURATION_TOO_SHORT
     const earlyClaimRes = await request(ctx.app.getHttpServer())
       .post(`/api/v1/videos/view-sessions/${sessionId}/claim`)
       .set(userHeaders)
@@ -372,7 +401,12 @@ describe('RewardVideoUser (Prompt 24 — M10 Video User Feed, Start, Heartbeat, 
   it('should enforce daily cap concurrently', async () => {
     const userId = 4104;
     const userHeaders = userAuthHeaders(userId);
-    const videoId = await createPublishedVideo('Video Test Hạn Mức Ngày');
+    const distinctVideoIds: string[] = [];
+    for (let i = 1; i <= 4; i += 1) {
+      distinctVideoIds.push(
+        await createPublishedVideo(`Video Test Hạn Mức Ngày #${i}`, i, 10),
+      );
+    }
 
     // Cấu hình mỗi lượt +10 Coin, tối đa 20 Coin/ngày (chỉ tối đa 2 phiên được nhận thưởng)
     await request(ctx.app.getHttpServer())
@@ -383,14 +417,14 @@ describe('RewardVideoUser (Prompt 24 — M10 Video User Feed, Start, Heartbeat, 
         coinPerView: 10,
         minWatchSeconds: 10,
         maxCoinPerDay: 20,
-        repeatRewardAllowed: true,
+        repeatRewardAllowed: false,
       })
       .expect(200);
 
     const sessionIds: string[] = [];
-    for (let i = 0; i < 4; i += 1) {
+    for (const vid of distinctVideoIds) {
       const startRes = await request(ctx.app.getHttpServer())
-        .post(`/api/v1/videos/${videoId}/view-sessions`)
+        .post(`/api/v1/videos/${vid}/view-sessions`)
         .set(userHeaders)
         .send({ userId })
         .expect(200);

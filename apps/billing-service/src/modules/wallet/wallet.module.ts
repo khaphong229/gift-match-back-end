@@ -6,6 +6,11 @@ import { AdminLuckySpinController } from './admin-lucky-spin.controller';
 import { AdminRewardVideoController } from './admin-reward-video.controller';
 import { AdminVoucherController } from './admin-voucher.controller';
 import { AdminWithdrawalController } from './admin-withdrawal.controller';
+import {
+  CLOUDINARY_HTTP_TRANSPORT,
+  FetchCloudinaryHttpTransport,
+} from './cloudinary/cloudinary-http.transport';
+import { CloudinaryVideoService } from './cloudinary/cloudinary-video.service';
 import { CoinLedgerService } from './coin-ledger.service';
 import { RecipientCompletedConsumerAdapter } from './recipient-completed-consumer.adapter';
 import { ReferralController } from './referral.controller';
@@ -39,11 +44,17 @@ import { WalletService } from './wallet.service';
     CoinLedgerService,
     WalletRepository,
     RecipientCompletedConsumerAdapter,
+    {
+      provide: CLOUDINARY_HTTP_TRANSPORT,
+      useClass: FetchCloudinaryHttpTransport,
+    },
+    CloudinaryVideoService,
   ],
   exports: [
     WalletService,
     CoinLedgerService,
     RecipientCompletedConsumerAdapter,
+    CloudinaryVideoService,
   ],
 })
 export class WalletModule {}

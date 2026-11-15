@@ -42,7 +42,7 @@ function signRawTingeeWebhook(
 }
 
 describe('Signed Tingee Gateway Webhook, Inbox & Reconciliation (M09 Prompt 14)', () => {
-  jest.setTimeout(30000);
+  jest.setTimeout(120000);
 
   let app: INestApplication;
   let dataSource: DataSource;

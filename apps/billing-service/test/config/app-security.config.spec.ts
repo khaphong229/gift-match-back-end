@@ -72,4 +72,32 @@ describe('buildSecurityConfig', () => {
     expect(config.jwtSecret).toBe(strongSecret);
     expect(config.jwtSecretIsWeak).toBe(false);
   });
+
+  it('should accept a bare shared service token outside production with fallback to known services, while rejecting it in production', () => {
+    const devSharedToken = 'unit-test-only-shared-dev-token-0123456789ab';
+    const devConfig = buildSecurityConfig({
+      NODE_ENV: 'development',
+      BILLING_INTERNAL_SERVICE_TOKENS: devSharedToken,
+    });
+
+    expect(devConfig.serviceTokens.length).toBeGreaterThanOrEqual(4);
+    expect(devConfig.serviceTokens.map((s) => s.serviceName)).toEqual(
+      expect.arrayContaining(['user-service', 'matching-service']),
+    );
+
+    expect(() =>
+      buildSecurityConfig({
+        NODE_ENV: 'production',
+        AUTH_JWT_SECRET: strongSecret,
+        BILLING_INTERNAL_SERVICE_TOKENS: devSharedToken,
+      }),
+    ).toThrow(BillingConfigValidationError);
+
+    expect(() =>
+      buildSecurityConfig({
+        NODE_ENV: 'development',
+        BILLING_INTERNAL_SERVICE_TOKENS: `unknown-service:${devSharedToken}`,
+      }),
+    ).toThrow(BillingConfigValidationError);
+  });
 });

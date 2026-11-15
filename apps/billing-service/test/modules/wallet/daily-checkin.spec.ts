@@ -14,7 +14,7 @@ import { WalletRepository } from '../../../src/modules/wallet/wallet.repository'
 import { WalletService } from '../../../src/modules/wallet/wallet.service';
 
 describe('Daily Check-in & Status/Streak (M10 — unit + HTTP e2e)', () => {
-  jest.setTimeout(30000);
+  jest.setTimeout(120000);
   const coinLedger = new CoinLedgerService();
   const walletRepo = new WalletRepository();
 

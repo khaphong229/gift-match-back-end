@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Headers,
   HttpCode,
@@ -86,12 +87,20 @@ import {
   AdminUpdateSubscriptionPlanDto,
 } from './dto/admin-subscription-plan.dto';
 import {
+  AdminBankItemDto,
+  AdminBankListResponseDto,
+  AdminBulkUpsertBanksDto,
+  AdminBulkUpsertBanksResponseDto,
+  AdminCreateBankDto,
   AdminCreateDirectDebitBankDto,
+  AdminDeleteBankResponseDto,
   AdminDirectDebitBankItemDto,
   AdminDirectDebitBankListResponseDto,
+  AdminListBanksQueryDto,
   AdminListDirectDebitBanksQueryDto,
   AdminSyncDirectDebitBanksDto,
   AdminSyncDirectDebitBanksResponseDto,
+  AdminUpdateBankDto,
   AdminUpdateDirectDebitBankDto,
 } from './dto/admin-direct-debit-bank.dto';
 import {
@@ -575,7 +584,13 @@ export class PaymentWebhookController {
   handleTingeeGatewayWebhook(
     @Body() body: TingeeGatewayWebhookDto,
     @Req() req: BillingRequest,
-  ): Promise<TingeeGatewayWebhookResponseDto> {
+  ): Promise<
+    | TingeeGatewayWebhookResponseDto
+    | { plainToken: string; encryptedToken: string }
+  > {
+    if (req?.billingWebhookUrlValidation) {
+      return Promise.resolve(req.billingWebhookUrlValidation);
+    }
     return this.subscriptionService.handleTingeeGatewayWebhook(
       body,
       req.billingWebhook,
@@ -603,7 +618,13 @@ export class PaymentWebhookController {
   handleTingeeDirectDebitWebhook(
     @Body() body: TingeeDirectDebitWebhookDto,
     @Req() req: BillingRequest,
-  ): Promise<TingeeGatewayWebhookResponseDto> {
+  ): Promise<
+    | TingeeGatewayWebhookResponseDto
+    | { plainToken: string; encryptedToken: string }
+  > {
+    if (req?.billingWebhookUrlValidation) {
+      return Promise.resolve(req.billingWebhookUrlValidation);
+    }
     return this.subscriptionService.handleTingeeDirectDebitWebhook(
       body,
       req.billingWebhook,
@@ -615,14 +636,20 @@ export class PaymentWebhookController {
   @SignedWebhook('AUTO')
   @ApiOperation({
     summary:
-      'M09: Webhook thanh toán Tingee / VietQR tự động (HMAC-SHA512 trên raw body + timestamp UTC+7 hoặc UAT mock; tự động bóc tách mã đối soát GM... và đồng bộ sang SVC-1)',
+      'M09: Webhook thanh toán Tingee / VietQR tự động (hỗ trợ xác thực URL HMAC-SHA256 plainToken/encryptedToken và chữ ký giao dịch HMAC-SHA512 trên raw body + timestamp UTC+7)',
   })
   @ApiOkResponse({ type: TingeeGatewayWebhookResponseDto })
   @ApiResponse({ status: 400, description: 'ORDER_CODE_NOT_FOUND' })
   handlePaymentWebhook(
     @Body() body: TingeeGatewayWebhookDto,
     @Req() req: BillingRequest,
-  ): Promise<TingeeGatewayWebhookResponseDto> {
+  ): Promise<
+    | TingeeGatewayWebhookResponseDto
+    | { plainToken: string; encryptedToken: string }
+  > {
+    if (req?.billingWebhookUrlValidation) {
+      return Promise.resolve(req.billingWebhookUrlValidation);
+    }
     return this.subscriptionService.handleTingeeGatewayWebhook(
       body,
       req.billingWebhook,
@@ -959,5 +986,129 @@ export class AdminDirectDebitBankController {
       id,
       dto,
     );
+  }
+}
+
+@ApiTags(SWAGGER_TAG_SUBSCRIPTION)
+@Controller({ path: 'admin/banks', version: '1' })
+export class AdminBankController {
+  constructor(private readonly subscriptionService: SubscriptionService) {}
+
+  @Get()
+  @AdminAuth()
+  @ApiOperation({
+    summary:
+      'M09: Danh sách quản trị ngân hàng hỗ trợ hợp nhất cho Admin (RBAC ADMIN, lọc theo supportsWithdrawal, supportsAutoRenew, enabled, search; giữ nguyên bankBin chuỗi số 0 đầu)',
+  })
+  @ApiOkResponse({ type: AdminBankListResponseDto })
+  @ApiResponse({
+    status: 403,
+    description:
+      'FORBIDDEN_ROLE hoặc SPOOFED_IDENTITY_HEADER (chỉ ADMIN mới được phép truy cập)',
+  })
+  listBanks(
+    @Query() query: AdminListBanksQueryDto,
+  ): Promise<AdminBankListResponseDto> {
+    return this.subscriptionService.listAdminBanks(query);
+  }
+
+  @Post()
+  @HttpCode(HttpStatus.CREATED)
+  @AdminAuth()
+  @ApiOperation({
+    summary:
+      'M09: Thêm mới ngân hàng hỗ trợ rút tiền / tự động gia hạn bởi Admin (cho phép bật ngay ngân hàng chỉ rút tiền supportsWithdrawal=true mà không cần chứng nhận Direct Debit)',
+  })
+  @ApiCreatedResponse({ type: AdminBankItemDto })
+  @ApiResponse({
+    status: 400,
+    description:
+      'INVALID_BANK_BIN, INVALID_BANK_LOGO_URL hoặc INVALID_VERIFIED_AT',
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'DUPLICATE_SUPPORTED_BANK_BIN',
+  })
+  @ApiResponse({
+    status: 422,
+    description:
+      'UNSUPPORTED_BANK_CANNOT_BE_ENABLED hoặc BANKING_VA_SOURCE_NOT_ALLOWED_FOR_DIRECT_DEBIT (khi bật supportsAutoRenew=true)',
+  })
+  createBank(
+    @Body() dto: AdminCreateBankDto,
+    @EffectiveUserId() adminId: number,
+  ): Promise<AdminBankItemDto> {
+    return this.subscriptionService.createAdminBank(adminId, dto);
+  }
+
+  @Post('bulk')
+  @HttpCode(HttpStatus.OK)
+  @AdminAuth()
+  @ApiOperation({
+    summary:
+      'M09: Thêm mới hoặc cập nhật hàng loạt danh sách ngân hàng hỗ trợ theo bankBin (cấu hình trực tiếp enabled, supportsWithdrawal, supportsAutoRenew trong 1 giao dịch nguyên tử)',
+  })
+  @ApiOkResponse({ type: AdminBulkUpsertBanksResponseDto })
+  @ApiResponse({
+    status: 400,
+    description:
+      'EMPTY_BULK_BANKS_PAYLOAD, INVALID_BANK_BIN hoặc DUPLICATE_BANK_BIN_IN_BULK_PAYLOAD',
+  })
+  bulkUpsertBanks(
+    @Body() dto: AdminBulkUpsertBanksDto,
+    @EffectiveUserId() adminId: number,
+  ): Promise<AdminBulkUpsertBanksResponseDto> {
+    return this.subscriptionService.bulkUpsertAdminBanks(adminId, dto);
+  }
+
+  @Patch(':id')
+  @HttpCode(HttpStatus.OK)
+  @AdminAuth()
+  @ApiParam({
+    name: 'id',
+    description: 'ID số nguyên của bản ghi supported_bank trong billing_db',
+  })
+  @ApiOperation({
+    summary:
+      'M09: Cập nhật thông tin ngân hàng & bật/tắt độc lập từng cờ enabled, supportsWithdrawal, supportsAutoRenew bởi Admin',
+  })
+  @ApiOkResponse({ type: AdminBankItemDto })
+  @ApiResponse({
+    status: 404,
+    description: 'SUPPORTED_BANK_NOT_FOUND',
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'SUPPORTED_BANK_VERSION_CONFLICT',
+  })
+  updateBank(
+    @Param('id') id: string,
+    @Body() dto: AdminUpdateBankDto,
+    @EffectiveUserId() adminId: number,
+  ): Promise<AdminBankItemDto> {
+    return this.subscriptionService.updateAdminBank(adminId, id, dto);
+  }
+
+  @Delete(':id')
+  @HttpCode(HttpStatus.OK)
+  @AdminAuth()
+  @ApiParam({
+    name: 'id',
+    description: 'ID số nguyên của bản ghi supported_bank trong billing_db',
+  })
+  @ApiOperation({
+    summary:
+      'M09: Xoá ngân hàng hỗ trợ bởi Admin (soft-delete deleted_at + tắt enabled nếu có mandate/tài khoản/lệnh rút tiền liên kết; hard-delete nếu chưa phát sinh dữ liệu liên kết)',
+  })
+  @ApiOkResponse({ type: AdminDeleteBankResponseDto })
+  @ApiResponse({
+    status: 404,
+    description: 'SUPPORTED_BANK_NOT_FOUND',
+  })
+  deleteBank(
+    @Param('id') id: string,
+    @EffectiveUserId() adminId: number,
+  ): Promise<AdminDeleteBankResponseDto> {
+    return this.subscriptionService.deleteAdminBank(adminId, id);
   }
 }

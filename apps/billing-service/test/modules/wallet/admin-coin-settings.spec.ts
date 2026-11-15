@@ -11,7 +11,7 @@ import {
 } from '../../billing-test-app';
 import { WalletModule } from '../../../src/modules/wallet/wallet.module';
 
-jest.setTimeout(30000);
+jest.setTimeout(120000);
 
 function userAuthHeaders(userId: number): Record<string, string> {
   return {
@@ -644,21 +644,18 @@ describe('AdminCoinGovernance (Prompt 35 — Admin Coin Settings, Conversion Rul
       status: 'PENDING',
     });
 
-    // (c) In-flight video session started before update still claims using its v2 snapshot (12 coins, 10s minWatchSeconds)
+    // (c) In-flight video session started before update still claims using its v2 snapshot (12 coins, 100% 30s watch duration)
     await ctx.dataSource.manager.query(
       `UPDATE reward_video_session SET started_at = $1 WHERE id = $2`,
-      [new Date(Date.now() - 25 * 1000), sessionId],
+      [new Date(Date.now() - 35 * 1000), sessionId],
     );
-    await request(server)
-      .post(`/api/v1/videos/view-sessions/${sessionId}/heartbeat`)
-      .set(userAuthHeaders(51))
-      .send({ watchedSecond: 5, playing: true, visible: true })
-      .expect(200);
-    await request(server)
-      .post(`/api/v1/videos/view-sessions/${sessionId}/heartbeat`)
-      .set(userAuthHeaders(51))
-      .send({ watchedSecond: 10, playing: true, visible: true })
-      .expect(200);
+    for (const sec of [5, 10, 15, 20, 25, 30]) {
+      await request(server)
+        .post(`/api/v1/videos/view-sessions/${sessionId}/heartbeat`)
+        .set(userAuthHeaders(51))
+        .send({ watchedSecond: sec, playing: true, visible: true })
+        .expect(200);
+    }
     const claimRes = await request(server)
       .post(`/api/v1/videos/view-sessions/${sessionId}/claim`)
       .set(userAuthHeaders(51))

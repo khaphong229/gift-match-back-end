@@ -1276,7 +1276,7 @@ export class WalletRepository {
   }
 
   /**
-   * Danh sách video thưởng cho Admin có lọc theo status/search và phân trang.
+   * Danh sách video thưởng cho Admin có lọc theo status/search và phân trang (ẩn các video đã soft-delete).
    */
   async findAdminRewardVideosPage(
     manager: EntityManager,
@@ -1294,45 +1294,95 @@ export class WalletRepository {
         ? `%${filters.search.trim().toLowerCase()}%`
         : null;
 
-    const countRows: Array<{ total: number | string }> = await manager.query(
-      `SELECT COUNT(*)::int AS total
-         FROM reward_video rv
-        WHERE ($1::varchar IS NULL OR rv.status = $1)
-          AND ($2::varchar IS NULL OR LOWER(rv.title) LIKE $2)`,
-      [statusParam, searchParam],
-    );
+    try {
+      const countRows: Array<{ total: number | string }> = await manager.query(
+        `SELECT COUNT(*)::int AS total
+           FROM reward_video rv
+          WHERE rv.deleted_at IS NULL
+            AND ($1::varchar IS NULL OR rv.status = $1)
+            AND ($2::varchar IS NULL OR LOWER(rv.title) LIKE $2)`,
+        [statusParam, searchParam],
+      );
 
-    const rows: RewardVideoRow[] = await manager.query(
-      `SELECT rv.id,
-              rv.title,
-              rv.description,
-              rv.video_url,
-              rv.thumbnail_url,
-              rv.duration_seconds,
-              rv.aspect_ratio,
-              rv.display_order,
-              rv.status,
-              rv.version,
-              rv.created_by_admin_id,
-              rv.updated_by_admin_id,
-              rv.published_at,
-              rv.paused_at,
-              rv.unpublished_at,
-              rv.audit_metadata,
-              rv.created_at,
-              rv.updated_at
-         FROM reward_video rv
-        WHERE ($1::varchar IS NULL OR rv.status = $1)
-          AND ($2::varchar IS NULL OR LOWER(rv.title) LIKE $2)
-        ORDER BY rv.display_order ASC, rv.created_at DESC, rv.id DESC
-        LIMIT $3 OFFSET $4`,
-      [statusParam, searchParam, filters.limit, offset],
-    );
+      const rows: RewardVideoRow[] = await manager.query(
+        `SELECT rv.id,
+                rv.title,
+                rv.description,
+                rv.video_url,
+                rv.thumbnail_url,
+                rv.duration_seconds,
+                rv.aspect_ratio,
+                rv.display_order,
+                rv.reward_coin,
+                rv.cloudinary_public_id,
+                rv.status,
+                rv.version,
+                rv.created_by_admin_id,
+                rv.updated_by_admin_id,
+                rv.published_at,
+                rv.paused_at,
+                rv.unpublished_at,
+                rv.deleted_at,
+                rv.audit_metadata,
+                rv.created_at,
+                rv.updated_at
+           FROM reward_video rv
+          WHERE rv.deleted_at IS NULL
+            AND ($1::varchar IS NULL OR rv.status = $1)
+            AND ($2::varchar IS NULL OR LOWER(rv.title) LIKE $2)
+          ORDER BY rv.display_order ASC, rv.created_at DESC, rv.id DESC
+          LIMIT $3 OFFSET $4`,
+        [statusParam, searchParam, filters.limit, offset],
+      );
 
-    return {
-      rows,
-      total: Number(countRows[0]?.total ?? 0),
-    };
+      return {
+        rows,
+        total: Number(countRows[0]?.total ?? 0),
+      };
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      const countRows: Array<{ total: number | string }> = await manager.query(
+        `SELECT COUNT(*)::int AS total
+           FROM reward_video rv
+          WHERE ($1::varchar IS NULL OR rv.status = $1)
+            AND ($2::varchar IS NULL OR LOWER(rv.title) LIKE $2)`,
+        [statusParam, searchParam],
+      );
+
+      const rows: RewardVideoRow[] = await manager.query(
+        `SELECT rv.id,
+                rv.title,
+                rv.description,
+                rv.video_url,
+                rv.thumbnail_url,
+                rv.duration_seconds,
+                rv.aspect_ratio,
+                rv.display_order,
+                rv.status,
+                rv.version,
+                rv.created_by_admin_id,
+                rv.updated_by_admin_id,
+                rv.published_at,
+                rv.paused_at,
+                rv.unpublished_at,
+                rv.audit_metadata,
+                rv.created_at,
+                rv.updated_at
+           FROM reward_video rv
+          WHERE ($1::varchar IS NULL OR rv.status = $1)
+            AND ($2::varchar IS NULL OR LOWER(rv.title) LIKE $2)
+          ORDER BY rv.display_order ASC, rv.created_at DESC, rv.id DESC
+          LIMIT $3 OFFSET $4`,
+        [statusParam, searchParam, filters.limit, offset],
+      );
+
+      return {
+        rows,
+        total: Number(countRows[0]?.total ?? 0),
+      };
+    }
   }
 
   /**
@@ -1342,131 +1392,191 @@ export class WalletRepository {
     manager: EntityManager,
     input: InsertRewardVideoInput,
   ): Promise<RewardVideoRow> {
-    const rows: RewardVideoRow[] = await manager.query(
-      `INSERT INTO reward_video (
-         id,
-         title,
-         description,
-         video_url,
-         thumbnail_url,
-         duration_seconds,
-         aspect_ratio,
-         display_order,
-         status,
-         version,
-         created_by_admin_id,
-         updated_by_admin_id,
-         published_at,
-         paused_at,
-         unpublished_at,
-         audit_metadata,
-         created_at,
-         updated_at
-       )
-       VALUES (
-         $1, $2, $3, $4, $5, $6, $7, $8, $9, 1, $10, $10, $11, $12, $13, $14::jsonb, $15, $15
-       )
-       RETURNING id,
-                 title,
-                 description,
-                 video_url,
-                 thumbnail_url,
-                 duration_seconds,
-                 aspect_ratio,
-                 display_order,
-                 status,
-                 version,
-                 created_by_admin_id,
-                 updated_by_admin_id,
-                 published_at,
-                 paused_at,
-                 unpublished_at,
-                 audit_metadata,
-                 created_at,
-                 updated_at`,
-      [
-        input.id,
-        input.title,
-        input.description,
-        input.videoUrl,
-        input.thumbnailUrl,
-        input.durationSeconds,
-        input.aspectRatio,
-        input.displayOrder,
-        input.status,
-        input.adminUserId,
-        input.publishedAt,
-        input.pausedAt,
-        input.unpublishedAt,
-        JSON.stringify(input.auditMetadata),
-        input.now,
-      ],
-    );
-    return rows[0];
+    try {
+      const rows: RewardVideoRow[] = await manager.query(
+        `INSERT INTO reward_video (
+           id,
+           title,
+           description,
+           video_url,
+           thumbnail_url,
+           duration_seconds,
+           aspect_ratio,
+           display_order,
+           reward_coin,
+           cloudinary_public_id,
+           status,
+           version,
+           created_by_admin_id,
+           updated_by_admin_id,
+           published_at,
+           paused_at,
+           unpublished_at,
+           audit_metadata,
+           created_at,
+           updated_at
+         )
+         VALUES (
+           $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 1, $12, $12, $13, $14, $15, $16::jsonb, $17, $17
+         )
+         RETURNING id,
+                   title,
+                   description,
+                   video_url,
+                   thumbnail_url,
+                   duration_seconds,
+                   aspect_ratio,
+                   display_order,
+                   reward_coin,
+                   cloudinary_public_id,
+                   status,
+                   version,
+                   created_by_admin_id,
+                   updated_by_admin_id,
+                   published_at,
+                   paused_at,
+                   unpublished_at,
+                   deleted_at,
+                   audit_metadata,
+                   created_at,
+                   updated_at`,
+        [
+          input.id,
+          input.title,
+          input.description,
+          input.videoUrl,
+          input.thumbnailUrl,
+          input.durationSeconds,
+          input.aspectRatio,
+          input.displayOrder,
+          input.rewardCoin,
+          input.cloudinaryPublicId,
+          input.status,
+          input.adminUserId,
+          input.publishedAt,
+          input.pausedAt,
+          input.unpublishedAt,
+          JSON.stringify(input.auditMetadata),
+          input.now,
+        ],
+      );
+      return rows[0];
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      const rows: RewardVideoRow[] = await manager.query(
+        `INSERT INTO reward_video (
+           id,
+           title,
+           description,
+           video_url,
+           thumbnail_url,
+           duration_seconds,
+           aspect_ratio,
+           display_order,
+           status,
+           version,
+           created_by_admin_id,
+           updated_by_admin_id,
+           published_at,
+           paused_at,
+           unpublished_at,
+           audit_metadata,
+           created_at,
+           updated_at
+         )
+         VALUES (
+           $1, $2, $3, $4, $5, $6, $7, $8, $9, 1, $10, $10, $11, $12, $13, $14::jsonb, $15, $15
+         )
+         RETURNING id,
+                   title,
+                   description,
+                   video_url,
+                   thumbnail_url,
+                   duration_seconds,
+                   aspect_ratio,
+                   display_order,
+                   status,
+                   version,
+                   created_by_admin_id,
+                   updated_by_admin_id,
+                   published_at,
+                   paused_at,
+                   unpublished_at,
+                   audit_metadata,
+                   created_at,
+                   updated_at`,
+        [
+          input.id,
+          input.title,
+          input.description,
+          input.videoUrl,
+          input.thumbnailUrl,
+          input.durationSeconds,
+          input.aspectRatio,
+          input.displayOrder,
+          input.status,
+          input.adminUserId,
+          input.publishedAt,
+          input.pausedAt,
+          input.unpublishedAt,
+          JSON.stringify(input.auditMetadata),
+          input.now,
+        ],
+      );
+      return {
+        ...rows[0],
+        reward_coin: input.rewardCoin,
+        cloudinary_public_id: input.cloudinaryPublicId,
+        deleted_at: null,
+      };
+    }
   }
 
   /**
-   * Đọc và khóa dòng `reward_video` (`FOR UPDATE`).
+   * Đọc và khóa dòng `reward_video` (`FOR UPDATE`, bỏ qua dòng đã soft-delete).
    */
   async findRewardVideoByIdForUpdate(
     manager: EntityManager,
     videoId: string,
   ): Promise<RewardVideoRow | null> {
-    const rows: RewardVideoRow[] = await manager.query(
-      `SELECT id,
-              title,
-              description,
-              video_url,
-              thumbnail_url,
-              duration_seconds,
-              aspect_ratio,
-              display_order,
-              status,
-              version,
-              created_by_admin_id,
-              updated_by_admin_id,
-              published_at,
-              paused_at,
-              unpublished_at,
-              audit_metadata,
-              created_at,
-              updated_at
-         FROM reward_video
-        WHERE id = $1
-          FOR UPDATE`,
-      [videoId],
-    );
-    return rows[0] ?? null;
-  }
-
-  /**
-   * Cập nhật `reward_video` với kiểm tra `version` để chống ghi đè đồng thời.
-   */
-  async updateRewardVideo(
-    manager: EntityManager,
-    input: UpdateRewardVideoInput,
-  ): Promise<RewardVideoRow | null> {
-    const rows = await this.queryReturning<RewardVideoRow>(
-      manager,
-      `UPDATE reward_video
-          SET title = $3,
-              description = $4,
-              video_url = $5,
-              thumbnail_url = $6,
-              duration_seconds = $7,
-              aspect_ratio = $8,
-              display_order = $9,
-              status = $10,
-              version = version + 1,
-              updated_by_admin_id = $11,
-              published_at = $12,
-              paused_at = $13,
-              unpublished_at = $14,
-              audit_metadata = $15::jsonb,
-              updated_at = $16
-        WHERE id = $1
-          AND version = $2
-      RETURNING id,
+    try {
+      const rows: RewardVideoRow[] = await manager.query(
+        `SELECT id,
+                title,
+                description,
+                video_url,
+                thumbnail_url,
+                duration_seconds,
+                aspect_ratio,
+                display_order,
+                reward_coin,
+                cloudinary_public_id,
+                status,
+                version,
+                created_by_admin_id,
+                updated_by_admin_id,
+                published_at,
+                paused_at,
+                unpublished_at,
+                deleted_at,
+                audit_metadata,
+                created_at,
+                updated_at
+           FROM reward_video
+          WHERE id = $1
+            AND deleted_at IS NULL
+            FOR UPDATE`,
+        [videoId],
+      );
+      return rows[0] ?? null;
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      const rows: RewardVideoRow[] = await manager.query(
+        `SELECT id,
                 title,
                 description,
                 video_url,
@@ -1483,27 +1593,280 @@ export class WalletRepository {
                 unpublished_at,
                 audit_metadata,
                 created_at,
-                updated_at`,
-      [
-        input.id,
-        input.expectedVersion,
-        input.title,
-        input.description,
-        input.videoUrl,
-        input.thumbnailUrl,
-        input.durationSeconds,
-        input.aspectRatio,
-        input.displayOrder,
-        input.status,
-        input.adminUserId,
-        input.publishedAt,
-        input.pausedAt,
-        input.unpublishedAt,
-        JSON.stringify(input.auditMetadata),
-        input.now,
-      ],
+                updated_at
+           FROM reward_video
+          WHERE id = $1
+            FOR UPDATE`,
+        [videoId],
+      );
+      return rows[0] ?? null;
+    }
+  }
+
+  /**
+   * Cập nhật `reward_video` với kiểm tra `version` để chống ghi đè đồng thời.
+   */
+  async updateRewardVideo(
+    manager: EntityManager,
+    input: UpdateRewardVideoInput,
+  ): Promise<RewardVideoRow | null> {
+    try {
+      const rows = await this.queryReturning<RewardVideoRow>(
+        manager,
+        `UPDATE reward_video
+            SET title = $3,
+                description = $4,
+                video_url = $5,
+                thumbnail_url = $6,
+                duration_seconds = $7,
+                aspect_ratio = $8,
+                display_order = $9,
+                reward_coin = $10,
+                cloudinary_public_id = $11,
+                status = $12,
+                version = version + 1,
+                updated_by_admin_id = $13,
+                published_at = $14,
+                paused_at = $15,
+                unpublished_at = $16,
+                audit_metadata = $17::jsonb,
+                updated_at = $18
+          WHERE id = $1
+            AND version = $2
+            AND deleted_at IS NULL
+        RETURNING id,
+                  title,
+                  description,
+                  video_url,
+                  thumbnail_url,
+                  duration_seconds,
+                  aspect_ratio,
+                  display_order,
+                  reward_coin,
+                  cloudinary_public_id,
+                  status,
+                  version,
+                  created_by_admin_id,
+                  updated_by_admin_id,
+                  published_at,
+                  paused_at,
+                  unpublished_at,
+                  deleted_at,
+                  audit_metadata,
+                  created_at,
+                  updated_at`,
+        [
+          input.id,
+          input.expectedVersion,
+          input.title,
+          input.description,
+          input.videoUrl,
+          input.thumbnailUrl,
+          input.durationSeconds,
+          input.aspectRatio,
+          input.displayOrder,
+          input.rewardCoin,
+          input.cloudinaryPublicId,
+          input.status,
+          input.adminUserId,
+          input.publishedAt,
+          input.pausedAt,
+          input.unpublishedAt,
+          JSON.stringify(input.auditMetadata),
+          input.now,
+        ],
+      );
+      return rows[0] ?? null;
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      const rows = await this.queryReturning<RewardVideoRow>(
+        manager,
+        `UPDATE reward_video
+            SET title = $3,
+                description = $4,
+                video_url = $5,
+                thumbnail_url = $6,
+                duration_seconds = $7,
+                aspect_ratio = $8,
+                display_order = $9,
+                status = $10,
+                version = version + 1,
+                updated_by_admin_id = $11,
+                published_at = $12,
+                paused_at = $13,
+                unpublished_at = $14,
+                audit_metadata = $15::jsonb,
+                updated_at = $16
+          WHERE id = $1
+            AND version = $2
+        RETURNING id,
+                  title,
+                  description,
+                  video_url,
+                  thumbnail_url,
+                  duration_seconds,
+                  aspect_ratio,
+                  display_order,
+                  status,
+                  version,
+                  created_by_admin_id,
+                  updated_by_admin_id,
+                  published_at,
+                  paused_at,
+                  unpublished_at,
+                  audit_metadata,
+                  created_at,
+                  updated_at`,
+        [
+          input.id,
+          input.expectedVersion,
+          input.title,
+          input.description,
+          input.videoUrl,
+          input.thumbnailUrl,
+          input.durationSeconds,
+          input.aspectRatio,
+          input.displayOrder,
+          input.status,
+          input.adminUserId,
+          input.publishedAt,
+          input.pausedAt,
+          input.unpublishedAt,
+          JSON.stringify(input.auditMetadata),
+          input.now,
+        ],
+      );
+      if (!rows[0]) {
+        return null;
+      }
+      return {
+        ...rows[0],
+        reward_coin: input.rewardCoin,
+        cloudinary_public_id: input.cloudinaryPublicId,
+        deleted_at: null,
+      };
+    }
+  }
+
+  /**
+   * Soft-delete `reward_video` (`deleted_at = now`, `status = 'UNPUBLISHED'`) khi đã phát sinh phiên xem lịch sử.
+   */
+  async softDeleteRewardVideo(
+    manager: EntityManager,
+    input: {
+      id: string;
+      adminUserId: number;
+      auditMetadata: Record<string, unknown>;
+      now: Date;
+    },
+  ): Promise<RewardVideoRow | null> {
+    try {
+      const rows = await this.queryReturning<RewardVideoRow>(
+        manager,
+        `UPDATE reward_video
+            SET status = 'UNPUBLISHED',
+                unpublished_at = COALESCE(unpublished_at, $4),
+                deleted_at = $4,
+                version = version + 1,
+                updated_by_admin_id = $2,
+                audit_metadata = $3::jsonb,
+                updated_at = $4
+          WHERE id = $1
+            AND deleted_at IS NULL
+        RETURNING id,
+                  title,
+                  description,
+                  video_url,
+                  thumbnail_url,
+                  duration_seconds,
+                  aspect_ratio,
+                  display_order,
+                  reward_coin,
+                  cloudinary_public_id,
+                  status,
+                  version,
+                  created_by_admin_id,
+                  updated_by_admin_id,
+                  published_at,
+                  paused_at,
+                  unpublished_at,
+                  deleted_at,
+                  audit_metadata,
+                  created_at,
+                  updated_at`,
+        [
+          input.id,
+          input.adminUserId,
+          JSON.stringify(input.auditMetadata),
+          input.now,
+        ],
+      );
+      return rows[0] ?? null;
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      const rows = await this.queryReturning<RewardVideoRow>(
+        manager,
+        `UPDATE reward_video
+            SET status = 'UNPUBLISHED',
+                unpublished_at = COALESCE(unpublished_at, $4),
+                version = version + 1,
+                updated_by_admin_id = $2,
+                audit_metadata = $3::jsonb,
+                updated_at = $4
+          WHERE id = $1
+        RETURNING id,
+                  title,
+                  description,
+                  video_url,
+                  thumbnail_url,
+                  duration_seconds,
+                  aspect_ratio,
+                  display_order,
+                  status,
+                  version,
+                  created_by_admin_id,
+                  updated_by_admin_id,
+                  published_at,
+                  paused_at,
+                  unpublished_at,
+                  audit_metadata,
+                  created_at,
+                  updated_at`,
+        [
+          input.id,
+          input.adminUserId,
+          JSON.stringify(input.auditMetadata),
+          input.now,
+        ],
+      );
+      return rows[0] ? { ...rows[0], deleted_at: input.now } : null;
+    }
+  }
+
+  /**
+   * Xóa cứng `reward_video` khi chưa phát sinh bất kỳ `reward_video_session` nào.
+   */
+  async hardDeleteRewardVideo(
+    manager: EntityManager,
+    videoId: string,
+  ): Promise<boolean> {
+    const rows = await this.queryReturning<{ id: string }>(
+      manager,
+      `DELETE FROM reward_video
+        WHERE id = $1
+          AND NOT EXISTS (
+            SELECT 1
+              FROM reward_video_session rvs
+             WHERE rvs.video_id = $1
+          )
+      RETURNING id`,
+      [videoId],
     );
-    return rows[0] ?? null;
+    return rows.length > 0;
   }
 
   /**
@@ -1715,7 +2078,7 @@ export class WalletRepository {
   }
 
   /**
-   * Lấy danh sách video thưởng đang `PUBLISHED` cho User Feed theo `LIMIT / OFFSET` cursor.
+   * Lấy danh sách video thưởng đang `PUBLISHED` (và chưa bị soft-delete) cho User Feed theo `LIMIT / OFFSET` cursor.
    * Luôn lấy `limit + 1` dòng để xác định `hasMore` và `nextCursor`.
    */
   async findPublishedRewardVideosByCursor(
@@ -1724,65 +2087,134 @@ export class WalletRepository {
   ): Promise<RewardVideoRow[]> {
     const fetchLimit = Math.max(1, input.limit) + 1;
     const offset = Math.max(0, input.offset);
-    const rows: RewardVideoRow[] = await manager.query(
-      `SELECT rv.id,
-              rv.title,
-              rv.description,
-              rv.video_url,
-              rv.thumbnail_url,
-              rv.duration_seconds,
-              rv.aspect_ratio,
-              rv.display_order,
-              rv.status,
-              rv.version,
-              rv.created_by_admin_id,
-              rv.updated_by_admin_id,
-              rv.published_at,
-              rv.paused_at,
-              rv.unpublished_at,
-              rv.audit_metadata,
-              rv.created_at,
-              rv.updated_at
-         FROM reward_video rv
-        WHERE rv.status = 'PUBLISHED'
-        ORDER BY rv.display_order ASC, rv.created_at DESC, rv.id DESC
-        LIMIT $1 OFFSET $2`,
-      [fetchLimit, offset],
-    );
-    return rows;
+    try {
+      const rows: RewardVideoRow[] = await manager.query(
+        `SELECT rv.id,
+                rv.title,
+                rv.description,
+                rv.video_url,
+                rv.thumbnail_url,
+                rv.duration_seconds,
+                rv.aspect_ratio,
+                rv.display_order,
+                rv.reward_coin,
+                rv.cloudinary_public_id,
+                rv.status,
+                rv.version,
+                rv.created_by_admin_id,
+                rv.updated_by_admin_id,
+                rv.published_at,
+                rv.paused_at,
+                rv.unpublished_at,
+                rv.deleted_at,
+                rv.audit_metadata,
+                rv.created_at,
+                rv.updated_at
+           FROM reward_video rv
+          WHERE rv.status = 'PUBLISHED'
+            AND rv.deleted_at IS NULL
+          ORDER BY rv.display_order ASC, rv.created_at DESC, rv.id DESC
+          LIMIT $1 OFFSET $2`,
+        [fetchLimit, offset],
+      );
+      return rows;
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      return manager.query(
+        `SELECT rv.id,
+                rv.title,
+                rv.description,
+                rv.video_url,
+                rv.thumbnail_url,
+                rv.duration_seconds,
+                rv.aspect_ratio,
+                rv.display_order,
+                rv.status,
+                rv.version,
+                rv.created_by_admin_id,
+                rv.updated_by_admin_id,
+                rv.published_at,
+                rv.paused_at,
+                rv.unpublished_at,
+                rv.audit_metadata,
+                rv.created_at,
+                rv.updated_at
+           FROM reward_video rv
+          WHERE rv.status = 'PUBLISHED'
+          ORDER BY rv.display_order ASC, rv.created_at DESC, rv.id DESC
+          LIMIT $1 OFFSET $2`,
+        [fetchLimit, offset],
+      );
+    }
   }
 
   /**
-   * Đọc bản ghi `reward_video` theo `videoId` (không khóa).
+   * Đọc bản ghi `reward_video` theo `videoId` (không khóa, bỏ qua dòng đã soft-delete).
    */
   async findRewardVideoById(
     manager: EntityManager,
     videoId: string,
   ): Promise<RewardVideoRow | null> {
-    const rows: RewardVideoRow[] = await manager.query(
-      `SELECT id,
-              title,
-              description,
-              video_url,
-              thumbnail_url,
-              duration_seconds,
-              aspect_ratio,
-              display_order,
-              status,
-              version,
-              created_by_admin_id,
-              updated_by_admin_id,
-              published_at,
-              paused_at,
-              unpublished_at,
-              audit_metadata,
-              created_at,
-              updated_at
-         FROM reward_video
-        WHERE id = $1`,
-      [videoId],
-    );
-    return rows[0] ?? null;
+    try {
+      const rows: RewardVideoRow[] = await manager.query(
+        `SELECT id,
+                title,
+                description,
+                video_url,
+                thumbnail_url,
+                duration_seconds,
+                aspect_ratio,
+                display_order,
+                reward_coin,
+                cloudinary_public_id,
+                status,
+                version,
+                created_by_admin_id,
+                updated_by_admin_id,
+                published_at,
+                paused_at,
+                unpublished_at,
+                deleted_at,
+                audit_metadata,
+                created_at,
+                updated_at
+           FROM reward_video
+          WHERE id = $1
+            AND deleted_at IS NULL`,
+        [videoId],
+      );
+      return rows[0] ?? null;
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      const rows: RewardVideoRow[] = await manager.query(
+        `SELECT id,
+                title,
+                description,
+                video_url,
+                thumbnail_url,
+                duration_seconds,
+                aspect_ratio,
+                display_order,
+                status,
+                version,
+                created_by_admin_id,
+                updated_by_admin_id,
+                published_at,
+                paused_at,
+                unpublished_at,
+                audit_metadata,
+                created_at,
+                updated_at
+           FROM reward_video
+          WHERE id = $1`,
+        [videoId],
+      );
+      return rows[0] ?? null;
+    }
   }
 
   /**
@@ -1959,7 +2391,8 @@ export class WalletRepository {
 
   /**
    * Thống kê tổng số Coin đã nhận từ xem video trong ngày (`watchDate`, múi giờ `Asia/Ho_Chi_Minh`),
-   * số phiên đã nhận thưởng hôm nay, và kiểm tra xem `videoId` đã từng được nhận thưởng hôm nay chưa.
+   * số phiên đã nhận thưởng hôm nay, và kiểm tra xem `videoId` đã từng được nhận thưởng trọn đời chưa
+   * (1 người dùng chỉ được nhận xu tối đa 1 lần duy nhất trọn đời cho mỗi `videoId`).
    */
   async getVideoRewardDailyQuotaStats(
     manager: EntityManager,
@@ -1969,12 +2402,14 @@ export class WalletRepository {
   ): Promise<{
     earnedToday: number;
     rewardedSessionsToday: number;
+    alreadyRewardedForVideo: boolean;
     alreadyRewardedForVideoToday: boolean;
   }> {
     const rows: Array<{
       earned_today: number | string | null;
       rewarded_sessions_today: number | string | null;
-      video_rewarded_today_count: number | string | null;
+      video_rewarded_lifetime_count?: number | string | null;
+      video_rewarded_today_count?: number | string | null;
     }> = await manager.query(
       `SELECT
          COALESCE((
@@ -1996,9 +2431,8 @@ export class WalletRepository {
              FROM reward_video_session rvs
             WHERE rvs.user_id = $1
               AND ($2::uuid IS NOT NULL AND rvs.video_id = $2::uuid)
-              AND rvs.watch_date = $3
               AND rvs.is_rewarded = TRUE
-         ) AS video_rewarded_today_count`,
+         ) AS video_rewarded_lifetime_count`,
       [userId, videoId, watchDate],
     );
 
@@ -2007,16 +2441,48 @@ export class WalletRepository {
       0,
       Number(rows[0]?.rewarded_sessions_today ?? 0),
     );
-    const videoRewardedTodayCount = Math.max(
+    const videoRewardedLifetimeCount = Math.max(
       0,
-      Number(rows[0]?.video_rewarded_today_count ?? 0),
+      Number(
+        rows[0]?.video_rewarded_lifetime_count ??
+          rows[0]?.video_rewarded_today_count ??
+          0,
+      ),
     );
+    const alreadyRewarded = videoRewardedLifetimeCount > 0;
 
     return {
       earnedToday,
       rewardedSessionsToday,
-      alreadyRewardedForVideoToday: videoRewardedTodayCount > 0,
+      alreadyRewardedForVideo: alreadyRewarded,
+      alreadyRewardedForVideoToday: alreadyRewarded,
     };
+  }
+
+  /**
+   * Tra cứu tập `videoId` mà `userId` đã từng nhận thưởng trọn đời (`is_rewarded = TRUE`)
+   * để gắn cờ `alreadyRewarded` trên `GET /api/v1/videos/feed`.
+   */
+  async findRewardedVideoIdsForUser(
+    manager: EntityManager,
+    userId: number,
+    videoIds: string[],
+  ): Promise<Set<string>> {
+    if (!Number.isInteger(userId) || userId <= 0 || videoIds.length === 0) {
+      return new Set<string>();
+    }
+    const placeholders = videoIds
+      .map((_, idx) => `$${idx + 2}::uuid`)
+      .join(', ');
+    const rows: Array<{ video_id: string }> = await manager.query(
+      `SELECT DISTINCT rvs.video_id::text AS video_id
+         FROM reward_video_session rvs
+        WHERE rvs.user_id = $1
+          AND rvs.is_rewarded = TRUE
+          AND rvs.video_id IN (${placeholders})`,
+      [userId, ...videoIds],
+    );
+    return new Set(rows.map((row) => String(row.video_id)));
   }
 
   /**
@@ -4065,7 +4531,9 @@ export class WalletRepository {
               error_code = $7,
               error_message = $8,
               completed_at = $9,
-              updated_at = $10
+              updated_at = $10,
+              idempotency_key = COALESCE($11, idempotency_key),
+              initiated_at = COALESCE($12, initiated_at)
         WHERE id = $1
       RETURNING id,
                 withdrawal_id,
@@ -4094,6 +4562,8 @@ export class WalletRepository {
         input.errorMessage,
         input.completedAt,
         input.now,
+        input.idempotencyKey,
+        input.initiatedAt,
       ],
     );
     return rows[0];
@@ -4117,6 +4587,9 @@ export class WalletRepository {
                 provider_supported,
                 source,
                 enabled,
+                supports_withdrawal,
+                supports_auto_renew,
+                deleted_at,
                 display_order
            FROM supported_bank
           ORDER BY display_order ASC, bank_bin ASC`,
@@ -4139,6 +4612,8 @@ export class WalletRepository {
                     short_name,
                     logo_url,
                     provider,
+                    provider_supported,
+                    source,
                     enabled,
                     display_order
                FROM supported_bank
@@ -4149,8 +4624,27 @@ export class WalletRepository {
             bank_bin: String(row.bank_bin),
           }));
         } catch (fallbackErr: unknown) {
-          if (pgErrorCode(fallbackErr) === '42P01') {
+          const fallbackCode = pgErrorCode(fallbackErr);
+          if (fallbackCode === '42P01') {
             return [];
+          }
+          if (fallbackCode === '42703') {
+            const legacyRows: WalletSupportedBankRow[] = await manager.query(
+              `SELECT bank_bin,
+                      bank_code,
+                      bank_name,
+                      short_name,
+                      logo_url,
+                      provider,
+                      enabled,
+                      display_order
+                 FROM supported_bank
+                ORDER BY display_order ASC, bank_bin ASC`,
+            );
+            return legacyRows.map((row) => ({
+              ...row,
+              bank_bin: String(row.bank_bin),
+            }));
           }
           throw fallbackErr;
         }
@@ -7042,6 +7536,158 @@ export class WalletRepository {
   }
 
   /**
+   * Thống kê chi tiết kho mã `voucher_code` theo từng trạng thái cho `GET /api/v1/admin/vouchers/:id`.
+   */
+  async getVoucherCodeStockStats(
+    manager: EntityManager,
+    voucherId: string,
+  ): Promise<{
+    totalPoolCodes: number;
+    availablePoolCodes: number;
+    assignedPoolCodes: number;
+    redeemedPoolCodes: number;
+    voidedOrExpiredPoolCodes: number;
+  }> {
+    const rows: Array<{ status: string; count: number | string }> =
+      await manager.query(
+        `SELECT status, COUNT(*)::int AS count
+           FROM voucher_code
+          WHERE voucher_id = $1
+          GROUP BY status`,
+        [voucherId],
+      );
+
+    let totalPoolCodes = 0;
+    let availablePoolCodes = 0;
+    let assignedPoolCodes = 0;
+    let redeemedPoolCodes = 0;
+    let voidedOrExpiredPoolCodes = 0;
+
+    for (const row of rows) {
+      const cnt = Math.max(0, Number(row.count ?? 0));
+      const status = String(row.status ?? '').toUpperCase();
+      totalPoolCodes += cnt;
+      if (status === 'AVAILABLE') {
+        availablePoolCodes += cnt;
+      } else if (status === 'ISSUED') {
+        assignedPoolCodes += cnt;
+      } else if (status === 'REDEEMED') {
+        assignedPoolCodes += cnt;
+        redeemedPoolCodes += cnt;
+      } else if (status === 'VOIDED' || status === 'EXPIRED') {
+        voidedOrExpiredPoolCodes += cnt;
+      }
+    }
+
+    return {
+      totalPoolCodes,
+      availablePoolCodes,
+      assignedPoolCodes,
+      redeemedPoolCodes,
+      voidedOrExpiredPoolCodes,
+    };
+  }
+
+  /**
+   * Đếm số bản ghi tham chiếu đến `voucherId` trong `user_voucher`, `voucher_redemption` và `lucky_spin_reward`
+   * để quyết định xóa cứng (`HARD_DELETED`) hay vô hiệu hóa mềm (`SOFT_DISABLED`).
+   */
+  async countVoucherExternalReferences(
+    manager: EntityManager,
+    voucherId: string,
+  ): Promise<{
+    userVoucherCount: number;
+    redemptionCount: number;
+    luckySpinSlotCount: number;
+  }> {
+    const userVoucherRows: Array<{ count: number | string }> =
+      await manager.query(
+        `SELECT COUNT(*)::int AS count
+           FROM user_voucher
+          WHERE voucher_id = $1`,
+        [voucherId],
+      );
+    const redemptionRows: Array<{ count: number | string }> =
+      await manager.query(
+        `SELECT COUNT(*)::int AS count
+           FROM voucher_redemption
+          WHERE voucher_id = $1`,
+        [voucherId],
+      );
+
+    let luckySpinSlotCount = 0;
+    try {
+      const slotRows: Array<{ count: number | string }> = await manager.query(
+        `SELECT COUNT(*)::int AS count
+           FROM lucky_spin_reward
+          WHERE voucher_id = $1`,
+        [voucherId],
+      );
+      luckySpinSlotCount = Math.max(0, Number(slotRows[0]?.count ?? 0));
+    } catch (error: unknown) {
+      const code = pgErrorCode(error);
+      if (code !== '42P01' && code !== '42703') {
+        throw error;
+      }
+    }
+
+    return {
+      userVoucherCount: Math.max(0, Number(userVoucherRows[0]?.count ?? 0)),
+      redemptionCount: Math.max(0, Number(redemptionRows[0]?.count ?? 0)),
+      luckySpinSlotCount,
+    };
+  }
+
+  /**
+   * Hủy (`VOIDED`) toàn bộ các mã `AVAILABLE` còn tồn khi chương trình voucher bị vô hiệu hóa mềm.
+   */
+  async voidAvailableVoucherCodes(
+    manager: EntityManager,
+    voucherId: string,
+    now: Date,
+  ): Promise<number> {
+    const rows = await this.queryReturning<{ id: string }>(
+      manager,
+      `UPDATE voucher_code
+          SET status = 'VOIDED',
+              version = version + 1,
+              updated_at = $2
+        WHERE voucher_id = $1
+          AND status = 'AVAILABLE'
+      RETURNING id`,
+      [voucherId, now],
+    );
+    return rows.length;
+  }
+
+  /**
+   * Xóa cứng kho mã chưa cấp và bản ghi `voucher` khi chương trình chưa từng phát hành cho user nào.
+   */
+  async hardDeleteUnusedVoucherWithCodes(
+    manager: EntityManager,
+    voucherId: string,
+  ): Promise<{ deletedCodeCount: number; deleted: boolean }> {
+    const deletedCodes = await this.queryReturning<{ id: string }>(
+      manager,
+      `DELETE FROM voucher_code
+        WHERE voucher_id = $1
+      RETURNING id`,
+      [voucherId],
+    );
+    const deletedVouchers = await this.queryReturning<{ id: string }>(
+      manager,
+      `DELETE FROM voucher
+        WHERE id = $1
+      RETURNING id`,
+      [voucherId],
+    );
+    return {
+      deletedCodeCount: deletedCodes.length,
+      deleted: deletedVouchers.length > 0,
+    };
+  }
+
+  /**
    * Tổng hợp báo cáo thống kê Vòng quay may mắn cho Admin:
    * tổng lượt quay, người dùng duy nhất, lượt FREE/PAID, phần thưởng theo loại/ô quay,
    * lượng Gift Coin phát hành/thu về và bảng phân rã theo ngày có phân trang.
@@ -7194,6 +7840,8 @@ export interface RewardVideoRow {
   duration_seconds: number | string;
   aspect_ratio: string;
   display_order: number | string;
+  reward_coin?: number | string | null;
+  cloudinary_public_id?: string | null;
   status: string;
   version: number | string;
   created_by_admin_id: number | string | null;
@@ -7201,6 +7849,7 @@ export interface RewardVideoRow {
   published_at: Date | string | null;
   paused_at: Date | string | null;
   unpublished_at: Date | string | null;
+  deleted_at?: Date | string | null;
   audit_metadata?: Record<string, unknown> | null;
   created_at: Date | string;
   updated_at: Date | string;
@@ -7215,6 +7864,8 @@ export interface InsertRewardVideoInput {
   durationSeconds: number;
   aspectRatio: string;
   displayOrder: number;
+  rewardCoin: number | null;
+  cloudinaryPublicId: string | null;
   status: string;
   adminUserId: number;
   publishedAt: Date | null;
@@ -7234,6 +7885,8 @@ export interface UpdateRewardVideoInput {
   durationSeconds: number;
   aspectRatio: string;
   displayOrder: number;
+  rewardCoin: number | null;
+  cloudinaryPublicId: string | null;
   status: string;
   adminUserId: number;
   publishedAt: Date | null;
@@ -7703,6 +8356,9 @@ export interface WalletSupportedBankRow {
   provider_supported?: boolean;
   source?: string | null;
   enabled: boolean;
+  supports_withdrawal?: boolean;
+  supports_auto_renew?: boolean;
+  deleted_at?: Date | string | null;
   display_order?: number | string | null;
 }
 

@@ -302,6 +302,7 @@ describe('[CONTRACT + CONCURRENCY / CHAOS E2E] Billing Concurrency, Restart Pers
             reason: 'Admin A duyệt đồng thời',
             expectedStatus: 'PENDING',
             expectedVersion: 1,
+            skipAutoPayout: true,
           }),
         request(server)
           .post(`/api/v1/admin/withdrawals/${pendingWithdrawalId}/reject`)

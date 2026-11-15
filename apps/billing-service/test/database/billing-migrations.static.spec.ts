@@ -102,6 +102,10 @@ describe('Billing migrations (static safety checks)', () => {
       'BillingAdminLuckySpinGovernance1794096000020',
       'BillingAdminReportingAuditIndexes1794096000021',
       'BillingIntegrationOutboxJobsAndLocks1794096000022',
+      'BillingPayoutTransactionSchemaReconciliation1794096000023',
+      'BillingSupportedBankUnifiedFlagsAndSoftDelete1794096000024',
+      'BillingSubscriptionPlanProStandardization1794096000025',
+      'BillingRewardVideoPerVideoCoinAndLifetimeUnique1794096000026',
     ]);
   });
 
@@ -184,5 +188,43 @@ describe('Billing migrations (static safety checks)', () => {
     expect(BILLING_MIGRATION_GLOB.replace(/\\/g, '/')).toContain(
       '/database/migrations/',
     );
+  });
+
+  it('should reconcile missing payout transaction and coin_ledger metadata columns idempotently in M024', () => {
+    const m024 = migrations.find(
+      (m) =>
+        m.className ===
+        'BillingPayoutTransactionSchemaReconciliation1794096000023',
+    );
+    expect(m024).toBeDefined();
+    if (!m024) {
+      return;
+    }
+
+    for (const column of [
+      'beneficiary_snapshot',
+      'provider_payload',
+      'error_code',
+      'error_message',
+      'idempotency_key',
+      'initiated_at',
+      'completed_at',
+    ]) {
+      expect(m024.source).toMatch(
+        new RegExp(`ADD\\s+COLUMN\\s+IF\\s+NOT\\s+EXISTS\\s+${column}\\b`, 'i'),
+      );
+    }
+
+    expect(m024.source).toMatch(
+      /ALTER\s+TABLE\s+coin_ledger[\s\S]*?ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+metadata\s+JSONB/i,
+    );
+    expect(m024.source).toContain('uq_coin_payout_transaction_idempotency_key');
+    expect(m024.source).toContain(
+      'idx_coin_payout_transaction_reconcile_pending',
+    );
+    expect(m024.source).toContain('chk_billing_audit_log_actor_type');
+    expect(m024.source).toContain('SYSTEM_JOB');
+    expect(m024.source).toContain('WEBHOOK');
+    expect(m024.source).toContain('assertSafeToRollback');
   });
 });

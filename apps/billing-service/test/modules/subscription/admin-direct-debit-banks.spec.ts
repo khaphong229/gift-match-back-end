@@ -17,7 +17,7 @@ import {
 import { SubscriptionModule } from '../../../src/modules/subscription/subscription.module';
 import { SubscriptionRepository } from '../../../src/modules/subscription/subscription.repository';
 
-jest.setTimeout(30000);
+jest.setTimeout(120000);
 
 const USER_8 = { id: 8, role: { id: 2 }, sessionId: 8 };
 

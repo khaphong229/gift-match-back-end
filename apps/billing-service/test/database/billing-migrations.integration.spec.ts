@@ -217,6 +217,24 @@ describeDb('Billing migrations up/down on disposable DB', () => {
       'BillingSupportedBank1794096000006',
       'BillingDirectDebitMandate1794096000007',
       'BillingSubscriptionRenewalAttempt1794096000008',
+      'BillingLuckySpinConfigAndIdempotency1794096000009',
+      'BillingProductViewSessionIndexes1794096000010',
+      'BillingRewardVideoAndSettings1794096000011',
+      'BillingReferralAndRewardRecord1794096000012',
+      'BillingCoinConversionRuleAndQuote1794096000013',
+      'BillingUserBankAccount1794096000014',
+      'BillingCoinWithdrawalAndPayout1794096000015',
+      'BillingVoucherAndRedemption1794096000016',
+      'BillingSubscriptionPlanAdminConfig1794096000017',
+      'BillingSupportedBankAdminGovernance1794096000018',
+      'BillingAdminCoinAndWithdrawalSettings1794096000019',
+      'BillingAdminLuckySpinGovernance1794096000020',
+      'BillingAdminReportingAuditIndexes1794096000021',
+      'BillingIntegrationOutboxJobsAndLocks1794096000022',
+      'BillingPayoutTransactionSchemaReconciliation1794096000023',
+      'BillingSupportedBankUnifiedFlagsAndSoftDelete1794096000024',
+      'BillingSubscriptionPlanProStandardization1794096000025',
+      'BillingRewardVideoPerVideoCoinAndLifetimeUnique1794096000026',
     ]);
     for (const relation of NEW_RELATIONS) {
       expect({ relation, exists: await relationExists(relation) }).toEqual({
@@ -243,11 +261,62 @@ describeDb('Billing migrations up/down on disposable DB', () => {
         'deleted_at',
       ]),
     );
+    expect(await columnsOf('coin_payout_transaction')).toEqual(
+      expect.arrayContaining([
+        'beneficiary_snapshot',
+        'provider_payload',
+        'error_code',
+        'error_message',
+        'idempotency_key',
+        'initiated_at',
+        'completed_at',
+      ]),
+    );
+    expect(await columnsOf('coin_ledger')).toEqual(
+      expect.arrayContaining(['metadata']),
+    );
+    expect(await columnsOf('supported_bank')).toEqual(
+      expect.arrayContaining([
+        'supports_withdrawal',
+        'supports_auto_renew',
+        'deleted_at',
+      ]),
+    );
+    expect(await columnsOf('reward_video')).toEqual(
+      expect.arrayContaining([
+        'reward_coin',
+        'cloudinary_public_id',
+        'deleted_at',
+      ]),
+    );
   }, 60000);
 
-  it('should preserve existing balances and rows', async () => {
+  it('should preserve existing balances and rows while standardizing active PRO plans', async () => {
     const after = await snapshot();
-    expect(after).toEqual(before);
+    expect(after).toEqual({
+      ...before,
+      counts: {
+        ...before.counts,
+        subscription_plan: before.counts.subscription_plan + 1,
+      },
+    });
+
+    const activePaidPlans: Array<{
+      code: string;
+      tier: string;
+      billing_cycle_days: number;
+    }> = await db.query(
+      `SELECT code, tier, billing_cycle_days
+         FROM subscription_plan
+        WHERE is_active = true
+          AND deleted_at IS NULL
+          AND tier <> 'FREE'
+        ORDER BY billing_cycle_days ASC`,
+    );
+    expect(activePaidPlans).toEqual([
+      { code: 'PRO_MONTHLY', tier: 'PRO', billing_cycle_days: 30 },
+      { code: 'PRO_YEARLY', tier: 'PRO', billing_cycle_days: 365 },
+    ]);
 
     const wallets: Array<{
       user_id: number;
@@ -270,28 +339,130 @@ describeDb('Billing migrations up/down on disposable DB', () => {
     ]);
   });
 
-  it('should roll back every migration cleanly on empty new tables and re-apply', async () => {
-    for (let i = 0; i < 9; i += 1) {
-      await db.undoLastMigration({ transaction: 'each' });
-    }
-    for (const relation of NEW_RELATIONS) {
-      expect({ relation, exists: await relationExists(relation) }).toEqual({
-        relation,
-        exists: false,
-      });
-    }
-    expect(await columnsOf('user_wallet')).toEqual([
-      'coin_balance',
-      'current_streak',
-      'last_checkin_date',
-      'updated_at',
-      'user_id',
-    ]);
-    expect(await snapshot()).toEqual(before);
+  it('should roll back M027..M024 cleanly on empty columns, upgrade legacy M016 rows without data loss, and re-apply', async () => {
+    // Undo M027, M026, M025, M024 theo thứ tự ngược lại
+    await db.undoLastMigration({ transaction: 'each' });
+    await db.undoLastMigration({ transaction: 'each' });
+    await db.undoLastMigration({ transaction: 'each' });
+    await db.undoLastMigration({ transaction: 'each' });
+    expect(await columnsOf('coin_payout_transaction')).not.toContain(
+      'beneficiary_snapshot',
+    );
+    expect(await columnsOf('coin_ledger')).not.toContain('metadata');
+    expect(await columnsOf('supported_bank')).not.toContain(
+      'supports_withdrawal',
+    );
+    expect(await columnsOf('reward_video')).not.toContain('reward_coin');
+    expect(await snapshot()).toEqual({
+      ...before,
+      counts: {
+        ...before.counts,
+        subscription_plan: before.counts.subscription_plan + 1,
+      },
+    });
+
+    // Giả lập DB đã có dữ liệu ở bảng coin_payout_transaction phiên bản M016 cũ (chỉ có recipient_snapshot/failure_code)
+    const legacyQuoteRows: Array<{ id: string }> = await db.query(`
+      INSERT INTO coin_conversion_quote (
+        user_id, rate_version, coin_amount, coin_unit, vnd_unit,
+        gross_vnd, fee_vnd, net_vnd, rule_effective_at, expires_at
+      )
+      VALUES (1, 1, 50, 1, 1000, 50000, 0, 50000, now(), now() + interval '5 minutes')
+      RETURNING id
+    `);
+    const legacyResRows: Array<{ id: string }> = await db.query(`
+      INSERT INTO coin_reservation (user_id, amount, purpose, idempotency_key)
+      VALUES (1, 50, 'WITHDRAWAL', 'legacy-m016-res-1')
+      RETURNING id
+    `);
+    await db.query(
+      'UPDATE user_wallet SET locked_coin = locked_coin + 50, version = version + 1 WHERE user_id = 1',
+    );
+    const legacyWdRows: Array<{ id: string }> = await db.query(
+      `INSERT INTO coin_withdrawal_request (
+         user_id, quote_id, bank_account_id, reservation_id,
+         coin_amount, gross_vnd, fee_vnd, net_vnd, status
+       )
+       VALUES (1, $1, uuid_generate_v4(), $2, 50, 50000, 0, 50000, 'APPROVED')
+       RETURNING id`,
+      [legacyQuoteRows[0].id, legacyResRows[0].id],
+    );
+    const legacyPayoutRows: Array<{ id: string }> = await db.query(
+      `INSERT INTO coin_payout_transaction (
+         withdrawal_id, user_id, provider, amount_vnd, status,
+         recipient_snapshot, failure_code, failure_message
+       )
+       VALUES (
+         $1, 1, 'TINGEE', 50000, 'FAILED',
+         '{"bankBIN":"970422","maskedAccount":"****9999"}'::jsonb,
+         'LEGACY_BANK_REJECTED',
+         'Legacy failure before M024'
+       )
+       RETURNING id`,
+      [legacyWdRows[0].id],
+    );
 
     const reapplied = await db.runMigrations({ transaction: 'each' });
-    expect(reapplied).toHaveLength(9);
-    expect(await snapshot()).toEqual(before);
+    expect(reapplied.map((m) => m.name)).toEqual([
+      'BillingPayoutTransactionSchemaReconciliation1794096000023',
+      'BillingSupportedBankUnifiedFlagsAndSoftDelete1794096000024',
+      'BillingSubscriptionPlanProStandardization1794096000025',
+      'BillingRewardVideoPerVideoCoinAndLifetimeUnique1794096000026',
+    ]);
+
+    const upgradedRows: Array<{
+      id: string;
+      beneficiary_snapshot: Record<string, unknown>;
+      error_code: string | null;
+      error_message: string | null;
+      initiated_at: Date | null;
+      completed_at: Date | null;
+    }> = await db.query(
+      `SELECT id, beneficiary_snapshot, error_code, error_message, initiated_at, completed_at
+         FROM coin_payout_transaction
+        WHERE id = $1`,
+      [legacyPayoutRows[0].id],
+    );
+    expect(upgradedRows).toHaveLength(1);
+    expect(upgradedRows[0].beneficiary_snapshot).toEqual({
+      bankBIN: '970422',
+      maskedAccount: '****9999',
+    });
+    expect(upgradedRows[0].error_code).toBe('LEGACY_BANK_REJECTED');
+    expect(upgradedRows[0].error_message).toBe('Legacy failure before M024');
+    expect(upgradedRows[0].initiated_at).not.toBeNull();
+    expect(upgradedRows[0].completed_at).not.toBeNull();
+
+    // Undo M027, M026, M025 để kiểm tra riêng M024.down() từ chối rollback khi có dữ liệu payout lịch sử
+    await db.undoLastMigration({ transaction: 'each' });
+    await db.undoLastMigration({ transaction: 'each' });
+    await db.undoLastMigration({ transaction: 'each' });
+
+    let refusedM024: unknown;
+    try {
+      await db.undoLastMigration({ transaction: 'each' });
+    } catch (error: unknown) {
+      refusedM024 = error;
+    }
+    expect(refusedM024).toBeInstanceOf(BillingMigrationGuardError);
+    expect(String(refusedM024)).toContain('BILLING_MIGRATION_DOWN_REFUSED');
+
+    // Áp dụng lại M025..M027 và khôi phục trạng thái ví user 1 để các bài test tiếp theo chạy độc lập
+    await db.runMigrations({ transaction: 'each' });
+    await db.query(
+      "UPDATE coin_reservation SET status = 'RELEASED', released_at = now() WHERE id = $1",
+      [legacyResRows[0].id],
+    );
+    await db.query(
+      'UPDATE user_wallet SET locked_coin = locked_coin - 50, version = 1 WHERE user_id = 1',
+    );
+    expect(await snapshot()).toEqual({
+      ...before,
+      counts: {
+        ...before.counts,
+        subscription_plan: before.counts.subscription_plan + 1,
+      },
+    });
   }, 60000);
 
   it('should reject duplicate unique keys', async () => {
@@ -486,22 +657,6 @@ describeDb('Billing migrations up/down on disposable DB', () => {
   });
 
   it('should refuse a destructive rollback when new tables contain data', async () => {
-    // Bảng subscription_renewal_attempt đang rỗng => rollback M009 an toàn.
-    await db.undoLastMigration({ transaction: 'each' });
-    expect(await relationExists('subscription_renewal_attempt')).toBe(false);
-
-    // Bảng direct_debit_mandate đang rỗng => rollback M007 an toàn.
-    await db.undoLastMigration({ transaction: 'each' });
-    expect(await relationExists('direct_debit_mandate')).toBe(false);
-
-    // Bảng supported_bank đang rỗng => rollback M006 an toàn.
-    await db.undoLastMigration({ transaction: 'each' });
-    expect(await relationExists('supported_bank')).toBe(false);
-
-    // View rollback an toàn.
-    await db.undoLastMigration({ transaction: 'each' });
-    expect(await relationExists('v_billing_wallet_reconciliation')).toBe(false);
-
     let refused: unknown;
     try {
       await db.undoLastMigration({ transaction: 'each' });
@@ -510,6 +665,10 @@ describeDb('Billing migrations up/down on disposable DB', () => {
     }
     expect(refused).toBeInstanceOf(BillingMigrationGuardError);
     expect(String(refused)).toContain('BILLING_MIGRATION_DOWN_REFUSED');
+    expect(await relationExists('coin_payout_transaction')).toBe(true);
+    expect(
+      await count('SELECT count(*) AS count FROM coin_payout_transaction'),
+    ).toBe(1);
     expect(await relationExists('billing_audit_log')).toBe(true);
     expect(await count('SELECT count(*) AS count FROM billing_audit_log')).toBe(
       1,

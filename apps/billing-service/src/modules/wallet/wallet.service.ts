@@ -172,12 +172,15 @@ import {
 } from './dto/withdrawal.dto';
 import {
   AdminCreateVoucherDto,
+  AdminDeleteVoucherDto,
+  AdminDeleteVoucherResponseDto,
   AdminImportVoucherCodesDto,
   AdminListVoucherRedemptionsQueryDto,
   AdminListVouchersQueryDto,
   AdminUpdateVoucherDto,
   AdminVoucherAuditEntryDto,
   AdminVoucherCodeImportResponseDto,
+  AdminVoucherDetailDto,
   AdminVoucherItemDto,
   AdminVoucherListResponseDto,
   AdminVoucherRedemptionItemDto,
@@ -206,6 +209,7 @@ import {
   ClaimVideoViewSessionDto,
   ClaimVideoViewSessionResponseDto,
   CreateRewardVideoDto,
+  DeleteRewardVideoResponseDto,
   GetVideoFeedQueryDto,
   PutVideoRewardSettingsDto,
   REWARD_VIDEO_STATUSES,
@@ -214,6 +218,7 @@ import {
   StartVideoViewSessionDto,
   StartVideoViewSessionResponseDto,
   UpdateRewardVideoDto,
+  UploadRewardVideoResponseDto,
   validateSafeMediaUrl,
   VideoFeedItemDto,
   VideoFeedResponseDto,
@@ -224,6 +229,10 @@ import {
   VideoViewHeartbeatDto,
   VideoViewHeartbeatResponseDto,
 } from './dto/reward-video.dto';
+import {
+  CloudinaryVideoService,
+  UploadedMultipartVideoFile,
+} from './cloudinary/cloudinary-video.service';
 import {
   CheckinStatusQueryDto,
   CheckinStatusResponseDto,
@@ -557,6 +566,8 @@ export class WalletService {
     private readonly durableInbox?: DurableInboxService,
     @Optional()
     private readonly tingeePayoutAdapter?: TingeePayoutAdapter,
+    @Optional()
+    private readonly cloudinaryVideoService?: CloudinaryVideoService,
   ) {}
 
   private async inTransaction<T>(
@@ -2180,7 +2191,24 @@ export class WalletService {
   }
 
   /**
-   * M10 (Admin): Tạo mới metadata video thưởng (`9:16`, `durationSeconds > 0`, URL HTTPS trong allowlist).
+   * M10 (Admin): Tải tệp video nhận thưởng lên Cloudinary, kiểm tra định dạng/dung lượng và trả về metadata sẵn sàng gắn vào `POST /api/v1/admin/reward-videos`.
+   */
+  async uploadAdminRewardVideo(
+    adminUserId: number,
+    file?: UploadedMultipartVideoFile,
+  ): Promise<UploadRewardVideoResponseDto> {
+    this.validateAdminActorId(adminUserId);
+    if (!this.cloudinaryVideoService) {
+      throw new ServiceUnavailableException({
+        errorCode: 'CLOUDINARY_NOT_CONFIGURED',
+        message: 'Dịch vụ Cloudinary upload chưa được cấu hình.',
+      });
+    }
+    return this.cloudinaryVideoService.uploadRewardVideo(file);
+  }
+
+  /**
+   * M10 (Admin): Tạo mới metadata video thưởng (`9:16`, `durationSeconds > 0`, URL HTTPS trong allowlist, `rewardCoin` riêng tùy chọn).
    */
   async createAdminRewardVideo(
     adminUserId: number,
@@ -2201,6 +2229,29 @@ export class WalletService {
         message: 'Thời lượng video thưởng phải là số nguyên lớn hơn 0 giây.',
       });
     }
+
+    let rewardCoin: number | null = null;
+    if (dto.rewardCoin !== undefined && dto.rewardCoin !== null) {
+      const parsedCoin = Number(dto.rewardCoin);
+      if (
+        !Number.isInteger(parsedCoin) ||
+        parsedCoin < 1 ||
+        parsedCoin > 100000
+      ) {
+        throw new UnprocessableEntityException({
+          errorCode: 'INVALID_VIDEO_REWARD_COIN',
+          message:
+            'Số xu thưởng của video (rewardCoin) phải là số nguyên dương từ 1 đến 100000.',
+        });
+      }
+      rewardCoin = parsedCoin;
+    }
+
+    const cloudinaryPublicId =
+      typeof dto.cloudinaryPublicId === 'string' &&
+      dto.cloudinaryPublicId.trim().length > 0
+        ? dto.cloudinaryPublicId.trim().slice(0, 255)
+        : null;
 
     const allowedHostsCsv = process.env.BILLING_REWARD_VIDEO_ALLOWED_HOSTS;
     const safeVideoUrl = validateSafeMediaUrl(
@@ -2244,6 +2295,8 @@ export class WalletService {
         durationSeconds,
         aspectRatio: '9:16',
         displayOrder,
+        rewardCoin,
+        cloudinaryPublicId,
         status,
         adminUserId,
         publishedAt,
@@ -2252,11 +2305,14 @@ export class WalletService {
         auditMetadata: {
           createdByAdminId: adminUserId,
           createdAt: now.toISOString(),
+          rewardCoin,
+          cloudinaryPublicId,
           history: [
             {
               action: 'CREATED',
               version: 1,
               status,
+              rewardCoin,
               byAdminId: adminUserId,
               at: now.toISOString(),
             },
@@ -2270,7 +2326,7 @@ export class WalletService {
   }
 
   /**
-   * M10 (Admin): Cập nhật metadata/trạng thái video thưởng (`PUBLISHED` / `PAUSED` / `UNPUBLISHED` / `ARCHIVED`),
+   * M10 (Admin): Cập nhật metadata/trạng thái/số xu video thưởng (`PUBLISHED` / `PAUSED` / `UNPUBLISHED` / `ARCHIVED`),
    * kiểm tra optimistic locking (`expectedVersion`) và bảo toàn `reward_snapshot` của các phiên xem đã khởi tạo.
    */
   async updateAdminRewardVideo(
@@ -2306,6 +2362,21 @@ export class WalletService {
         errorCode: 'INVALID_VIDEO_DURATION',
         message: 'Thời lượng video thưởng phải là số nguyên lớn hơn 0 giây.',
       });
+    }
+
+    if (dto.rewardCoin !== undefined && dto.rewardCoin !== null) {
+      const parsedCoin = Number(dto.rewardCoin);
+      if (
+        !Number.isInteger(parsedCoin) ||
+        parsedCoin < 1 ||
+        parsedCoin > 100000
+      ) {
+        throw new UnprocessableEntityException({
+          errorCode: 'INVALID_VIDEO_REWARD_COIN',
+          message:
+            'Số xu thưởng của video (rewardCoin) phải là số nguyên dương từ 1 đến 100000 (hoặc null để dùng mặc định).',
+        });
+      }
     }
 
     const allowedHostsCsv = process.env.BILLING_REWARD_VIDEO_ALLOWED_HOSTS;
@@ -2362,6 +2433,25 @@ export class WalletService {
             : null
           : existing.description;
 
+      const existingRewardCoin =
+        existing.reward_coin !== null && existing.reward_coin !== undefined
+          ? Number(existing.reward_coin)
+          : null;
+      const nextRewardCoin =
+        dto.rewardCoin !== undefined
+          ? dto.rewardCoin === null
+            ? null
+            : Number(dto.rewardCoin)
+          : existingRewardCoin;
+
+      const nextCloudinaryPublicId =
+        dto.cloudinaryPublicId !== undefined
+          ? typeof dto.cloudinaryPublicId === 'string' &&
+            dto.cloudinaryPublicId.trim().length > 0
+            ? dto.cloudinaryPublicId.trim().slice(0, 255)
+            : null
+          : (existing.cloudinary_public_id ?? null);
+
       const nextStatus: RewardVideoStatus =
         dto.status !== undefined && REWARD_VIDEO_STATUSES.includes(dto.status)
           ? dto.status
@@ -2415,6 +2505,8 @@ export class WalletService {
           dto.displayOrder !== undefined
             ? Math.max(0, Number(dto.displayOrder))
             : Number(existing.display_order ?? 0),
+        rewardCoin: nextRewardCoin,
+        cloudinaryPublicId: nextCloudinaryPublicId,
         status: nextStatus,
         adminUserId,
         publishedAt: nextPublishedAt,
@@ -2424,6 +2516,8 @@ export class WalletService {
           ...prevAudit,
           lastUpdatedByAdminId: adminUserId,
           lastUpdatedAt: now.toISOString(),
+          rewardCoin: nextRewardCoin,
+          cloudinaryPublicId: nextCloudinaryPublicId,
           history: [
             ...prevHistory.slice(-19),
             {
@@ -2434,6 +2528,7 @@ export class WalletService {
               version: currentVersion + 1,
               previousStatus: existing.status,
               status: nextStatus,
+              rewardCoin: nextRewardCoin,
               changeReason: dto.changeReason ?? null,
               byAdminId: adminUserId,
               at: now.toISOString(),
@@ -2462,6 +2557,173 @@ export class WalletService {
         preservedSessionCount,
       };
     });
+  }
+
+  /**
+   * M10 (Admin): Xóa video thưởng (`DELETE /api/v1/admin/reward-videos/:videoId`):
+   * - Nếu đã có phiên xem (`sessionCount > 0`): soft-delete `deleted_at` + chuyển `UNPUBLISHED` để bảo toàn đối soát lịch sử.
+   * - Nếu chưa có phiên xem nào (`sessionCount === 0`): xóa cứng bản ghi và dọn tài nguyên trên Cloudinary (nếu có `cloudinary_public_id`).
+   */
+  async deleteAdminRewardVideo(
+    adminUserId: number,
+    videoId: string,
+  ): Promise<DeleteRewardVideoResponseDto> {
+    const normalizedAdminId = this.validateAdminActorId(adminUserId);
+    const normalizedId = typeof videoId === 'string' ? videoId.trim() : '';
+    if (
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+        normalizedId,
+      )
+    ) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_REWARD_VIDEO_ID',
+        message: 'videoId phải là UUID hợp lệ.',
+      });
+    }
+
+    const txOutcome = await this.dataSource.transaction(async (manager) => {
+      const existing = await this.walletRepository.findRewardVideoByIdForUpdate(
+        manager,
+        normalizedId,
+      );
+      if (!existing) {
+        throw new NotFoundException({
+          errorCode: 'REWARD_VIDEO_NOT_FOUND',
+          message: `Không tìm thấy video thưởng ${normalizedId}.`,
+        });
+      }
+
+      const sessionCount =
+        await this.walletRepository.countRewardVideoSessionsForVideo(
+          manager,
+          normalizedId,
+        );
+      const now = new Date();
+      const cloudinaryPublicId =
+        typeof existing.cloudinary_public_id === 'string' &&
+        existing.cloudinary_public_id.trim().length > 0
+          ? existing.cloudinary_public_id.trim()
+          : null;
+
+      if (sessionCount > 0) {
+        const prevAudit =
+          existing.audit_metadata && typeof existing.audit_metadata === 'object'
+            ? existing.audit_metadata
+            : {};
+        const prevHistory = Array.isArray(prevAudit.history)
+          ? prevAudit.history
+          : [];
+
+        await this.walletRepository.softDeleteRewardVideo(manager, {
+          id: normalizedId,
+          adminUserId: normalizedAdminId,
+          auditMetadata: {
+            ...prevAudit,
+            deletedByAdminId: normalizedAdminId,
+            deletedAt: now.toISOString(),
+            history: [
+              ...prevHistory.slice(-19),
+              {
+                action: 'SOFT_DELETED',
+                previousStatus: existing.status,
+                status: 'UNPUBLISHED',
+                sessionCount,
+                byAdminId: normalizedAdminId,
+                at: now.toISOString(),
+              },
+            ],
+          },
+          now,
+        });
+
+        await this.walletRepository.insertAdminGovernanceAuditLog(manager, {
+          adminUserId: normalizedAdminId,
+          action: 'SOFT_DELETE_REWARD_VIDEO',
+          entityType: 'REWARD_VIDEO',
+          entityId: normalizedId,
+          beforeData: {
+            title: existing.title,
+            status: existing.status,
+            rewardCoin: existing.reward_coin ?? null,
+          },
+          afterData: {
+            deletionMode: 'SOFT_DELETED',
+            status: 'UNPUBLISHED',
+            deletedAt: now.toISOString(),
+          },
+          metadata: {
+            sessionCount,
+          },
+          now,
+        });
+
+        return {
+          deletionMode: 'SOFT_DELETED' as const,
+          sessionCount,
+          cloudinaryPublicId: null,
+          deletedAt: now.toISOString(),
+        };
+      }
+
+      const deleted = await this.walletRepository.hardDeleteRewardVideo(
+        manager,
+        normalizedId,
+      );
+      if (!deleted) {
+        throw new ConflictException({
+          errorCode: 'REWARD_VIDEO_VERSION_CONFLICT',
+          message:
+            'Video vừa phát sinh phiên xem đồng thời; vui lòng thử xóa lại.',
+        });
+      }
+
+      await this.walletRepository.insertAdminGovernanceAuditLog(manager, {
+        adminUserId: normalizedAdminId,
+        action: 'DELETE_REWARD_VIDEO',
+        entityType: 'REWARD_VIDEO',
+        entityId: normalizedId,
+        beforeData: {
+          title: existing.title,
+          status: existing.status,
+          rewardCoin: existing.reward_coin ?? null,
+          cloudinaryPublicId,
+        },
+        afterData: {
+          deletionMode: 'HARD_DELETED',
+          deletedAt: now.toISOString(),
+        },
+        metadata: {
+          sessionCount: 0,
+        },
+        now,
+      });
+
+      return {
+        deletionMode: 'HARD_DELETED' as const,
+        sessionCount: 0,
+        cloudinaryPublicId,
+        deletedAt: now.toISOString(),
+      };
+    });
+
+    let cloudinaryDestroyed = false;
+    if (
+      txOutcome.deletionMode === 'HARD_DELETED' &&
+      txOutcome.cloudinaryPublicId &&
+      this.cloudinaryVideoService
+    ) {
+      cloudinaryDestroyed = await this.cloudinaryVideoService.destroyVideo(
+        txOutcome.cloudinaryPublicId,
+      );
+    }
+
+    return {
+      videoId: normalizedId,
+      deletionMode: txOutcome.deletionMode,
+      sessionCount: txOutcome.sessionCount,
+      cloudinaryDestroyed,
+      deletedAt: txOutcome.deletedAt,
+    };
   }
 
   /**
@@ -2736,6 +2998,12 @@ export class WalletService {
     const createdAtIso =
       toIsoOrNull(row.created_at) ?? new Date().toISOString();
     const updatedAtIso = toIsoOrNull(row.updated_at) ?? createdAtIso;
+    const rewardCoin =
+      row.reward_coin !== null &&
+      row.reward_coin !== undefined &&
+      Number(row.reward_coin) > 0
+        ? Number(row.reward_coin)
+        : null;
 
     return {
       videoId: row.id,
@@ -2744,6 +3012,8 @@ export class WalletService {
       videoUrl: row.video_url,
       thumbnailUrl: row.thumbnail_url,
       durationSeconds: Number(row.duration_seconds),
+      rewardCoin,
+      cloudinaryPublicId: row.cloudinary_public_id ?? null,
       aspectRatio: row.aspect_ratio,
       displayOrder: Number(row.display_order ?? 0),
       status: (REWARD_VIDEO_STATUSES.includes(row.status as RewardVideoStatus)
@@ -2763,6 +3033,7 @@ export class WalletService {
       publishedAt: toIsoOrNull(row.published_at),
       pausedAt: toIsoOrNull(row.paused_at),
       unpublishedAt: toIsoOrNull(row.unpublished_at),
+      deletedAt: toIsoOrNull(row.deleted_at),
       createdAt: createdAtIso,
       updatedAt: updatedAtIso,
     };
@@ -2796,10 +3067,11 @@ export class WalletService {
   }
 
   /**
-   * M10 (User): Lấy feed video thưởng đang ở trạng thái PUBLISHED theo cursor/limit.
+   * M10 (User): Lấy feed video thưởng đang ở trạng thái PUBLISHED theo cursor/limit, kèm cờ `alreadyRewarded` trọn đời theo user.
    */
   async getVideoFeed(
     query: GetVideoFeedQueryDto,
+    viewerUserId?: number | null,
   ): Promise<VideoFeedResponseDto> {
     const limit = Math.min(30, Math.max(1, Number(query.limit ?? 10)));
     const offset = this.parseVideoFeedCursor(query.cursor);
@@ -2819,7 +3091,7 @@ export class WalletService {
           coinPerView: policy.coinPerView,
           minWatchSeconds: policy.minWatchSeconds,
           maxCoinPerDay: policy.maxCoinPerDay,
-          repeatRewardAllowed: policy.repeatRewardAllowed,
+          repeatRewardAllowed: false,
         },
       };
     }
@@ -2838,9 +3110,27 @@ export class WalletService {
       ? this.encodeVideoFeedCursor(offset + limit)
       : null;
 
+    const normalizedViewerId =
+      viewerUserId !== null &&
+      viewerUserId !== undefined &&
+      Number.isInteger(Number(viewerUserId)) &&
+      Number(viewerUserId) > 0
+        ? Number(viewerUserId)
+        : null;
+    const rewardedVideoIds =
+      normalizedViewerId !== null && pageRows.length > 0
+        ? await this.walletRepository.findRewardedVideoIdsForUser(
+            this.dataSource.manager,
+            normalizedViewerId,
+            pageRows.map((row) => row.id),
+          )
+        : new Set<string>();
+
     return {
       enabled: true,
-      items: pageRows.map((row) => this.mapVideoFeedItem(row, policy)),
+      items: pageRows.map((row) =>
+        this.mapVideoFeedItem(row, policy, rewardedVideoIds.has(row.id)),
+      ),
       nextCursor,
       hasMore,
       settings: {
@@ -2849,13 +3139,14 @@ export class WalletService {
         coinPerView: policy.coinPerView,
         minWatchSeconds: policy.minWatchSeconds,
         maxCoinPerDay: policy.maxCoinPerDay,
-        repeatRewardAllowed: policy.repeatRewardAllowed,
+        repeatRewardAllowed: false,
       },
     };
   }
 
   /**
    * M10 (User): Khởi tạo phiên xem video thưởng (`reward_video_session`) và chụp snapshot cấu hình tại thời điểm bắt đầu.
+   * Yêu cầu xem hết 100% thời lượng video (`minWatchSeconds = durationSeconds`) và mỗi video chỉ nhận thưởng tối đa 1 lần trọn đời.
    */
   async startVideoViewSession(
     videoId: string,
@@ -2913,8 +3204,15 @@ export class WalletService {
       const watchDate = toCalendarDate(now, BILLING_CALENDAR_TIME_ZONE);
       const sessionId = randomUUID();
       const videoVersion = Number(video.version ?? 1);
-      const durationSeconds = Number(video.duration_seconds);
-      const minWatchSeconds = policy.minWatchSeconds;
+      const durationSeconds = Math.max(1, Number(video.duration_seconds));
+      const minWatchSeconds = durationSeconds;
+      const coinReward =
+        video.reward_coin !== null &&
+        video.reward_coin !== undefined &&
+        Number(video.reward_coin) > 0
+          ? Number(video.reward_coin)
+          : policy.coinPerView;
+      const maxCoinPerDay = Math.max(coinReward, policy.maxCoinPerDay);
       const expiresAt = new Date(now.getTime() + 60 * 60 * 1000).toISOString();
 
       const rewardSnapshot: VideoSessionRewardSnapshotDto = {
@@ -2923,10 +3221,10 @@ export class WalletService {
         durationSeconds,
         aspectRatio: video.aspect_ratio || '9:16',
         settingsVersion: policy.version,
-        coinReward: policy.coinPerView,
+        coinReward,
         minWatchSeconds,
-        maxCoinPerDay: policy.maxCoinPerDay,
-        repeatRewardAllowed: policy.repeatRewardAllowed,
+        maxCoinPerDay,
+        repeatRewardAllowed: false,
       };
 
       const inserted = await this.walletRepository.insertRewardVideoSession(
@@ -3099,27 +3397,35 @@ export class WalletService {
         },
       });
 
+      const requiredWatchSeconds =
+        snapshot.durationSeconds > 0
+          ? Math.max(snapshot.durationSeconds, snapshot.minWatchSeconds)
+          : snapshot.minWatchSeconds;
+
       return {
         sessionId: session.id,
         userId,
         videoId: session.video_id,
         status: session.status,
         watchedSeconds: nextWatched,
-        minWatchSeconds: snapshot.minWatchSeconds,
+        minWatchSeconds: requiredWatchSeconds,
         serverElapsedSeconds,
         playing: Boolean(dto.playing),
         visible: Boolean(dto.visible),
         progressAccepted: nextWatched > currentWatched,
         eligibleToClaim:
-          nextWatched >= snapshot.minWatchSeconds &&
-          serverElapsedSeconds >= snapshot.minWatchSeconds,
+          nextWatched >= requiredWatchSeconds &&
+          serverElapsedSeconds >= requiredWatchSeconds,
         lastHeartbeatAt: now.toISOString(),
       };
     });
   }
 
   /**
-   * M10 (User): Yêu cầu nhận thưởng Gift Coin (`VIDEO_REWARD`) cho phiên xem video hợp lệ, kiểm tra hạn mức ngày theo `Asia/Ho_Chi_Minh`.
+   * M10 (User): Yêu cầu nhận thưởng Gift Coin (`VIDEO_REWARD`) cho phiên xem video hợp lệ:
+   * - Bắt buộc xem hết 100% thời lượng video (`watchedSeconds >= durationSeconds` + kiểm tra thời gian thực server).
+   * - Mỗi người dùng chỉ nhận thưởng tối đa 1 lần duy nhất trọn đời cho mỗi `videoId`.
+   * - Kiểm tra hạn mức ngày theo `Asia/Ho_Chi_Minh`.
    */
   async claimVideoViewSession(
     sessionId: string,
@@ -3195,14 +3501,18 @@ export class WalletService {
         Math.floor((now.getTime() - startedAt.getTime()) / 1000),
       );
       const watchedSeconds = Number(session.watched_seconds ?? 0);
+      const requiredWatchSeconds =
+        snapshot.durationSeconds > 0
+          ? Math.max(snapshot.durationSeconds, snapshot.minWatchSeconds)
+          : snapshot.minWatchSeconds;
 
       if (
-        watchedSeconds < snapshot.minWatchSeconds ||
-        serverElapsedSeconds < snapshot.minWatchSeconds
+        watchedSeconds < requiredWatchSeconds ||
+        serverElapsedSeconds < requiredWatchSeconds
       ) {
         throw new UnprocessableEntityException({
           errorCode: 'VIDEO_WATCH_DURATION_TOO_SHORT',
-          message: `Chưa đạt thời lượng xem tối thiểu ${snapshot.minWatchSeconds}s (watched=${watchedSeconds}s, elapsed=${serverElapsedSeconds}s).`,
+          message: `Bắt buộc xem hết 100% thời lượng video (${requiredWatchSeconds}s) để nhận thưởng (watched=${watchedSeconds}s, elapsed=${serverElapsedSeconds}s).`,
         });
       }
 
@@ -3215,14 +3525,11 @@ export class WalletService {
           todayWatchDate,
         );
 
-      if (
-        !snapshot.repeatRewardAllowed &&
-        quotaStats.alreadyRewardedForVideoToday
-      ) {
+      if (quotaStats.alreadyRewardedForVideo) {
         throw new ConflictException({
           errorCode: 'VIDEO_REPEAT_REWARD_NOT_ALLOWED',
           message:
-            'Cấu hình hiện tại không cho phép nhận thưởng lặp lại cho cùng một video.',
+            'Mỗi người dùng chỉ được nhận thưởng tối đa 1 lần duy nhất trọn đời cho mỗi video.',
         });
       }
 
@@ -3245,14 +3552,26 @@ export class WalletService {
         description: `Thưởng xem video #${session.video_id} (${watchedSeconds}s)`,
       });
 
-      const updatedSession =
-        await this.walletRepository.markRewardVideoSessionRewarded(manager, {
-          id: session.id,
-          coinsRewarded: snapshot.coinReward,
-          rewardLedgerId: String(ledgerResult.ledgerId),
-          idempotencyKey,
-          completedAt: now,
-        });
+      let updatedSession = false;
+      try {
+        updatedSession =
+          await this.walletRepository.markRewardVideoSessionRewarded(manager, {
+            id: session.id,
+            coinsRewarded: snapshot.coinReward,
+            rewardLedgerId: String(ledgerResult.ledgerId),
+            idempotencyKey,
+            completedAt: now,
+          });
+      } catch (error: unknown) {
+        if (pgErrorCode(error) === '23505') {
+          throw new ConflictException({
+            errorCode: 'VIDEO_REPEAT_REWARD_NOT_ALLOWED',
+            message:
+              'Mỗi người dùng chỉ được nhận thưởng tối đa 1 lần duy nhất trọn đời cho mỗi video.',
+          });
+        }
+        throw error;
+      }
       if (!updatedSession && !ledgerResult.replayed) {
         throw new ConflictException({
           errorCode: 'VIDEO_SESSION_ALREADY_REWARDED',
@@ -3541,12 +3860,20 @@ export class WalletService {
   private mapVideoFeedItem(
     row: RewardVideoRow,
     policy: EffectiveVideoRewardPolicy,
+    alreadyRewarded = false,
   ): VideoFeedItemDto {
     const publishedAtIso = row.published_at
       ? new Date(row.published_at).toISOString()
       : row.created_at
         ? new Date(row.created_at).toISOString()
         : new Date().toISOString();
+    const durationSeconds = Math.max(1, Number(row.duration_seconds));
+    const coinReward =
+      row.reward_coin !== null &&
+      row.reward_coin !== undefined &&
+      Number(row.reward_coin) > 0
+        ? Number(row.reward_coin)
+        : policy.coinPerView;
 
     return {
       videoId: row.id,
@@ -3554,12 +3881,13 @@ export class WalletService {
       description: row.description ?? null,
       videoUrl: row.video_url,
       thumbnailUrl: row.thumbnail_url,
-      durationSeconds: Number(row.duration_seconds),
+      durationSeconds,
       aspectRatio: row.aspect_ratio,
       displayOrder: Number(row.display_order ?? 0),
       version: Number(row.version ?? 1),
-      coinReward: policy.coinPerView,
-      minWatchSeconds: policy.minWatchSeconds,
+      coinReward,
+      minWatchSeconds: durationSeconds,
+      alreadyRewarded: Boolean(alreadyRewarded),
       publishedAt: publishedAtIso,
     };
   }
@@ -5313,6 +5641,8 @@ export class WalletService {
       .filter(
         (row) =>
           Boolean(row.enabled) &&
+          row.supports_withdrawal !== false &&
+          (row.deleted_at === null || row.deleted_at === undefined) &&
           !(
             isProduction &&
             String(row.source ?? '').toUpperCase() === 'TEST_ONLY'
@@ -5560,6 +5890,9 @@ export class WalletService {
         const isAllowedBank =
           matchedSupportedBank !== null &&
           Boolean(matchedSupportedBank.enabled) &&
+          matchedSupportedBank.supports_withdrawal !== false &&
+          (matchedSupportedBank.deleted_at === null ||
+            matchedSupportedBank.deleted_at === undefined) &&
           !(
             isProduction &&
             String(matchedSupportedBank.source ?? '').toUpperCase() ===
@@ -6885,6 +7218,18 @@ export class WalletService {
           message: `Chỉ có thể duyệt (approve) yêu cầu rút tiền đang ở trạng thái PENDING (trạng thái hiện tại: ${currentStatus}).`,
           currentStatus,
           targetStatus: 'APPROVED',
+        });
+      }
+
+      if (
+        dto.skipAutoPayout !== true &&
+        (!this.tingeePayoutAdapter?.isConfigured ||
+          !this.tingeePayoutAdapter.autoDispatchOnApprove)
+      ) {
+        throw new ServiceUnavailableException({
+          errorCode: 'TINGEE_PAYOUT_NOT_CONFIGURED',
+          message:
+            'Cổng chi hộ Tingee Direct Link chưa được cấu hình đầy đủ hoặc đang tắt tự động chi hộ (TINGEE_PAYOUT_*). Vui lòng cấu hình Tingee Payout trước khi duyệt chi tự động hoặc truyền skipAutoPayout=true nếu xử lý đối soát thủ công.',
         });
       }
 
@@ -10095,6 +10440,227 @@ export class WalletService {
         hasPrev: page > 1 && totalPages > 0,
       },
     };
+  }
+
+  /**
+   * M10: `GET /api/v1/admin/vouchers/:id`
+   * Xem chi tiết chương trình voucher và thống kê tồn kho mã (`voucher_code`) theo từng trạng thái.
+   */
+  async getAdminVoucherDetail(
+    voucherId: string,
+  ): Promise<AdminVoucherDetailDto> {
+    const trimmedVoucherId = this.validateWithdrawalUuid(voucherId);
+    const existing = await this.walletRepository.findVoucherById(
+      this.dataSource.manager,
+      trimmedVoucherId,
+    );
+    if (!existing) {
+      throw new NotFoundException({
+        errorCode: 'VOUCHER_NOT_FOUND',
+        message: `Không tìm thấy chương trình voucher #${trimmedVoucherId}.`,
+      });
+    }
+
+    const stockStats = await this.walletRepository.getVoucherCodeStockStats(
+      this.dataSource.manager,
+      trimmedVoucherId,
+    );
+    const baseItem = this.mapAdminVoucherItemDto(existing, false);
+
+    return {
+      ...baseItem,
+      codeStockStats: {
+        ...stockStats,
+        remainingQuota: baseItem.availableQuantity,
+      },
+    };
+  }
+
+  /**
+   * M10: `DELETE /api/v1/admin/vouchers/:id`
+   * Xóa cứng chương trình voucher nếu chưa từng phát hành/đổi cho người dùng và không gắn ô vòng quay;
+   * hoặc vô hiệu hóa an toàn (`status = 'DISABLED'`, thu hồi mã `AVAILABLE -> VOIDED`) nếu đã có lượt cấp phát/đổi.
+   */
+  async deleteAdminVoucher(
+    adminUserId: number,
+    voucherId: string,
+    dto: AdminDeleteVoucherDto = {},
+  ): Promise<AdminDeleteVoucherResponseDto> {
+    const normalizedAdminId = this.validateAdminActorId(adminUserId);
+    const trimmedVoucherId = this.validateWithdrawalUuid(voucherId);
+
+    return this.inTransaction(async (manager) => {
+      const existing = await this.walletRepository.findVoucherByIdForUpdate(
+        manager,
+        trimmedVoucherId,
+      );
+      if (!existing) {
+        throw new NotFoundException({
+          errorCode: 'VOUCHER_NOT_FOUND',
+          message: `Không tìm thấy chương trình voucher #${trimmedVoucherId}.`,
+        });
+      }
+
+      const issuedCount = Number(existing.issued_count ?? 0);
+      const redeemedCount = Number(existing.redeemed_count ?? 0);
+      const refs = await this.walletRepository.countVoucherExternalReferences(
+        manager,
+        trimmedVoucherId,
+      );
+      const now = new Date();
+      const reason =
+        typeof dto.reason === 'string' && dto.reason.trim().length > 0
+          ? dto.reason.trim()
+          : 'Admin xóa / ngưng phát hành chương trình voucher.';
+
+      const canHardDelete =
+        issuedCount === 0 &&
+        redeemedCount === 0 &&
+        refs.userVoucherCount === 0 &&
+        refs.redemptionCount === 0 &&
+        refs.luckySpinSlotCount === 0;
+
+      if (canHardDelete) {
+        const { deletedCodeCount } =
+          await this.walletRepository.hardDeleteUnusedVoucherWithCodes(
+            manager,
+            trimmedVoucherId,
+          );
+
+        await this.walletRepository.insertAdminGovernanceAuditLog(manager, {
+          adminUserId: normalizedAdminId,
+          action: 'DELETE_VOUCHER_HARD',
+          entityType: 'VOUCHER',
+          entityId: trimmedVoucherId,
+          beforeData: {
+            codePrefix: existing.code_prefix,
+            title: existing.title,
+            status: existing.status,
+            availableQuantity: Number(existing.available_quantity ?? 0),
+          },
+          afterData: {
+            deletionMode: 'HARD_DELETED',
+            deletedCodeCount,
+          },
+          metadata: { reason },
+          now,
+        });
+
+        return {
+          voucherId: trimmedVoucherId,
+          deletionMode: 'HARD_DELETED',
+          status: 'DELETED',
+          issuedCount: 0,
+          redeemedCount: 0,
+          archivedUnusedCodeCount: deletedCodeCount,
+          processedAt: now.toISOString(),
+        };
+      }
+
+      const voidedCodeCount =
+        await this.walletRepository.voidAvailableVoucherCodes(
+          manager,
+          trimmedVoucherId,
+          now,
+        );
+
+      const currentVersion = Number(existing.version ?? 1);
+      const currentBenefit =
+        existing.benefit_snapshot &&
+        typeof existing.benefit_snapshot === 'object'
+          ? existing.benefit_snapshot
+          : {};
+      const currentConditions =
+        existing.conditions && typeof existing.conditions === 'object'
+          ? existing.conditions
+          : {};
+      const existingAuditTrail = Array.isArray(existing.audit_trail)
+        ? existing.audit_trail.filter(
+            (item): item is Record<string, unknown> =>
+              Boolean(item) && typeof item === 'object',
+          )
+        : [];
+      const auditEntry: AdminVoucherAuditEntryDto = {
+        action: 'ADMIN_SOFT_DISABLED_VOUCHER',
+        actorAdminId: normalizedAdminId,
+        actorType: 'ADMIN',
+        changedFields: ['status', 'availableQuantity'],
+        before: {
+          status: existing.status,
+          availableQuantity: Number(existing.available_quantity ?? 0),
+        },
+        after: {
+          status: 'DISABLED',
+          availableQuantity: 0,
+          voidedCodeCount,
+        },
+        reason,
+        at: now.toISOString(),
+      };
+
+      const updated = await this.walletRepository.updateVoucherCas(manager, {
+        id: existing.id,
+        expectedVersion: currentVersion,
+        title: existing.title,
+        description: existing.description,
+        partnerName: existing.partner_name,
+        partnerLicenseRef: existing.partner_license_ref,
+        costCoin: Number(existing.cost_coin),
+        benefitSnapshot: currentBenefit,
+        conditions: currentConditions,
+        totalQuantity: Number(existing.total_quantity ?? 0),
+        availableQuantity: 0,
+        maxPerUser: Number(existing.max_per_user ?? 1),
+        validFrom: new Date(existing.valid_from),
+        validUntil: new Date(existing.valid_until),
+        status: 'DISABLED',
+        adminId: normalizedAdminId,
+        auditTrail: [
+          ...existingAuditTrail,
+          auditEntry as unknown as Record<string, unknown>,
+        ],
+        now,
+      });
+
+      if (!updated) {
+        throw new ConflictException({
+          errorCode: 'VOUCHER_VERSION_CONFLICT',
+          message:
+            'Chương trình voucher vừa được cập nhật bởi một thao tác đồng thời khác.',
+        });
+      }
+
+      await this.walletRepository.insertAdminGovernanceAuditLog(manager, {
+        adminUserId: normalizedAdminId,
+        action: 'DELETE_VOUCHER_SOFT_DISABLE',
+        entityType: 'VOUCHER',
+        entityId: trimmedVoucherId,
+        beforeData: {
+          status: existing.status,
+          availableQuantity: Number(existing.available_quantity ?? 0),
+          issuedCount,
+          redeemedCount,
+        },
+        afterData: {
+          deletionMode: 'SOFT_DISABLED',
+          status: 'DISABLED',
+          availableQuantity: 0,
+          voidedCodeCount,
+        },
+        metadata: { reason, ...refs },
+        now,
+      });
+
+      return {
+        voucherId: trimmedVoucherId,
+        deletionMode: 'SOFT_DISABLED',
+        status: 'DISABLED',
+        issuedCount,
+        redeemedCount,
+        archivedUnusedCodeCount: voidedCodeCount,
+        processedAt: now.toISOString(),
+      };
+    });
   }
 
   /**

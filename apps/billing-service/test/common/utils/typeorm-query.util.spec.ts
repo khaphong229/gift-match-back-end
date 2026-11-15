@@ -1,4 +1,4 @@
-import { unwrapReturningRows } from './typeorm-query.util';
+import { unwrapReturningRows } from '../../../src/common/utils/typeorm-query.util';
 
 describe('unwrapReturningRows', () => {
   it('should unwrap empty [rows, rowCount] tuple returned by TypeORM PostgresQueryRunner on UPDATE/DELETE RETURNING', () => {

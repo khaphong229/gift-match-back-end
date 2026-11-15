@@ -22,6 +22,8 @@ export interface ResilientRequestOptions {
   url: string;
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
+  /** Body thô chuyển tiếp nguyên vẹn byte/UTF-8 (dùng cho proxy webhook ký số qua Gateway). */
+  rawBody?: string | Buffer;
   headers?: Record<string, string>;
   timeoutMs?: number;
   maxRetries?: number;
@@ -93,6 +95,7 @@ export class ResilientHttpService {
       url,
       method = 'GET',
       body,
+      rawBody,
       headers = {},
       timeoutMs = Number(process.env.HTTP_TIMEOUT_MS ?? 2000),
       maxRetries = Number(process.env.HTTP_MAX_RETRIES ?? 2),
@@ -120,13 +123,22 @@ export class ResilientHttpService {
     while (attempt < totalAllowedAttempts) {
       attempt += 1;
       try {
+        const wireBody =
+          rawBody !== undefined
+            ? typeof rawBody === 'string'
+              ? rawBody
+              : rawBody.toString('utf8')
+            : body !== undefined
+              ? JSON.stringify(body)
+              : undefined;
+
         const response = await fetch(url, {
           method,
           headers: {
             'content-type': 'application/json',
             ...headers,
           },
-          body: body !== undefined ? JSON.stringify(body) : undefined,
+          body: wireBody,
           signal: AbortSignal.timeout(timeoutMs),
         });
 

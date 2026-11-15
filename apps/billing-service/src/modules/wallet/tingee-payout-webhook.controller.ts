@@ -46,7 +46,13 @@ export class TingeePayoutWebhookController {
   handleTingeePayoutWebhook(
     @Body() body: TingeePayoutWebhookDto,
     @Req() req: BillingRequest,
-  ): Promise<TingeePayoutWebhookResponseDto> {
+  ): Promise<
+    | TingeePayoutWebhookResponseDto
+    | { plainToken: string; encryptedToken: string }
+  > {
+    if (req?.billingWebhookUrlValidation) {
+      return Promise.resolve(req.billingWebhookUrlValidation);
+    }
     return this.walletService.handleTingeePayoutWebhook(
       body,
       req.billingWebhook,

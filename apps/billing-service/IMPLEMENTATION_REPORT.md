@@ -14,11 +14,11 @@
 
 | Nhãn trạng thái | Định nghĩa | Phạm vi đạt được trong `apps/billing-service` |
 |---|---|---|
-| **`IMPLEMENTED`** | Đã hoàn thiện đầy đủ mã nguồn sản xuất (Controller, Service, Repository, Entity, DTO, Guard, Migration, Adapter, Docs) đúng chuẩn kiến trúc. | Toàn bộ `105` REST endpoints, `23` migrations (`M001..M023`), `TingeeClient`/Adapters, `DurableInbox`/`DurableOutbox`, `BillingJobsService`, `BillingReconciliationService`. |
+| **`IMPLEMENTED`** | Đã hoàn thiện đầy đủ mã nguồn sản xuất (Controller, Service, Repository, Entity, DTO, Guard, Migration, Adapter, Docs) đúng chuẩn kiến trúc. | Toàn bộ `117` REST endpoints, `27` migrations (`M001..M027`), `TingeeClient`/Adapters, `CloudinaryVideoService`, `DurableInbox`/`DurableOutbox`, `BillingJobsService`, `BillingReconciliationService`. |
 | **`BUILD_VERIFIED`** | Đã vượt qua kiểm tra tĩnh ESLint + Prettier (`npm run lint`) và biên dịch TypeScript/NestJS (`npm run build:billing` & `npm run build`) với `Exit code: 0`. | Toàn bộ `apps/billing-service/**` và cả 6 ứng dụng trong monorepo đạt `Exit code: 0` (`0` lỗi, `0` cảnh báo). |
-| **`TESTED`** | Đã có bộ kiểm thử tự động (`Unit`, `Contract`, `In-Memory Transactional HTTP E2E`, `Concurrency/Failure Chaos`, `Static Invariants`) chạy thực tế đạt `PASS`. | `53` active Jest test suites (`301` bài test `it('should ...')` chạy thực tế đạt `PASS`, `0` lỗi). |
+| **`TESTED`** | Đã có bộ kiểm thử tự động (`Unit`, `Contract`, `In-Memory Transactional HTTP E2E`, `Concurrency/Failure Chaos`, `Static Invariants`) chạy thực tế đạt `PASS`. | **`61` passed**, `5` skipped (`66` suites); **`330` passed**, `30` skipped (`360` tests); **`0` failed** trên toàn repository (`56` suites passed riêng trong `apps/billing-service`). |
 | **`DONE_TESTED`** | Đạt đồng thời `IMPLEMENTED` + `BUILD_VERIFIED` + `TESTED` ở toàn bộ phạm vi nội bộ của `SVC-5` (bao gồm hợp đồng loopback HTTP với `SVC-1`/`SVC-3` và Swagger `/docs`). | Toàn bộ logic nghiệp vụ `M09`/`M10`, DTO validation, RBAC/Ownership/Signed-Webhook guards, chống chi tiêu kép, rollback nguyên tử, Outbox retry và OpenAPI `/docs`. |
-| **`BLOCKED`** | Chưa thể xác minh trên hạ tầng vật lý / môi trường ngoài phạm vi quyền hạn của Billing (thiếu Docker daemon đang bật, thiếu tài khoản merchant Tingee UAT/Prod được cấp phát, thiếu phê duyệt pháp lý/chính sách tiền thật, hoặc chờ thành viên khác cập nhật Gateway/`SVC-1`/`SVC-3`/Compose). | 1) **Real PostgreSQL Integration Tests** (`5` suites skipped an toàn vì `localhost:5432` & Docker Desktop đang tắt).<br>2) **Tingee Live UAT / Production Money Flows** (chưa có `TINGEE_CLIENT_ID`/`TINGEE_SECRET_TOKEN` UAT & whitelist ngân hàng Direct Debit thật; **chưa thực hiện bất kỳ giao dịch thu/chi tiền thật nào**).<br>3) **Gateway Routing & Cross-Container Headers** (chờ **Phong**, **Tú**, **Minh**, **Hòa** cập nhật theo Mục 7). |
+| **`BLOCKED`** | Chưa thể xác minh trên hạ tầng vật lý / môi trường ngoài phạm vi quyền hạn của Billing (thiếu Docker daemon đang bật, thiếu tài khoản merchant Tingee UAT/Prod được cấp phát, thiếu phê duyệt pháp lý/chính sách tiền thật, hoặc chờ thành viên khác cập nhật Gateway/`SVC-1`/`SVC-3`/Compose). | 1) **Real PostgreSQL Integration Tests** (`5` suites skipped an toàn vì `localhost:5432` & Docker Desktop đang tắt).<br>2) **Tingee Live UAT / Production Money Flows & Live Cloudinary Credentials** (chưa có `TINGEE_CLIENT_ID`/`TINGEE_SECRET_TOKEN` UAT, `CLOUDINARY_*` live & whitelist ngân hàng Direct Debit thật; **chưa thực hiện bất kỳ giao dịch thu/chi tiền thật nào**).<br>3) **Gateway Routing & Cross-Container Headers** (chờ **Phong**, **Tú**, **Minh**, **Hòa** cập nhật theo Mục 7). |
 
 ---
 
@@ -26,10 +26,10 @@
 
 | Quy tắc bắt buộc (`project-rules.md` & `CLAUDE.md`) | Trạng thái | Bằng chứng xác minh cụ thể trong `apps/billing-service` |
 |---|---|---|
-| **1.1. Chỉ sửa trong `apps/billing-service/**`** | **PASS (`DONE_TESTED`)** | `git status --short`, `git diff --name-only` và `git diff --cached --name-only` chứng minh 100% file thuộc `apps/billing-service/**`. |
-| **1.2. Cô lập `billing_db`, cấm SQL `JOIN` chéo DB & cấm `@ManyToOne` sang service khác** | **PASS (`DONE_TESTED`)** | `buildDatabaseConfig` khóa cứng `billing_db` (bỏ qua `DATABASE_NAME=user_db`). `billing-final-verification.spec.ts` quét toàn bộ AST/metadata & mã nguồn xác nhận `0` cross-DB `JOIN` và `0` foreign ORM relation; `user_id`, `recipient_id`, `product_id` lưu scalar kèm `_snapshot` JSONB. |
+| **1.1. Chỉ sửa trong `apps/billing-service/**`** | **PASS (`DONE_TESTED`)** | `git status --short`, `git diff --name-only` và `git diff --cached --name-only` chứng minh 100% file của Billing thuộc `apps/billing-service/**`. |
+| **1.2. Cô lập `billing_db`, cấm SQL `JOIN` chéo DB & cấm `@ManyToOne` sang service khác** | **PASS (`DONE_TESTED`)** | `buildDatabaseConfig` khóa cứng `billing_db` (bỏ qua `DATABASE_NAME=user_db`). `billing-final-verification.spec.ts` quét toàn bộ AST/metadata & mã nguồn xác nhận `0` cross-DB `JOIN` và `0` foreign ORM relation; `user_id`, `recipient_id`, `product_id` lưu scalar kèm `_snapshot` JSONB; làm giàu tên/email trên `/admin/referrals` gọi qua HTTP `ResilientHttpService` có `try/catch` fallback `null`. |
 | **1.3. API Gateway không chứa nghiệp vụ tiền/Coin** | **PASS (`DONE_TESTED`)** | Toàn bộ tính giá gói, kiểm tra hạn mức, cộng/trừ Coin, quay thưởng, quy đổi và rút tiền nằm 100% trong `apps/billing-service`. |
-| **2.1. `>= 4` REST Endpoints, Swagger `/docs` tiếng Việt & `GET /health` ngoài `/api/v1`** | **PASS (`DONE_TESTED`)** | Có **`105` REST endpoints** (`1` `GET /health` ngoài `/api/v1` + `104` endpoints `/api/v1/*`). 100% controller có `@ApiTags`, 100% route có `@ApiOperation({ summary })` tiếng Việt bắt đầu bằng `M09`/`M10`, không trùng route. |
+| **2.1. `>= 4` REST Endpoints, Swagger `/docs` tiếng Việt & `GET /health` ngoài `/api/v1`** | **PASS (`DONE_TESTED`)** | Có **`117` REST endpoints** (`1` `GET /health` ngoài `/api/v1` + `116` endpoints `/api/v1/*`). 100% controller có `@ApiTags`, 100% route có `@ApiOperation({ summary })` tiếng Việt bắt đầu bằng `M09`/`M10`, không trùng route. |
 | **2.2. Lỗi nghiệp vụ trả `4xx` kèm `errorCode` viết hoa** | **PASS (`DONE_TESTED`)** | Chuẩn hóa đầy đủ `400` (`INSUFFICIENT_COIN_BALANCE`, `VALIDATION_ERROR`), `403` (`AUTH_OWNERSHIP_MISMATCH`, `DAILY_PRODUCT_VIEW_QUOTA_EXCEEDED`, `WITHDRAWAL_NOT_ALLOWED`), `404` (`ORDER_NOT_FOUND`, `VOUCHER_NOT_FOUND`), `409` (`ALREADY_CHECKED_IN_TODAY`, `PLAN_ALREADY_ACTIVE`, `IDEMPOTENCY_KEY_REUSED`), `422` (`VIEW_DURATION_TOO_SHORT`, `INVALID_VIDEO_ASPECT_RATIO`). |
 | **3.1. Giao tiếp liên service qua `ResilientHttpService` + đọc `*_SERVICE_URL` từ env** | **PASS (`DONE_TESTED`)** | Không dùng `axios` hay `fetch` trần cho `SVC-1..4` (kiểm chứng tự động trong `billing-final-verification.spec.ts`). Đọc `USER_SERVICE_URL`, `CATALOG_SERVICE_URL`, `MATCHING_SERVICE_URL`, `REMINDER_SERVICE_URL`, `BILLING_SERVICE_URL`. `TingeeClient` tách riêng cho provider HTTPS bên ngoài. |
 | **3.2. `4xx` không retry / không mở Circuit Breaker; `5xx`/timeout retry hữu hạn** | **PASS (`DONE_TESTED`)** | Đã kiểm chứng trong `billing-concurrency-failure.e2e.spec.ts` & `DurableOutboxService`: lỗi `4xx` chuyển thẳng sang `DEAD` (`NON_RETRYABLE_4XX`), không retry; lỗi `503`/timeout retry hữu hạn theo `OUTBOX_RETRY_SCHEDULE_MS`. |
@@ -133,21 +133,22 @@
 | `D5-04` | `POST /api/v1/internal/referrals/eligible-event` | `@ServiceAuth(['user-service'])` | `ReferralEligibleEventDto` | `401 SERVICE_AUTH_REQUIRED` | `DONE_TESTED` |
 | `D5-05` | `POST /api/v1/internal/subscriptions/renew` | `@ServiceAuth` | `InternalSubscriptionController` -> `RunSubscriptionRenewalDto` | `403 PRODUCTION_TEST_RENEWAL_HOURS_FORBIDDEN` | `DONE_TESTED` |
 
-### 4.3. Nhóm Quản trị & Vận hành `A01–A42` + Ops Addenda (`50` Endpoints — 100% `@AdminAuth()`)
+### 4.3. Nhóm Quản trị & Vận hành `A01–A42` + Admin Enhancements + Ops Addenda (`60` Endpoints — 100% `@AdminAuth()`)
 
 | Req ID | Method & Path | Chức năng quản trị / vận hành & Bất biến bảo vệ | Trạng thái |
 |---|---|---|---|
-| `A01..A03` | `GET` / `POST` / `PATCH /api/v1/admin/subscription-plans(/:id)` | Quản lý gói Subscription (`priceVnd` nguyên, `tier`, `trialDays`, `effectiveAt`, CAS `expectedVersion`, không ghi đè snapshot đơn đã thu) | `DONE_TESTED` |
+| `A01..A03` | `GET` / `POST` / `PATCH /api/v1/admin/subscription-plans(/:id)` | Quản lý gói Subscription chuẩn hóa hạng trả phí `PRO` duy nhất (`PRO_MONTHLY` 30 ngày & `PRO_YEARLY` 365 ngày + `FREE`; khóa tạo/bật gói `PLUS`, bảo toàn snapshot `'PLUS'` lịch sử, CAS `expectedVersion`) | `DONE_TESTED` |
 | `A04..A07` | `GET` / `POST` / `POST sync` / `PATCH /api/v1/admin/direct-debit/banks(/:id)` | Quản lý ngân hàng Direct Debit đã chứng nhận, giữ chữ số `0` đầu của `bankBin`, cấm đồng nhất `GET /v1/get-banks` Banking/VA (`422`) | `DONE_TESTED` |
-| `A08..A09` | `GET` / `PUT /api/v1/admin/coin-settings` | Cấu hình phiên bản Check-in/Streak, Referral & Lucky Spin (`expectedVersion`, chặn bật Referral/Paid Spin trên Prod khi chưa duyệt) | `DONE_TESTED` |
+| `A04B..A04F` | `GET` / `POST` / `POST bulk` / `PATCH :id` / `DELETE :id` dưới `/api/v1/admin/banks` | Quản lý ngân hàng hợp nhất rút tiền (`supportsWithdrawal`) + tự động gia hạn (`supportsAutoRenew`), thêm hàng loạt `/bulk`, xóa cứng hoặc soft-delete (`deleted_at` + tắt `enabled`) khi có dữ liệu liên kết | `DONE_TESTED` |
+| `A08..A09` | `GET` / `PUT /api/v1/admin/coin-settings` | Cấu hình phiên bản Check-in/Streak, số xu giới thiệu (Referral) & Lucky Spin (`expectedVersion`, chặn bật Referral/Paid Spin trên Prod khi chưa duyệt) | `DONE_TESTED` |
 | `A10..A11` | `GET` / `POST /api/v1/admin/coin-conversion-rules` | Quy tắc tỷ giá số nguyên `vndUnit/coinUnit`, làm tròn `FLOOR`/`HALF_UP`/`CEIL`, chống chồng lấn `[effectiveAt, expiresAt)` | `DONE_TESTED` |
-| `A12..A13` | `GET` / `PUT /api/v1/admin/withdrawal-settings` | Hạn mức rút tiền, `cooldownSeconds`, `autoRejectEnabled`, chặn nguồn Coin khuyến mãi (`VIDEO_REWARD`/`LUCKY_SPIN`) | `DONE_TESTED` |
-| `A14..A21` | `GET/PUT config`, `GET/POST rewards`, `PATCH/DELETE rewards/:id`, `POST publish`, `GET statistics` dưới `/api/v1/admin/lucky-spin/*` | Luồng nháp `DRAFT` -> phát hành nguyên tử `PUBLISHED` (`ARCHIVED` bản cũ), khóa kho `VOUCHER`, thống kê có phân trang | `DONE_TESTED` |
-| `A22..A26` | `GET/POST /admin/reward-videos`, `PATCH /admin/reward-videos/:videoId`, `GET/PUT /admin/video-reward-settings` | Kiểm tra CDN HTTPS allowlist chống SSRF, tỷ lệ `9:16`, CAS `expectedVersion`, bảo toàn `reward_snapshot` phiên đang chạy | `DONE_TESTED` |
-| `A27..A33` | `GET`, `GET :id`, `POST :id/{approve,reject,start-payout,mark-paid}`, `POST auto-reject-expired` dưới `/api/v1/admin/withdrawals` | Máy trạng thái rút tiền nghiêm ngặt (`PENDING -> APPROVED -> PROCESSING_PAYOUT -> PAID` / `REJECTED` / `AUTO_REJECTED`), quyết toán Coin đúng 1 lần | `DONE_TESTED` |
-| `A34..A38` | `GET/POST /admin/vouchers`, `PATCH /admin/vouchers/:id`, `POST /admin/vouchers/:id/codes/import`, `GET /admin/voucher-redemptions` | Quản lý chiến dịch voucher, license đối tác `THIRD_PARTY`, nhập kho mã `AES-256-GCM` + `HMAC-SHA256` chống trùng toàn cục | `DONE_TESTED` |
-| `A39..A42` | `GET /admin/billing/dashboard`, `GET /admin/billing/audit-logs`, `GET /admin/payments`, `GET /admin/payments/:paymentId` | Dashboard doanh thu/thuê bao/Coin thực từ `billing_db`, nhật ký kiểm toán bất biến đã che secret, tra cứu giao dịch chi tiết | `DONE_TESTED` |
-| `OPS01..08` | `GET /admin/subscriptions`, `GET /admin/referrals`, `GET /admin/wallet/ledger`, `GET /admin/billing/{monitoring/readiness,monitoring/metrics,reconciliation/report,failed-events}`, `POST /admin/billing/jobs/run` | Sổ cái & thuê bao toàn cục chỉ đọc, readiness/metrics, đối soát chỉ đọc 4 nhóm sai lệch (`mutatedDatabase: false`), hàng đợi sự kiện lỗi bền vững và kích hoạt 5 job nền có `billing_job_lock` | `DONE_TESTED` |
+| `A12..A13` | `GET` / `PUT /api/v1/admin/withdrawal-settings` | Hạn mức rút tiền tối thiểu/tối đa, `cooldownSeconds`, `autoRejectEnabled`, chặn nguồn Coin khuyến mãi (`VIDEO_REWARD`/`LUCKY_SPIN`) | `DONE_TESTED` |
+| `A14..A21` | `GET/PUT config`, `GET/POST rewards`, `PATCH/DELETE rewards/:id`, `POST publish`, `GET statistics` dưới `/api/v1/admin/lucky-spin/*` | Luồng nháp `DRAFT` -> phát hành nguyên tử `PUBLISHED` (`ARCHIVED` bản cũ), `normalizedProbabilityPct`, khóa kho `VOUCHER`, thống kê có phân trang | `DONE_TESTED` |
+| `A22..A26` + `A22B..C` | `POST /admin/reward-videos/upload`, `GET/POST /admin/reward-videos`, `PATCH/DELETE /admin/reward-videos/:videoId`, `GET/PUT /admin/video-reward-settings` | Upload video Cloudinary (`SHA-1`, MIME/size validation), cấu hình số xu `rewardCoin` từng video, bắt buộc xem hết 100% thời lượng (`durationSeconds`), 1 user chỉ nhận 1 lần trọn đời/video (`alreadyRewarded`), xóa mềm/xóa cứng kèm Cloudinary | `DONE_TESTED` |
+| `A27..A33` | `GET`, `GET :id`, `POST :id/{approve,reject,start-payout,mark-paid}`, `POST auto-reject-expired` dưới `/api/v1/admin/withdrawals` | Duyệt chi hộ VND tự động qua Tingee Direct Link (`503 TINGEE_PAYOUT_NOT_CONFIGURED` fail-closed trước khi sửa DB nếu chưa cấu hình), từ chối hoàn mở khóa `lockedCoin -> availableCoin` nguyên tử | `DONE_TESTED` |
+| `A34..A38` + `A36B..C` | `GET/POST /admin/vouchers`, `GET/PATCH/DELETE /admin/vouchers/:id`, `POST /admin/vouchers/:id/codes/import`, `GET /admin/voucher-redemptions` | Chi tiết voucher kèm tồn kho mã `codeStockStats`, xóa cứng nếu chưa phát hành hoặc vô hiệu hóa mềm (`SOFT_DISABLED` + `VOIDED` mã chưa cấp) bảo toàn mã user đã đổi | `DONE_TESTED` |
+| `A39..A42` | `GET /admin/billing/dashboard`, `GET /admin/billing/audit-logs`, `GET /admin/payments`, `GET /admin/payments/:paymentId` | Dashboard doanh thu/thuê bao/Coin thực từ `billing_db`, nhật ký kiểm toán bất biến đã che secret, tra cứu giao dịch mua gói Pro 100% read-only | `DONE_TESTED` |
+| `OPS01..08` + `OPS03B` | `GET /admin/subscriptions`, `GET /admin/referrals`, `GET /admin/wallets`, `GET /admin/wallet/ledger`, `GET /admin/billing/{monitoring/readiness,monitoring/metrics,reconciliation/report,failed-events}`, `POST /admin/billing/jobs/run` | Theo dõi số dư/tổng nhận/tổng tiêu từng user (`GET /admin/wallets`), sổ cái toàn cục, làm giàu HTTP `email`/`fullName` trên `GET /admin/referrals` từ `SVC-1`, readiness/metrics, đối soát chỉ đọc và 5 job nền | `DONE_TESTED` |
 
 ---
 
@@ -213,7 +214,7 @@ BILLING_MANDATE_ENCRYPTION_KEY=
 BILLING_BANK_ACCOUNT_ENCRYPTION_KEY=
 BILLING_VOUCHER_ENCRYPTION_KEY=
 BILLING_RETURN_URL_ALLOWED_HOSTS=localhost:3000
-BILLING_REWARD_VIDEO_ALLOWED_HOSTS=cdn.giftmatch.vn
+BILLING_REWARD_VIDEO_ALLOWED_HOSTS=cdn.giftmatch.vn,res.cloudinary.com
 
 # --- SVC-5: Inter-Service Discovery URLs ---
 USER_SERVICE_URL=http://localhost:3001
@@ -223,7 +224,7 @@ REMINDER_SERVICE_URL=http://localhost:3004
 BILLING_SERVICE_URL=http://localhost:3005
 BILLING_SVC4_NOTIFICATION_CONTRACT_ENABLED=false
 
-# --- SVC-5: Tingee / SePay / PayOS Provider & Webhook Verification ---
+# --- SVC-5: Tingee (VietQR + Direct Debit + Payout Direct Link) & Webhook Verification ---
 TINGEE_ENV=uat
 TINGEE_BASE_URL=https://uat-open-api.tingee.vn
 TINGEE_API_VERSION=v1
@@ -231,11 +232,28 @@ TINGEE_CLIENT_ID=
 TINGEE_SECRET_TOKEN=
 TINGEE_TIMEOUT_MS=10000
 TINGEE_MAX_RETRIES=2
-SEPAY_WEBHOOK_API_KEY=
-PAYOS_CHECKSUM_KEY=
+TINGEE_VIETQR_MERCHANT_ID=
+TINGEE_VIETQR_BANK_NAME=
+TINGEE_VIETQR_ACCOUNT_NUMBER=
+TINGEE_VIETQR_ACCOUNT_HOLDER_NAME=
+TINGEE_PAYOUT_ENABLED=false
+TINGEE_PAYOUT_AUTO_DISPATCH_ON_APPROVE=false
+TINGEE_PAYOUT_MERCHANT_ID=
+TINGEE_PAYOUT_DEVICE_ID=
+TINGEE_PAYOUT_SOURCE_BANK_BIN=
+TINGEE_PAYOUT_SOURCE_BANK_NAME=
+TINGEE_PAYOUT_SOURCE_ACCOUNT_NUMBER=
 BILLING_WEBHOOK_MAX_BODY_BYTES=65536
 BILLING_WEBHOOK_MAX_AGE_SECONDS=86400
 BILLING_WEBHOOK_MAX_FUTURE_SKEW_SECONDS=300
+
+# --- SVC-5: Cloudinary Reward Video Upload (Admin M10) ---
+CLOUDINARY_CLOUD_NAME=
+CLOUDINARY_API_KEY=
+CLOUDINARY_API_SECRET=
+CLOUDINARY_REWARD_VIDEO_FOLDER=gift-match/reward-videos
+CLOUDINARY_MAX_VIDEO_BYTES=52428800
+CLOUDINARY_TIMEOUT_MS=60000
 
 # --- SVC-5: High-Risk Policy Gates (Fail-Closed = false by default) ---
 BILLING_TRIAL_ENABLED=false
@@ -257,7 +275,7 @@ BILLING_PROMO_CASHOUT_POLICY_APPROVED=false
 | 2 | `npm run lint` | Kiểm tra ESLint toàn bộ monorepo (`{apps,libs,test}/**/*.ts`) | **`0`** | `0` errors, `0` warnings |
 | 3 | `npm run build:billing` | Biên dịch riêng `apps/billing-service` (`nest build billing-service`) | **`0`** | Thành công |
 | 4 | `npm run build` | Biên dịch toàn bộ 6 ứng dụng (`api-gateway` + 5 microservices) | **`0`** | Thành công cả 6 ứng dụng |
-| 5 | `npm test` | Toàn bộ bộ kiểm thử Jest trên toàn repository | **`0`** | **`53 passed`**, `5 skipped` (58 suites); **`301 passed`**, `29 skipped` (330 tests); **`0 failed`** |
+| 5 | `npm test` | Toàn bộ bộ kiểm thử Jest trên toàn repository | **`0`** | **`61 passed`**, `5 skipped` (66 suites); **`330 passed`**, `30 skipped` (360 tests); **`0 failed`** |
 | 6 | `npx jest apps/matching-service apps/user-service libs/common --runInBand` | Kiểm thử hồi quy read-only trên `SVC-1`, `SVC-3` và `@app/common` | **`0`** | `4 passed` suites, `10 passed` tests |
 
 > **Ghi chú trung thực về 5 suites `SKIPPED`**: Gồm `billing-db.smoke.spec.ts`, `billing-schema.smoke.spec.ts`, `billing-migrations.integration.spec.ts`, `coin-ledger.integration.spec.ts`, và `billing-full-flow.postgres.integration.spec.ts` (cùng 1 test live UAT trong `tingee-uat.smoke.spec.ts`). Các suite này yêu cầu PostgreSQL thật tại `localhost:5432` và/hoặc credential Tingee UAT thật nên tự động `skip` an toàn khi Docker Desktop tắt — tuyệt đối không giả lập kết quả DB vật lý.

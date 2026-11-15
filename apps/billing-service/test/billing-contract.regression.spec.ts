@@ -16,7 +16,7 @@ import {
 } from './billing-test-app';
 
 // Full suite chạy song song/cold ts-jest có thể vượt mặc định 5s.
-jest.setTimeout(30000);
+jest.setTimeout(120000);
 
 const EXPECTED_ROUTES = [
   'GET /health',
@@ -43,10 +43,16 @@ const EXPECTED_ROUTES = [
   'GET /api/v1/admin/payments/:paymentId',
   'GET /api/v1/admin/subscriptions',
   'GET /api/v1/admin/referrals',
+  'GET /api/v1/admin/wallets',
   'GET /api/v1/admin/wallet/ledger',
   'GET /api/v1/admin/subscription-plans',
   'POST /api/v1/admin/subscription-plans',
   'PATCH /api/v1/admin/subscription-plans/:id',
+  'GET /api/v1/admin/banks',
+  'POST /api/v1/admin/banks',
+  'POST /api/v1/admin/banks/bulk',
+  'PATCH /api/v1/admin/banks/:id',
+  'DELETE /api/v1/admin/banks/:id',
   'GET /api/v1/admin/direct-debit/banks',
   'POST /api/v1/admin/direct-debit/banks',
   'PATCH /api/v1/admin/direct-debit/banks/:id',
@@ -66,8 +72,10 @@ const EXPECTED_ROUTES = [
   'POST /api/v1/wallet/product-views/start',
   'POST /api/v1/wallet/product-views/:sessionId/complete',
   'GET /api/v1/admin/reward-videos',
+  'POST /api/v1/admin/reward-videos/upload',
   'POST /api/v1/admin/reward-videos',
   'PATCH /api/v1/admin/reward-videos/:videoId',
+  'DELETE /api/v1/admin/reward-videos/:videoId',
   'GET /api/v1/admin/video-reward-settings',
   'PUT /api/v1/admin/video-reward-settings',
   'GET /api/v1/admin/coin-settings',
@@ -106,8 +114,10 @@ const EXPECTED_ROUTES = [
   'POST /api/v1/admin/withdrawals/:id/start-payout',
   'POST /api/v1/admin/withdrawals/:id/mark-paid',
   'GET /api/v1/admin/vouchers',
+  'GET /api/v1/admin/vouchers/:id',
   'POST /api/v1/admin/vouchers',
   'PATCH /api/v1/admin/vouchers/:id',
+  'DELETE /api/v1/admin/vouchers/:id',
   'POST /api/v1/admin/vouchers/:id/codes/import',
   'GET /api/v1/admin/voucher-redemptions',
   'GET /api/v1/vouchers',

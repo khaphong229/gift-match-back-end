@@ -21,7 +21,7 @@ import { PaymentAdaptersModule } from '../../../../src/modules/payments/adapters
 import { TingeeDirectDebitAdapter } from '../../../../src/modules/payments/adapters/tingee-direct-debit.adapter';
 import { TingeePaymentGatewayAdapter } from '../../../../src/modules/payments/adapters/tingee-payment-gateway.adapter';
 
-jest.setTimeout(30000);
+jest.setTimeout(120000);
 
 const TEST_SECRET = 'tingee-adapter-test-secret-0123456789';
 

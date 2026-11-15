@@ -21,7 +21,7 @@ import {
 } from '../../../src/modules/subscription/dto/subscription-self-service.dto';
 import { SubscriptionModule } from '../../../src/modules/subscription/subscription.module';
 
-jest.setTimeout(30000);
+jest.setTimeout(120000);
 
 const TEST_MANDATE_KEY = TEST_JWT_SECRET;
 

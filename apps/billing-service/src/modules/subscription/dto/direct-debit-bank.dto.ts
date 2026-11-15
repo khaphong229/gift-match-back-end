@@ -184,14 +184,22 @@ export function evaluateSupportedBankEligibility(
     verified_at: unknown;
     source: unknown;
     enabled: unknown;
+    supports_auto_renew?: unknown;
+    deleted_at?: unknown;
   },
   options: SupportedBankEligibilityOptions,
 ): SupportedBankEligibilityCheck {
+  if (row.deleted_at !== null && row.deleted_at !== undefined) {
+    return { eligible: false, reasonCode: 'ADMIN_DISABLED' };
+  }
   if (!isValidBankBin(row.bank_bin)) {
     return { eligible: false, reasonCode: 'INVALID_BANK_BIN' };
   }
   if (!isValidBankLogoUrl(row.logo_url)) {
     return { eligible: false, reasonCode: 'INVALID_LOGO_URL' };
+  }
+  if (row.supports_auto_renew === false) {
+    return { eligible: false, reasonCode: 'ADMIN_DISABLED' };
   }
   const normalizedSource =
     typeof row.source === 'string' ? row.source.trim().toUpperCase() : '';

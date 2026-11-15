@@ -77,14 +77,22 @@ import {
   SupportedBankSource,
 } from './dto/direct-debit-bank.dto';
 import {
+  AdminBankItemDto,
+  AdminBankListResponseDto,
+  AdminBulkUpsertBanksDto,
+  AdminBulkUpsertBanksResponseDto,
+  AdminCreateBankDto,
   AdminCreateDirectDebitBankDto,
+  AdminDeleteBankResponseDto,
   AdminDirectDebitBankAuditEntryDto,
   AdminDirectDebitBankItemDto,
   AdminDirectDebitBankListResponseDto,
   AdminDirectDebitSyncMode,
+  AdminListBanksQueryDto,
   AdminListDirectDebitBanksQueryDto,
   AdminSyncDirectDebitBanksDto,
   AdminSyncDirectDebitBanksResponseDto,
+  AdminUpdateBankDto,
   AdminUpdateDirectDebitBankDto,
 } from './dto/admin-direct-debit-bank.dto';
 import {
@@ -131,6 +139,7 @@ import {
   PaymentStatusResponseDto,
 } from './dto/payment-history-receipt.dto';
 import {
+  AdminBillingCycle,
   AdminCreateSubscriptionPlanDto,
   AdminListSubscriptionPlansQueryDto,
   AdminSubscriptionPlanAuditEntryDto,
@@ -6056,16 +6065,19 @@ export class SubscriptionService {
         ? Math.min(90, Math.trunc(rawDurationDays))
         : 7;
 
-    const configuredPlansRaw =
-      process.env.BILLING_TRIAL_PLAN_CODE?.trim() || 'PLUS_MONTHLY';
+    const explicitTrialEnv = process.env.BILLING_TRIAL_PLAN_CODE?.trim();
+    const configuredPlansRaw = explicitTrialEnv || 'PRO_MONTHLY,PLUS_MONTHLY';
     const allowedPlanCodes = configuredPlansRaw
       .split(',')
       .map((c) => c.trim().toUpperCase())
       .filter((c) => c.length > 0 && c !== 'FREE');
+    const explicitDtoPlanCode = dto.planCode?.trim()
+      ? dto.planCode.trim().toUpperCase()
+      : null;
     const targetPlanCode = (
-      dto.planCode?.trim() ||
+      explicitDtoPlanCode ||
       allowedPlanCodes[0] ||
-      'PLUS_MONTHLY'
+      'PRO_MONTHLY'
     ).toUpperCase();
 
     if (
@@ -6106,10 +6118,16 @@ export class SubscriptionService {
             mandate: DirectDebitMandateRow | null;
           }
       > => {
-        const plan = await this.subscriptionRepository.findActivePlanByCode(
+        let plan = await this.subscriptionRepository.findActivePlanByCode(
           manager,
           targetPlanCode,
         );
+        if (!plan && !explicitDtoPlanCode && !explicitTrialEnv) {
+          plan = await this.subscriptionRepository.findActivePlanByCode(
+            manager,
+            'PLUS_MONTHLY',
+          );
+        }
         if (!plan || plan.code.toUpperCase() === 'FREE') {
           throw new BadRequestException({
             statusCode: 400,
@@ -8016,12 +8034,31 @@ export class SubscriptionService {
   }
 
   private resolveAndValidateAdminPlanPeriodDays(params: {
+    billingCycle?: AdminBillingCycle;
     billingCycleDays?: number;
     periodDays?: number;
     period?: number;
     fallbackDays?: number;
   }): number {
+    let cycleMappedDays: number | undefined;
+    if (params.billingCycle !== undefined) {
+      const normalizedCycle = String(params.billingCycle).trim().toUpperCase();
+      if (normalizedCycle === 'MONTHLY') {
+        cycleMappedDays = 30;
+      } else if (normalizedCycle === 'YEARLY') {
+        cycleMappedDays = 365;
+      } else {
+        throw new BadRequestException({
+          statusCode: 400,
+          errorCode: 'INVALID_PRO_BILLING_CYCLE',
+          message:
+            'billingCycle chỉ chấp nhận MONTHLY (30 ngày) hoặc YEARLY (365 ngày).',
+        });
+      }
+    }
+
     const provided = [
+      cycleMappedDays,
       params.billingCycleDays,
       params.periodDays,
       params.period,
@@ -8032,7 +8069,7 @@ export class SubscriptionService {
         statusCode: 400,
         errorCode: 'CONFLICTING_PLAN_PERIOD',
         message:
-          'Các trường billingCycleDays / periodDays / period không khớp nhau.',
+          'Các trường billingCycle / billingCycleDays / periodDays / period không khớp nhau.',
       });
     }
 
@@ -8053,6 +8090,40 @@ export class SubscriptionService {
     }
 
     return resolved;
+  }
+
+  /**
+   * Chuẩn hoá gói trả phí Admin: chỉ có hạng `PRO` với 2 chu kỳ Gói Tháng (`MONTHLY` / 30 ngày) & Gói Năm (`YEARLY` / 365 ngày),
+   * KHÔNG chia Plus hay Pro. Cho phép tắt (`isActive = false`) bản ghi `PLUS` lịch sử khi cập nhật.
+   */
+  private assertAdminPaidPlanProMonthlyOrYearly(params: {
+    tier: SubscriptionTier;
+    billingCycleDays: number;
+    isActive: boolean;
+    isCreate: boolean;
+  }): void {
+    if (params.tier === 'FREE') {
+      return;
+    }
+    if (!params.isCreate && !params.isActive) {
+      return;
+    }
+    if (params.tier !== 'PRO') {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'ONLY_PRO_PAID_TIER_ALLOWED',
+        message:
+          "Gói trả phí chỉ sử dụng hạng 'PRO' duy nhất (Gói Tháng 30 ngày & Gói Năm 365 ngày); không cho phép tạo hoặc bật gói 'PLUS'.",
+      });
+    }
+    if (params.billingCycleDays !== 30 && params.billingCycleDays !== 365) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'INVALID_PRO_BILLING_CYCLE',
+        message:
+          'Gói trả phí PRO chỉ hỗ trợ Gói Tháng (MONTHLY / 30 ngày) hoặc Gói Năm (YEARLY / 365 ngày).',
+      });
+    }
   }
 
   private resolveAndValidateAdminPlanTrialDays(params: {
@@ -8292,6 +8363,12 @@ export class SubscriptionService {
       price: priceVnd,
       priceVnd,
       currency: 'VND',
+      billingCycle:
+        billingCycleDays === 30
+          ? 'MONTHLY'
+          : billingCycleDays === 365
+            ? 'YEARLY'
+            : null,
       billingCycleDays,
       periodDays: billingCycleDays,
       trialDays,
@@ -8412,9 +8489,17 @@ export class SubscriptionService {
       price: dto.price,
     });
     const billingCycleDays = this.resolveAndValidateAdminPlanPeriodDays({
+      billingCycle: dto.billingCycle,
       billingCycleDays: dto.billingCycleDays,
       periodDays: dto.periodDays,
       period: dto.period,
+    });
+    const isActive = dto.isActive ?? true;
+    this.assertAdminPaidPlanProMonthlyOrYearly({
+      tier,
+      billingCycleDays,
+      isActive,
+      isCreate: true,
     });
     const trialDays = this.resolveAndValidateAdminPlanTrialDays({
       tier,
@@ -8431,7 +8516,6 @@ export class SubscriptionService {
       now,
     );
     const effectiveAtIso = effectiveAtDate.toISOString();
-    const isActive = dto.isActive ?? true;
     const reason =
       typeof dto.reason === 'string' && dto.reason.trim().length > 0
         ? dto.reason.trim()
@@ -8810,6 +8894,7 @@ export class SubscriptionService {
           fallbackPrice: currentItem.priceVnd,
         });
         targetBillingCycleDays = this.resolveAndValidateAdminPlanPeriodDays({
+          billingCycle: dto.billingCycle,
           billingCycleDays: dto.billingCycleDays,
           periodDays: dto.periodDays,
           period: dto.period,
@@ -8833,6 +8918,13 @@ export class SubscriptionService {
           now,
         );
       }
+
+      this.assertAdminPaidPlanProMonthlyOrYearly({
+        tier: targetTier,
+        billingCycleDays: targetBillingCycleDays,
+        isActive: targetIsActive,
+        isCreate: false,
+      });
 
       if (currentItem.code === 'FREE' && !targetIsActive) {
         throw new BadRequestException({
@@ -9168,7 +9260,9 @@ export class SubscriptionService {
       const action: AdminDirectDebitBankAuditEntryDto['action'] =
         rawAction === 'CREATE' ||
         rawAction === 'SYNC_IMPORT' ||
-        rawAction === 'SYNC_UPDATE'
+        rawAction === 'SYNC_UPDATE' ||
+        rawAction === 'BULK_UPSERT' ||
+        rawAction === 'SOFT_DELETE'
           ? rawAction
           : 'UPDATE';
       const impactRaw =
@@ -9237,6 +9331,15 @@ export class SubscriptionService {
         : {};
     const auditTrail = this.parseAdminBankAuditTrail(row.audit_trail);
 
+    const supportsWithdrawal =
+      typeof row.supports_withdrawal === 'boolean'
+        ? row.supports_withdrawal
+        : true;
+    const supportsAutoRenew =
+      typeof row.supports_auto_renew === 'boolean'
+        ? row.supports_auto_renew
+        : Boolean(row.provider_supported && row.verified_at);
+
     return {
       id: Number(row.id),
       bankBin,
@@ -9250,6 +9353,8 @@ export class SubscriptionService {
       verifiedBy: row.verified_by ?? null,
       source: normalizedSource,
       enabled: Boolean(row.enabled),
+      supportsWithdrawal,
+      supportsAutoRenew,
       displayOrder: Number(row.display_order ?? 100),
       note: row.note ?? null,
       existingMandatePolicy: this.normalizeExistingMandatePolicy(
@@ -10853,5 +10958,1376 @@ export class SubscriptionService {
     }
 
     return response;
+  }
+
+  // ===========================================================================
+  // UNIFIED ADMIN BANKS (`/api/v1/admin/banks` — Rút tiền + Tự động gia hạn)
+  // ===========================================================================
+
+  private mapSupportedBankRowToUnifiedAdminBankDto(
+    row: SupportedBankRow,
+    activeMandatesByBin: ReadonlyMap<string, DirectDebitMandateRow[]>,
+    notificationQueuedCount = 0,
+  ): AdminBankItemDto {
+    const base = this.mapSupportedBankRowToAdminItemDto(
+      row,
+      activeMandatesByBin,
+      notificationQueuedCount,
+    );
+    const supportsWithdrawal =
+      typeof row.supports_withdrawal === 'boolean'
+        ? row.supports_withdrawal
+        : true;
+    const supportsAutoRenew =
+      typeof row.supports_auto_renew === 'boolean'
+        ? row.supports_auto_renew
+        : Boolean(row.provider_supported && row.verified_at);
+    return {
+      ...base,
+      supportsWithdrawal,
+      supportsAutoRenew,
+      deletedAt: toIsoOrNull(row.deleted_at ?? null),
+    };
+  }
+
+  private assertUnifiedBankAutoRenewProofIfRequired(params: {
+    bankBin: string;
+    enabled: boolean;
+    supportsAutoRenew: boolean;
+    providerSupported: boolean;
+    verifiedAtDate: Date | null;
+    source: string;
+    isProduction: boolean;
+    merchantWhitelistBins?: readonly string[] | null;
+  }): void {
+    if (!params.enabled || !params.supportsAutoRenew) {
+      return;
+    }
+
+    this.assertNotBankingVaSource(params.source);
+
+    if (
+      !params.providerSupported ||
+      !params.verifiedAtDate ||
+      !isCertifiedDirectDebitSource(params.source, params.isProduction)
+    ) {
+      throw new UnprocessableEntityException({
+        statusCode: 422,
+        errorCode: 'UNSUPPORTED_BANK_CANNOT_BE_ENABLED',
+        bankBin: params.bankBin,
+        message:
+          'Ngân hàng bật tự động gia hạn (enabled=true & supportsAutoRenew=true) bắt buộc có bằng chứng chứng nhận Direct Debit hợp lệ (providerSupported=true, verifiedAt hợp lệ và nguồn chứng nhận Direct Debit). Ngân hàng chỉ dùng cho rút tiền (supportsAutoRenew=false) có thể bật ngay không cần chứng nhận Direct Debit.',
+      });
+    }
+
+    if (
+      Array.isArray(params.merchantWhitelistBins) &&
+      params.merchantWhitelistBins.length > 0 &&
+      !params.merchantWhitelistBins.includes(params.bankBin)
+    ) {
+      throw new UnprocessableEntityException({
+        statusCode: 422,
+        errorCode: 'UNSUPPORTED_BANK_CANNOT_BE_ENABLED',
+        reasonCode: 'NOT_IN_MERCHANT_WHITELIST',
+        bankBin: params.bankBin,
+        message: `Ngân hàng có BIN '${params.bankBin}' không nằm trong danh sách merchant whitelist Direct Debit nên không thể bật supportsAutoRenew.`,
+      });
+    }
+  }
+
+  async listAdminBanks(
+    query: AdminListBanksQueryDto = {},
+  ): Promise<AdminBankListResponseDto> {
+    const includeDeleted = Boolean(query.includeDeleted);
+    const [allRows, activeMandatesByBin] = await Promise.all([
+      this.subscriptionRepository.findAllSupportedBanks(
+        this.dataSource.manager,
+        { includeDeleted },
+      ),
+      this.buildActiveMandatesByBinMap(this.dataSource.manager),
+    ]);
+
+    const mappedAll = allRows
+      .map((row) =>
+        this.mapSupportedBankRowToUnifiedAdminBankDto(row, activeMandatesByBin),
+      )
+      .sort(
+        (a, b) =>
+          a.displayOrder - b.displayOrder || a.bankBin.localeCompare(b.bankBin),
+      );
+
+    const normalizedSearch =
+      typeof query.search === 'string' && query.search.trim().length > 0
+        ? query.search.trim().toLowerCase()
+        : null;
+
+    const filtered = mappedAll.filter((item) => {
+      if (query.enabled !== undefined && item.enabled !== query.enabled) {
+        return false;
+      }
+      if (
+        query.supportsWithdrawal !== undefined &&
+        item.supportsWithdrawal !== query.supportsWithdrawal
+      ) {
+        return false;
+      }
+      if (
+        query.supportsAutoRenew !== undefined &&
+        item.supportsAutoRenew !== query.supportsAutoRenew
+      ) {
+        return false;
+      }
+      if (normalizedSearch !== null) {
+        const matched =
+          item.bankBin.toLowerCase().includes(normalizedSearch) ||
+          item.bankCode.toLowerCase().includes(normalizedSearch) ||
+          item.bankName.toLowerCase().includes(normalizedSearch) ||
+          (item.shortName ?? '').toLowerCase().includes(normalizedSearch) ||
+          (item.note ?? '').toLowerCase().includes(normalizedSearch);
+        if (!matched) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    return {
+      items: filtered,
+      total: filtered.length,
+      enabledCount: filtered.filter((b) => b.enabled && b.deletedAt === null)
+        .length,
+      withdrawalEnabledCount: filtered.filter(
+        (b) => b.enabled && b.supportsWithdrawal && b.deletedAt === null,
+      ).length,
+      autoRenewEnabledCount: filtered.filter(
+        (b) => b.enabled && b.supportsAutoRenew && b.deletedAt === null,
+      ).length,
+    };
+  }
+
+  async createAdminBank(
+    adminId: number,
+    dto: AdminCreateBankDto,
+  ): Promise<AdminBankItemDto> {
+    this.assertValidPositiveUserId(adminId);
+
+    const normalizedBin = normalizeBankBinString(dto.bankBin);
+    if (!normalizedBin) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'INVALID_BANK_BIN',
+        message:
+          'bankBin bắt buộc là chuỗi 6..12 chữ số (giữ nguyên chữ số 0 ở đầu, không chấp nhận kiểu number).',
+      });
+    }
+
+    const bankCode = dto.bankCode.trim().toUpperCase();
+    const bankName = dto.bankName.trim();
+    if (!bankCode || !bankName) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'INVALID_SUPPORTED_BANK_IDENTITY',
+        message: 'bankCode và bankName không được để trống.',
+      });
+    }
+
+    const shortName =
+      typeof dto.shortName === 'string' && dto.shortName.trim().length > 0
+        ? dto.shortName.trim()
+        : null;
+    const logoUrl = this.validateAndNormalizeBankLogoUrlOrThrow(dto.logoUrl);
+    const provider = (dto.provider ?? 'TINGEE').trim().toUpperCase();
+    const supportsWithdrawal = dto.supportsWithdrawal ?? true;
+    const supportsAutoRenew = dto.supportsAutoRenew ?? false;
+    const enabled = dto.enabled ?? (supportsAutoRenew ? false : true);
+    const verifiedAtDate = this.parseAndValidateAdminVerifiedAt(dto.verifiedAt);
+    const providerSupported =
+      dto.providerSupported ?? Boolean(supportsAutoRenew && verifiedAtDate);
+    const source = (
+      dto.source ??
+      (supportsAutoRenew && providerSupported
+        ? 'TINGEE_DIRECT_DEBIT_CERTIFIED'
+        : 'MANUAL_DRAFT')
+    )
+      .trim()
+      .toUpperCase();
+    const displayOrder = dto.displayOrder ?? 100;
+    const note =
+      typeof dto.note === 'string' && dto.note.trim().length > 0
+        ? dto.note.trim()
+        : null;
+    const existingMandatePolicy = this.normalizeExistingMandatePolicy(
+      dto.existingMandatePolicy,
+    );
+    const verifiedBy =
+      typeof dto.verifiedBy === 'string' && dto.verifiedBy.trim().length > 0
+        ? dto.verifiedBy.trim()
+        : providerSupported
+          ? `admin:${adminId}`
+          : null;
+
+    const options = this.resolveSupportedBankEligibilityOptions();
+    this.assertUnifiedBankAutoRenewProofIfRequired({
+      bankBin: normalizedBin,
+      enabled,
+      supportsAutoRenew,
+      providerSupported,
+      verifiedAtDate,
+      source,
+      isProduction: options.isProduction,
+      merchantWhitelistBins: options.merchantWhitelistBins,
+    });
+
+    return this.dataSource.transaction(async (manager) => {
+      const now = new Date();
+      const activeMandatesByBin =
+        await this.buildActiveMandatesByBinMap(manager);
+      const existingByBin =
+        await this.subscriptionRepository.findSupportedBankByBin(
+          manager,
+          normalizedBin,
+          { includeDeleted: true },
+        );
+
+      const actorRef = `admin:${adminId}`;
+      if (existingByBin) {
+        if (
+          existingByBin.deleted_at === null ||
+          existingByBin.deleted_at === undefined
+        ) {
+          throw new ConflictException({
+            statusCode: 409,
+            errorCode: 'DUPLICATE_SUPPORTED_BANK_BIN',
+            bankBin: normalizedBin,
+            existingBankId: Number(existingByBin.id),
+            message: `Ngân hàng có BIN '${normalizedBin}' đã tồn tại (id=${existingByBin.id}).`,
+          });
+        }
+
+        const currentVersion = Math.max(1, Number(existingByBin.version ?? 1));
+        const nextVersion = currentVersion + 1;
+        const afterSnapshot = {
+          ...this.buildAdminBankStateSnapshot({
+            bankBin: normalizedBin,
+            bankCode,
+            bankName,
+            shortName,
+            logoUrl,
+            provider,
+            providerSupported,
+            verifiedAt: verifiedAtDate ? verifiedAtDate.toISOString() : null,
+            verifiedBy,
+            source,
+            enabled,
+            displayOrder,
+            note,
+            existingMandatePolicy,
+            version: nextVersion,
+          }),
+          supportsWithdrawal,
+          supportsAutoRenew,
+          deletedAt: null,
+        };
+        const existingTrail = this.parseAdminBankAuditTrail(
+          existingByBin.audit_trail,
+        );
+        const restoredRow =
+          await this.subscriptionRepository.updateAdminSupportedBankWithVersion(
+            manager,
+            {
+              id: Number(existingByBin.id),
+              expectedVersion: currentVersion,
+              bankCode,
+              bankName,
+              shortName,
+              logoUrl,
+              provider,
+              providerSupported,
+              verifiedAt: verifiedAtDate,
+              source,
+              enabled,
+              supportsWithdrawal,
+              supportsAutoRenew,
+              deletedAt: null,
+              displayOrder,
+              note,
+              existingMandatePolicy,
+              auditMetadata: {
+                ...(existingByBin.audit_metadata ?? {}),
+                restoredByAdminId: adminId,
+                restoredAt: now.toISOString(),
+              },
+              auditTrail: [
+                ...existingTrail,
+                {
+                  action: 'CREATE',
+                  fromVersion: currentVersion,
+                  toVersion: nextVersion,
+                  actorAdminId: adminId,
+                  changedAt: now.toISOString(),
+                  changedFields: [
+                    'deletedAt',
+                    'enabled',
+                    'supportsWithdrawal',
+                    'supportsAutoRenew',
+                  ],
+                  note,
+                  before: null,
+                  after: afterSnapshot,
+                  existingMandateImpact: null,
+                },
+              ],
+              verifiedBy,
+              updatedBy: actorRef,
+              now,
+            },
+          );
+        if (!restoredRow) {
+          throw new ConflictException({
+            statusCode: 409,
+            errorCode: 'SUPPORTED_BANK_VERSION_CONFLICT',
+            bankId: Number(existingByBin.id),
+            message: 'Xung đột phiên bản khi khôi phục ngân hàng đã xoá mềm.',
+          });
+        }
+
+        await this.subscriptionRepository.insertBillingAuditLog(manager, {
+          actorType: 'ADMIN',
+          actorId: String(adminId),
+          action: 'SUPPORTED_BANK_RESTORED',
+          entityType: 'SUPPORTED_BANK',
+          entityId: String(restoredRow.id),
+          beforeData: null,
+          afterData: afterSnapshot,
+          metadata: {
+            bankBin: normalizedBin,
+            enabled,
+            supportsWithdrawal,
+            supportsAutoRenew,
+          },
+          now,
+        });
+
+        return this.mapSupportedBankRowToUnifiedAdminBankDto(
+          restoredRow,
+          activeMandatesByBin,
+        );
+      }
+
+      const afterSnapshot = {
+        ...this.buildAdminBankStateSnapshot({
+          bankBin: normalizedBin,
+          bankCode,
+          bankName,
+          shortName,
+          logoUrl,
+          provider,
+          providerSupported,
+          verifiedAt: verifiedAtDate ? verifiedAtDate.toISOString() : null,
+          verifiedBy,
+          source,
+          enabled,
+          displayOrder,
+          note,
+          existingMandatePolicy,
+          version: 1,
+        }),
+        supportsWithdrawal,
+        supportsAutoRenew,
+      };
+
+      const auditEntry: AdminDirectDebitBankAuditEntryDto = {
+        action: 'CREATE',
+        fromVersion: null,
+        toVersion: 1,
+        actorAdminId: adminId,
+        changedAt: now.toISOString(),
+        changedFields: [
+          'bankBin',
+          'bankCode',
+          'bankName',
+          'enabled',
+          'supportsWithdrawal',
+          'supportsAutoRenew',
+          'displayOrder',
+        ],
+        note,
+        before: null,
+        after: afterSnapshot,
+        existingMandateImpact: null,
+      };
+
+      const createdRow =
+        await this.subscriptionRepository.insertAdminSupportedBank(manager, {
+          bankBin: normalizedBin,
+          bankCode,
+          bankName,
+          shortName,
+          logoUrl,
+          provider,
+          providerSupported,
+          verifiedAt: verifiedAtDate,
+          source,
+          enabled,
+          supportsWithdrawal,
+          supportsAutoRenew,
+          displayOrder,
+          note,
+          existingMandatePolicy,
+          auditMetadata: { createdByAdminId: adminId },
+          auditTrail: [auditEntry],
+          verifiedBy,
+          createdBy: actorRef,
+          updatedBy: actorRef,
+          now,
+        });
+
+      await this.subscriptionRepository.insertBillingAuditLog(manager, {
+        actorType: 'ADMIN',
+        actorId: String(adminId),
+        action: 'SUPPORTED_BANK_CREATED',
+        entityType: 'SUPPORTED_BANK',
+        entityId: String(createdRow.id),
+        beforeData: null,
+        afterData: afterSnapshot,
+        metadata: {
+          bankBin: normalizedBin,
+          enabled,
+          supportsWithdrawal,
+          supportsAutoRenew,
+        },
+        now,
+      });
+
+      return this.mapSupportedBankRowToUnifiedAdminBankDto(
+        createdRow,
+        activeMandatesByBin,
+      );
+    });
+  }
+
+  async updateAdminBank(
+    adminId: number,
+    idParam: string,
+    dto: AdminUpdateBankDto,
+  ): Promise<AdminBankItemDto> {
+    this.assertValidPositiveUserId(adminId);
+
+    const trimmedId = String(idParam ?? '').trim();
+    if (!/^[1-9][0-9]*$/.test(trimmedId)) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'INVALID_SUPPORTED_BANK_ID',
+        message: 'id ngân hàng bắt buộc là số nguyên dương hợp lệ.',
+      });
+    }
+    const bankId = Number(trimmedId);
+
+    const hasMutableField =
+      dto.bankBin !== undefined ||
+      dto.bankCode !== undefined ||
+      dto.bankName !== undefined ||
+      dto.shortName !== undefined ||
+      dto.logoUrl !== undefined ||
+      dto.supportsWithdrawal !== undefined ||
+      dto.supportsAutoRenew !== undefined ||
+      dto.enabled !== undefined ||
+      dto.providerSupported !== undefined ||
+      dto.verifiedAt !== undefined ||
+      dto.verifiedBy !== undefined ||
+      dto.source !== undefined ||
+      dto.displayOrder !== undefined ||
+      dto.note !== undefined ||
+      dto.existingMandatePolicy !== undefined;
+
+    if (!hasMutableField) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'NO_UPDATE_FIELDS_PROVIDED',
+        message: 'Cần truyền ít nhất một trường cấu hình cần cập nhật.',
+      });
+    }
+
+    return this.dataSource.transaction(async (manager) => {
+      const existing = await this.subscriptionRepository.findSupportedBankById(
+        manager,
+        bankId,
+      );
+      if (!existing) {
+        throw new NotFoundException({
+          statusCode: 404,
+          errorCode: 'SUPPORTED_BANK_NOT_FOUND',
+          bankId,
+          message: `Không tìm thấy ngân hàng hỗ trợ với id=${bankId}.`,
+        });
+      }
+
+      const currentBankBin = String(existing.bank_bin);
+      if (dto.bankBin !== undefined) {
+        if (
+          typeof dto.bankBin !== 'string' ||
+          dto.bankBin.trim() !== currentBankBin
+        ) {
+          throw new BadRequestException({
+            statusCode: 400,
+            errorCode: 'BANK_BIN_IMMUTABLE',
+            bankBin: currentBankBin,
+            message:
+              'Không được phép thay đổi mã bankBin của bản ghi ngân hàng đã tạo.',
+          });
+        }
+      }
+
+      const currentVersion = Math.max(1, Number(existing.version ?? 1));
+      const explicitExpectedVersion = dto.expectedVersion ?? dto.version;
+      if (
+        explicitExpectedVersion !== undefined &&
+        explicitExpectedVersion !== currentVersion
+      ) {
+        throw new ConflictException({
+          statusCode: 409,
+          errorCode: 'SUPPORTED_BANK_VERSION_CONFLICT',
+          bankId,
+          currentVersion,
+          expectedVersion: explicitExpectedVersion,
+          message:
+            'Xung đột phiên bản (optimistic locking) khi cập nhật cấu hình ngân hàng.',
+        });
+      }
+      const expectedVersion = explicitExpectedVersion ?? currentVersion;
+
+      const options = this.resolveSupportedBankEligibilityOptions();
+      const now = new Date();
+      const activeMandatesByBin =
+        await this.buildActiveMandatesByBinMap(manager);
+      const currentItem = this.mapSupportedBankRowToUnifiedAdminBankDto(
+        existing,
+        activeMandatesByBin,
+      );
+
+      const targetBankCode =
+        dto.bankCode !== undefined
+          ? dto.bankCode.trim().toUpperCase()
+          : currentItem.bankCode;
+      const targetBankName =
+        dto.bankName !== undefined ? dto.bankName.trim() : currentItem.bankName;
+      if (!targetBankCode || !targetBankName) {
+        throw new BadRequestException({
+          statusCode: 400,
+          errorCode: 'INVALID_SUPPORTED_BANK_IDENTITY',
+          message: 'bankCode và bankName không được để trống.',
+        });
+      }
+
+      const targetShortName =
+        dto.shortName !== undefined
+          ? dto.shortName && dto.shortName.trim().length > 0
+            ? dto.shortName.trim()
+            : null
+          : currentItem.shortName;
+      const targetLogoUrl =
+        dto.logoUrl !== undefined
+          ? this.validateAndNormalizeBankLogoUrlOrThrow(dto.logoUrl)
+          : currentItem.logoUrl;
+      const targetSupportsWithdrawal =
+        dto.supportsWithdrawal !== undefined
+          ? dto.supportsWithdrawal
+          : currentItem.supportsWithdrawal;
+      const targetSupportsAutoRenew =
+        dto.supportsAutoRenew !== undefined
+          ? dto.supportsAutoRenew
+          : currentItem.supportsAutoRenew;
+      const targetProviderSupported =
+        dto.providerSupported !== undefined
+          ? dto.providerSupported
+          : currentItem.providerSupported;
+      const targetVerifiedAtDate =
+        dto.verifiedAt !== undefined
+          ? this.parseAndValidateAdminVerifiedAt(dto.verifiedAt)
+          : existing.verified_at
+            ? new Date(existing.verified_at)
+            : null;
+      const targetVerifiedBy =
+        dto.verifiedBy !== undefined
+          ? dto.verifiedBy && dto.verifiedBy.trim().length > 0
+            ? dto.verifiedBy.trim()
+            : null
+          : currentItem.verifiedBy;
+      const targetSource =
+        dto.source !== undefined
+          ? dto.source.trim().toUpperCase()
+          : currentItem.source;
+      const targetEnabled =
+        dto.enabled !== undefined ? dto.enabled : currentItem.enabled;
+      const targetDisplayOrder =
+        dto.displayOrder !== undefined
+          ? dto.displayOrder
+          : currentItem.displayOrder;
+      const targetNote =
+        dto.note !== undefined
+          ? dto.note && dto.note.trim().length > 0
+            ? dto.note.trim()
+            : null
+          : currentItem.note;
+      const targetExistingMandatePolicy =
+        dto.existingMandatePolicy !== undefined
+          ? this.normalizeExistingMandatePolicy(dto.existingMandatePolicy)
+          : currentItem.existingMandatePolicy;
+
+      this.assertUnifiedBankAutoRenewProofIfRequired({
+        bankBin: currentBankBin,
+        enabled: targetEnabled,
+        supportsAutoRenew: targetSupportsAutoRenew,
+        providerSupported: targetProviderSupported,
+        verifiedAtDate: targetVerifiedAtDate,
+        source: targetSource,
+        isProduction: options.isProduction,
+        merchantWhitelistBins: options.merchantWhitelistBins,
+      });
+
+      const beforeSnapshot = {
+        ...this.buildAdminBankStateSnapshot({
+          bankBin: currentItem.bankBin,
+          bankCode: currentItem.bankCode,
+          bankName: currentItem.bankName,
+          shortName: currentItem.shortName,
+          logoUrl: currentItem.logoUrl,
+          provider: currentItem.provider,
+          providerSupported: currentItem.providerSupported,
+          verifiedAt: currentItem.verifiedAt,
+          verifiedBy: currentItem.verifiedBy,
+          source: currentItem.source,
+          enabled: currentItem.enabled,
+          displayOrder: currentItem.displayOrder,
+          note: currentItem.note,
+          existingMandatePolicy: currentItem.existingMandatePolicy,
+          version: currentVersion,
+        }),
+        supportsWithdrawal: currentItem.supportsWithdrawal,
+        supportsAutoRenew: currentItem.supportsAutoRenew,
+      };
+
+      const nextVersion = currentVersion + 1;
+      const targetVerifiedAtIso = targetVerifiedAtDate
+        ? targetVerifiedAtDate.toISOString()
+        : null;
+      const afterSnapshot = {
+        ...this.buildAdminBankStateSnapshot({
+          bankBin: currentBankBin,
+          bankCode: targetBankCode,
+          bankName: targetBankName,
+          shortName: targetShortName,
+          logoUrl: targetLogoUrl,
+          provider: currentItem.provider,
+          providerSupported: targetProviderSupported,
+          verifiedAt: targetVerifiedAtIso,
+          verifiedBy: targetVerifiedBy,
+          source: targetSource,
+          enabled: targetEnabled,
+          displayOrder: targetDisplayOrder,
+          note: targetNote,
+          existingMandatePolicy: targetExistingMandatePolicy,
+          version: nextVersion,
+        }),
+        supportsWithdrawal: targetSupportsWithdrawal,
+        supportsAutoRenew: targetSupportsAutoRenew,
+      };
+
+      const changedFields: string[] = [];
+      if (targetBankCode !== currentItem.bankCode)
+        changedFields.push('bankCode');
+      if (targetBankName !== currentItem.bankName)
+        changedFields.push('bankName');
+      if (targetShortName !== currentItem.shortName)
+        changedFields.push('shortName');
+      if (targetLogoUrl !== currentItem.logoUrl) changedFields.push('logoUrl');
+      if (targetSupportsWithdrawal !== currentItem.supportsWithdrawal) {
+        changedFields.push('supportsWithdrawal');
+      }
+      if (targetSupportsAutoRenew !== currentItem.supportsAutoRenew) {
+        changedFields.push('supportsAutoRenew');
+      }
+      if (targetEnabled !== currentItem.enabled) changedFields.push('enabled');
+      if (targetDisplayOrder !== currentItem.displayOrder) {
+        changedFields.push('displayOrder');
+      }
+      if (targetNote !== currentItem.note) changedFields.push('note');
+
+      const activeMandates = activeMandatesByBin.get(currentBankBin) ?? [];
+      const wasAutoRenewActive =
+        currentItem.enabled && currentItem.supportsAutoRenew;
+      const isAutoRenewActive = targetEnabled && targetSupportsAutoRenew;
+      const notificationQueuedCount =
+        wasAutoRenewActive &&
+        !isAutoRenewActive &&
+        targetExistingMandatePolicy === 'PAUSE_RENEWAL_NOTIFY_USER'
+          ? await this.queueDisabledBankUserNotices(manager, {
+              bankId,
+              bankBin: currentBankBin,
+              bankCode: targetBankCode,
+              bankName: targetBankName,
+              version: nextVersion,
+              existingMandatePolicy: targetExistingMandatePolicy,
+              activeMandates,
+              note: targetNote,
+              now,
+            })
+          : 0;
+
+      const auditEntry: AdminDirectDebitBankAuditEntryDto = {
+        action: 'UPDATE',
+        fromVersion: currentVersion,
+        toVersion: nextVersion,
+        actorAdminId: adminId,
+        changedAt: now.toISOString(),
+        changedFields,
+        note: targetNote,
+        before: beforeSnapshot,
+        after: afterSnapshot,
+        existingMandateImpact: !isAutoRenewActive
+          ? {
+              activeMandateCount: activeMandates.length,
+              existingMandatePolicy: targetExistingMandatePolicy,
+              notificationQueuedCount,
+            }
+          : null,
+      };
+
+      const updatedRow =
+        await this.subscriptionRepository.updateAdminSupportedBankWithVersion(
+          manager,
+          {
+            id: bankId,
+            expectedVersion,
+            bankCode: targetBankCode,
+            bankName: targetBankName,
+            shortName: targetShortName,
+            logoUrl: targetLogoUrl,
+            provider: currentItem.provider,
+            providerSupported: targetProviderSupported,
+            verifiedAt: targetVerifiedAtDate,
+            source: targetSource,
+            enabled: targetEnabled,
+            supportsWithdrawal: targetSupportsWithdrawal,
+            supportsAutoRenew: targetSupportsAutoRenew,
+            deletedAt: null,
+            displayOrder: targetDisplayOrder,
+            note: targetNote,
+            existingMandatePolicy: targetExistingMandatePolicy,
+            auditMetadata: {
+              ...currentItem.auditMetadata,
+              lastUpdatedByAdminId: adminId,
+            },
+            auditTrail: [...currentItem.auditTrail, auditEntry],
+            verifiedBy: targetVerifiedBy,
+            updatedBy: `admin:${adminId}`,
+            now,
+          },
+        );
+
+      if (!updatedRow) {
+        throw new ConflictException({
+          statusCode: 409,
+          errorCode: 'SUPPORTED_BANK_VERSION_CONFLICT',
+          bankId,
+          expectedVersion,
+          message:
+            'Xung đột phiên bản (optimistic locking) khi cập nhật cấu hình ngân hàng đồng thời.',
+        });
+      }
+
+      await this.subscriptionRepository.insertBillingAuditLog(manager, {
+        actorType: 'ADMIN',
+        actorId: String(adminId),
+        action: 'SUPPORTED_BANK_UPDATED',
+        entityType: 'SUPPORTED_BANK',
+        entityId: String(bankId),
+        beforeData: beforeSnapshot,
+        afterData: afterSnapshot,
+        metadata: {
+          bankBin: currentBankBin,
+          fromVersion: currentVersion,
+          toVersion: nextVersion,
+          changedFields,
+          notificationQueuedCount,
+        },
+        now,
+      });
+
+      return this.mapSupportedBankRowToUnifiedAdminBankDto(
+        updatedRow,
+        activeMandatesByBin,
+        notificationQueuedCount,
+      );
+    });
+  }
+
+  async bulkUpsertAdminBanks(
+    adminId: number,
+    dto: AdminBulkUpsertBanksDto,
+  ): Promise<AdminBulkUpsertBanksResponseDto> {
+    this.assertValidPositiveUserId(adminId);
+
+    if (!Array.isArray(dto.banks) || dto.banks.length === 0) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'EMPTY_BULK_BANKS_PAYLOAD',
+        message: 'Danh sách banks cần nhập hàng loạt không được để trống.',
+      });
+    }
+
+    const options = this.resolveSupportedBankEligibilityOptions();
+    const seenBins = new Set<string>();
+
+    interface ValidatedBulkBank {
+      bankBin: string;
+      bankCode: string;
+      bankName: string;
+      shortName: string | null;
+      logoUrl: string | null;
+      provider: string;
+      supportsWithdrawal: boolean;
+      supportsAutoRenew: boolean;
+      enabled: boolean;
+      providerSupported: boolean;
+      verifiedAtDate: Date | null;
+      verifiedBy: string | null;
+      source: string;
+      displayOrder: number | undefined;
+      note: string | null;
+      existingMandatePolicy: DirectDebitExistingMandatePolicy;
+    }
+
+    const validated: ValidatedBulkBank[] = [];
+    for (const raw of dto.banks) {
+      const normalizedBin = normalizeBankBinString(raw.bankBin);
+      if (!normalizedBin) {
+        throw new BadRequestException({
+          statusCode: 400,
+          errorCode: 'INVALID_BANK_BIN',
+          message:
+            'Mọi bankBin trong danh sách hàng loạt bắt buộc là chuỗi 6..12 chữ số (giữ nguyên chữ số 0 đầu, không chấp nhận kiểu number).',
+        });
+      }
+      if (seenBins.has(normalizedBin)) {
+        throw new BadRequestException({
+          statusCode: 400,
+          errorCode: 'DUPLICATE_BANK_BIN_IN_BULK_PAYLOAD',
+          bankBin: normalizedBin,
+          message: `Trùng lặp bankBin '${normalizedBin}' trong cùng một payload bulk.`,
+        });
+      }
+      seenBins.add(normalizedBin);
+
+      const bankCode = raw.bankCode.trim().toUpperCase();
+      const bankName = raw.bankName.trim();
+      if (!bankCode || !bankName) {
+        throw new BadRequestException({
+          statusCode: 400,
+          errorCode: 'INVALID_SUPPORTED_BANK_IDENTITY',
+          bankBin: normalizedBin,
+          message: 'bankCode và bankName không được để trống.',
+        });
+      }
+
+      const shortName =
+        typeof raw.shortName === 'string' && raw.shortName.trim().length > 0
+          ? raw.shortName.trim()
+          : null;
+      const logoUrl = this.validateAndNormalizeBankLogoUrlOrThrow(raw.logoUrl);
+      const provider = (raw.provider ?? 'TINGEE').trim().toUpperCase();
+      const supportsWithdrawal = raw.supportsWithdrawal ?? true;
+      const supportsAutoRenew = raw.supportsAutoRenew ?? false;
+      const enabled = raw.enabled ?? (supportsAutoRenew ? false : true);
+      const verifiedAtDate = this.parseAndValidateAdminVerifiedAt(
+        raw.verifiedAt,
+      );
+      const providerSupported =
+        raw.providerSupported ?? Boolean(supportsAutoRenew && verifiedAtDate);
+      const source = (
+        raw.source ??
+        (supportsAutoRenew && providerSupported
+          ? 'TINGEE_DIRECT_DEBIT_CERTIFIED'
+          : 'MANUAL_DRAFT')
+      )
+        .trim()
+        .toUpperCase();
+      const verifiedBy =
+        typeof raw.verifiedBy === 'string' && raw.verifiedBy.trim().length > 0
+          ? raw.verifiedBy.trim()
+          : providerSupported
+            ? `admin:${adminId}`
+            : null;
+      const note =
+        typeof raw.note === 'string' && raw.note.trim().length > 0
+          ? raw.note.trim()
+          : null;
+      const existingMandatePolicy = this.normalizeExistingMandatePolicy(
+        raw.existingMandatePolicy,
+      );
+
+      this.assertUnifiedBankAutoRenewProofIfRequired({
+        bankBin: normalizedBin,
+        enabled,
+        supportsAutoRenew,
+        providerSupported,
+        verifiedAtDate,
+        source,
+        isProduction: options.isProduction,
+        merchantWhitelistBins: options.merchantWhitelistBins,
+      });
+
+      validated.push({
+        bankBin: normalizedBin,
+        bankCode,
+        bankName,
+        shortName,
+        logoUrl,
+        provider,
+        supportsWithdrawal,
+        supportsAutoRenew,
+        enabled,
+        providerSupported,
+        verifiedAtDate,
+        verifiedBy,
+        source,
+        displayOrder: raw.displayOrder,
+        note,
+        existingMandatePolicy,
+      });
+    }
+
+    return this.dataSource.transaction(async (manager) => {
+      const now = new Date();
+      const actorRef = `admin:${adminId}`;
+      const activeMandatesByBin =
+        await this.buildActiveMandatesByBinMap(manager);
+      let createdCount = 0;
+      let updatedCount = 0;
+      const items: AdminBankItemDto[] = [];
+
+      for (const item of validated) {
+        const existing =
+          await this.subscriptionRepository.findSupportedBankByBin(
+            manager,
+            item.bankBin,
+            { includeDeleted: true },
+          );
+
+        if (!existing) {
+          const displayOrder = item.displayOrder ?? 100;
+          const afterSnapshot = {
+            ...this.buildAdminBankStateSnapshot({
+              bankBin: item.bankBin,
+              bankCode: item.bankCode,
+              bankName: item.bankName,
+              shortName: item.shortName,
+              logoUrl: item.logoUrl,
+              provider: item.provider,
+              providerSupported: item.providerSupported,
+              verifiedAt: item.verifiedAtDate
+                ? item.verifiedAtDate.toISOString()
+                : null,
+              verifiedBy: item.verifiedBy,
+              source: item.source,
+              enabled: item.enabled,
+              displayOrder,
+              note: item.note,
+              existingMandatePolicy: item.existingMandatePolicy,
+              version: 1,
+            }),
+            supportsWithdrawal: item.supportsWithdrawal,
+            supportsAutoRenew: item.supportsAutoRenew,
+          };
+
+          const createdRow =
+            await this.subscriptionRepository.insertAdminSupportedBank(
+              manager,
+              {
+                bankBin: item.bankBin,
+                bankCode: item.bankCode,
+                bankName: item.bankName,
+                shortName: item.shortName,
+                logoUrl: item.logoUrl,
+                provider: item.provider,
+                providerSupported: item.providerSupported,
+                verifiedAt: item.verifiedAtDate,
+                source: item.source,
+                enabled: item.enabled,
+                supportsWithdrawal: item.supportsWithdrawal,
+                supportsAutoRenew: item.supportsAutoRenew,
+                displayOrder,
+                note: item.note,
+                existingMandatePolicy: item.existingMandatePolicy,
+                auditMetadata: { bulkCreatedByAdminId: adminId },
+                auditTrail: [
+                  {
+                    action: 'BULK_UPSERT',
+                    fromVersion: null,
+                    toVersion: 1,
+                    actorAdminId: adminId,
+                    changedAt: now.toISOString(),
+                    changedFields: [
+                      'bankBin',
+                      'bankCode',
+                      'bankName',
+                      'enabled',
+                      'supportsWithdrawal',
+                      'supportsAutoRenew',
+                    ],
+                    note: item.note,
+                    before: null,
+                    after: afterSnapshot,
+                    existingMandateImpact: null,
+                  },
+                ],
+                verifiedBy: item.verifiedBy,
+                createdBy: actorRef,
+                updatedBy: actorRef,
+                now,
+              },
+            );
+
+          await this.subscriptionRepository.insertBillingAuditLog(manager, {
+            actorType: 'ADMIN',
+            actorId: String(adminId),
+            action: 'SUPPORTED_BANK_BULK_CREATED',
+            entityType: 'SUPPORTED_BANK',
+            entityId: String(createdRow.id),
+            beforeData: null,
+            afterData: afterSnapshot,
+            metadata: {
+              bankBin: item.bankBin,
+              enabled: item.enabled,
+              supportsWithdrawal: item.supportsWithdrawal,
+              supportsAutoRenew: item.supportsAutoRenew,
+            },
+            now,
+          });
+
+          createdCount += 1;
+          items.push(
+            this.mapSupportedBankRowToUnifiedAdminBankDto(
+              createdRow,
+              activeMandatesByBin,
+            ),
+          );
+          continue;
+        }
+
+        const currentItem = this.mapSupportedBankRowToUnifiedAdminBankDto(
+          existing,
+          activeMandatesByBin,
+        );
+        const currentVersion = currentItem.version;
+        const nextVersion = currentVersion + 1;
+        const displayOrder = item.displayOrder ?? currentItem.displayOrder;
+        const afterSnapshot = {
+          ...this.buildAdminBankStateSnapshot({
+            bankBin: item.bankBin,
+            bankCode: item.bankCode,
+            bankName: item.bankName,
+            shortName: item.shortName ?? currentItem.shortName,
+            logoUrl: item.logoUrl ?? currentItem.logoUrl,
+            provider: item.provider,
+            providerSupported: item.providerSupported,
+            verifiedAt: item.verifiedAtDate
+              ? item.verifiedAtDate.toISOString()
+              : currentItem.verifiedAt,
+            verifiedBy: item.verifiedBy ?? currentItem.verifiedBy,
+            source: item.source,
+            enabled: item.enabled,
+            displayOrder,
+            note: item.note ?? currentItem.note,
+            existingMandatePolicy: item.existingMandatePolicy,
+            version: nextVersion,
+          }),
+          supportsWithdrawal: item.supportsWithdrawal,
+          supportsAutoRenew: item.supportsAutoRenew,
+          deletedAt: null,
+        };
+
+        const updatedRow =
+          await this.subscriptionRepository.updateAdminSupportedBankWithVersion(
+            manager,
+            {
+              id: currentItem.id,
+              expectedVersion: currentVersion,
+              bankCode: item.bankCode,
+              bankName: item.bankName,
+              shortName: item.shortName ?? currentItem.shortName,
+              logoUrl: item.logoUrl ?? currentItem.logoUrl,
+              provider: item.provider,
+              providerSupported: item.providerSupported,
+              verifiedAt:
+                item.verifiedAtDate ??
+                (existing.verified_at ? new Date(existing.verified_at) : null),
+              source: item.source,
+              enabled: item.enabled,
+              supportsWithdrawal: item.supportsWithdrawal,
+              supportsAutoRenew: item.supportsAutoRenew,
+              deletedAt: null,
+              displayOrder,
+              note: item.note ?? currentItem.note,
+              existingMandatePolicy: item.existingMandatePolicy,
+              auditMetadata: {
+                ...currentItem.auditMetadata,
+                bulkUpdatedByAdminId: adminId,
+              },
+              auditTrail: [
+                ...currentItem.auditTrail,
+                {
+                  action: 'BULK_UPSERT',
+                  fromVersion: currentVersion,
+                  toVersion: nextVersion,
+                  actorAdminId: adminId,
+                  changedAt: now.toISOString(),
+                  changedFields: [
+                    'bankCode',
+                    'bankName',
+                    'enabled',
+                    'supportsWithdrawal',
+                    'supportsAutoRenew',
+                  ],
+                  note: item.note ?? currentItem.note,
+                  before: null,
+                  after: afterSnapshot,
+                  existingMandateImpact: null,
+                },
+              ],
+              verifiedBy: item.verifiedBy ?? currentItem.verifiedBy,
+              updatedBy: actorRef,
+              now,
+            },
+          );
+
+        if (!updatedRow) {
+          throw new ConflictException({
+            statusCode: 409,
+            errorCode: 'SUPPORTED_BANK_VERSION_CONFLICT',
+            bankId: currentItem.id,
+            expectedVersion: currentVersion,
+            message:
+              'Xung đột phiên bản khi cập nhật hàng loạt cấu hình ngân hàng.',
+          });
+        }
+
+        await this.subscriptionRepository.insertBillingAuditLog(manager, {
+          actorType: 'ADMIN',
+          actorId: String(adminId),
+          action: 'SUPPORTED_BANK_BULK_UPDATED',
+          entityType: 'SUPPORTED_BANK',
+          entityId: String(currentItem.id),
+          beforeData: null,
+          afterData: afterSnapshot,
+          metadata: {
+            bankBin: item.bankBin,
+            enabled: item.enabled,
+            supportsWithdrawal: item.supportsWithdrawal,
+            supportsAutoRenew: item.supportsAutoRenew,
+          },
+          now,
+        });
+
+        updatedCount += 1;
+        items.push(
+          this.mapSupportedBankRowToUnifiedAdminBankDto(
+            updatedRow,
+            activeMandatesByBin,
+          ),
+        );
+      }
+
+      return {
+        totalProcessed: items.length,
+        createdCount,
+        updatedCount,
+        items,
+      };
+    });
+  }
+
+  async deleteAdminBank(
+    adminId: number,
+    idParam: string,
+  ): Promise<AdminDeleteBankResponseDto> {
+    this.assertValidPositiveUserId(adminId);
+
+    const trimmedId = String(idParam ?? '').trim();
+    if (!/^[1-9][0-9]*$/.test(trimmedId)) {
+      throw new BadRequestException({
+        statusCode: 400,
+        errorCode: 'INVALID_SUPPORTED_BANK_ID',
+        message: 'id ngân hàng bắt buộc là số nguyên dương hợp lệ.',
+      });
+    }
+    const bankId = Number(trimmedId);
+
+    return this.dataSource.transaction(async (manager) => {
+      const existing = await this.subscriptionRepository.findSupportedBankById(
+        manager,
+        bankId,
+      );
+      if (!existing) {
+        throw new NotFoundException({
+          statusCode: 404,
+          errorCode: 'SUPPORTED_BANK_NOT_FOUND',
+          bankId,
+          message: `Không tìm thấy ngân hàng hỗ trợ với id=${bankId}.`,
+        });
+      }
+
+      const now = new Date();
+      const bankBin = String(existing.bank_bin);
+      const bankCode = existing.bank_code.trim().toUpperCase();
+      const refs =
+        await this.subscriptionRepository.countSupportedBankReferences(
+          manager,
+          bankBin,
+          bankCode,
+        );
+      const hasReferences =
+        refs.linkedMandateCount > 0 ||
+        refs.linkedUserBankAccountCount > 0 ||
+        refs.linkedWithdrawalCount > 0;
+
+      const activeMandatesByBin =
+        await this.buildActiveMandatesByBinMap(manager);
+      const currentItem = this.mapSupportedBankRowToUnifiedAdminBankDto(
+        existing,
+        activeMandatesByBin,
+      );
+
+      if (hasReferences) {
+        const currentVersion = currentItem.version;
+        const nextVersion = currentVersion + 1;
+        const afterSnapshot = {
+          bankBin,
+          bankCode,
+          enabled: false,
+          supportsWithdrawal: currentItem.supportsWithdrawal,
+          supportsAutoRenew: currentItem.supportsAutoRenew,
+          deletedAt: now.toISOString(),
+          version: nextVersion,
+        };
+        const softDeleted =
+          await this.subscriptionRepository.updateAdminSupportedBankWithVersion(
+            manager,
+            {
+              id: bankId,
+              expectedVersion: currentVersion,
+              bankCode: currentItem.bankCode,
+              bankName: currentItem.bankName,
+              shortName: currentItem.shortName,
+              logoUrl: currentItem.logoUrl,
+              provider: currentItem.provider,
+              providerSupported: currentItem.providerSupported,
+              verifiedAt: existing.verified_at
+                ? new Date(existing.verified_at)
+                : null,
+              source: currentItem.source,
+              enabled: false,
+              supportsWithdrawal: currentItem.supportsWithdrawal,
+              supportsAutoRenew: currentItem.supportsAutoRenew,
+              deletedAt: now,
+              displayOrder: currentItem.displayOrder,
+              note: currentItem.note,
+              existingMandatePolicy: currentItem.existingMandatePolicy,
+              auditMetadata: {
+                ...currentItem.auditMetadata,
+                softDeletedByAdminId: adminId,
+                softDeletedAt: now.toISOString(),
+                referencesAtDelete: refs,
+              },
+              auditTrail: [
+                ...currentItem.auditTrail,
+                {
+                  action: 'SOFT_DELETE',
+                  fromVersion: currentVersion,
+                  toVersion: nextVersion,
+                  actorAdminId: adminId,
+                  changedAt: now.toISOString(),
+                  changedFields: ['enabled', 'deletedAt'],
+                  note: 'Soft-delete do có dữ liệu đối soát/mandate/rút tiền liên kết',
+                  before: null,
+                  after: afterSnapshot,
+                  existingMandateImpact: null,
+                },
+              ],
+              verifiedBy: currentItem.verifiedBy,
+              updatedBy: `admin:${adminId}`,
+              now,
+            },
+          );
+
+        if (!softDeleted) {
+          throw new ConflictException({
+            statusCode: 409,
+            errorCode: 'SUPPORTED_BANK_VERSION_CONFLICT',
+            bankId,
+            message: 'Xung đột phiên bản khi xoá mềm ngân hàng hỗ trợ.',
+          });
+        }
+
+        await this.subscriptionRepository.insertBillingAuditLog(manager, {
+          actorType: 'ADMIN',
+          actorId: String(adminId),
+          action: 'SUPPORTED_BANK_SOFT_DELETED',
+          entityType: 'SUPPORTED_BANK',
+          entityId: String(bankId),
+          beforeData: {
+            bankBin,
+            bankCode,
+            enabled: currentItem.enabled,
+          },
+          afterData: afterSnapshot,
+          metadata: { ...refs },
+          now,
+        });
+
+        return {
+          id: bankId,
+          bankBin,
+          bankCode,
+          deletionMode: 'SOFT_DELETED',
+          linkedMandateCount: refs.linkedMandateCount,
+          linkedUserBankAccountCount: refs.linkedUserBankAccountCount,
+          linkedWithdrawalCount: refs.linkedWithdrawalCount,
+          deletedAt: now.toISOString(),
+        };
+      }
+
+      await this.subscriptionRepository.hardDeleteSupportedBank(
+        manager,
+        bankId,
+      );
+
+      await this.subscriptionRepository.insertBillingAuditLog(manager, {
+        actorType: 'ADMIN',
+        actorId: String(adminId),
+        action: 'SUPPORTED_BANK_HARD_DELETED',
+        entityType: 'SUPPORTED_BANK',
+        entityId: String(bankId),
+        beforeData: {
+          bankBin,
+          bankCode,
+          enabled: currentItem.enabled,
+        },
+        afterData: { deleted: true },
+        metadata: { ...refs },
+        now,
+      });
+
+      return {
+        id: bankId,
+        bankBin,
+        bankCode,
+        deletionMode: 'HARD_DELETED',
+        linkedMandateCount: 0,
+        linkedUserBankAccountCount: 0,
+        linkedWithdrawalCount: 0,
+        deletedAt: null,
+      };
+    });
   }
 }

@@ -178,47 +178,72 @@ describe('Admin Subscription Plans CRUD, Pricing/Version/EffectiveAt & Snapshot 
       ['PRO_YEARLY', 'PRO'],
     ]);
 
-    // 2. Admin creates a new plan PLUS_QUARTERLY (90 days, 129000 VND, trialDays = 7)
-    const createdRes = await request(server)
+    // 2. Reject creating non-PRO tier (PLUS) or non-Monthly/Yearly billing cycle (90 days)
+    await request(server)
       .post('/api/v1/admin/subscription-plans')
       .set('Authorization', bearer(ADMIN_1))
-      .set('Idempotency-Key', 'create-plus-q4-1')
       .send({
         code: 'PLUS_QUARTERLY',
         tier: 'PLUS',
         name: 'Gói GiftMatch Plus (Quý)',
-        description: 'Mở khóa 50 hồ sơ trong 90 ngày & tặng 600 Coin',
         priceVnd: 129000,
         billingCycleDays: 90,
+      })
+      .expect(400);
+
+    await request(server)
+      .post('/api/v1/admin/subscription-plans')
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        code: 'PRO_QUARTERLY',
+        tier: 'PRO',
+        name: 'Gói GiftMatch Pro (Quý)',
+        priceVnd: 199000,
+        billingCycleDays: 90,
+      })
+      .expect(400);
+
+    // 3. Admin creates standardized paid plan PRO_MONTHLY (30 days, tier = PRO, 79000 VND, trialDays = 7)
+    const createdRes = await request(server)
+      .post('/api/v1/admin/subscription-plans')
+      .set('Authorization', bearer(ADMIN_1))
+      .set('Idempotency-Key', 'create-pro-monthly-1')
+      .send({
+        code: 'PRO_MONTHLY',
+        tier: 'PRO',
+        name: 'Gói GiftMatch Pro (Tháng)',
+        description: 'Mở khóa 200 hồ sơ trong 30 ngày & tặng 300 Coin',
+        priceVnd: 79000,
+        billingCycleDays: 30,
         trialDays: 7,
         benefits: {
-          maxRecipients: 50,
-          dailyFreeSpins: 3,
-          bonusCoins: 600,
+          maxRecipients: 200,
+          dailyFreeSpins: 5,
+          bonusCoins: 300,
         },
         effectiveAt: '2026-11-15T00:00:00.000Z',
         isActive: true,
-        reason: 'Bổ sung gói chu kỳ 90 ngày',
+        reason: 'Chuẩn hóa gói Pro Tháng 30 ngày',
       })
       .expect(201);
 
     expect(createdRes.body).toMatchObject({
-      code: 'PLUS_QUARTERLY',
-      tier: 'PLUS',
-      name: 'Gói GiftMatch Plus (Quý)',
-      price: 129000,
-      priceVnd: 129000,
-      billingCycleDays: 90,
-      periodDays: 90,
+      code: 'PRO_MONTHLY',
+      tier: 'PRO',
+      name: 'Gói GiftMatch Pro (Tháng)',
+      price: 79000,
+      priceVnd: 79000,
+      billingCycleDays: 30,
+      periodDays: 30,
       trialDays: 7,
       isActive: true,
       effectiveAt: '2026-11-15T00:00:00.000Z',
       version: 1,
       svc1TierMapping: {
-        planCode: 'PLUS_QUARTERLY',
-        svc1Tier: 'PLUS',
-        maxRecipientsQuota: 50,
-        canonicalSeedCode: false,
+        planCode: 'PRO_MONTHLY',
+        svc1Tier: 'PRO',
+        maxRecipientsQuota: 200,
+        canonicalSeedCode: true,
       },
     });
     expect(createdRes.body.auditTrail).toHaveLength(1);
@@ -229,16 +254,16 @@ describe('Admin Subscription Plans CRUD, Pricing/Version/EffectiveAt & Snapshot 
       actorAdminId: ADMIN_1.id,
     });
 
-    // 3. Reject duplicate plan code (409 DUPLICATE_SUBSCRIPTION_PLAN_CODE) and duplicate active plan identity (409 DUPLICATE_ACTIVE_PLAN_IDENTITY)
+    // 4. Reject duplicate plan code (409 DUPLICATE_SUBSCRIPTION_PLAN_CODE) and duplicate active plan identity (409 DUPLICATE_ACTIVE_PLAN_IDENTITY)
     const dupCode = await request(server)
       .post('/api/v1/admin/subscription-plans')
       .set('Authorization', bearer(ADMIN_1))
       .send({
-        code: 'PLUS_MONTHLY',
-        tier: 'PLUS',
-        name: 'Gói Plus Trùng Mã',
-        priceVnd: 69000,
-        billingCycleDays: 60,
+        code: 'PRO_MONTHLY',
+        tier: 'PRO',
+        name: 'Gói Pro Trùng Mã',
+        priceVnd: 89000,
+        billingCycleDays: 30,
       })
       .expect(409);
     expect(dupCode.body.errorCode).toBe('DUPLICATE_SUBSCRIPTION_PLAN_CODE');
@@ -247,10 +272,10 @@ describe('Admin Subscription Plans CRUD, Pricing/Version/EffectiveAt & Snapshot 
       .post('/api/v1/admin/subscription-plans')
       .set('Authorization', bearer(ADMIN_1))
       .send({
-        code: 'PLUS_30D_ALT',
-        tier: 'PLUS',
-        name: 'Gói Plus 30 Ngày Trùng Identity Active',
-        priceVnd: 55000,
+        code: 'PRO_30D_ALT',
+        tier: 'PRO',
+        name: 'Gói Pro 30 Ngày Trùng Identity Active',
+        priceVnd: 85000,
         billingCycleDays: 30,
         isActive: true,
       })
@@ -259,16 +284,17 @@ describe('Admin Subscription Plans CRUD, Pricing/Version/EffectiveAt & Snapshot 
       'DUPLICATE_ACTIVE_PLAN_IDENTITY',
     );
 
-    // 4. Reject invalid SVC-1 canonical tier mapping & invalid pricing
-    const badTierMapping = await request(server)
+    // 5. Allow safely deactivating legacy PLUS_MONTHLY (isActive = false), reject deactivating FREE
+    const deactivateLegacyPlus = await request(server)
       .patch('/api/v1/admin/subscription-plans/2')
       .set('Authorization', bearer(ADMIN_1))
       .send({
         expectedVersion: 1,
-        tier: 'PRO',
+        isActive: false,
+        reason: 'Ngưng phát hành gói PLUS_MONTHLY cũ, chuẩn hóa sang PRO',
       })
-      .expect(400);
-    expect(badTierMapping.body.errorCode).toBe('INVALID_PLAN_TIER_MAPPING');
+      .expect(200);
+    expect(deactivateLegacyPlus.body.isActive).toBe(false);
 
     const deactivateFree = await request(server)
       .patch('/api/v1/admin/subscription-plans/1')
@@ -282,67 +308,67 @@ describe('Admin Subscription Plans CRUD, Pricing/Version/EffectiveAt & Snapshot 
       'CANNOT_DEACTIVATE_DEFAULT_FREE_PLAN',
     );
 
-    // 5. Update PLUS_MONTHLY (id=2) with expectedVersion=1 -> succeeds (version becomes 2)
+    // 6. Update PRO_YEARLY (id=3) with expectedVersion=1 -> succeeds (version becomes 2)
     const patchV2 = await request(server)
-      .patch('/api/v1/admin/subscription-plans/2')
+      .patch('/api/v1/admin/subscription-plans/3')
       .set('Authorization', bearer(ADMIN_1))
       .send({
         expectedVersion: 1,
-        priceVnd: 59000,
+        priceVnd: 549000,
         trialDays: 7,
         benefits: {
-          maxRecipients: 60,
-          dailyFreeSpins: 4,
-          bonusCoins: 250,
+          maxRecipients: 250,
+          dailyFreeSpins: 6,
+          bonusCoins: 1200,
         },
         effectiveAt: '2026-12-01T00:00:00.000Z',
-        reason: 'Nâng cấp gói Plus đợt 1',
+        reason: 'Nâng cấp gói Pro Năm đợt 1',
       })
       .expect(200);
 
     expect(patchV2.body).toMatchObject({
-      id: 2,
-      code: 'PLUS_MONTHLY',
-      tier: 'PLUS',
-      priceVnd: 59000,
+      id: 3,
+      code: 'PRO_YEARLY',
+      tier: 'PRO',
+      priceVnd: 549000,
       trialDays: 7,
       version: 2,
       effectiveAt: '2026-12-01T00:00:00.000Z',
       benefits: {
-        maxRecipients: 60,
-        dailyFreeSpins: 4,
-        bonusCoins: 250,
+        maxRecipients: 250,
+        dailyFreeSpins: 6,
+        bonusCoins: 1200,
       },
     });
 
-    // 6. Stale version (expectedVersion = 1 when currentVersion = 2) -> 409 SUBSCRIPTION_PLAN_VERSION_CONFLICT
+    // 7. Stale version (expectedVersion = 1 when currentVersion = 2) -> 409 SUBSCRIPTION_PLAN_VERSION_CONFLICT
     const staleRes = await request(server)
-      .patch('/api/v1/admin/subscription-plans/2')
+      .patch('/api/v1/admin/subscription-plans/3')
       .set('Authorization', bearer(ADMIN_1))
       .send({
         expectedVersion: 1,
-        priceVnd: 69000,
+        priceVnd: 599000,
         reason: 'Cập nhật với version cũ',
       })
       .expect(409);
     expect(staleRes.body.errorCode).toBe('SUBSCRIPTION_PLAN_VERSION_CONFLICT');
 
-    // 7. Concurrent update race: two simultaneous PATCH requests both sending expectedVersion = 2
+    // 8. Concurrent update race: two simultaneous PATCH requests both sending expectedVersion = 2
     const [race1, race2] = await Promise.all([
       request(server)
-        .patch('/api/v1/admin/subscription-plans/2')
+        .patch('/api/v1/admin/subscription-plans/3')
         .set('Authorization', bearer(ADMIN_1))
         .send({
           expectedVersion: 2,
-          priceVnd: 69000,
+          priceVnd: 579000,
           reason: 'Concurrent update A',
         }),
       request(server)
-        .patch('/api/v1/admin/subscription-plans/2')
+        .patch('/api/v1/admin/subscription-plans/3')
         .set('Authorization', bearer(ADMIN_1))
         .send({
           expectedVersion: 2,
-          priceVnd: 75000,
+          priceVnd: 589000,
           reason: 'Concurrent update B',
         }),
     ]);
@@ -356,9 +382,9 @@ describe('Admin Subscription Plans CRUD, Pricing/Version/EffectiveAt & Snapshot 
     );
     expect(winnerRes.body.version).toBe(3);
 
-    // 8. Safe rollback to version 1 -> restores original 49000 VND and maxRecipients = 50, increments version to 4
+    // 9. Safe rollback to version 1 -> restores original 399000 VND and maxRecipients = 100, increments version to 4
     const rollbackRes = await request(server)
-      .patch('/api/v1/admin/subscription-plans/2')
+      .patch('/api/v1/admin/subscription-plans/3')
       .set('Authorization', bearer(ADMIN_1))
       .send({
         expectedVersion: 3,
@@ -368,15 +394,15 @@ describe('Admin Subscription Plans CRUD, Pricing/Version/EffectiveAt & Snapshot 
       .expect(200);
 
     expect(rollbackRes.body).toMatchObject({
-      id: 2,
-      code: 'PLUS_MONTHLY',
-      priceVnd: 49000,
+      id: 3,
+      code: 'PRO_YEARLY',
+      priceVnd: 399000,
       trialDays: 0,
       version: 4,
       benefits: {
-        maxRecipients: 50,
-        dailyFreeSpins: 3,
-        bonusCoins: 200,
+        maxRecipients: 100,
+        dailyFreeSpins: 5,
+        bonusCoins: 1000,
       },
     });
     expect(
@@ -433,27 +459,27 @@ describe('Admin Subscription Plans CRUD, Pricing/Version/EffectiveAt & Snapshot 
 
     const server = app.getHttpServer();
 
-    // 1. User 7 creates a PENDING checkout order for PLUS_MONTHLY at initial price 49,000 VND
+    // 1. User 7 creates a PENDING checkout order for PRO_YEARLY at initial price 399,000 VND
     const pendingCheckout = await request(server)
       .post('/api/v1/subscriptions/checkout')
       .set('Authorization', bearer(USER_7))
       .send({
-        planCode: 'PLUS_MONTHLY',
+        planCode: 'PRO_YEARLY',
         paymentMethod: 'BANK_TRANSFER',
         provider: 'TINGEE',
       })
       .expect(201);
 
-    expect(pendingCheckout.body.amount).toBe(49000);
-    expect(pendingCheckout.body.planSnapshot.price).toBe(49000);
+    expect(pendingCheckout.body.amount).toBe(399000);
+    expect(pendingCheckout.body.planSnapshot.price).toBe(399000);
     expect(pendingCheckout.body.planSnapshot.version).toBe(1);
 
-    // 2. User 2 creates and pays a checkout order for PLUS_MONTHLY at initial price 49,000 VND
+    // 2. User 2 creates and pays a checkout order for PRO_YEARLY at initial price 399,000 VND
     const paidCheckout = await request(server)
       .post('/api/v1/subscriptions/checkout')
       .set('Authorization', bearer(USER_2))
       .send({
-        planCode: 'PLUS_MONTHLY',
+        planCode: 'PRO_YEARLY',
         paymentMethod: 'BANK_TRANSFER',
         provider: 'TINGEE',
       })
@@ -462,9 +488,9 @@ describe('Admin Subscription Plans CRUD, Pricing/Version/EffectiveAt & Snapshot 
     const signedPaid = signTingeeWebhookRequest(
       {
         orderCode: String(paidCheckout.body.orderCode),
-        amountPaid: 49000,
+        amountPaid: 399000,
         currency: 'VND',
-        providerTxId: 'FT-USER2-INITIAL-49K',
+        providerTxId: 'FT-USER2-INITIAL-399K',
         paymentStatus: 'SUCCESS',
         code: '00',
       },
@@ -476,64 +502,64 @@ describe('Admin Subscription Plans CRUD, Pricing/Version/EffectiveAt & Snapshot 
       .send(signedPaid.rawBody)
       .expect(200);
 
-    // 3. Admin increases PLUS_MONTHLY price from 49,000 VND to 79,000 VND and changes name & maxRecipients (50 -> 80)
+    // 3. Admin increases PRO_YEARLY price from 399,000 VND to 599,000 VND and changes name & maxRecipients (100 -> 300)
     const adminUpdate = await request(server)
-      .patch('/api/v1/admin/subscription-plans/2')
+      .patch('/api/v1/admin/subscription-plans/3')
       .set('Authorization', bearer(ADMIN_1))
       .send({
         expectedVersion: 1,
-        name: 'Gói GiftMatch Plus 2027 (Tăng Giá)',
-        priceVnd: 79000,
+        name: 'Gói GiftMatch Pro 2027 (Tăng Giá)',
+        priceVnd: 599000,
         benefits: {
-          maxRecipients: 80,
-          dailyFreeSpins: 5,
-          bonusCoins: 300,
+          maxRecipients: 300,
+          dailyFreeSpins: 6,
+          bonusCoins: 1500,
         },
         effectiveAt: '2026-12-01T00:00:00.000Z',
-        reason: 'Điều chỉnh bảng giá Plus năm mới',
+        reason: 'Điều chỉnh bảng giá Pro năm mới',
       })
       .expect(200);
 
     expect(adminUpdate.body.version).toBe(2);
-    expect(adminUpdate.body.priceVnd).toBe(79000);
+    expect(adminUpdate.body.priceVnd).toBe(599000);
 
-    // 4. Public catalog GET /api/v1/subscriptions/plans reflects the new DB price (79,000 VND, not hardcoded 49,000)
+    // 4. Public catalog GET /api/v1/subscriptions/plans reflects the new DB price (599,000 VND)
     const publicPlans = await request(server)
       .get('/api/v1/subscriptions/plans')
       .expect(200);
-    const updatedPlusPublic = publicPlans.body.find(
-      (p: { code: string }) => p.code === 'PLUS_MONTHLY',
+    const updatedProPublic = publicPlans.body.find(
+      (p: { code: string }) => p.code === 'PRO_YEARLY',
     );
-    expect(updatedPlusPublic).toMatchObject({
-      code: 'PLUS_MONTHLY',
-      tier: 'PLUS',
-      name: 'Gói GiftMatch Plus 2027 (Tăng Giá)',
-      price: 79000,
+    expect(updatedProPublic).toMatchObject({
+      code: 'PRO_YEARLY',
+      tier: 'PRO',
+      name: 'Gói GiftMatch Pro 2027 (Tăng Giá)',
+      price: 599000,
       features: {
-        maxRecipients: 80,
-        dailyFreeSpins: 5,
-        bonusCoins: 300,
+        maxRecipients: 300,
+        dailyFreeSpins: 6,
+        bonusCoins: 1500,
       },
     });
 
-    // 5. User 7's in-flight PENDING checkout order STILL keeps historical snapshot (49,000 VND, version 1, maxRecipients 50)
+    // 5. User 7's in-flight PENDING checkout order STILL keeps historical snapshot (399,000 VND, version 1, maxRecipients 100)
     const order7Detail = await request(server)
       .get(`/api/v1/subscriptions/checkout/${pendingCheckout.body.orderCode}`)
       .set('Authorization', bearer(USER_7))
       .query({ reconcile: 'false' })
       .expect(200);
 
-    expect(order7Detail.body.amount).toBe(49000);
+    expect(order7Detail.body.amount).toBe(399000);
     expect(order7Detail.body.planSnapshot).toMatchObject({
-      planCode: 'PLUS_MONTHLY',
-      planName: 'Gói GiftMatch Plus (Tháng)',
-      price: 49000,
-      amount: 49000,
+      planCode: 'PRO_YEARLY',
+      planName: 'Gói GiftMatch VIP Pro (Năm)',
+      price: 399000,
+      amount: 399000,
       version: 1,
-      maxRecipients: 50,
+      maxRecipients: 100,
     });
 
-    // 6. User 2's paid subscription & receipt STILL keep historical snapshot (49,000 VND, maxRecipients 50)
+    // 6. User 2's paid subscription & receipt STILL keep historical snapshot (399,000 VND, maxRecipients 100)
     const user2Me = await request(server)
       .get('/api/v1/subscriptions/me')
       .set('Authorization', bearer(USER_2))
@@ -541,17 +567,17 @@ describe('Admin Subscription Plans CRUD, Pricing/Version/EffectiveAt & Snapshot 
 
     expect(user2Me.body).toMatchObject({
       userId: 2,
-      planCode: 'PLUS_MONTHLY',
-      planName: 'Gói GiftMatch Plus (Tháng)',
-      tier: 'PLUS',
+      planCode: 'PRO_YEARLY',
+      planName: 'Gói GiftMatch VIP Pro (Năm)',
+      tier: 'PRO',
       status: 'ACTIVE',
       entitlement: {
-        tier: 'PLUS',
-        planCode: 'PLUS_MONTHLY',
-        planName: 'Gói GiftMatch Plus (Tháng)',
-        maxRecipients: 50,
-        dailyFreeSpins: 3,
-        bonusCoins: 200,
+        tier: 'PRO',
+        planCode: 'PRO_YEARLY',
+        planName: 'Gói GiftMatch VIP Pro (Năm)',
+        maxRecipients: 100,
+        dailyFreeSpins: 5,
+        bonusCoins: 1000,
         source: 'PAYMENT_SNAPSHOT',
       },
     });
@@ -560,12 +586,12 @@ describe('Admin Subscription Plans CRUD, Pricing/Version/EffectiveAt & Snapshot 
       .get(`/api/v1/payments/${paidCheckout.body.orderCode}/receipt`)
       .set('Authorization', bearer(USER_2))
       .expect(200);
-    expect(user2Receipt.body.amount).toBe(49000);
-    expect(user2Receipt.body.amountPaid).toBe(49000);
+    expect(user2Receipt.body.amount).toBe(399000);
+    expect(user2Receipt.body.amountPaid).toBe(399000);
     expect(user2Receipt.body.planSnapshot).toMatchObject({
-      planCode: 'PLUS_MONTHLY',
-      planName: 'Gói GiftMatch Plus (Tháng)',
-      price: 49000,
+      planCode: 'PRO_YEARLY',
+      planName: 'Gói GiftMatch VIP Pro (Năm)',
+      price: 399000,
       version: 1,
     });
 
@@ -574,16 +600,16 @@ describe('Admin Subscription Plans CRUD, Pricing/Version/EffectiveAt & Snapshot 
       .set('Authorization', bearer(ADMIN_1))
       .expect(200);
     expect(adminPaymentDetail.body.liveCatalogPlan).toMatchObject({
-      planCode: 'PLUS_MONTHLY',
-      currentCatalogPrice: 79000,
-      snapshotPrice: 49000,
+      planCode: 'PRO_YEARLY',
+      currentCatalogPrice: 599000,
+      snapshotPrice: 399000,
       priceChangedSinceSnapshot: true,
     });
 
     // 7. Auto-renew protection: when User 2's subscription reaches next_billing_at,
-    //    auto-renew MUST NOT silently charge the unconsented new price (79,000 VND > 49,000 VND)!
+    //    auto-renew MUST NOT silently charge the unconsented new price (599,000 VND > 399,000 VND)!
     const futureDueIso = new Date(
-      Date.now() + 35 * 24 * 60 * 60 * 1000,
+      Date.now() + 370 * 24 * 60 * 60 * 1000,
     ).toISOString();
     const renewRes = await request(server)
       .post('/api/v1/internal/subscriptions/renew')
@@ -598,9 +624,10 @@ describe('Admin Subscription Plans CRUD, Pricing/Version/EffectiveAt & Snapshot 
     expect(renewRes.body.skippedCount).toBe(1);
     expect(renewRes.body.items[0]).toMatchObject({
       userId: 2,
-      planCode: 'PLUS_MONTHLY',
+      planCode: 'PRO_YEARLY',
       outcome: 'SKIPPED_PRICE_INCREASE_RECONSENT_REQUIRED',
-      reasonCode: 'PLAN_PRICE_INCREASED_FROM_49000_TO_79000_WITHOUT_RECONSENT',
+      reasonCode:
+        'PLAN_PRICE_INCREASED_FROM_399000_TO_599000_WITHOUT_RECONSENT',
     });
   });
 });

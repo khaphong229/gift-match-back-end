@@ -14,7 +14,9 @@ import {
 import { AdminReportingModule } from '../src/modules/admin-reporting/admin-billing-reporting.module';
 import { IntegrationModule } from '../src/modules/integration/integration.module';
 import { BillingJobsRepository } from '../src/modules/jobs/billing-jobs.repository';
+import { BillingJobsService } from '../src/modules/jobs/billing-jobs.service';
 import { JobsModule } from '../src/modules/jobs/jobs.module';
+import { TingeePayoutAdapter } from '../src/modules/payments/adapters/tingee-payout.adapter';
 import { SubscriptionModule } from '../src/modules/subscription/subscription.module';
 import { WalletModule } from '../src/modules/wallet/wallet.module';
 import {
@@ -318,6 +320,193 @@ describePgFullE2E(
         expect(me.body.tier).toBe('PLUS');
       } finally {
         await app2.app.close();
+      }
+    });
+
+    it('should execute PAYOUT_RECONCILIATION, PAYMENT_RECONCILIATION, and OUTBOX_RETRY_SYNC on real PostgreSQL idempotently without duplicate transfers', async () => {
+      const harness = await createBillingTestApp({
+        imports: [
+          BillingAuthModule,
+          IntegrationModule,
+          AdminReportingModule,
+          SubscriptionModule,
+          WalletModule,
+          JobsModule,
+        ],
+        dataSource: testDs,
+        env: {
+          BILLING_DATABASE_NAME: tempDbName,
+          TINGEE_ENV: 'uat',
+          TINGEE_CLIENT_ID: 'billing-pg-test-client-id',
+          TINGEE_SECRET_TOKEN: 'billing-pg-test-secret-token-2026-safe!!',
+          TINGEE_PAYOUT_ENABLED: 'true',
+          TINGEE_PAYOUT_BANK_BIN: '970422',
+          TINGEE_PAYOUT_DEBIT_ACCOUNT_NUMBER: '000011112222',
+          TINGEE_PAYOUT_AUTO_ON_APPROVE: 'true',
+        },
+      });
+
+      try {
+        const jobsService = harness.app.get(BillingJobsService);
+        const payoutAdapter = harness.app.get(TingeePayoutAdapter);
+
+        jest.spyOn(payoutAdapter, 'isConfigured', 'get').mockReturnValue(true);
+        const initiateSpy = jest
+          .spyOn(payoutAdapter, 'initiateTransferSafely')
+          .mockRejectedValue(
+            new Error('Should never initiate real or duplicate bank transfer'),
+          );
+        const inquireSpy = jest
+          .spyOn(payoutAdapter, 'inquireTransferStatus')
+          .mockResolvedValue({
+            requestId: 'inq_pg_test_1',
+            transactionId: 'TINGEE-PG-PAYOUT-9901',
+            status: 'SUCCEEDED',
+            providerStatus: 'SUCCESS',
+            amount: 50000,
+            rawCode: '00',
+          });
+
+        // 1. Tạo dữ liệu rút tiền đang PROCESSING_PAYOUT + coin_payout_transaction PROCESSING trên DB tạm
+        await testDs.query(
+          'INSERT INTO user_wallet (user_id, coin_balance) VALUES (91, 200) ON CONFLICT (user_id) DO NOTHING',
+        );
+        await testDs.query(
+          'UPDATE user_wallet SET coin_balance = 200, locked_coin = 50, version = version + 1 WHERE user_id = 91',
+        );
+        const quoteRows: Array<{ id: string }> = await testDs.query(`
+          INSERT INTO coin_conversion_quote (
+            user_id, rate_version, coin_amount, coin_unit, vnd_unit,
+            gross_vnd, fee_vnd, net_vnd, rule_effective_at, expires_at
+          )
+          VALUES (91, 1, 50, 1, 1000, 50000, 0, 50000, now(), now() + interval '10 minutes')
+          RETURNING id
+        `);
+        const reservationRows: Array<{ id: string }> = await testDs.query(`
+          INSERT INTO coin_reservation (user_id, amount, status, purpose, idempotency_key)
+          VALUES (91, 50, 'ACTIVE', 'WITHDRAWAL', 'pg-payout-reconcile-res-91')
+          RETURNING id
+        `);
+        const withdrawalRows: Array<{ id: string }> = await testDs.query(
+          `INSERT INTO coin_withdrawal_request (
+             user_id, quote_id, bank_account_id, reservation_id,
+             coin_amount, gross_vnd, fee_vnd, net_vnd, status,
+             bank_account_snapshot
+           )
+           VALUES (
+             91, $1, uuid_generate_v4(), $2,
+             50, 50000, 0, 50000, 'PROCESSING_PAYOUT',
+             '{"bankBIN":"970422","bankName":"MB Bank","accountName":"NGUYEN VAN A","maskedAccount":"****8888"}'::jsonb
+           )
+           RETURNING id`,
+          [quoteRows[0].id, reservationRows[0].id],
+        );
+        const withdrawalId = withdrawalRows[0].id;
+
+        await testDs.query(
+          `INSERT INTO coin_payout_transaction (
+             withdrawal_id, user_id, provider, amount_vnd, status,
+             beneficiary_snapshot, provider_payload, idempotency_key, initiated_at
+           )
+           VALUES (
+             $1, 91, 'TINGEE', 50000, 'PROCESSING',
+             '{"bankBIN":"970422","maskedAccount":"****8888"}'::jsonb,
+             '{"providerRequestId":"wd_payout_pg_91","payoutReferenceCode":"WDPG9101"}'::jsonb,
+             'wd_payout_pg_91',
+             now()
+           )`,
+          [withdrawalId],
+        );
+
+        // 2. Xóa hạn lease từ test concurrency trước đó rồi chạy cả 3 job nền trên PostgreSQL thật
+        await testDs.query(
+          "UPDATE billing_job_lock SET locked_until = now() - interval '1 minute' WHERE job_name = 'PAYMENT_RECONCILIATION'",
+        );
+        const paymentJob = await jobsService.runJob({
+          jobName: 'PAYMENT_RECONCILIATION',
+          workerId: 'pg-test-payment-worker',
+        });
+        expect(paymentJob.executionStatus).toBe('COMPLETED');
+
+        const outboxJob = await jobsService.runJob({
+          jobName: 'OUTBOX_RETRY_SYNC',
+          workerId: 'pg-test-outbox-worker',
+        });
+        expect(outboxJob.executionStatus).toBe('COMPLETED');
+
+        const payoutJob1 = await jobsService.runJob({
+          jobName: 'PAYOUT_RECONCILIATION',
+          workerId: 'pg-test-payout-worker-1',
+        });
+        expect(payoutJob1.executionStatus).toBe('COMPLETED');
+        expect(payoutJob1.summary).toMatchObject({
+          inquiredCount: 1,
+          settledPaidCount: 1,
+          errorCount: 0,
+        });
+        expect(inquireSpy).toHaveBeenCalledTimes(1);
+        expect(initiateSpy).not.toHaveBeenCalled();
+
+        // Kiểm chứng ví bị trừ đúng 1 lần và coin_ledger.metadata được ghi chuẩn xác
+        const walletAfter1: Array<{
+          coin_balance: number;
+          locked_coin: number;
+          available_coin: number;
+        }> = await testDs.query(
+          'SELECT coin_balance, locked_coin, available_coin FROM user_wallet WHERE user_id = 91',
+        );
+        expect(walletAfter1[0]).toEqual({
+          coin_balance: 150,
+          locked_coin: 0,
+          available_coin: 150,
+        });
+
+        const ledgerAfter1: Array<{
+          amount: number;
+          reason_code: string;
+          metadata: Record<string, unknown> | null;
+        }> = await testDs.query(
+          "SELECT amount, reason_code, metadata FROM coin_ledger WHERE user_id = 91 AND reason_code = 'COIN_WITHDRAWAL'",
+        );
+        expect(ledgerAfter1).toHaveLength(1);
+        expect(Number(ledgerAfter1[0].amount)).toBe(-50);
+        expect(ledgerAfter1[0].metadata).toMatchObject({
+          withdrawalId,
+          bankTransferReference: 'TINGEE-PG-PAYOUT-9901',
+        });
+
+        const auditRows: Array<{
+          actor_type: string;
+          action: string;
+        }> = await testDs.query(
+          "SELECT actor_type, action FROM billing_audit_log WHERE action = 'SETTLE_TINGEE_AUTO_PAYOUT_PAID'",
+        );
+        expect(auditRows).toEqual([
+          {
+            actor_type: 'SYSTEM_JOB',
+            action: 'SETTLE_TINGEE_AUTO_PAYOUT_PAID',
+          },
+        ]);
+
+        // 3. Cho hết hạn lease nội bộ rồi chạy lại PAYOUT_RECONCILIATION lần 2 -> idempotent tuyệt đối
+        await testDs.query(
+          "UPDATE withdrawal_auto_reject_job_lease SET lease_until = now() - interval '1 minute' WHERE job_name = 'TINGEE_PAYOUT_RECONCILIATION'",
+        );
+        const payoutJob2 = await jobsService.runJob({
+          jobName: 'PAYOUT_RECONCILIATION',
+          workerId: 'pg-test-payout-worker-2',
+        });
+        expect(payoutJob2.executionStatus).toBe('COMPLETED');
+        expect(payoutJob2.summary).toMatchObject({
+          inquiredCount: 0,
+          settledPaidCount: 0,
+          dispatchedApprovedCount: 0,
+          errorCount: 0,
+        });
+        expect(inquireSpy).toHaveBeenCalledTimes(1);
+        expect(initiateSpy).not.toHaveBeenCalled();
+      } finally {
+        await harness.app.close();
       }
     });
   },

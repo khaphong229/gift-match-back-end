@@ -66,20 +66,36 @@ BILLING_BANK_ACCOUNT_ENCRYPTION_KEY=<64-hex-chars-or-strong-passphrase>
 BILLING_VOUCHER_ENCRYPTION_KEY=<64-hex-chars-or-strong-passphrase>
 BILLING_ENFORCE_SUPPORTED_BANK_FOR_WALLET=true
 BILLING_BACKGROUND_WORKERS_ENABLED=true
+
+# --- Cấu hình Cloudinary Video Upload cho Kho Video Nhận Xu Admin (M10) ---
+CLOUDINARY_CLOUD_NAME=<your-cloudinary-cloud-name>
+CLOUDINARY_API_KEY=<your-cloudinary-api-key>
+CLOUDINARY_API_SECRET=<your-cloudinary-api-secret>
+CLOUDINARY_REWARD_VIDEO_FOLDER=giftmatch/reward-videos
+CLOUDINARY_MAX_VIDEO_BYTES=104857600
+CLOUDINARY_TIMEOUT_MS=60000
 ```
 
 ---
 
-## 4. Lưu ý Định tuyến tại `apps/api-gateway`
+## 4. Lưu ý Định tuyến tại `apps/api-gateway` & Đồng bộ Liên Dịch vụ (`SVC-1`)
 
 1. **Các endpoint mới đã tự động khớp prefix sẵn có trên Gateway**:
-   - `GET /api/v1/wallet/bank-accounts/supported-banks` -> khớp `/api/v1/wallet`.
+   - `GET /api/v1/wallet/bank-accounts/supported-banks` -> khớp `/api/v1/wallet` (lọc `enabled = true AND supports_withdrawal = true AND deleted_at IS NULL`).
    - `POST /api/v1/payments/tingee/payout-webhook` -> khớp `/api/v1/payments`.
 2. **Bảo toàn Raw Body & Header chữ ký cho Webhook Tingee khi đi qua Gateway**:
    - Nếu Tingee gọi qua `api-gateway` (`:8080`) thay vì gọi thẳng ingress của `billing-service` (`:3005`), `GatewayController` cần chuyển tiếp nguyên vẹn các header `x-signature`, `x-request-timestamp`, `x-client-id`, `x-request-id` và chuỗi `rawBody` gốc (không re-serialize JSON làm thay đổi thứ tự key hoặc khoảng trắng khiến chữ ký `HMAC-SHA512` bị sai lệch).
    - Khuyến nghị Production: định tuyến trực tiếp `/api/v1/payments/tingee/*` và `/api/v1/payments/webhook` từ Reverse Proxy (Nginx / Cloud Load Balancer) vào `billing-service:3005` để bảo toàn 100% `rawBody` byte-for-byte.
-3. **Bổ sung các prefix quản trị & nhiệm vụ còn thiếu trên `GatewayController.routeTable`** (nếu FE gọi qua `:8080`):
+3. **Bổ sung các prefix quản trị & nhiệm vụ trên `GatewayController.routeTable`** (cho **Phong**):
    - `/api/v1/videos` -> `billing-service`
    - `/api/v1/referrals` -> `billing-service`
    - `/api/v1/vouchers` -> `billing-service`
-   - `/api/v1/admin` -> `billing-service` (`requiresJwt: true`)
+   - `/api/v1/admin` -> `billing-service` (`requiresJwt: true`), bao gồm đầy đủ các API Admin mới:
+     + `/api/v1/admin/banks`, `POST /api/v1/admin/banks/bulk`, `PATCH / DELETE /api/v1/admin/banks/:id`
+     + `POST /api/v1/admin/reward-videos/upload` (**Lưu ý quan trọng cho Gateway**: endpoint này nhận `multipart/form-data` chứa file video binary tối đa 100 MB; Gateway cần stream/passthrough nguyên vẹn `Content-Type: multipart/form-data; boundary=...` sang `billing-service:3005`, tuyệt đối không ép `JSON.stringify(req.body)`!)
+     + `DELETE /api/v1/admin/reward-videos/:videoId`
+     + `GET / DELETE /api/v1/admin/vouchers/:id`
+     + `GET /api/v1/admin/wallets` và `GET /api/v1/admin/referrals`
+4. **Lưu ý đồng bộ với `SVC-1: user-service` (cho Tú)**:
+   - Hệ thống gói trả phí đã chuẩn hóa về hạng `PRO` duy nhất (`PRO_MONTHLY` 30 ngày & `PRO_YEARLY` 365 ngày; `PLUS_MONTHLY` cũ đã chuyển `is_active = false` nhưng vẫn giữ tương thích đọc snapshot `'PLUS'` lịch sử). Khi `billing-service` gọi `PATCH /api/v1/internal/users/:userId/subscription-tier`, giá trị `tier` đồng bộ mới sẽ là `'PRO'` hoặc `'FREE'`.
+   - `GET /api/v1/admin/referrals` trên `billing-service` gọi HTTP `GET ${USER_SERVICE_URL}/api/v1/users/:id` qua `ResilientHttpService` kèm header `Authorization` của Admin để hiển thị `email` và `fullName` người giới thiệu/được giới thiệu (có `try/catch` fallback `null` an toàn khi `SVC-1` tạm ngưng, tuyệt đối không `JOIN` chéo DB).

@@ -17,6 +17,7 @@ import {
   SERVICE_TOKEN_HEADER,
 } from '../guards/service-auth.guard';
 import { WebhookSignatureGuard } from '../guards/webhook-signature.guard';
+import { WebhookUrlValidationInterceptor } from '../guards/webhook-url-validation.interceptor';
 import { BillingAuditRequestContextInterceptor } from '../utils/audit-request-context.util';
 import {
   OwnershipPolicy,
@@ -118,7 +119,10 @@ export function SignedWebhook(provider: WebhookProviderSelector = 'TINGEE') {
   return applyDecorators(
     WebhookProviderPolicy(provider),
     UseGuards(WebhookSignatureGuard),
-    UseInterceptors(BillingAuditRequestContextInterceptor),
+    UseInterceptors(
+      WebhookUrlValidationInterceptor,
+      BillingAuditRequestContextInterceptor,
+    ),
     ...headers,
     ApiUnauthorizedResponse({
       description:

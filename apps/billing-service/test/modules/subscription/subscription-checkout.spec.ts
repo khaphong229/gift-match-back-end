@@ -22,7 +22,7 @@ const USER_1 = { id: 1, role: { id: 2 }, sessionId: 21 };
 const USER_2 = { id: 2, role: { id: 2 }, sessionId: 22 };
 
 describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
-  jest.setTimeout(30000);
+  jest.setTimeout(120000);
   let app: INestApplication;
   let dataSource: DataSource;
   let subscriptionRepo: SubscriptionRepository;

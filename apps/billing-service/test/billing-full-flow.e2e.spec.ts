@@ -1198,9 +1198,9 @@ describe('[UNIT / IN-MEMORY HTTP E2E] Billing Full Flow (D2/D3/D4/D5 + Admin/Ops
       const sid = String(sRes.body.sessionId);
       await dataSource.manager.query(
         'UPDATE reward_video_session SET started_at = $1 WHERE id = $2',
-        [new Date(Date.now() - 25 * 1000), sid],
+        [new Date(Date.now() - 35 * 1000), sid],
       );
-      for (const sec of [5, 10, 15]) {
+      for (const sec of [5, 10, 15, 20, 25, 30]) {
         await request(server)
           .post(`/api/v1/videos/view-sessions/${sid}/heartbeat`)
           .set('Authorization', bearer(USER_9))
@@ -1329,7 +1329,11 @@ describe('[UNIT / IN-MEMORY HTTP E2E] Billing Full Flow (D2/D3/D4/D5 + Admin/Ops
     const approvedW1 = await request(server)
       .post(`/api/v1/admin/withdrawals/${withdrawalId1}/approve`)
       .set('Authorization', bearer(ADMIN_1))
-      .send({ reason: 'Duyệt chi trả E2E', expectedVersion: 1 })
+      .send({
+        reason: 'Duyệt chi trả E2E',
+        expectedVersion: 1,
+        skipAutoPayout: true,
+      })
       .expect(200);
     expect(approvedW1.body.status).toBe('APPROVED');
 

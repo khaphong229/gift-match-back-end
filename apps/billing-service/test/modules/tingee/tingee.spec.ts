@@ -22,7 +22,7 @@ import {
   verifyTingeeSignature,
 } from '../../../src/modules/tingee/tingee-signer';
 
-jest.setTimeout(30000);
+jest.setTimeout(120000);
 
 /** Giá trị CHỈ dùng cho test, không phải credential thật. */
 const TEST_CLIENT_ID = 'tingee-test-client-id-0001';

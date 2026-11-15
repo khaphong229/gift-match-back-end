@@ -1121,17 +1121,17 @@ describe('Prompt 37 — Admin Dashboard, Payments, Subscriptions, Referrals, Wal
       .set('Authorization', adminToken)
       .set('x-request-id', 'req-plan-create-37')
       .send({
-        code: 'PLUS_QUARTERLY',
-        tier: 'PLUS',
-        name: 'Gói GiftMatch Plus Quý',
-        description: 'Gói 90 ngày kiểm toán Prompt 37',
-        priceVnd: 129000,
-        billingCycleDays: 90,
+        code: 'PRO_MONTHLY',
+        tier: 'PRO',
+        name: 'Gói GiftMatch Pro Tháng',
+        description: 'Gói 30 ngày Pro kiểm toán Prompt 37',
+        priceVnd: 79000,
+        billingCycleDays: 30,
         trialDays: 0,
         isActive: true,
         benefits: {
-          maxRecipients: 50,
-          dailyFreeSpins: 3,
+          maxRecipients: 200,
+          dailyFreeSpins: 5,
           bonusCoins: 300,
         },
       })
@@ -1173,7 +1173,7 @@ describe('Prompt 37 — Admin Dashboard, Payments, Subscriptions, Referrals, Wal
       .post(`/api/v1/admin/withdrawals/${withdrawalPendingId}/approve`)
       .set('Authorization', adminToken)
       .set('x-request-id', 'req-wd-approve-37')
-      .send({ reason: 'Đã đối chiếu nguồn Coin hợp lệ' })
+      .send({ reason: 'Đã đối chiếu nguồn Coin hợp lệ', skipAutoPayout: true })
       .expect(200);
 
     await request(ctx.app.getHttpServer())

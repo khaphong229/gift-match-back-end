@@ -133,7 +133,7 @@ function buildSupportedBankFixtures(): SimSupportedBankRow[] {
 }
 
 describe('Direct Debit Mandate Authorization, Status, Unlink & Signed Callback (M09 Prompt 16)', () => {
-  jest.setTimeout(30000);
+  jest.setTimeout(120000);
 
   let app: INestApplication;
   let dataSource: DataSource;

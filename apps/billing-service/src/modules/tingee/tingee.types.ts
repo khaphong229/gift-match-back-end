@@ -93,6 +93,14 @@ export const TINGEE_HEADER_CLIENT_ID = 'x-client-id';
 export const TINGEE_HEADER_TIMESTAMP = 'x-request-timestamp';
 export const TINGEE_HEADER_SIGNATURE = 'x-signature';
 export const TINGEE_HEADER_REQUEST_ID = 'x-request-id';
+export const TINGEE_HEADER_WEBHOOK_TYPE = 'webhook-type';
+export const TINGEE_WEBHOOK_TYPE_URL_VALIDATION = 'url-validation';
+
+/** Phản hồi chuẩn cho challenge xác thực URL webhook Tingee (`HMAC-SHA256` hex). */
+export interface TingeeUrlValidationResponse {
+  plainToken: string;
+  encryptedToken: string;
+}
 
 /** Envelope chuẩn: `{ code, message, data }`. */
 export interface TingeeEnvelope<T> {
