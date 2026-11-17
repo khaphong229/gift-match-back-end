@@ -13,11 +13,7 @@ export class AuthRegisterLoginDto {
   @MinLength(6)
   password: string;
 
-  @ApiProperty({ example: 'John' })
-  @IsNotEmpty()
-  firstName: string;
-
-  @ApiProperty({ example: 'Doe' })
-  @IsNotEmpty()
-  lastName: string;
+  @ApiProperty({ example: 'Dương Văn Tú' })
+  @IsNotEmpty({ message: 'Vui lòng nhập họ và tên' })
+  fullName: string;
 }

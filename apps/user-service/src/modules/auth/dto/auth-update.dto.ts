@@ -19,6 +19,10 @@ export class AuthUpdateDto {
   @IsNotEmpty({ message: 'mustBeNotEmpty' })
   lastName?: string;
 
+  @ApiPropertyOptional({ example: 'John Doe' })
+  @IsOptional()
+  fullName?: string;
+
   @ApiPropertyOptional({ example: 'new.email@example.com' })
   @IsOptional()
   @IsNotEmpty()

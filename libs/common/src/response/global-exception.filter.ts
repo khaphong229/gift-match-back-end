@@ -102,8 +102,17 @@ export class GlobalHttpExceptionFilter implements ExceptionFilter {
           message = res.message;
         }
 
-        if (isObject(res.details)) {
-          details = res.details;
+        // Trường hợp ném errors dạng object { email: 'Email đã tồn tại', ... }
+        if (isObject(res.errors)) {
+          const firstError = Object.values(res.errors).find(
+            (v) => typeof v === 'string' && v.trim().length > 0,
+          ) as string | undefined;
+          if (firstError) {
+            message = firstError;
+          }
+          details = res.errors as Record<string, unknown>;
+        } else if (isObject(res.details)) {
+          details = res.details as Record<string, unknown>;
         }
       }
     } else {
