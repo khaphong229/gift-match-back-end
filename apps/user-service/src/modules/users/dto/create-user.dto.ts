@@ -31,13 +31,13 @@ export class CreateUserDto {
 
   socialId?: string | null;
 
-  @ApiProperty({ example: 'John', type: String })
-  @IsNotEmpty()
-  firstName: string | null;
+  @ApiPropertyOptional({ example: 'John', type: String })
+  @IsOptional()
+  firstName?: string | null;
 
-  @ApiProperty({ example: 'Doe', type: String })
-  @IsNotEmpty()
-  lastName: string | null;
+  @ApiPropertyOptional({ example: 'Doe', type: String })
+  @IsOptional()
+  lastName?: string | null;
 
   @ApiPropertyOptional({ example: 'John Doe', type: String })
   @IsOptional()

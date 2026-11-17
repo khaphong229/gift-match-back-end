@@ -1,6 +1,7 @@
 import {
   HttpStatus,
   Injectable,
+  Logger,
   NotFoundException,
   UnauthorizedException,
   UnprocessableEntityException,
@@ -46,6 +47,8 @@ export interface SocialPayload {
  */
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
+
   constructor(
     private readonly jwtService: JwtService,
     private readonly usersService: UsersService,
@@ -198,8 +201,23 @@ export class AuthService {
     const otp = crypto.randomInt(100000, 999999).toString();
     const otpExpiresAt = new Date(Date.now() + 5 * 60 * 1000); // Có hiệu lực 5 phút
 
+    let firstName: string | null = null;
+    let lastName: string | null = null;
+    if (dto.fullName) {
+      const parts = dto.fullName.trim().split(/\s+/);
+      if (parts.length === 1) {
+        firstName = parts[0];
+      } else if (parts.length > 1) {
+        firstName = parts[parts.length - 1];
+        lastName = parts.slice(0, -1).join(' ');
+      }
+    }
+
     await this.usersService.create({
       ...dto,
+      fullName: dto.fullName,
+      firstName,
+      lastName,
       email: dto.email,
       role: { id: RoleEnum.user },
       status: { id: StatusEnum.inactive },
@@ -207,10 +225,18 @@ export class AuthService {
       otpExpiresAt,
     });
 
-    await this.mailService.sendSignUpOtp({
-      to: dto.email,
-      data: { otp, minutes: 5 },
-    });
+    // Gửi email OTP bất đồng bộ ở background, không chặn luồng phản hồi HTTP
+    void this.mailService
+      .sendSignUpOtp({
+        to: dto.email,
+        data: { otp, minutes: 5 },
+      })
+      .catch((error: unknown) => {
+        const errorMsg = error instanceof Error ? error.stack : String(error);
+        this.logger.error(
+          `[Background Email Error] Không thể gửi OTP tới ${dto.email}: ${errorMsg}`,
+        );
+      });
   }
 
   /**
@@ -278,10 +304,18 @@ export class AuthService {
     user.otpExpiresAt = otpExpiresAt;
     await this.usersService.update(user.id, user);
 
-    await this.mailService.sendSignUpOtp({
-      to: dto.email,
-      data: { otp, minutes: 5 },
-    });
+    // Gửi email OTP bất đồng bộ ở background, không chặn luồng phản hồi HTTP
+    void this.mailService
+      .sendSignUpOtp({
+        to: dto.email,
+        data: { otp, minutes: 5 },
+      })
+      .catch((error: unknown) => {
+        const errorMsg = error instanceof Error ? error.stack : String(error);
+        this.logger.error(
+          `[Background Email Error] Không thể gửi OTP tới ${dto.email}: ${errorMsg}`,
+        );
+      });
   }
 
   /**

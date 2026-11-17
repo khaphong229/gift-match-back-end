@@ -14,6 +14,10 @@ import validationOptions from './utils/validation-options';
 import { AllConfigType } from './config/config.type';
 import { ResolvePromisesInterceptor } from './utils/serializer.interceptor';
 import { setupSwagger } from './config/swagger.config';
+import {
+  GlobalHttpExceptionFilter,
+  TransformResponseInterceptor,
+} from '@app/common';
 
 async function bootstrap() {
   const logger = new Logger('UserService-SVC1');
@@ -45,10 +49,13 @@ async function bootstrap() {
     type: VersioningType.URI,
   });
   app.useGlobalPipes(new ValidationPipe(validationOptions));
+  const reflector = app.get(Reflector);
   app.useGlobalInterceptors(
     new ResolvePromisesInterceptor(),
-    new ClassSerializerInterceptor(app.get(Reflector)),
+    new ClassSerializerInterceptor(reflector),
+    new TransformResponseInterceptor(reflector),
   );
+  app.useGlobalFilters(new GlobalHttpExceptionFilter());
 
   const swaggerPath = setupSwagger(app);
 
