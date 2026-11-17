@@ -18,6 +18,9 @@ import {
 } from '../subscription-entitlement.policy';
 import { SubscriptionPlanFeaturesDto } from './subscription.dto';
 
+export const ADMIN_BILLING_CYCLES = ['MONTHLY', 'YEARLY'] as const;
+export type AdminBillingCycle = (typeof ADMIN_BILLING_CYCLES)[number];
+
 function parseOptionalBoolean(value: unknown): boolean | undefined {
   if (value === undefined || value === null || value === '') {
     return undefined;
@@ -138,8 +141,19 @@ export class AdminCreateSubscriptionPlanDto {
   price?: number;
 
   @ApiPropertyOptional({
-    example: 90,
-    description: 'Chu kỳ gói tính theo số ngày (> 0)',
+    enum: ADMIN_BILLING_CYCLES,
+    example: 'MONTHLY',
+    description:
+      'Chu kỳ gói Pro trả phí: MONTHLY (30 ngày) hoặc YEARLY (365 ngày)',
+  })
+  @IsOptional()
+  @IsString()
+  @IsIn(ADMIN_BILLING_CYCLES)
+  billingCycle?: AdminBillingCycle;
+
+  @ApiPropertyOptional({
+    example: 30,
+    description: 'Chu kỳ gói tính theo số ngày (PRO chỉ nhận 30 hoặc 365 ngày)',
   })
   @IsOptional()
   @Type(() => Number)
@@ -307,8 +321,19 @@ export class AdminUpdateSubscriptionPlanDto {
   price?: number;
 
   @ApiPropertyOptional({
+    enum: ADMIN_BILLING_CYCLES,
+    example: 'MONTHLY',
+    description:
+      'Chu kỳ gói Pro trả phí: MONTHLY (30 ngày) hoặc YEARLY (365 ngày)',
+  })
+  @IsOptional()
+  @IsString()
+  @IsIn(ADMIN_BILLING_CYCLES)
+  billingCycle?: AdminBillingCycle;
+
+  @ApiPropertyOptional({
     example: 30,
-    description: 'Chu kỳ gói tính theo số ngày (> 0)',
+    description: 'Chu kỳ gói tính theo số ngày (PRO chỉ nhận 30 hoặc 365 ngày)',
   })
   @IsOptional()
   @Type(() => Number)
@@ -500,6 +525,14 @@ export class AdminSubscriptionPlanItemDto {
 
   @ApiProperty({ example: 'VND' })
   currency!: 'VND';
+
+  @ApiPropertyOptional({
+    enum: ADMIN_BILLING_CYCLES,
+    example: 'MONTHLY',
+    nullable: true,
+    description: 'Chu kỳ chuẩn hóa (MONTHLY = 30 ngày, YEARLY = 365 ngày)',
+  })
+  billingCycle?: AdminBillingCycle | null;
 
   @ApiProperty({ example: 30 })
   billingCycleDays!: number;

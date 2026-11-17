@@ -39,6 +39,23 @@ export function buildTingeeSigningPayload(
   return `${timestamp}:${bodyText ?? ''}`;
 }
 
+/** HMAC-SHA256 hex thường (dùng cho challenge xác thực URL webhook Tingee). */
+export function hmacSha256Hex(key: string, data: string): string {
+  return createHmac('sha256', key).update(data, 'utf8').digest('hex');
+}
+
+/**
+ * Tính `encryptedToken = HMAC-SHA256(secretToken, plainToken)` (hex thường, 64 ký tự)
+ * theo tài liệu chính thức Tingee (`Xác thực URL webhook`).
+ */
+export function computeTingeeUrlValidationToken(
+  secret: TingeeSecret | string,
+  plainToken: string,
+): string {
+  const key = typeof secret === 'string' ? secret : secret.reveal();
+  return hmacSha256Hex(key, plainToken);
+}
+
 /** HMAC-SHA512 hex thường (primitive dùng chung, kiểm chứng bằng RFC 4231). */
 export function hmacSha512Hex(key: string, data: string): string {
   return createHmac('sha512', key).update(data, 'utf8').digest('hex');

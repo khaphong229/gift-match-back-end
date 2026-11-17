@@ -17,6 +17,7 @@ import {
   SERVICE_TOKEN_HEADER,
 } from '../guards/service-auth.guard';
 import { WebhookSignatureGuard } from '../guards/webhook-signature.guard';
+import { WebhookUrlValidationInterceptor } from '../guards/webhook-url-validation.interceptor';
 import { BillingAuditRequestContextInterceptor } from '../utils/audit-request-context.util';
 import {
   OwnershipPolicy,
@@ -87,47 +88,45 @@ export function ServiceAuth(
   );
 }
 
-/** Webhook provider: xác minh chữ ký riêng, không dùng JWT. */
-export function SignedWebhook(provider: WebhookProviderSelector = 'AUTO') {
-  const headers =
-    provider === 'TINGEE'
-      ? [
-          ApiHeader({
-            name: 'x-signature',
-            required: true,
-            description:
-              'Chữ ký HMAC-SHA512 (hex 128 ký tự) tính trên "${x-request-timestamp}:${rawBody}" bằng secretToken Tingee',
-          }),
-          ApiHeader({
-            name: 'x-request-timestamp',
-            required: true,
-            description:
-              'Thời gian gửi callback của Tingee theo định dạng yyyyMMddHHmmssSSS (UTC+7)',
-          }),
-          ApiHeader({
-            name: 'x-client-id',
-            required: false,
-            description:
-              'Client ID đối tác Tingee (nếu truyền sẽ kiểm tra khớp)',
-          }),
-        ]
-      : [
-          ApiHeader({
-            name: 'authorization',
-            required: false,
-            description:
-              'SePay: "Apikey <key>". PayOS: chữ ký nằm trong body (signature). Tingee: dùng x-signature + x-request-timestamp.',
-          }),
-        ];
+/** Webhook Tingee: xác minh chữ ký HMAC-SHA512 riêng, không dùng JWT. */
+export function SignedWebhook(provider: WebhookProviderSelector = 'TINGEE') {
+  const headers = [
+    ApiHeader({
+      name: 'x-signature',
+      required: true,
+      description:
+        'Chữ ký HMAC-SHA512 (hex 128 ký tự) tính trên "${x-request-timestamp}:${rawBody}" bằng secretToken Tingee',
+    }),
+    ApiHeader({
+      name: 'x-request-timestamp',
+      required: true,
+      description:
+        'Thời gian gửi callback của Tingee theo định dạng yyyyMMddHHmmssSSS (UTC+7)',
+    }),
+    ApiHeader({
+      name: 'x-request-id',
+      required: false,
+      description:
+        'Định danh sự kiện callback của Tingee phục vụ chống phát lại (inbox idempotency)',
+    }),
+    ApiHeader({
+      name: 'x-client-id',
+      required: false,
+      description: 'Client ID đối tác Tingee (nếu truyền sẽ kiểm tra khớp)',
+    }),
+  ];
 
   return applyDecorators(
     WebhookProviderPolicy(provider),
     UseGuards(WebhookSignatureGuard),
-    UseInterceptors(BillingAuditRequestContextInterceptor),
+    UseInterceptors(
+      WebhookUrlValidationInterceptor,
+      BillingAuditRequestContextInterceptor,
+    ),
     ...headers,
     ApiUnauthorizedResponse({
       description:
-        'Webhook chưa ký, chữ ký sai, hết hạn hoặc provider chưa cấu hình',
+        'Webhook chưa ký, chữ ký sai, hết hạn hoặc provider Tingee chưa cấu hình',
     }),
     ApiPayloadTooLargeResponse({ description: 'Payload vượt giới hạn' }),
   );

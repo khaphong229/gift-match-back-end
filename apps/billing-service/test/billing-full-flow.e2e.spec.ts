@@ -5,13 +5,16 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { BillingHealthController } from '../src/billing-health.controller';
 import { BillingAuthModule } from '../src/common/auth/billing-auth.module';
-import { computePayosSignature } from '../src/common/guards/webhook-verifiers';
 import { AdminReportingModule } from '../src/modules/admin-reporting/admin-billing-reporting.module';
 import { IntegrationModule } from '../src/modules/integration/integration.module';
 import { JobsModule } from '../src/modules/jobs/jobs.module';
 import { TingeeDirectDebitAdapter } from '../src/modules/payments/adapters/tingee-direct-debit.adapter';
 import { BillingPaymentProviderAdapter } from '../src/modules/subscription/payment-provider.adapter';
 import { SubscriptionModule } from '../src/modules/subscription/subscription.module';
+import {
+  TINGEE_CLIENT,
+  TingeeClient,
+} from '../src/modules/tingee/tingee.client';
 import {
   computeTingeeSignature,
   formatTingeeRequestTimestamp,
@@ -26,11 +29,8 @@ import {
   MATCHING_SERVICE_HEADERS,
   REMINDER_SERVICE_HEADERS,
   SimSupportedBankRow,
-  TEST_PAYOS_KEY,
-  TEST_SEPAY_KEY,
   USER_7,
   USER_SERVICE_HEADERS,
-  vietnamNow,
 } from './billing-test-app';
 
 jest.setTimeout(180000);
@@ -92,6 +92,27 @@ function buildCertifiedBanks(): SimSupportedBankRow[] {
       source: 'MERCHANT_WHITELIST_CERTIFIED',
       enabled: true,
       display_order: 2,
+      version: 1,
+      audit_metadata: {},
+      verified_by: 'billing-test-admin',
+      created_by: 'billing-test-admin',
+      updated_by: 'billing-test-admin',
+      created_at: verifiedAt,
+      updated_at: verifiedAt,
+    },
+    {
+      id: 3,
+      bank_bin: '970407',
+      bank_code: 'TCB',
+      bank_name: 'Ngân hàng TMCP Kỹ thương Việt Nam',
+      short_name: 'Techcombank',
+      logo_url: 'https://cdn.giftmatch.vn/banks/tcb.png',
+      provider: 'TINGEE',
+      provider_supported: true,
+      verified_at: verifiedAt,
+      source: 'TINGEE_DIRECT_DEBIT_CERTIFIED',
+      enabled: true,
+      display_order: 3,
       version: 1,
       audit_metadata: {},
       verified_by: 'billing-test-admin',
@@ -168,6 +189,33 @@ describe('[UNIT / IN-MEMORY HTTP E2E] Billing Full Flow (D2/D3/D4/D5 + Admin/Ops
     app = testApp.app;
     ddAdapter = app.get(TingeeDirectDebitAdapter);
     paymentAdapter = app.get(BillingPaymentProviderAdapter);
+    const tingeeClient = app.get<TingeeClient>(TINGEE_CLIENT);
+
+    jest.spyOn(tingeeClient, 'createPaymentLink').mockImplementation((req) =>
+      Promise.resolve({
+        checkoutUrl: `https://uat-checkout.tingee.vn/pay/${req.orderId}?amount=${req.amount}`,
+        qrCodeUrl: `https://uat-qr.tingee.vn/vietqr/${req.orderId}.png?amount=${req.amount}`,
+        providerRef: `TG-REF-${req.orderId}`,
+        rawCode: '00',
+      }),
+    );
+    jest
+      .spyOn(tingeeClient, 'chargePaymentBillSafely')
+      .mockImplementation((req) =>
+        Promise.resolve({
+          outcome: 'ACCEPTED',
+          requiresReconciliation: false,
+          reconcileAttempted: false,
+          transaction: {
+            transactionId: null,
+            requestId: req.requestId,
+            status: 'PENDING',
+            providerStatus: 'PENDING',
+            amount: req.amount,
+            rawCode: '00',
+          },
+        }),
+      );
 
     jest.spyOn(ddAdapter, 'isConfigured', 'get').mockReturnValue(true);
     jest.spyOn(ddAdapter, 'registerMandate').mockImplementation((req) =>
@@ -405,7 +453,7 @@ describe('[UNIT / IN-MEMORY HTTP E2E] Billing Full Flow (D2/D3/D4/D5 + Admin/Ops
     const invalidPlan400 = await request(server)
       .post('/api/v1/subscriptions/checkout')
       .set('Authorization', bearer(USER_7))
-      .send({ planCode: 'NON_EXISTENT_PLAN', provider: 'SEPAY' })
+      .send({ planCode: 'NON_EXISTENT_PLAN', provider: 'TINGEE' })
       .expect(400);
     expect(invalidPlan400.body.errorCode).toBe('INVALID_SUBSCRIPTION_PLAN');
 
@@ -468,7 +516,7 @@ describe('[UNIT / IN-MEMORY HTTP E2E] Billing Full Flow (D2/D3/D4/D5 + Admin/Ops
       })
       .expect(400);
 
-    // 4. Provider SIGNED webhook guards (Tingee HMAC-SHA512 + PayOS HMAC-SHA256)
+    // 4. Provider SIGNED webhook guards (Tingee HMAC-SHA512 độc quyền)
     const missingSigWebhook = await request(server)
       .post('/api/v1/payments/tingee/gateway-webhook')
       .send({ orderCode: 'GM-ANY' })
@@ -487,24 +535,19 @@ describe('[UNIT / IN-MEMORY HTTP E2E] Billing Full Flow (D2/D3/D4/D5 + Admin/Ops
       .expect(401);
     expect(jwtOnWebhook.body.errorCode).toBe('WEBHOOK_JWT_FORBIDDEN');
 
-    const payosData = {
-      orderCode: 999991,
-      amount: 49000,
-      description: 'GM0000000',
-      reference: 'PAYOS-REF-1',
-      transactionDateTime: vietnamNow(-5),
-    };
-    const validPayosSig = computePayosSignature(payosData, TEST_PAYOS_KEY);
-    const badPayosRes = await request(server)
+    const rawTamperedProbe = JSON.stringify({
+      orderCode: 'GM0000000',
+      amountPaid: 49000,
+    });
+    const signedTampered = signTingeeWebhook(rawTamperedProbe);
+    const badTingeeRes = await request(server)
       .post('/api/v1/payments/webhook')
-      .send({
-        code: '00',
-        desc: 'success',
-        data: payosData,
-        signature: `${validPayosSig.slice(0, -4)}0000`,
-      })
+      .set('Content-Type', 'application/json')
+      .set('x-request-timestamp', signedTampered.timestamp)
+      .set('x-signature', `${signedTampered.signature.slice(0, -4)}0000`)
+      .send(rawTamperedProbe)
       .expect(401);
-    expect(badPayosRes.body.errorCode).toMatch(/^[A-Z0-9_]+$/);
+    expect(badTingeeRes.body.errorCode).toMatch(/^[A-Z0-9_]+$/);
   });
 
   it('should complete BANK_TRANSFER create-link -> signed webhook -> ACTIVE -> SVC-1 sync lifecycle and safely handle replay, lost, late, and invalid signature callbacks', async () => {
@@ -517,7 +560,7 @@ describe('[UNIT / IN-MEMORY HTTP E2E] Billing Full Flow (D2/D3/D4/D5 + Admin/Ops
       .set('Idempotency-Key', 'e2e-bt-checkout-u7-1')
       .send({
         planCode: 'PLUS_MONTHLY',
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         paymentMethod: 'BANK_TRANSFER',
       })
       .expect(201);
@@ -642,14 +685,14 @@ describe('[UNIT / IN-MEMORY HTTP E2E] Billing Full Flow (D2/D3/D4/D5 + Admin/Ops
       .set('Authorization', bearer(USER_8))
       .send({
         planCode: 'PLUS_MONTHLY',
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         paymentMethod: 'BANK_TRANSFER',
       })
       .expect(201);
     const lostOrderCode = String(lostCheckout.body.orderCode);
 
     paymentAdapter.setMockOrderVerification(lostOrderCode, {
-      provider: 'SEPAY',
+      provider: 'TINGEE',
       orderCode: lostOrderCode,
       status: 'SUCCESS',
       verified: true,
@@ -680,14 +723,14 @@ describe('[UNIT / IN-MEMORY HTTP E2E] Billing Full Flow (D2/D3/D4/D5 + Admin/Ops
       .set('Authorization', bearer(USER_9))
       .send({
         planCode: 'PLUS_MONTHLY',
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         paymentMethod: 'BANK_TRANSFER',
       })
       .expect(201);
     const lateOrderCode = String(lateCheckout.body.orderCode);
 
     paymentAdapter.setMockOrderVerification(lateOrderCode, {
-      provider: 'SEPAY',
+      provider: 'TINGEE',
       orderCode: lateOrderCode,
       status: 'PENDING',
       verified: true,
@@ -711,18 +754,24 @@ describe('[UNIT / IN-MEMORY HTTP E2E] Billing Full Flow (D2/D3/D4/D5 + Admin/Ops
       .expect(200);
     expect(checkExpired.body.status).toBe('EXPIRED');
 
-    // Khi SePay gửi late webhook hợp lệ sau khi đơn đã EXPIRED: xử lý an toàn (200 kích hoạt hoặc 409 rõ ràng, không 500)
-    const lateSepayRes = await request(server)
+    // Khi Tingee gửi late webhook hợp lệ sau khi đơn đã EXPIRED: xử lý an toàn (200 kích hoạt hoặc 409 rõ ràng, không 500)
+    const lateTingeeRaw = JSON.stringify({
+      clientId: TEST_TINGEE_CLIENT_ID,
+      orderCode: lateOrderCode,
+      amountPaid: 49000,
+      providerTxId: 'FT-LATE-99001',
+      currency: 'VND',
+      paymentStatus: 'SUCCESS',
+      code: '00',
+    });
+    const signedLateTingee = signTingeeWebhook(lateTingeeRaw);
+    const lateTingeeRes = await request(server)
       .post('/api/v1/payments/webhook')
-      .set('Authorization', `Apikey ${TEST_SEPAY_KEY}`)
-      .send({
-        id: 99001,
-        transactionDate: vietnamNow(-2),
-        orderCode: lateOrderCode,
-        amountPaid: 49000,
-        providerTxId: 'FT-LATE-99001',
-      });
-    expect([200, 409]).toContain(lateSepayRes.status);
+      .set('Content-Type', 'application/json')
+      .set('x-request-timestamp', signedLateTingee.timestamp)
+      .set('x-signature', signedLateTingee.signature)
+      .send(lateTingeeRaw);
+    expect([200, 409]).toContain(lateTingeeRes.status);
   });
 
   it('should complete Direct Debit register -> signed callback ACTIVE -> initial paid -> renewal exactly once -> cancel stops auto-renew -> unlink and self-service governance', async () => {
@@ -843,9 +892,9 @@ describe('[UNIT / IN-MEMORY HTTP E2E] Billing Full Flow (D2/D3/D4/D5 + Admin/Ops
     });
     const subscriptionId = Number(meInitial.body.subscriptionId);
 
-    // 5. Chu kỳ đầu tiên PLUS_MONTHLY có thời hạn 30 ngày -> tiến thời gian sang ngày thứ 31 để gia hạn tự động đúng 1 lần
+    // 5. Chu kỳ đầu tiên PLUS_MONTHLY tính theo lịch thực tế (28/29/30/31 ngày) -> tiến sang ngày thứ 32 để gia hạn tự động đúng 1 lần
     const cycleNow = new Date(
-      Date.now() + 31 * 24 * 60 * 60 * 1000,
+      Date.now() + 32 * 24 * 60 * 60 * 1000,
     ).toISOString();
 
     const chargeSpy = jest
@@ -1149,9 +1198,9 @@ describe('[UNIT / IN-MEMORY HTTP E2E] Billing Full Flow (D2/D3/D4/D5 + Admin/Ops
       const sid = String(sRes.body.sessionId);
       await dataSource.manager.query(
         'UPDATE reward_video_session SET started_at = $1 WHERE id = $2',
-        [new Date(Date.now() - 25 * 1000), sid],
+        [new Date(Date.now() - 35 * 1000), sid],
       );
-      for (const sec of [5, 10, 15]) {
+      for (const sec of [5, 10, 15, 20, 25, 30]) {
         await request(server)
           .post(`/api/v1/videos/view-sessions/${sid}/heartbeat`)
           .set('Authorization', bearer(USER_9))
@@ -1280,7 +1329,11 @@ describe('[UNIT / IN-MEMORY HTTP E2E] Billing Full Flow (D2/D3/D4/D5 + Admin/Ops
     const approvedW1 = await request(server)
       .post(`/api/v1/admin/withdrawals/${withdrawalId1}/approve`)
       .set('Authorization', bearer(ADMIN_1))
-      .send({ reason: 'Duyệt chi trả E2E', expectedVersion: 1 })
+      .send({
+        reason: 'Duyệt chi trả E2E',
+        expectedVersion: 1,
+        skipAutoPayout: true,
+      })
       .expect(200);
     expect(approvedW1.body.status).toBe('APPROVED');
 

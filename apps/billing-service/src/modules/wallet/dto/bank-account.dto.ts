@@ -292,6 +292,77 @@ export class DeleteUserBankAccountResponseDto {
   idempotentReplay!: boolean;
 }
 
+export class WalletSupportedBankItemDto {
+  @ApiProperty({
+    example: '970422',
+    description:
+      'Mã BIN ngân hàng được Admin cấu hình cho phép (giữ nguyên chữ số 0 đầu).',
+  })
+  bankBIN!: string;
+
+  @ApiProperty({
+    example: '970422',
+    description: 'Bí danh camelCase của bankBIN.',
+  })
+  bankBin!: string;
+
+  @ApiProperty({
+    example: 'MB',
+    description: 'Mã viết tắt ngân hàng.',
+  })
+  bankCode!: string;
+
+  @ApiProperty({
+    example: 'Ngân hàng TMCP Quân Đội',
+    description: 'Tên đầy đủ của ngân hàng.',
+  })
+  bankName!: string;
+
+  @ApiPropertyOptional({
+    example: 'MB Bank',
+    nullable: true,
+    description: 'Tên thương hiệu ngắn gọn hiển thị cho người dùng.',
+  })
+  shortName!: string | null;
+
+  @ApiPropertyOptional({
+    example: 'https://cdn.giftmatch.vn/banks/mb.png',
+    nullable: true,
+    description: 'Logo ngân hàng (HTTPS URL an toàn nếu có).',
+  })
+  logoUrl!: string | null;
+
+  @ApiProperty({
+    example: 'TINGEE',
+    description: 'Nhà cung cấp kết nối thanh toán/chi hộ.',
+  })
+  provider!: string;
+
+  @ApiProperty({
+    example: 1,
+    description: 'Thứ tự ưu tiên hiển thị do Admin cấu hình.',
+  })
+  displayOrder!: number;
+}
+
+export class WalletSupportedBankListResponseDto {
+  @ApiProperty({
+    example: true,
+    description:
+      'Cho biết danh sách ngân hàng Admin cấu hình đang được bắt buộc kiểm tra khi khách hàng thêm tài khoản ngân hàng thụ hưởng.',
+  })
+  enforced!: boolean;
+
+  @ApiProperty({
+    example: 2,
+    description: 'Tổng số ngân hàng đang được Admin bật cho phép liên kết.',
+  })
+  total!: number;
+
+  @ApiProperty({ type: () => [WalletSupportedBankItemDto] })
+  items!: WalletSupportedBankItemDto[];
+}
+
 /**
  * Snapshot bất biến của tài khoản ngân hàng thụ hưởng được chụp khi tạo lệnh rút tiền (`withdrawal_request`).
  * Lưu `account_number_encrypted` (`enc:v1:...`) và `account_last4` để phục vụ đối soát/chi hộ nội bộ,

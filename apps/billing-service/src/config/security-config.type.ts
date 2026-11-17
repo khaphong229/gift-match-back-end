@@ -1,3 +1,5 @@
+import { TingeeSecret } from './tingee-config.type';
+
 export interface ServiceTokenConfig {
   /** Tên service gọi vào Billing (vd. `matching-service`). */
   serviceName: string;
@@ -6,18 +8,29 @@ export interface ServiceTokenConfig {
 }
 
 export interface WebhookSecurityConfig {
-  /** SHA-256 của SePay webhook API key (header `Authorization: Apikey <key>`), null = chưa cấu hình -> từ chối. */
-  sepayApiKeyDigest: Buffer | null;
-  /** PayOS checksum key (HMAC-SHA256), null = chưa cấu hình -> từ chối. */
-  payosChecksumKey: string | null;
   /** Giới hạn kích thước body webhook (byte). */
   maxBodyBytes: number;
-  /** Cửa sổ thời gian chấp nhận webhook theo timestamp provider (giây) [ĐỀ XUẤT]. */
+  /** Cửa sổ thời gian chấp nhận webhook theo timestamp provider Tingee (giây). */
   maxAgeSeconds: number;
   /** Độ lệch đồng hồ tối đa cho timestamp tương lai (giây). */
   maxFutureSkewSeconds: number;
+  /** Client ID kỳ vọng cho chữ ký webhook Tingee (ưu tiên `TINGEE_WEBHOOK_CLIENT_ID`, fallback `TINGEE_CLIENT_ID`). */
+  tingeeWebhookClientId: string | null;
+  /** Secret xác minh chữ ký HMAC-SHA512 cho webhook Tingee (ưu tiên `TINGEE_WEBHOOK_SECRET_TOKEN`, fallback `TINGEE_SECRET_TOKEN`). */
+  tingeeWebhookSecretToken: TingeeSecret | null;
   /**
-   * Cờ cô lập mock webhook legacy (CHỈ local/test, CHỈ loopback, CHỈ trên /api/v1/payments/webhook).
+   * Client ID của credentials "Xác thực webhook" trên Tingee (tùy chọn: `TINGEE_WEBHOOK_VERIFY_CLIENT_ID`).
+   * Nếu khai báo, `clientId` trong challenge `url-validation` (khi có) bắt buộc khớp constant-time.
+   */
+  tingeeWebhookVerifyClientId?: string | null;
+  /**
+   * Secret Token tính `encryptedToken = HMAC-SHA256(secretToken, plainToken)` cho challenge `url-validation`.
+   * Ưu tiên `TINGEE_WEBHOOK_VERIFY_SECRET_TOKEN` / `TINGEE_WEBHOOK_VERIFY_SECRET`,
+   * mặc định kế thừa `TINGEE_WEBHOOK_SECRET_TOKEN` -> `TINGEE_SECRET_TOKEN`.
+   */
+  tingeeWebhookVerifySecretToken?: TingeeSecret | null;
+  /**
+   * Cờ cô lập mock webhook local/test (CHỈ ngoài production, CHỈ loopback).
    * Production bật cờ -> không khởi động (fail closed).
    */
   allowLegacyMockWebhook?: boolean;

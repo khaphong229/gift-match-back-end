@@ -9,7 +9,7 @@ Tài liệu này mô tả kiến trúc Inbox/Outbox bền vững, hàng đợi s
 Migration: `1794096000022-BillingIntegrationOutboxJobsAndLocks.ts` (`M023`).
 
 ### 1.1. Durable Inbox (`inbox_message`)
-- Áp dụng cho webhook Tingee (`TINGEE_GATEWAY`, `TINGEE_DIRECT_DEBIT`), webhook thanh toán chung (`SEPAY`, `PAYOS`, `LEGACY_WEBHOOK`), sự kiện thưởng người nhận (`USER_SERVICE_RECIPIENT`) và sự kiện đủ điều kiện giới thiệu (`USER_SERVICE_REFERRAL`).
+- Áp dụng cho webhook Tingee (`TINGEE_GATEWAY`, `TINGEE_DIRECT_DEBIT`, `TINGEE_PAYOUT`), webhook mô phỏng local/test (`LEGACY_WEBHOOK`), sự kiện thưởng người nhận (`USER_SERVICE_RECIPIENT`) và sự kiện đủ điều kiện giới thiệu (`USER_SERVICE_REFERRAL`). (Đã gỡ bỏ hoàn toàn `SEPAY` / `PAYOS`).
 - **Chống trùng lặp kép**:
   1. Khóa duy nhất `(source, message_id)`.
   2. Partial unique index `uq_inbox_message_event_fingerprint` trên `event_fingerprint` (SHA-256 của payload chuẩn hóa + source + messageId).
@@ -31,16 +31,17 @@ Migration: `1794096000022-BillingIntegrationOutboxJobsAndLocks.ts` (`M023`).
 
 ## 2. Tác vụ nền (Background Jobs), Lease Lock & Graceful Shutdown
 
-Các tác vụ nền được điều phối tại `BillingJobsService`:
-1. `RENEWAL`: tự động gia hạn gói đăng ký đến hạn có mandate `ACTIVE` và consent hợp lệ.
+6 tác vụ nền được điều phối tại `BillingJobsService`:
+1. `RENEWAL`: tự động gia hạn gói đăng ký đến hạn theo chu kỳ Tháng Lịch thực tế (`30`/`31`/`28`/`29` ngày + `billingAnchorDay`) qua Tingee Direct Debit (`POST /v1/direct-debit/payment-bill`) khi có mandate `ACTIVE` và consent hợp lệ.
 2. `WITHDRAWAL_AUTO_REJECT`: tự động từ chối yêu cầu rút tiền `PENDING` quá hạn và mở khóa Coin an toàn.
-3. `PAYMENT_RECONCILIATION`: đối soát chủ động các đơn `PENDING` với provider (xử lý mất webhook mà không bao giờ dựa vào `returnUrl`).
-4. `STUCK_PENDING`: dọn dẹp đơn `PENDING` quá `expires_at` (chỉ chuyển sang `EXPIRED` khi provider xác nhận chưa thu tiền; nếu provider `UNAVAILABLE` thì giữ nguyên `PENDING`), hết hạn mandate `PENDING` quá hạn và phát cảnh báo cho lệnh rút `PROCESSING_PAYOUT` treo (tuyệt đối không tự mở khóa Coin).
-5. `OUTBOX_RETRY_SYNC`: quét và phát lại các bản ghi `outbox_event` đến hạn `next_retry_at`.
+3. `PAYMENT_RECONCILIATION`: đối soát chủ động các đơn `PENDING` với Tingee (`POST /v1/payment-gateway/check-transaction-status` / Direct Debit status) để tự kích hoạt gói nếu mất webhook mà không bao giờ dựa vào `returnUrl`.
+4. `PAYOUT_RECONCILIATION`: tự động phát lệnh chi hộ Tingee Direct Link (`POST /v1/direct-link/create-transfer`, `safeToRetry: false`) cho các đơn `APPROVED` chưa chuyển và đối soát trạng thái các giao dịch `PROCESSING_PAYOUT` qua `POST /v1/direct-link/transaction-inquiry`.
+5. `STUCK_PENDING`: dọn dẹp đơn `PENDING` quá `expires_at` (chỉ chuyển sang `EXPIRED` khi Tingee xác nhận chưa thu tiền; nếu Tingee `UNAVAILABLE` thì giữ nguyên `PENDING`), hết hạn mandate `PENDING` quá hạn và phát cảnh báo cho lệnh rút `PROCESSING_PAYOUT` treo (tuyệt đối không tự mở khóa Coin).
+6. `OUTBOX_RETRY_SYNC`: quét và phát lại các bản ghi `outbox_event` đến hạn `next_retry_at`.
 
 ### Bảo vệ chống chạy trùng & Đóng tiến trình an toàn
 - **Khóa kép**: kết hợp `inProcessActiveJobs` (`Set`) trong RAM và bảng khóa phân tán `billing_job_lock` có `fence_token` tăng dần theo từng lần cấp lease (`WHERE locked_until <= now`).
-- **Scheduler tùy chọn trong Billing**: chỉ bật khi `BILLING_BACKGROUND_WORKERS_ENABLED=true` và `NODE_ENV !== 'test'`, dùng `.unref()` để không giữ treo event loop.
+- **Scheduler tự động trong Billing**: mặc định bật tự động khi `NODE_ENV !== 'test'` (có thể tắt chủ động bằng `BILLING_BACKGROUND_WORKERS_ENABLED=false`), dùng `.unref()` để không giữ treo event loop.
 - **`OnApplicationShutdown`**: bật cờ `shuttingDown = true` (endpoint readiness lập tức trả `503 not_ready` để load balancer ngắt lưu lượng mới, từ chối nhận job mới `SKIPPED_SHUTTING_DOWN`), hủy toàn bộ interval timer và chờ (`Promise.allSettled`) các job đang chạy dở hoàn tất trước khi đóng kết nối DB.
 
 ---
@@ -52,7 +53,7 @@ Các tác vụ nền được điều phối tại `BillingJobsService`:
   - `GET /api/v1/admin/billing/monitoring/readiness`: kiểm tra kết nối `billing_db`, cờ `shuttingDown`, số lượng Outbox chờ và trạng thái Circuit Breaker (`200 OK` hoặc `503 Service Unavailable`).
   - `GET /api/v1/admin/billing/monitoring/metrics`: trả về bộ đếm đơn điệu (processed/duplicate/retry/4xx/dead-letter/reconciled/lock-skipped) và gauges thời gian thực từ `billing_db`.
   - `GET /api/v1/admin/billing/failed-events`: tra cứu phân trang `billing_failed_event_queue`.
-  - `POST /api/v1/admin/billing/jobs/run`: kích hoạt thủ công/cron ngoài cho 5 tác vụ nền.
+  - `POST /api/v1/admin/billing/jobs/run`: kích hoạt thủ công/cron ngoài cho 6 tác vụ nền.
 
 ---
 

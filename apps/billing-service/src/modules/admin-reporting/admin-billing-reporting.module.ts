@@ -6,6 +6,7 @@ import {
   AdminReferralsReportController,
   AdminSubscriptionsReportController,
   AdminWalletLedgerReportController,
+  AdminWalletsReportController,
 } from './admin-billing-reporting.controller';
 import { AdminBillingReportingRepository } from './admin-billing-reporting.repository';
 import { AdminBillingReportingService } from './admin-billing-reporting.service';
@@ -17,6 +18,7 @@ import { AdminBillingReportingService } from './admin-billing-reporting.service'
     AdminPaymentsReportController,
     AdminSubscriptionsReportController,
     AdminReferralsReportController,
+    AdminWalletsReportController,
     AdminWalletLedgerReportController,
   ],
   providers: [AdminBillingReportingService, AdminBillingReportingRepository],

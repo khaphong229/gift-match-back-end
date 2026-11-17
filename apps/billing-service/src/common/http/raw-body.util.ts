@@ -53,6 +53,14 @@ export function enableExpressRawBodyCapture(httpAdapter: unknown): void {
         _res: unknown,
         next: () => void,
       ): void {
+        const rawContentType = req.headers?.['content-type'];
+        const contentType = Array.isArray(rawContentType)
+          ? (rawContentType[0] ?? '').toLowerCase()
+          : String(rawContentType ?? '').toLowerCase();
+        if (contentType.startsWith('multipart/')) {
+          next();
+          return;
+        }
         if (
           req.rawBody === undefined &&
           typeof req.on === 'function' &&

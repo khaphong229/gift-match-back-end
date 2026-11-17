@@ -22,11 +22,40 @@ import {
 } from '../src/common/swagger-tags';
 import { BillingConfig } from '../src/config/billing-config.type';
 import { buildAppConfig } from '../src/config/app.config';
+import { buildCloudinaryConfig } from '../src/config/cloudinary.config';
 import { buildDatabaseConfig } from '../src/config/database.config';
 import { buildSecurityConfig } from '../src/config/security.config';
 import { buildTingeeConfig } from '../src/config/tingee.config';
+import {
+  computeTingeeSignature,
+  formatTingeeRequestTimestamp,
+} from '../src/modules/tingee/tingee-signer';
+
+/**
+ * Cô lập môi trường Jest khỏi các biến `BILLING_*` / `TINGEE_*` / `CLOUDINARY_*` nạp tự động từ `.env`
+ * qua `@app/common` (`dotenv/config`), giữ nguyên các cờ opt-in chạy integration test.
+ */
+const PRESERVED_TEST_ENV_FLAGS = new Set([
+  'BILLING_DB_FULL_E2E_TEST',
+  'BILLING_MIGRATION_TEST',
+  'BILLING_SMOKE_TEST',
+]);
+for (const key of Object.keys(process.env)) {
+  if (
+    (key.startsWith('BILLING_') ||
+      key.startsWith('TINGEE_') ||
+      key.startsWith('CLOUDINARY_')) &&
+    !PRESERVED_TEST_ENV_FLAGS.has(key)
+  ) {
+    delete process.env[key];
+  }
+}
 
 /** Giá trị CHỈ dùng cho test (không phải credential thật). */
+if (typeof jest !== 'undefined') {
+  jest.setTimeout(120000);
+}
+
 export const TEST_JWT_SECRET = 'billing-test-only-jwt-secret-0123456789ab';
 export const TEST_MATCHING_TOKEN =
   'billing-test-only-matching-token-0123456789';
@@ -36,8 +65,41 @@ export const TEST_CATALOG_SVC_TOKEN =
   'billing-test-only-catalog-svc-token-0123456789';
 export const TEST_REMINDER_SVC_TOKEN =
   'billing-test-only-reminder-svc-token-0123456789';
-export const TEST_SEPAY_KEY = 'billing-test-only-sepay-key-0123456789';
-export const TEST_PAYOS_KEY = 'billing-test-only-payos-checksum-0123456789';
+export const TEST_TINGEE_CLIENT_ID = 'billing-test-only-tingee-client-01';
+export const TEST_TINGEE_SECRET =
+  'billing-test-only-tingee-webhook-secret-012345';
+
+export function signTingeeWebhookRequest(
+  payload: Record<string, unknown> | string,
+  options?: {
+    secretToken?: string;
+    at?: Date;
+    eventId?: string;
+  },
+): {
+  rawBody: string;
+  timestamp: string;
+  signature: string;
+  headers: Record<string, string>;
+} {
+  const rawBody =
+    typeof payload === 'string' ? payload : JSON.stringify(payload);
+  const timestamp = formatTingeeRequestTimestamp(options?.at ?? new Date());
+  const signature = computeTingeeSignature(
+    options?.secretToken ?? TEST_TINGEE_SECRET,
+    timestamp,
+    rawBody,
+  );
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'x-request-timestamp': timestamp,
+    'x-signature': signature,
+  };
+  if (options?.eventId) {
+    headers['x-request-id'] = options.eventId;
+  }
+  return { rawBody, timestamp, signature, headers };
+}
 
 export const MATCHING_SERVICE_HEADERS = {
   'x-internal-service-name': 'matching-service',
@@ -71,8 +133,18 @@ export function buildTestConfig(
       `catalog-service:${TEST_CATALOG_SVC_TOKEN}`,
       `reminder-service:${TEST_REMINDER_SVC_TOKEN}`,
     ].join(','),
-    SEPAY_WEBHOOK_API_KEY: TEST_SEPAY_KEY,
-    PAYOS_CHECKSUM_KEY: TEST_PAYOS_KEY,
+    TINGEE_WEBHOOK_CLIENT_ID:
+      'TINGEE_WEBHOOK_CLIENT_ID' in extraEnv
+        ? extraEnv.TINGEE_WEBHOOK_CLIENT_ID
+        : 'TINGEE_CLIENT_ID' in extraEnv
+          ? extraEnv.TINGEE_CLIENT_ID
+          : TEST_TINGEE_CLIENT_ID,
+    TINGEE_WEBHOOK_SECRET_TOKEN:
+      'TINGEE_WEBHOOK_SECRET_TOKEN' in extraEnv
+        ? extraEnv.TINGEE_WEBHOOK_SECRET_TOKEN
+        : 'TINGEE_SECRET_TOKEN' in extraEnv
+          ? extraEnv.TINGEE_SECRET_TOKEN
+          : TEST_TINGEE_SECRET,
     ...extraEnv,
   };
   return new ConfigService<BillingConfig, true>({
@@ -80,6 +152,7 @@ export function buildTestConfig(
     database: buildDatabaseConfig(env),
     security: buildSecurityConfig(env),
     tingee: buildTingeeConfig(env),
+    cloudinary: buildCloudinaryConfig(env),
   });
 }
 
@@ -317,6 +390,8 @@ export interface SimSupportedBankRow {
   verified_at: Date | string | null;
   source: string;
   enabled: boolean;
+  supports_withdrawal?: boolean;
+  supports_auto_renew?: boolean;
   display_order: number;
   note?: string | null;
   existing_mandate_policy?: string | null;
@@ -326,6 +401,7 @@ export interface SimSupportedBankRow {
   verified_by: string | null;
   created_by: string | null;
   updated_by: string | null;
+  deleted_at?: Date | string | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -470,6 +546,8 @@ export interface SimRewardVideoRow {
   duration_seconds: number;
   aspect_ratio: string;
   display_order: number;
+  reward_coin?: number | null;
+  cloudinary_public_id?: string | null;
   status: string;
   version: number;
   created_by_admin_id: number | null;
@@ -477,6 +555,7 @@ export interface SimRewardVideoRow {
   published_at: Date | null;
   paused_at: Date | null;
   unpublished_at: Date | null;
+  deleted_at?: Date | null;
   audit_metadata: Record<string, unknown>;
   created_at: Date;
   updated_at: Date;
@@ -3200,6 +3279,125 @@ function executeAdminReportQuery(
     );
   }
 
+  if (
+    normalized.startsWith('/* ADMIN_REPORT_WALLETS_COUNT */') ||
+    normalized.startsWith('/* ADMIN_REPORT_WALLETS_PAGE */')
+  ) {
+    const userIdFilter =
+      params[0] !== null && params[0] !== undefined ? Number(params[0]) : null;
+    const minBalanceFilter =
+      params[1] !== null && params[1] !== undefined ? Number(params[1]) : null;
+    const hasLockedFilter =
+      params[2] !== null && params[2] !== undefined ? Boolean(params[2]) : null;
+
+    const latestWalletUpdatedAt = (uid: number): Date => {
+      let latestMs = Date.UTC(2026, 0, 1, 0, 0, 0);
+      for (const cl of state.ledgers) {
+        if (cl.user_id === uid && cl.created_at.getTime() > latestMs) {
+          latestMs = cl.created_at.getTime();
+        }
+      }
+      return new Date(latestMs);
+    };
+
+    const filtered = [...state.wallets.values()].filter((uw) => {
+      if (userIdFilter !== null && uw.user_id !== userIdFilter) {
+        return false;
+      }
+      if (minBalanceFilter !== null && uw.coin_balance < minBalanceFilter) {
+        return false;
+      }
+      const locked = uw.locked_coin ?? 0;
+      if (hasLockedFilter === true && locked <= 0) {
+        return false;
+      }
+      if (hasLockedFilter === false && locked !== 0) {
+        return false;
+      }
+      return true;
+    });
+
+    if (normalized.startsWith('/* ADMIN_REPORT_WALLETS_COUNT */')) {
+      return Promise.resolve([{ total: filtered.length }]);
+    }
+
+    const enriched = filtered.map((uw) => {
+      const locked = uw.locked_coin ?? 0;
+      const available =
+        uw.available_coin ?? Math.max(0, uw.coin_balance - locked);
+      return {
+        user_id: uw.user_id,
+        coin_balance: uw.coin_balance,
+        locked_coin: locked,
+        available_coin: available,
+        current_streak: uw.current_streak,
+        last_checkin_date: uw.last_checkin_date,
+        updated_at: latestWalletUpdatedAt(uw.user_id),
+      };
+    });
+
+    enriched.sort((a, b) => {
+      if (normalized.includes('ORDER BY uw.coin_balance ASC')) {
+        return a.coin_balance - b.coin_balance || a.user_id - b.user_id;
+      }
+      if (normalized.includes('ORDER BY uw.locked_coin DESC')) {
+        return (
+          b.locked_coin - a.locked_coin ||
+          b.coin_balance - a.coin_balance ||
+          b.user_id - a.user_id
+        );
+      }
+      if (normalized.includes('ORDER BY uw.updated_at DESC')) {
+        return (
+          b.updated_at.getTime() - a.updated_at.getTime() ||
+          b.user_id - a.user_id
+        );
+      }
+      if (normalized.includes('ORDER BY uw.user_id ASC')) {
+        return a.user_id - b.user_id;
+      }
+      return b.coin_balance - a.coin_balance || b.user_id - a.user_id;
+    });
+
+    const limit = Number(params[3] ?? 20);
+    const offset = Number(params[4] ?? 0);
+    return Promise.resolve(enriched.slice(offset, offset + limit));
+  }
+
+  if (normalized.startsWith('/* ADMIN_REPORT_WALLETS_LEDGER_AGG */')) {
+    const userIds = Array.isArray(params[0])
+      ? new Set((params[0] as unknown[]).map((v) => Number(v)))
+      : new Set<number>();
+    const aggMap = new Map<
+      number,
+      {
+        user_id: number;
+        total_earned: number;
+        total_spent: number;
+        transaction_count: number;
+      }
+    >();
+    for (const cl of state.ledgers) {
+      if (!userIds.has(cl.user_id)) {
+        continue;
+      }
+      const cur = aggMap.get(cl.user_id) ?? {
+        user_id: cl.user_id,
+        total_earned: 0,
+        total_spent: 0,
+        transaction_count: 0,
+      };
+      if (cl.amount > 0) {
+        cur.total_earned += cl.amount;
+      } else if (cl.amount < 0) {
+        cur.total_spent += -cl.amount;
+      }
+      cur.transaction_count += 1;
+      aggMap.set(cl.user_id, cur);
+    }
+    return Promise.resolve([...aggMap.values()]);
+  }
+
   return null;
 }
 
@@ -3828,6 +4026,18 @@ export function createInMemoryWalletDataSource(
           }
         }
         return Promise.resolve([]);
+      }
+
+      if (
+        normalized.startsWith(
+          'SELECT COUNT(*)::int AS count FROM lucky_spin_reward WHERE voucher_id = $1',
+        )
+      ) {
+        const voucherId = String(params[0] ?? '').toLowerCase();
+        const count = state.spinRewards.filter(
+          (sr) => (sr.voucher_id ?? '').toLowerCase() === voucherId,
+        ).length;
+        return Promise.resolve([{ count }]);
       }
 
       if (
@@ -5235,7 +5445,7 @@ export function createInMemoryWalletDataSource(
           expires_at: expiresAt,
           auto_renew: autoRenew,
           next_billing_at: nextBillingAt,
-          preferred_provider: params[4] ? String(params[4]) : 'SEPAY',
+          preferred_provider: params[4] ? String(params[4]) : 'TINGEE',
           renewal_metadata: parsedMeta,
           cancelled_at: null,
           created_at: startedAt,
@@ -5640,6 +5850,28 @@ export function createInMemoryWalletDataSource(
           foundSub.renewal_metadata = meta;
           foundSub.updated_at =
             params[1] instanceof Date ? params[1] : new Date(String(params[1]));
+        } else if (
+          foundSub &&
+          normalized.includes(
+            'SET started_at = $2, expires_at = $3, next_billing_at = $3',
+          )
+        ) {
+          foundSub.started_at =
+            params[1] instanceof Date ? params[1] : new Date(String(params[1]));
+          const nextDue =
+            params[2] instanceof Date ? params[2] : new Date(String(params[2]));
+          foundSub.expires_at = nextDue;
+          foundSub.next_billing_at = nextDue;
+          if (params[3] !== undefined && params[3] !== null) {
+            const incomingMeta =
+              typeof params[3] === 'string'
+                ? (JSON.parse(params[3]) as Record<string, unknown>)
+                : (params[3] as Record<string, unknown>);
+            foundSub.renewal_metadata = {
+              ...(foundSub.renewal_metadata ?? {}),
+              ...incomingMeta,
+            };
+          }
         }
         return Promise.resolve([]);
       }
@@ -5810,35 +6042,147 @@ export function createInMemoryWalletDataSource(
       }
 
       // --- supported_bank ---
-      if (normalized.includes('FROM supported_bank')) {
+      const mapSimSupportedBankOut = (b: SimSupportedBankRow) => ({
+        ...b,
+        bank_bin: String(b.bank_bin),
+        supports_withdrawal: b.supports_withdrawal ?? true,
+        supports_auto_renew:
+          b.supports_auto_renew ??
+          Boolean(b.provider_supported && b.verified_at),
+        deleted_at: b.deleted_at ?? null,
+      });
+
+      if (
+        normalized.startsWith('SELECT ') &&
+        normalized.includes('FROM supported_bank')
+      ) {
+        const excludeDeleted = normalized.includes('deleted_at IS NULL');
+        const visibleBanks = excludeDeleted
+          ? state.supportedBanks.filter(
+              (b) => b.deleted_at === null || b.deleted_at === undefined,
+            )
+          : state.supportedBanks;
+
         if (normalized.includes('WHERE id = $1')) {
           const bankId = Number(params[0]);
-          const found = state.supportedBanks.find((b) => b.id === bankId);
-          return Promise.resolve(
-            found ? [{ ...found, bank_bin: String(found.bank_bin) }] : [],
-          );
+          const found = visibleBanks.find((b) => b.id === bankId);
+          return Promise.resolve(found ? [mapSimSupportedBankOut(found)] : []);
         }
         if (normalized.includes('WHERE bank_bin = $1')) {
           const bankBin = String(params[0]);
-          const found = state.supportedBanks.find(
-            (b) => b.bank_bin === bankBin,
-          );
-          return Promise.resolve(
-            found ? [{ ...found, bank_bin: String(found.bank_bin) }] : [],
-          );
+          const found = visibleBanks.find((b) => b.bank_bin === bankBin);
+          return Promise.resolve(found ? [mapSimSupportedBankOut(found)] : []);
         }
-        const sorted = state.supportedBanks
+        const sorted = visibleBanks
           .slice()
           .sort(
             (a, b) =>
               a.display_order - b.display_order ||
               a.bank_bin.localeCompare(b.bank_bin),
           )
-          .map((b) => ({ ...b, bank_bin: String(b.bank_bin) }));
+          .map(mapSimSupportedBankOut);
         return Promise.resolve(sorted);
       }
 
       if (normalized.startsWith('INSERT INTO supported_bank')) {
+        if (normalized.includes('supports_withdrawal')) {
+          const bankBin = String(params[0]);
+          if (state.supportedBanks.some((b) => b.bank_bin === bankBin)) {
+            const dupErr = new Error(
+              'duplicate key value violates unique constraint "uq_supported_bank_bin"',
+            ) as Error & { code?: string };
+            dupErr.code = '23505';
+            return Promise.reject(dupErr);
+          }
+
+          const bankCode = String(params[1]);
+          const bankName = String(params[2]);
+          const shortName =
+            params[3] !== null && params[3] !== undefined
+              ? String(params[3])
+              : null;
+          const logoUrl =
+            params[4] !== null && params[4] !== undefined
+              ? String(params[4])
+              : null;
+          const provider = String(params[5] ?? 'TINGEE');
+          const providerSupported = Boolean(params[6]);
+          const verifiedAt =
+            params[7] instanceof Date
+              ? params[7]
+              : params[7] !== null && params[7] !== undefined
+                ? String(params[7])
+                : null;
+          const source = String(params[8]);
+          const enabled = Boolean(params[9]);
+          const supportsWithdrawal = Boolean(params[10]);
+          const supportsAutoRenew = Boolean(params[11]);
+          const displayOrder = Number(params[12] ?? 100);
+          const note =
+            params[13] !== null && params[13] !== undefined
+              ? String(params[13])
+              : null;
+          const existingMandatePolicy = String(
+            params[14] ?? 'PAUSE_RENEWAL_NOTIFY_USER',
+          );
+          const auditMetadata =
+            typeof params[15] === 'string'
+              ? (JSON.parse(params[15]) as Record<string, unknown>)
+              : ((params[15] as Record<string, unknown> | null) ?? {});
+          const auditTrail =
+            typeof params[16] === 'string'
+              ? (JSON.parse(params[16]) as unknown[])
+              : Array.isArray(params[16])
+                ? [...params[16]]
+                : [];
+          const verifiedBy =
+            params[17] !== null && params[17] !== undefined
+              ? String(params[17])
+              : null;
+          const createdBy =
+            params[18] !== null && params[18] !== undefined
+              ? String(params[18])
+              : null;
+          const updatedBy =
+            params[19] !== null && params[19] !== undefined
+              ? String(params[19])
+              : null;
+          const now =
+            params[20] instanceof Date
+              ? params[20]
+              : new Date(String(params[20] ?? Date.now()));
+
+          const row: SimSupportedBankRow = {
+            id: state.nextSupportedBankId++,
+            bank_bin: bankBin,
+            bank_code: bankCode,
+            bank_name: bankName,
+            short_name: shortName,
+            logo_url: logoUrl,
+            provider,
+            provider_supported: providerSupported,
+            verified_at: verifiedAt,
+            source,
+            enabled,
+            supports_withdrawal: supportsWithdrawal,
+            supports_auto_renew: supportsAutoRenew,
+            display_order: displayOrder,
+            note,
+            existing_mandate_policy: existingMandatePolicy,
+            version: 1,
+            audit_metadata: auditMetadata,
+            audit_trail: auditTrail,
+            verified_by: verifiedBy,
+            created_by: createdBy,
+            updated_by: updatedBy,
+            deleted_at: null,
+            created_at: now,
+            updated_at: now,
+          };
+          state.supportedBanks.push(row);
+          return Promise.resolve([mapSimSupportedBankOut(row)]);
+        }
+
         if (normalized.includes('existing_mandate_policy')) {
           const bankBin = String(params[0]);
           if (state.supportedBanks.some((b) => b.bank_bin === bankBin)) {
@@ -5916,6 +6260,8 @@ export function createInMemoryWalletDataSource(
             verified_at: verifiedAt,
             source,
             enabled,
+            supports_withdrawal: true,
+            supports_auto_renew: Boolean(providerSupported && verifiedAt),
             display_order: displayOrder,
             note,
             existing_mandate_policy: existingMandatePolicy,
@@ -5925,11 +6271,12 @@ export function createInMemoryWalletDataSource(
             verified_by: verifiedBy,
             created_by: createdBy,
             updated_by: updatedBy,
+            deleted_at: null,
             created_at: now,
             updated_at: now,
           };
           state.supportedBanks.push(row);
-          return Promise.resolve([{ ...row, bank_bin: String(row.bank_bin) }]);
+          return Promise.resolve([mapSimSupportedBankOut(row)]);
         }
 
         const bankBin = String(params[0]);
@@ -5989,15 +6336,18 @@ export function createInMemoryWalletDataSource(
           existing.verified_at = verifiedAt;
           existing.source = source;
           existing.enabled = enabled;
+          existing.supports_withdrawal = existing.supports_withdrawal ?? true;
+          existing.supports_auto_renew = Boolean(
+            providerSupported && verifiedAt,
+          );
+          existing.deleted_at = null;
           existing.display_order = displayOrder;
           existing.version += 1;
           existing.audit_metadata = auditMetadata;
           existing.verified_by = verifiedBy;
           existing.updated_by = updatedBy;
           existing.updated_at = now;
-          return Promise.resolve([
-            { ...existing, bank_bin: String(existing.bank_bin) },
-          ]);
+          return Promise.resolve([mapSimSupportedBankOut(existing)]);
         }
 
         const row: SimSupportedBankRow = {
@@ -6012,6 +6362,8 @@ export function createInMemoryWalletDataSource(
           verified_at: verifiedAt,
           source,
           enabled,
+          supports_withdrawal: true,
+          supports_auto_renew: Boolean(providerSupported && verifiedAt),
           display_order: displayOrder,
           note: null,
           existing_mandate_policy: 'PAUSE_RENEWAL_NOTIFY_USER',
@@ -6021,11 +6373,12 @@ export function createInMemoryWalletDataSource(
           verified_by: verifiedBy,
           created_by: createdBy,
           updated_by: updatedBy,
+          deleted_at: null,
           created_at: now,
           updated_at: now,
         };
         state.supportedBanks.push(row);
-        return Promise.resolve([{ ...row, bank_bin: String(row.bank_bin) }]);
+        return Promise.resolve([mapSimSupportedBankOut(row)]);
       }
 
       if (normalized.startsWith('UPDATE supported_bank')) {
@@ -6058,42 +6411,143 @@ export function createInMemoryWalletDataSource(
                 : null;
           target.source = String(params[9]);
           target.enabled = Boolean(params[10]);
-          target.display_order = Number(params[11] ?? 100);
-          target.note =
-            params[12] !== null && params[12] !== undefined
-              ? String(params[12])
-              : null;
-          target.existing_mandate_policy = String(
-            params[13] ?? 'PAUSE_RENEWAL_NOTIFY_USER',
-          );
-          target.audit_metadata =
-            typeof params[14] === 'string'
-              ? (JSON.parse(params[14]) as Record<string, unknown>)
-              : ((params[14] as Record<string, unknown> | null) ?? {});
-          target.audit_trail =
-            typeof params[15] === 'string'
-              ? (JSON.parse(params[15]) as unknown[])
-              : Array.isArray(params[15])
-                ? [...params[15]]
-                : [];
-          target.verified_by =
-            params[16] !== null && params[16] !== undefined
-              ? String(params[16])
-              : null;
-          target.updated_by =
-            params[17] !== null && params[17] !== undefined
-              ? String(params[17])
-              : null;
-          target.version = (target.version ?? 1) + 1;
-          target.updated_at =
-            params[18] instanceof Date
-              ? params[18]
-              : new Date(String(params[18] ?? Date.now()));
-          return Promise.resolve([
-            { ...target, bank_bin: String(target.bank_bin) },
-          ]);
+
+          if (normalized.includes('supports_withdrawal = $12')) {
+            target.supports_withdrawal = Boolean(params[11]);
+            target.supports_auto_renew = Boolean(params[12]);
+            target.display_order = Number(params[13] ?? 100);
+            target.note =
+              params[14] !== null && params[14] !== undefined
+                ? String(params[14])
+                : null;
+            target.existing_mandate_policy = String(
+              params[15] ?? 'PAUSE_RENEWAL_NOTIFY_USER',
+            );
+            target.audit_metadata =
+              typeof params[16] === 'string'
+                ? (JSON.parse(params[16]) as Record<string, unknown>)
+                : ((params[16] as Record<string, unknown> | null) ?? {});
+            target.audit_trail =
+              typeof params[17] === 'string'
+                ? (JSON.parse(params[17]) as unknown[])
+                : Array.isArray(params[17])
+                  ? [...params[17]]
+                  : [];
+            target.verified_by =
+              params[18] !== null && params[18] !== undefined
+                ? String(params[18])
+                : null;
+            target.updated_by =
+              params[19] !== null && params[19] !== undefined
+                ? String(params[19])
+                : null;
+            target.deleted_at =
+              params[20] instanceof Date
+                ? params[20]
+                : params[20] !== null && params[20] !== undefined
+                  ? new Date(String(params[20]))
+                  : null;
+            target.version = (target.version ?? 1) + 1;
+            target.updated_at =
+              params[21] instanceof Date
+                ? params[21]
+                : new Date(String(params[21] ?? Date.now()));
+          } else {
+            target.display_order = Number(params[11] ?? 100);
+            target.note =
+              params[12] !== null && params[12] !== undefined
+                ? String(params[12])
+                : null;
+            target.existing_mandate_policy = String(
+              params[13] ?? 'PAUSE_RENEWAL_NOTIFY_USER',
+            );
+            target.audit_metadata =
+              typeof params[14] === 'string'
+                ? (JSON.parse(params[14]) as Record<string, unknown>)
+                : ((params[14] as Record<string, unknown> | null) ?? {});
+            target.audit_trail =
+              typeof params[15] === 'string'
+                ? (JSON.parse(params[15]) as unknown[])
+                : Array.isArray(params[15])
+                  ? [...params[15]]
+                  : [];
+            target.verified_by =
+              params[16] !== null && params[16] !== undefined
+                ? String(params[16])
+                : null;
+            target.updated_by =
+              params[17] !== null && params[17] !== undefined
+                ? String(params[17])
+                : null;
+            target.version = (target.version ?? 1) + 1;
+            target.updated_at =
+              params[18] instanceof Date
+                ? params[18]
+                : new Date(String(params[18] ?? Date.now()));
+          }
+
+          return Promise.resolve([mapSimSupportedBankOut(target)]);
         }
         return Promise.resolve([]);
+      }
+
+      if (normalized.startsWith('DELETE FROM supported_bank')) {
+        const bankId = Number(params[0]);
+        const idx = state.supportedBanks.findIndex((b) => b.id === bankId);
+        if (idx >= 0) {
+          state.supportedBanks.splice(idx, 1);
+          return Promise.resolve([{ id: bankId }]);
+        }
+        return Promise.resolve([]);
+      }
+
+      if (
+        normalized.startsWith(
+          'SELECT COUNT(*)::int AS cnt FROM direct_debit_mandate WHERE bank_bin = $1',
+        )
+      ) {
+        const bankBin = String(params[0]);
+        const cnt = state.directDebitMandates.filter(
+          (m) => String(m.bank_bin) === bankBin,
+        ).length;
+        return Promise.resolve([{ cnt }]);
+      }
+
+      if (
+        normalized.startsWith(
+          'SELECT COUNT(*)::int AS cnt FROM user_bank_account WHERE bank_bin = $1',
+        )
+      ) {
+        const bankBin = String(params[0]);
+        const cnt = state.bankAccounts.filter(
+          (ba) => String(ba.bank_bin) === bankBin,
+        ).length;
+        return Promise.resolve([{ cnt }]);
+      }
+
+      if (
+        normalized.startsWith(
+          'SELECT COUNT(*)::int AS cnt FROM coin_withdrawal_request WHERE bank_account_snapshot',
+        )
+      ) {
+        const bankBin = String(params[0]);
+        const bankCode = String(params[1] ?? '')
+          .trim()
+          .toUpperCase();
+        const cnt = state.withdrawalRequests.filter((w) => {
+          const snap = w.bank_account_snapshot ?? {};
+          const snapBin =
+            typeof snap.bankBin === 'string' ? snap.bankBin.trim() : '';
+          const snapCode =
+            typeof snap.bankCode === 'string'
+              ? snap.bankCode.trim().toUpperCase()
+              : '';
+          return (
+            snapBin === bankBin ||
+            (bankCode.length > 0 && snapCode === bankCode)
+          );
+        }).length;
+        return Promise.resolve([{ cnt }]);
       }
 
       // --- direct_debit_mandate ---
@@ -6624,11 +7078,20 @@ export function createInMemoryWalletDataSource(
       }
 
       // --- reward_video ---
+      const mapSimRewardVideoOut = (rv: SimRewardVideoRow) => ({
+        ...rv,
+        reward_coin: rv.reward_coin ?? null,
+        cloudinary_public_id: rv.cloudinary_public_id ?? null,
+        deleted_at: rv.deleted_at ?? null,
+        audit_metadata: { ...rv.audit_metadata },
+      });
+
       if (
         normalized.startsWith(
           'SELECT COUNT(*)::int AS total FROM reward_video rv',
         )
       ) {
+        const excludeDeleted = normalized.includes('deleted_at IS NULL');
         const statusFilter =
           params[0] !== null && params[0] !== undefined
             ? String(params[0])
@@ -6638,6 +7101,9 @@ export function createInMemoryWalletDataSource(
             ? String(params[1]).replace(/^%|%$/g, '').toLowerCase()
             : null;
         const filtered = state.rewardVideos.filter((rv) => {
+          if (excludeDeleted && rv.deleted_at) {
+            return false;
+          }
           if (statusFilter && rv.status !== statusFilter) {
             return false;
           }
@@ -6650,11 +7116,16 @@ export function createInMemoryWalletDataSource(
       }
 
       if (normalized.includes('FROM reward_video rv')) {
+        const excludeDeleted = normalized.includes('deleted_at IS NULL');
         if (normalized.includes("WHERE rv.status = 'PUBLISHED'")) {
           const limit = Number(params[0] ?? 11);
           const offset = Number(params[1] ?? 0);
           const rows = state.rewardVideos
-            .filter((rv) => rv.status === 'PUBLISHED')
+            .filter(
+              (rv) =>
+                rv.status === 'PUBLISHED' &&
+                (!excludeDeleted || !rv.deleted_at),
+            )
             .slice()
             .sort(
               (a, b) =>
@@ -6663,10 +7134,7 @@ export function createInMemoryWalletDataSource(
                 b.id.localeCompare(a.id),
             )
             .slice(offset, offset + limit)
-            .map((rv) => ({
-              ...rv,
-              audit_metadata: { ...rv.audit_metadata },
-            }));
+            .map(mapSimRewardVideoOut);
           return Promise.resolve(rows);
         }
 
@@ -6682,6 +7150,9 @@ export function createInMemoryWalletDataSource(
         const offset = Number(params[3] ?? 0);
         const rows = state.rewardVideos
           .filter((rv) => {
+            if (excludeDeleted && rv.deleted_at) {
+              return false;
+            }
             if (statusFilter && rv.status !== statusFilter) {
               return false;
             }
@@ -6698,10 +7169,7 @@ export function createInMemoryWalletDataSource(
               b.id.localeCompare(a.id),
           )
           .slice(offset, offset + limit)
-          .map((rv) => ({
-            ...rv,
-            audit_metadata: { ...rv.audit_metadata },
-          }));
+          .map(mapSimRewardVideoOut);
         return Promise.resolve(rows);
       }
 
@@ -6711,24 +7179,83 @@ export function createInMemoryWalletDataSource(
           !normalized.includes('reward_video_session') &&
           normalized.includes('WHERE id = $1'))
       ) {
+        const excludeDeleted = normalized.includes('deleted_at IS NULL');
         const videoId = String(params[0]);
-        const found = state.rewardVideos.find((rv) => rv.id === videoId);
-        return Promise.resolve(
-          found
-            ? [
-                {
-                  ...found,
-                  audit_metadata: { ...found.audit_metadata },
-                },
-              ]
-            : [],
+        const found = state.rewardVideos.find(
+          (rv) => rv.id === videoId && (!excludeDeleted || !rv.deleted_at),
         );
+        return Promise.resolve(found ? [mapSimRewardVideoOut(found)] : []);
       }
 
       if (
         normalized.startsWith('INSERT INTO reward_video ') ||
         normalized.startsWith('INSERT INTO reward_video(')
       ) {
+        if (normalized.includes('reward_coin')) {
+          const now =
+            params[16] instanceof Date
+              ? params[16]
+              : new Date(String(params[16] ?? Date.now()));
+          const row: SimRewardVideoRow = {
+            id: String(params[0]),
+            title: String(params[1]),
+            description:
+              params[2] !== null && params[2] !== undefined
+                ? String(params[2])
+                : null,
+            video_url: String(params[3]),
+            thumbnail_url: String(params[4]),
+            duration_seconds: Number(params[5]),
+            aspect_ratio: String(params[6] ?? '9:16'),
+            display_order: Number(params[7] ?? 0),
+            reward_coin:
+              params[8] !== null && params[8] !== undefined
+                ? Number(params[8])
+                : null,
+            cloudinary_public_id:
+              params[9] !== null && params[9] !== undefined
+                ? String(params[9])
+                : null,
+            status: String(params[10] ?? 'DRAFT'),
+            version: 1,
+            created_by_admin_id:
+              params[11] !== null && params[11] !== undefined
+                ? Number(params[11])
+                : null,
+            updated_by_admin_id:
+              params[11] !== null && params[11] !== undefined
+                ? Number(params[11])
+                : null,
+            published_at:
+              params[12] instanceof Date
+                ? params[12]
+                : params[12]
+                  ? new Date(String(params[12]))
+                  : null,
+            paused_at:
+              params[13] instanceof Date
+                ? params[13]
+                : params[13]
+                  ? new Date(String(params[13]))
+                  : null,
+            unpublished_at:
+              params[14] instanceof Date
+                ? params[14]
+                : params[14]
+                  ? new Date(String(params[14]))
+                  : null,
+            deleted_at: null,
+            audit_metadata:
+              typeof params[15] === 'string'
+                ? (JSON.parse(params[15]) as Record<string, unknown>)
+                : ((params[15] as Record<string, unknown> | null) ?? {}),
+            created_at: now,
+            updated_at: now,
+          };
+          state.rewardVideos.push(row);
+          return Promise.resolve([mapSimRewardVideoOut(row)]);
+        }
+
         const now =
           params[14] instanceof Date
             ? params[14]
@@ -6745,6 +7272,8 @@ export function createInMemoryWalletDataSource(
           duration_seconds: Number(params[5]),
           aspect_ratio: String(params[6] ?? '9:16'),
           display_order: Number(params[7] ?? 0),
+          reward_coin: null,
+          cloudinary_public_id: null,
           status: String(params[8] ?? 'DRAFT'),
           version: 1,
           created_by_admin_id:
@@ -6773,6 +7302,7 @@ export function createInMemoryWalletDataSource(
               : params[12]
                 ? new Date(String(params[12]))
                 : null,
+          deleted_at: null,
           audit_metadata:
             typeof params[13] === 'string'
               ? (JSON.parse(params[13]) as Record<string, unknown>)
@@ -6781,16 +7311,49 @@ export function createInMemoryWalletDataSource(
           updated_at: now,
         };
         state.rewardVideos.push(row);
-        return Promise.resolve([
-          { ...row, audit_metadata: { ...row.audit_metadata } },
-        ]);
+        return Promise.resolve([mapSimRewardVideoOut(row)]);
       }
 
       if (normalized.startsWith('UPDATE reward_video ')) {
+        if (
+          normalized.includes("SET status = 'UNPUBLISHED'") &&
+          normalized.includes('deleted_at = $4')
+        ) {
+          const videoId = String(params[0]);
+          const target = state.rewardVideos.find(
+            (rv) => rv.id === videoId && !rv.deleted_at,
+          );
+          if (!target) {
+            return Promise.resolve([]);
+          }
+          const now =
+            params[3] instanceof Date
+              ? params[3]
+              : new Date(String(params[3] ?? Date.now()));
+          target.status = 'UNPUBLISHED';
+          target.unpublished_at = target.unpublished_at ?? now;
+          target.deleted_at = now;
+          target.version += 1;
+          target.updated_by_admin_id =
+            params[1] !== null && params[1] !== undefined
+              ? Number(params[1])
+              : null;
+          target.audit_metadata =
+            typeof params[2] === 'string'
+              ? (JSON.parse(params[2]) as Record<string, unknown>)
+              : ((params[2] as Record<string, unknown> | null) ?? {});
+          target.updated_at = now;
+          return Promise.resolve([mapSimRewardVideoOut(target)]);
+        }
+
         const videoId = String(params[0]);
         const expectedVersion = Number(params[1]);
+        const excludeDeleted = normalized.includes('deleted_at IS NULL');
         const target = state.rewardVideos.find(
-          (rv) => rv.id === videoId && rv.version === expectedVersion,
+          (rv) =>
+            rv.id === videoId &&
+            rv.version === expectedVersion &&
+            (!excludeDeleted || !rv.deleted_at),
         );
         if (!target) {
           return Promise.resolve([]);
@@ -6805,41 +7368,97 @@ export function createInMemoryWalletDataSource(
         target.duration_seconds = Number(params[6]);
         target.aspect_ratio = String(params[7] ?? '9:16');
         target.display_order = Number(params[8] ?? 0);
-        target.status = String(params[9]);
-        target.version += 1;
-        target.updated_by_admin_id =
-          params[10] !== null && params[10] !== undefined
-            ? Number(params[10])
-            : null;
-        target.published_at =
-          params[11] instanceof Date
-            ? params[11]
-            : params[11]
-              ? new Date(String(params[11]))
+
+        if (normalized.includes('reward_coin = $10')) {
+          target.reward_coin =
+            params[9] !== null && params[9] !== undefined
+              ? Number(params[9])
               : null;
-        target.paused_at =
-          params[12] instanceof Date
-            ? params[12]
-            : params[12]
-              ? new Date(String(params[12]))
+          target.cloudinary_public_id =
+            params[10] !== null && params[10] !== undefined
+              ? String(params[10])
               : null;
-        target.unpublished_at =
-          params[13] instanceof Date
-            ? params[13]
-            : params[13]
-              ? new Date(String(params[13]))
+          target.status = String(params[11]);
+          target.version += 1;
+          target.updated_by_admin_id =
+            params[12] !== null && params[12] !== undefined
+              ? Number(params[12])
               : null;
-        target.audit_metadata =
-          typeof params[14] === 'string'
-            ? (JSON.parse(params[14]) as Record<string, unknown>)
-            : ((params[14] as Record<string, unknown> | null) ?? {});
-        target.updated_at =
-          params[15] instanceof Date
-            ? params[15]
-            : new Date(String(params[15] ?? Date.now()));
-        return Promise.resolve([
-          { ...target, audit_metadata: { ...target.audit_metadata } },
-        ]);
+          target.published_at =
+            params[13] instanceof Date
+              ? params[13]
+              : params[13]
+                ? new Date(String(params[13]))
+                : null;
+          target.paused_at =
+            params[14] instanceof Date
+              ? params[14]
+              : params[14]
+                ? new Date(String(params[14]))
+                : null;
+          target.unpublished_at =
+            params[15] instanceof Date
+              ? params[15]
+              : params[15]
+                ? new Date(String(params[15]))
+                : null;
+          target.audit_metadata =
+            typeof params[16] === 'string'
+              ? (JSON.parse(params[16]) as Record<string, unknown>)
+              : ((params[16] as Record<string, unknown> | null) ?? {});
+          target.updated_at =
+            params[17] instanceof Date
+              ? params[17]
+              : new Date(String(params[17] ?? Date.now()));
+        } else {
+          target.status = String(params[9]);
+          target.version += 1;
+          target.updated_by_admin_id =
+            params[10] !== null && params[10] !== undefined
+              ? Number(params[10])
+              : null;
+          target.published_at =
+            params[11] instanceof Date
+              ? params[11]
+              : params[11]
+                ? new Date(String(params[11]))
+                : null;
+          target.paused_at =
+            params[12] instanceof Date
+              ? params[12]
+              : params[12]
+                ? new Date(String(params[12]))
+                : null;
+          target.unpublished_at =
+            params[13] instanceof Date
+              ? params[13]
+              : params[13]
+                ? new Date(String(params[13]))
+                : null;
+          target.audit_metadata =
+            typeof params[14] === 'string'
+              ? (JSON.parse(params[14]) as Record<string, unknown>)
+              : ((params[14] as Record<string, unknown> | null) ?? {});
+          target.updated_at =
+            params[15] instanceof Date
+              ? params[15]
+              : new Date(String(params[15] ?? Date.now()));
+        }
+
+        return Promise.resolve([mapSimRewardVideoOut(target)]);
+      }
+
+      if (normalized.startsWith('DELETE FROM reward_video')) {
+        const videoId = String(params[0]);
+        if (state.rewardVideoSessions.some((s) => s.video_id === videoId)) {
+          return Promise.resolve([]);
+        }
+        const idx = state.rewardVideos.findIndex((rv) => rv.id === videoId);
+        if (idx < 0) {
+          return Promise.resolve([]);
+        }
+        state.rewardVideos.splice(idx, 1);
+        return Promise.resolve([{ id: videoId }]);
       }
 
       // --- reward_video_session ---
@@ -6853,6 +7472,28 @@ export function createInMemoryWalletDataSource(
           (s) => s.video_id === videoId,
         ).length;
         return Promise.resolve([{ total: count }]);
+      }
+
+      if (
+        normalized.startsWith(
+          'SELECT DISTINCT rvs.video_id::text AS video_id FROM reward_video_session rvs',
+        )
+      ) {
+        const userId = Number(params[0]);
+        const videoIdSet = new Set(params.slice(1).map((v) => String(v)));
+        const distinctIds = new Set<string>();
+        for (const s of state.rewardVideoSessions) {
+          if (
+            s.user_id === userId &&
+            s.is_rewarded &&
+            videoIdSet.has(s.video_id)
+          ) {
+            distinctIds.add(s.video_id);
+          }
+        }
+        return Promise.resolve(
+          [...distinctIds].map((vid) => ({ video_id: vid })),
+        );
       }
 
       if (
@@ -6878,11 +7519,18 @@ export function createInMemoryWalletDataSource(
         const videoRewardedTodayCount = videoId
           ? userRewardedToday.filter((s) => s.video_id === videoId).length
           : 0;
+        const videoRewardedLifetimeCount = videoId
+          ? state.rewardVideoSessions.filter(
+              (s) =>
+                s.user_id === userId && s.video_id === videoId && s.is_rewarded,
+            ).length
+          : 0;
         return Promise.resolve([
           {
             earned_today: earnedToday,
             rewarded_sessions_today: rewardedSessionsToday,
             video_rewarded_today_count: videoRewardedTodayCount,
+            video_rewarded_lifetime_count: videoRewardedLifetimeCount,
           },
         ]);
       }
@@ -6987,6 +7635,21 @@ export function createInMemoryWalletDataSource(
             dupErr.code = '23505';
             return Promise.reject(dupErr);
           }
+          if (
+            state.rewardVideoSessions.some(
+              (s) =>
+                s.id !== target.id &&
+                s.user_id === target.user_id &&
+                s.video_id === target.video_id &&
+                s.is_rewarded,
+            )
+          ) {
+            const dupErr = new Error(
+              'duplicate key value violates unique constraint "uq_reward_video_session_once_per_user_video"',
+            ) as Error & { code?: string };
+            dupErr.code = '23505';
+            return Promise.reject(dupErr);
+          }
           target.status = 'COMPLETED';
           target.is_rewarded = true;
           target.coins_rewarded = coinsRewarded;
@@ -7019,6 +7682,17 @@ export function createInMemoryWalletDataSource(
             if (target) {
               target.started_at = startedAt;
             }
+          }
+          return Promise.resolve([]);
+        }
+        if (normalized.includes('SET watch_date = $1 WHERE id = $2')) {
+          const watchDate = String(params[0]);
+          const sessionId = String(params[1]);
+          const target = state.rewardVideoSessions.find(
+            (s) => s.id === sessionId,
+          );
+          if (target) {
+            target.watch_date = watchDate;
           }
           return Promise.resolve([]);
         }
@@ -9205,6 +9879,19 @@ export function createInMemoryWalletDataSource(
           return Promise.reject(dupErr);
         }
 
+        if (
+          idempotencyKey &&
+          state.payoutTransactions.some(
+            (pt) => pt.idempotency_key === idempotencyKey,
+          )
+        ) {
+          const dupIdemErr = new Error(
+            'duplicate key value violates unique constraint "uq_coin_payout_transaction_idempotency_key"',
+          ) as Error & { code?: string };
+          dupIdemErr.code = '23505';
+          return Promise.reject(dupIdemErr);
+        }
+
         const row: SimCoinPayoutTransactionRow = {
           id,
           withdrawal_id: withdrawalId,
@@ -9287,6 +9974,30 @@ export function createInMemoryWalletDataSource(
           return Promise.reject(dupErr);
         }
 
+        const nextIdempotencyKey =
+          params[10] !== null && params[10] !== undefined
+            ? String(params[10])
+            : target.idempotency_key;
+        const nextInitiatedAt =
+          params[11] instanceof Date
+            ? params[11]
+            : params[11]
+              ? new Date(String(params[11]))
+              : target.initiated_at;
+
+        if (
+          nextIdempotencyKey &&
+          state.payoutTransactions.some(
+            (pt) => pt.id !== id && pt.idempotency_key === nextIdempotencyKey,
+          )
+        ) {
+          const dupIdemErr = new Error(
+            'duplicate key value violates unique constraint "uq_coin_payout_transaction_idempotency_key"',
+          ) as Error & { code?: string };
+          dupIdemErr.code = '23505';
+          return Promise.reject(dupIdemErr);
+        }
+
         target.provider = provider;
         target.provider_tx_id = providerTxId;
         target.status = status;
@@ -9296,6 +10007,8 @@ export function createInMemoryWalletDataSource(
         target.error_message = errorMessage;
         target.completed_at = completedAt;
         target.updated_at = now;
+        target.idempotency_key = nextIdempotencyKey;
+        target.initiated_at = nextInitiatedAt;
 
         return Promise.resolve([
           {
@@ -9853,6 +10566,18 @@ export function createInMemoryWalletDataSource(
         return Promise.resolve([]);
       }
 
+      if (normalized.startsWith('DELETE FROM voucher WHERE id = $1')) {
+        const voucherId = String(params[0]).toLowerCase();
+        const removed: Array<{ id: string }> = [];
+        for (let i = state.vouchers.length - 1; i >= 0; i -= 1) {
+          if (state.vouchers[i].id.toLowerCase() === voucherId) {
+            removed.push({ id: state.vouchers[i].id });
+            state.vouchers.splice(i, 1);
+          }
+        }
+        return Promise.resolve(removed);
+      }
+
       if (
         normalized.startsWith('SELECT') &&
         normalized.includes('FROM voucher_code')
@@ -9898,11 +10623,32 @@ export function createInMemoryWalletDataSource(
           );
           return Promise.resolve(found ? [{ ...found }] : []);
         }
+        if (
+          normalized.includes('WHERE voucher_id = $1') &&
+          normalized.includes('GROUP BY status')
+        ) {
+          const voucherId = String(params[0]).toLowerCase();
+          const countsByStatus = new Map<string, number>();
+          for (const vc of state.voucherCodes) {
+            if (vc.voucher_id.toLowerCase() === voucherId) {
+              countsByStatus.set(
+                vc.status,
+                (countsByStatus.get(vc.status) ?? 0) + 1,
+              );
+            }
+          }
+          return Promise.resolve(
+            Array.from(countsByStatus.entries()).map(([status, count]) => ({
+              status,
+              count,
+            })),
+          );
+        }
         if (normalized.includes('WHERE voucher_id = $1')) {
-          const voucherId = String(params[0]);
+          const voucherId = String(params[0]).toLowerCase();
           return Promise.resolve(
             state.voucherCodes
-              .filter((vc) => vc.voucher_id === voucherId)
+              .filter((vc) => vc.voucher_id.toLowerCase() === voucherId)
               .map((vc) => ({ ...vc })),
           );
         }
@@ -9937,6 +10683,29 @@ export function createInMemoryWalletDataSource(
           target.version += 1;
           target.updated_at = now;
           return Promise.resolve([{ ...target }]);
+        }
+        if (
+          normalized.includes("SET status = 'VOIDED'") &&
+          normalized.includes("WHERE voucher_id = $1 AND status = 'AVAILABLE'")
+        ) {
+          const voucherId = String(params[0]).toLowerCase();
+          const now =
+            params[1] instanceof Date
+              ? params[1]
+              : new Date(String(params[1] ?? Date.now()));
+          const updated: Array<{ id: string }> = [];
+          for (const vc of state.voucherCodes) {
+            if (
+              vc.voucher_id.toLowerCase() === voucherId &&
+              vc.status === 'AVAILABLE'
+            ) {
+              vc.status = 'VOIDED';
+              vc.version += 1;
+              vc.updated_at = now;
+              updated.push({ id: vc.id });
+            }
+          }
+          return Promise.resolve(updated);
         }
         return Promise.resolve([]);
       }
@@ -9992,8 +10761,32 @@ export function createInMemoryWalletDataSource(
       }
 
       if (
+        normalized.startsWith('DELETE FROM voucher_code WHERE voucher_id = $1')
+      ) {
+        const voucherId = String(params[0]).toLowerCase();
+        const removed: Array<{ id: string }> = [];
+        for (let i = state.voucherCodes.length - 1; i >= 0; i -= 1) {
+          if (state.voucherCodes[i].voucher_id.toLowerCase() === voucherId) {
+            removed.push({ id: state.voucherCodes[i].id });
+            state.voucherCodes.splice(i, 1);
+          }
+        }
+        return Promise.resolve(removed);
+      }
+
+      if (
         normalized.startsWith('SELECT COUNT(*)::int AS count FROM user_voucher')
       ) {
+        if (
+          normalized.includes('WHERE voucher_id = $1') &&
+          !normalized.includes('user_id')
+        ) {
+          const voucherId = String(params[0] ?? '').toLowerCase();
+          const count = state.userVouchers.filter(
+            (uv) => uv.voucher_id.toLowerCase() === voucherId,
+          ).length;
+          return Promise.resolve([{ count }]);
+        }
         const userId = Number(params[0]);
         const voucherId = String(params[1] ?? '').toLowerCase();
         const count = state.userVouchers.filter(
@@ -10001,6 +10794,18 @@ export function createInMemoryWalletDataSource(
             uv.user_id === userId &&
             uv.voucher_id.toLowerCase() === voucherId &&
             uv.status !== 'REVOKED',
+        ).length;
+        return Promise.resolve([{ count }]);
+      }
+
+      if (
+        normalized.startsWith(
+          'SELECT COUNT(*)::int AS count FROM voucher_redemption WHERE voucher_id = $1',
+        )
+      ) {
+        const voucherId = String(params[0] ?? '').toLowerCase();
+        const count = state.voucherRedemptions.filter(
+          (vr) => vr.voucher_id.toLowerCase() === voucherId,
         ).length;
         return Promise.resolve([{ count }]);
       }
@@ -10776,7 +11581,7 @@ export async function createBillingTestApp(options: {
     const swaggerBuilder = new DocumentBuilder()
       .setTitle('GiftMatch — SVC-5: Billing & Gift Coin Service API')
       .setDescription(
-        'Microservice M09 (Thanh toán gói Subscription VietQR SePay/PayOS/Tingee) & M10 (Ví Gift Coin)',
+        'Microservice M09 (Thanh toán gói Subscription VietQR & Direct Debit Tingee) & M10 (Ví Gift Coin & Chi hộ tự động Tingee)',
       )
       .setVersion('1.0.0')
       .addBearerAuth({
@@ -10817,7 +11622,7 @@ export function bearer(
 export const USER_7 = { id: 7, role: { id: 2 }, sessionId: 1 };
 export const ADMIN_1 = { id: 1, role: { id: 1 }, sessionId: 2 };
 
-/** "YYYY-MM-DD HH:mm:ss" theo giờ Việt Nam (định dạng timestamp SePay/PayOS). */
+/** "YYYY-MM-DD HH:mm:ss" theo giờ Việt Nam (UTC+7). */
 export function vietnamNow(offsetSeconds = 0): string {
   return new Date(Date.now() + offsetSeconds * 1000 + 7 * 3600 * 1000)
     .toISOString()

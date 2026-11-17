@@ -55,6 +55,18 @@ export const ADMIN_WALLET_LEDGER_SORT_WHITELIST = [
 export type AdminWalletLedgerSortOption =
   (typeof ADMIN_WALLET_LEDGER_SORT_WHITELIST)[number];
 
+export const ADMIN_WALLETS_SORT_WHITELIST = [
+  'updatedAt:desc',
+  'updatedAt:asc',
+  'coinBalance:desc',
+  'coinBalance:asc',
+  'lockedCoin:desc',
+  'userId:asc',
+  'userId:desc',
+] as const;
+export type AdminWalletsSortOption =
+  (typeof ADMIN_WALLETS_SORT_WHITELIST)[number];
+
 export const ADMIN_AUDIT_LOGS_SORT_WHITELIST = [
   'createdAt:desc',
   'createdAt:asc',
@@ -774,6 +786,17 @@ export class AdminListReferralsQueryDto {
   sort?: string;
 }
 
+export class AdminReferralUserSummaryDto {
+  @ApiProperty({ example: 1 })
+  userId!: number;
+
+  @ApiProperty({ example: 'referrer@example.com', nullable: true })
+  email!: string | null;
+
+  @ApiProperty({ example: 'Nguyễn Văn A', nullable: true })
+  fullName!: string | null;
+}
+
 export class AdminReferralListItemDto {
   @ApiProperty({ example: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' })
   id!: string;
@@ -783,6 +806,34 @@ export class AdminReferralListItemDto {
 
   @ApiProperty({ example: 7 })
   referredUserId!: number;
+
+  @ApiPropertyOptional({
+    type: AdminReferralUserSummaryDto,
+    nullable: true,
+    description:
+      'Thông tin người giới thiệu làm giàu qua HTTP từ SVC-1 (null nếu SVC-1 không phản hồi)',
+  })
+  referrerUser!: AdminReferralUserSummaryDto | null;
+
+  @ApiPropertyOptional({
+    type: AdminReferralUserSummaryDto,
+    nullable: true,
+    description:
+      'Thông tin người được giới thiệu làm giàu qua HTTP từ SVC-1 (null nếu SVC-1 không phản hồi)',
+  })
+  referredUser!: AdminReferralUserSummaryDto | null;
+
+  @ApiPropertyOptional({ example: 'referrer@example.com', nullable: true })
+  referrerEmail!: string | null;
+
+  @ApiPropertyOptional({ example: 'Nguyễn Văn A', nullable: true })
+  referrerFullName!: string | null;
+
+  @ApiPropertyOptional({ example: 'referee@example.com', nullable: true })
+  referredEmail!: string | null;
+
+  @ApiPropertyOptional({ example: 'Trần Thị B', nullable: true })
+  referredFullName!: string | null;
 
   @ApiProperty({ example: 'GMREF001' })
   referralCode!: string;
@@ -1167,6 +1218,106 @@ export class AdminBillingAuditLogListResponseDto {
 
   @ApiProperty({ type: [AdminBillingAuditLogItemDto] })
   items!: AdminBillingAuditLogItemDto[];
+
+  @ApiProperty({ type: AdminReportingPaginationMetaDto })
+  meta!: AdminReportingPaginationMetaDto;
+}
+
+// =============================================================================
+// 7. ADMIN WALLETS SUMMARY LIST (`GET /api/v1/admin/wallets`)
+// =============================================================================
+
+export class AdminListWalletsQueryDto {
+  @ApiPropertyOptional({ default: 1, minimum: 1 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  page?: number;
+
+  @ApiPropertyOptional({ default: 20, minimum: 1, maximum: 100 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  limit?: number;
+
+  @ApiPropertyOptional({ example: 7 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  userId?: number;
+
+  @ApiPropertyOptional({
+    example: 100,
+    minimum: 0,
+    description: 'Lọc các ví có coinBalance >= minBalance',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  minBalance?: number;
+
+  @ApiPropertyOptional({
+    example: true,
+    description: 'Lọc các ví đang có xu bị khóa chờ rút (lockedCoin > 0)',
+  })
+  @IsOptional()
+  @Transform(transformOptionalBoolean)
+  @IsBoolean()
+  hasLockedCoin?: boolean;
+
+  @ApiPropertyOptional({
+    enum: ADMIN_WALLETS_SORT_WHITELIST,
+    default: 'updatedAt:desc',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  sort?: string;
+}
+
+export class AdminWalletSummaryItemDto {
+  @ApiProperty({ example: 7 })
+  userId!: number;
+
+  @ApiProperty({ example: 520 })
+  coinBalance!: number;
+
+  @ApiProperty({ example: 420 })
+  availableCoin!: number;
+
+  @ApiProperty({ example: 100 })
+  lockedCoin!: number;
+
+  @ApiProperty({ example: 800 })
+  totalEarned!: number;
+
+  @ApiProperty({ example: 280 })
+  totalSpent!: number;
+
+  @ApiProperty({ example: 15 })
+  transactionCount!: number;
+
+  @ApiProperty({ example: 3 })
+  currentStreak!: number;
+
+  @ApiProperty({ example: '2026-11-14', nullable: true })
+  lastCheckinDate!: string | null;
+
+  @ApiProperty({ example: '2026-11-14T08:00:00.000Z' })
+  updatedAt!: string;
+}
+
+export class AdminWalletListResponseDto {
+  @ApiProperty({ example: 'billing_db.user_wallet' })
+  sourceOfTruth!: 'billing_db.user_wallet';
+
+  @ApiProperty({ type: [AdminWalletSummaryItemDto] })
+  items!: AdminWalletSummaryItemDto[];
 
   @ApiProperty({ type: AdminReportingPaginationMetaDto })
   meta!: AdminReportingPaginationMetaDto;

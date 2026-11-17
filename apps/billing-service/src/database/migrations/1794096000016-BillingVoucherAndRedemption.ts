@@ -233,23 +233,23 @@ export class BillingVoucherAndRedemption1794096000016 implements MigrationInterf
   public async down(queryRunner: QueryRunner): Promise<void> {
     await assertSafeToRollback(
       queryRunner,
+      'SELECT count(*) AS count FROM voucher_redemption',
       'voucher_redemption',
-      'BillingVoucherAndRedemption1794096000016',
     );
     await assertSafeToRollback(
       queryRunner,
+      'SELECT count(*) AS count FROM user_voucher',
       'user_voucher',
-      'BillingVoucherAndRedemption1794096000016',
     );
     await assertSafeToRollback(
       queryRunner,
+      'SELECT count(*) AS count FROM voucher_code',
       'voucher_code',
-      'BillingVoucherAndRedemption1794096000016',
     );
     await assertSafeToRollback(
       queryRunner,
+      'SELECT count(*) AS count FROM voucher',
       'voucher',
-      'BillingVoucherAndRedemption1794096000016',
     );
 
     await queryRunner.query(

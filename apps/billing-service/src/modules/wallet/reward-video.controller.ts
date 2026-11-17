@@ -4,11 +4,14 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Optional,
   Param,
   Post,
   Query,
   Req,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
 import {
   ApiOkResponse,
   ApiOperation,
@@ -19,7 +22,10 @@ import {
 import type { Request } from 'express';
 import { UserAuth } from '../../common/decorators/auth.decorators';
 import { EffectiveUserId } from '../../common/decorators/principal.decorator';
+import { authError, readHeader } from '../../common/guards/guard.util';
+import { toUserPrincipal } from '../../common/guards/jwt-auth.guard';
 import { SWAGGER_TAG_WALLET } from '../../common/swagger-tags';
+import { BillingConfig } from '../../config/billing-config.type';
 import {
   ClaimVideoViewSessionDto,
   ClaimVideoViewSessionResponseDto,
@@ -32,15 +38,23 @@ import {
 } from './dto/reward-video.dto';
 import { WalletService } from './wallet.service';
 
+const BEARER_PATTERN =
+  /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/;
+
 @ApiTags(SWAGGER_TAG_WALLET)
 @Controller({ path: 'videos', version: '1' })
 export class RewardVideoController {
-  constructor(private readonly walletService: WalletService) {}
+  constructor(
+    private readonly walletService: WalletService,
+    @Optional() private readonly jwtService?: JwtService,
+    @Optional()
+    private readonly configService?: ConfigService<BillingConfig, true>,
+  ) {}
 
   @Get('feed')
   @ApiOperation({
     summary:
-      'M10: Lấy danh sách video thưởng đang PUBLISHED theo cursor/limit kèm cấu hình thưởng hiện hành',
+      'M10: Lấy danh sách video thưởng đang PUBLISHED theo cursor/limit kèm cấu hình thưởng hiện hành và cờ alreadyRewarded trọn đời',
   })
   @ApiOkResponse({ type: VideoFeedResponseDto })
   @ApiResponse({
@@ -50,8 +64,10 @@ export class RewardVideoController {
   })
   getVideoFeed(
     @Query() query: GetVideoFeedQueryDto,
+    @Req() req?: Request,
   ): Promise<VideoFeedResponseDto> {
-    return this.walletService.getVideoFeed(query);
+    const optionalUserId = this.resolveOptionalAuthenticatedUserId(req);
+    return this.walletService.getVideoFeed(query, optionalUserId);
   }
 
   @Post(':videoId/view-sessions')
@@ -215,5 +231,64 @@ export class RewardVideoController {
       },
       rawBody,
     );
+  }
+
+  private resolveOptionalAuthenticatedUserId(req?: Request): number | null {
+    if (!req || !req.headers || !this.jwtService || !this.configService) {
+      return null;
+    }
+    const header = readHeader(
+      req.headers as Record<string, string | string[] | undefined>,
+      'authorization',
+    );
+    if (!header || header.trim().length === 0) {
+      return null;
+    }
+    const match = BEARER_PATTERN.exec(header.trim());
+    if (!match) {
+      throw authError(
+        HttpStatus.UNAUTHORIZED,
+        'INVALID_JWT',
+        'Định dạng Bearer JWT không hợp lệ.',
+      );
+    }
+    const secret = this.configService.get('security', {
+      infer: true,
+    }).jwtSecret;
+    if (!secret) {
+      throw authError(
+        HttpStatus.UNAUTHORIZED,
+        'JWT_NOT_CONFIGURED',
+        'Billing chưa cấu hình xác minh JWT.',
+      );
+    }
+    try {
+      const payload = this.jwtService.verify<Record<string, unknown>>(
+        match[1],
+        {
+          secret,
+          algorithms: ['HS256'],
+          clockTolerance: 5,
+        },
+      );
+      const principal = toUserPrincipal(payload);
+      if (!principal) {
+        throw authError(
+          HttpStatus.UNAUTHORIZED,
+          'INVALID_JWT_CLAIMS',
+          'Token không chứa claim người dùng hợp lệ.',
+        );
+      }
+      return principal.userId;
+    } catch (err) {
+      if (err && typeof err === 'object' && 'getStatus' in err) {
+        throw err;
+      }
+      throw authError(
+        HttpStatus.UNAUTHORIZED,
+        'INVALID_JWT',
+        'Chữ ký hoặc cấu trúc JWT không hợp lệ.',
+      );
+    }
   }
 }

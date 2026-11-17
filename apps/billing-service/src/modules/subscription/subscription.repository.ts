@@ -6,6 +6,7 @@ import {
   sanitizeAuditRequestId,
 } from '../../common/utils/audit-request-context.util';
 import { isEncryptedMandateSecret } from '../../common/utils/mandate-crypto.util';
+import { unwrapReturningRows } from '../../common/utils/typeorm-query.util';
 import { pgErrorCode } from '../wallet/coin-ledger.service';
 import {
   CheckoutPaymentLinkDto,
@@ -271,6 +272,8 @@ export interface SupportedBankRow {
   verified_at: Date | string | null;
   source: string;
   enabled: boolean;
+  supports_withdrawal?: boolean;
+  supports_auto_renew?: boolean;
   display_order: number | string;
   note?: string | null;
   existing_mandate_policy?: string | null;
@@ -280,6 +283,7 @@ export interface SupportedBankRow {
   verified_by: string | null;
   created_by: string | null;
   updated_by: string | null;
+  deleted_at?: Date | string | null;
   created_at: Date | string;
   updated_at: Date | string;
 }
@@ -433,7 +437,7 @@ function extractMandateRecordFromRow(
   const provider =
     readObjString(rawMandate, ['provider']) ??
     row.preferred_provider?.trim() ??
-    'SEPAY';
+    'TINGEE';
   const status =
     readObjString(rawMandate, ['status', 'mandateStatus', 'mandate_status']) ??
     'ACTIVE';
@@ -905,6 +909,12 @@ export class SubscriptionRepository {
       provider: string;
       paymentMethod?: CheckoutPaymentMethod;
       qrCodeUrl: string;
+      qrCode?: string | null;
+      qrCodeImage?: string | null;
+      qrAccount?: string | null;
+      bankName?: string | null;
+      referenceLabelCode?: string | null;
+      transferContent?: string | null;
       checkoutUrl?: string | null;
       returnUrl?: string | null;
       cancelUrl?: string | null;
@@ -915,6 +925,7 @@ export class SubscriptionRepository {
       paymentLink?: CheckoutPaymentLinkDto | null;
       directDebitAttempt?: DirectDebitAttemptDto | null;
       mandate?: MaskedMandateView | null;
+      mandateId?: string | null;
       createdAt: Date;
     },
   ): Promise<{ id: string; snapshot: SubscriptionEntitlementSnapshot }> {
@@ -932,6 +943,12 @@ export class SubscriptionRepository {
     const autoRenewConsent = Boolean(params.autoRenewConsent);
     const paymentData: Record<string, unknown> = {
       qrCodeUrl: params.qrCodeUrl,
+      qrCode: params.qrCode ?? null,
+      qrCodeImage: params.qrCodeImage ?? null,
+      qrAccount: params.qrAccount ?? null,
+      bankName: params.bankName ?? null,
+      referenceLabelCode: params.referenceLabelCode ?? null,
+      transferContent: params.transferContent ?? null,
       checkoutUrl: params.checkoutUrl ?? params.qrCodeUrl,
       paymentMethod,
       autoRenewConsent,
@@ -943,6 +960,7 @@ export class SubscriptionRepository {
       paymentLink: params.paymentLink ?? null,
       directDebitAttempt: params.directDebitAttempt ?? null,
       mandate: params.mandate ?? null,
+      mandateId: params.mandateId ?? null,
       planSnapshot: snapshot,
     };
 
@@ -1193,6 +1211,8 @@ export class SubscriptionRepository {
       paymentStatus: 'PAID' | 'PAID_PENDING_SYNC';
       syncStatus: 'SYNCED' | 'PENDING_SYNC';
       autoRenew?: boolean;
+      billingAnchorDay?: number | null;
+      mandateId?: string | null;
       startedAt: Date;
       expiresAt: Date;
       rawWebhookPayload: Record<string, unknown>;
@@ -1201,11 +1221,24 @@ export class SubscriptionRepository {
   ): Promise<number> {
     const autoRenew = params.autoRenew ?? true;
     const nextBillingAt = autoRenew ? params.expiresAt : null;
-    const renewalMetadata = {
+    const renewalMetadata: Record<string, unknown> = {
       syncStatus: params.syncStatus,
       entitlementSnapshot: params.entitlementSnapshot,
       lastPaymentId: params.paymentId,
       lastProviderTxId: params.providerTxId,
+      ...(typeof params.billingAnchorDay === 'number'
+        ? { billingAnchorDay: params.billingAnchorDay }
+        : {}),
+      ...(params.mandateId
+        ? {
+            mandateId: params.mandateId,
+            mandate: {
+              mandateId: params.mandateId,
+              provider: 'TINGEE',
+              status: 'ACTIVE',
+            },
+          }
+        : {}),
     };
 
     const insertedSubs: Array<{ id: number | string }> = await manager.query(
@@ -1704,7 +1737,22 @@ export class SubscriptionRepository {
    */
   async findAllSupportedBanks(
     manager: EntityManager,
+    options?: { includeDeleted?: boolean },
   ): Promise<SupportedBankRow[]> {
+    const includeDeleted = Boolean(options?.includeDeleted);
+    const filterRows = (rows: SupportedBankRow[]): SupportedBankRow[] =>
+      rows
+        .filter(
+          (r) =>
+            includeDeleted ||
+            r.deleted_at === null ||
+            r.deleted_at === undefined,
+        )
+        .map((r) => ({
+          ...r,
+          bank_bin: String(r.bank_bin),
+        }));
+
     try {
       const rows: SupportedBankRow[] = await manager.query(
         `SELECT id,
@@ -1718,6 +1766,8 @@ export class SubscriptionRepository {
                 verified_at,
                 source,
                 enabled,
+                supports_withdrawal,
+                supports_auto_renew,
                 display_order,
                 note,
                 existing_mandate_policy,
@@ -1727,53 +1777,83 @@ export class SubscriptionRepository {
                 verified_by,
                 created_by,
                 updated_by,
+                deleted_at,
                 created_at,
                 updated_at
            FROM supported_bank
           ORDER BY display_order ASC, bank_bin ASC`,
       );
-      return rows.map((r) => ({
-        ...r,
-        bank_bin: String(r.bank_bin),
-      }));
+      return filterRows(rows);
     } catch (error: unknown) {
       const code = pgErrorCode(error);
       if (code === '42703') {
-        const legacyRows: SupportedBankRow[] = await manager.query(
-          `SELECT id,
-                  bank_bin,
-                  bank_code,
-                  bank_name,
-                  short_name,
-                  logo_url,
-                  provider,
-                  provider_supported,
-                  verified_at,
-                  source,
-                  enabled,
-                  display_order,
-                  version,
-                  audit_metadata,
-                  verified_by,
-                  created_by,
-                  updated_by,
-                  created_at,
-                  updated_at
-             FROM supported_bank
-            ORDER BY display_order ASC, bank_bin ASC`,
-        );
-        return legacyRows.map((r) => ({
-          ...r,
-          bank_bin: String(r.bank_bin),
-        }));
+        try {
+          const midRows: SupportedBankRow[] = await manager.query(
+            `SELECT id,
+                    bank_bin,
+                    bank_code,
+                    bank_name,
+                    short_name,
+                    logo_url,
+                    provider,
+                    provider_supported,
+                    verified_at,
+                    source,
+                    enabled,
+                    display_order,
+                    note,
+                    existing_mandate_policy,
+                    version,
+                    audit_metadata,
+                    audit_trail,
+                    verified_by,
+                    created_by,
+                    updated_by,
+                    created_at,
+                    updated_at
+               FROM supported_bank
+              ORDER BY display_order ASC, bank_bin ASC`,
+          );
+          return filterRows(midRows);
+        } catch (innerError: unknown) {
+          if (pgErrorCode(innerError) !== '42703') {
+            throw innerError;
+          }
+          const legacyRows: SupportedBankRow[] = await manager.query(
+            `SELECT id,
+                    bank_bin,
+                    bank_code,
+                    bank_name,
+                    short_name,
+                    logo_url,
+                    provider,
+                    provider_supported,
+                    verified_at,
+                    source,
+                    enabled,
+                    display_order,
+                    version,
+                    audit_metadata,
+                    verified_by,
+                    created_by,
+                    updated_by,
+                    created_at,
+                    updated_at
+               FROM supported_bank
+              ORDER BY display_order ASC, bank_bin ASC`,
+          );
+          return filterRows(legacyRows);
+        }
       }
       if (code !== '42P01') {
         throw error;
       }
-      return [...this.fallbackSupportedBanks.values()].sort(
-        (a, b) =>
-          Number(a.display_order) - Number(b.display_order) ||
-          a.bank_bin.localeCompare(b.bank_bin),
+      return filterRows(
+        [...this.fallbackSupportedBanks.values()].sort(
+          (a, b) =>
+            Number(a.display_order) - Number(b.display_order) ||
+            a.bank_bin.localeCompare(b.bank_bin),
+        ),
       );
     }
   }
@@ -1784,7 +1864,25 @@ export class SubscriptionRepository {
   async findSupportedBankByBin(
     manager: EntityManager,
     bankBin: string,
+    options?: { includeDeleted?: boolean },
   ): Promise<SupportedBankRow | null> {
+    const includeDeleted = Boolean(options?.includeDeleted);
+    const normalizeFound = (
+      found: SupportedBankRow | undefined,
+    ): SupportedBankRow | null => {
+      if (!found) {
+        return null;
+      }
+      if (
+        !includeDeleted &&
+        found.deleted_at !== null &&
+        found.deleted_at !== undefined
+      ) {
+        return null;
+      }
+      return { ...found, bank_bin: String(found.bank_bin) };
+    };
+
     try {
       const rows: SupportedBankRow[] = await manager.query(
         `SELECT id,
@@ -1798,6 +1896,8 @@ export class SubscriptionRepository {
                 verified_at,
                 source,
                 enabled,
+                supports_withdrawal,
+                supports_auto_renew,
                 display_order,
                 note,
                 existing_mandate_policy,
@@ -1807,6 +1907,7 @@ export class SubscriptionRepository {
                 verified_by,
                 created_by,
                 updated_by,
+                deleted_at,
                 created_at,
                 updated_at
            FROM supported_bank
@@ -1814,12 +1915,141 @@ export class SubscriptionRepository {
           LIMIT 1`,
         [bankBin],
       );
-      const found = rows[0];
-      return found ? { ...found, bank_bin: String(found.bank_bin) } : null;
+      return normalizeFound(rows[0]);
     } catch (error: unknown) {
       const code = pgErrorCode(error);
       if (code === '42703') {
-        const legacyRows: SupportedBankRow[] = await manager.query(
+        try {
+          const midRows: SupportedBankRow[] = await manager.query(
+            `SELECT id,
+                    bank_bin,
+                    bank_code,
+                    bank_name,
+                    short_name,
+                    logo_url,
+                    provider,
+                    provider_supported,
+                    verified_at,
+                    source,
+                    enabled,
+                    display_order,
+                    note,
+                    existing_mandate_policy,
+                    version,
+                    audit_metadata,
+                    audit_trail,
+                    verified_by,
+                    created_by,
+                    updated_by,
+                    created_at,
+                    updated_at
+               FROM supported_bank
+              WHERE bank_bin = $1
+              LIMIT 1`,
+            [bankBin],
+          );
+          return normalizeFound(midRows[0]);
+        } catch (innerError: unknown) {
+          if (pgErrorCode(innerError) !== '42703') {
+            throw innerError;
+          }
+          const legacyRows: SupportedBankRow[] = await manager.query(
+            `SELECT id,
+                    bank_bin,
+                    bank_code,
+                    bank_name,
+                    short_name,
+                    logo_url,
+                    provider,
+                    provider_supported,
+                    verified_at,
+                    source,
+                    enabled,
+                    display_order,
+                    version,
+                    audit_metadata,
+                    verified_by,
+                    created_by,
+                    updated_by,
+                    created_at,
+                    updated_at
+               FROM supported_bank
+              WHERE bank_bin = $1
+              LIMIT 1`,
+            [bankBin],
+          );
+          return normalizeFound(legacyRows[0]);
+        }
+      }
+      if (code !== '42P01') {
+        throw error;
+      }
+      return normalizeFound(this.fallbackSupportedBanks.get(bankBin));
+    }
+  }
+
+  /**
+   * Tìm bản ghi `supported_bank` theo `id` số nguyên (dành cho Admin CRUD).
+   */
+  async findSupportedBankById(
+    manager: EntityManager,
+    id: number,
+    options?: { includeDeleted?: boolean },
+  ): Promise<SupportedBankRow | null> {
+    const includeDeleted = Boolean(options?.includeDeleted);
+    const normalizeFound = (
+      found: SupportedBankRow | undefined,
+    ): SupportedBankRow | null => {
+      if (!found) {
+        return null;
+      }
+      if (
+        !includeDeleted &&
+        found.deleted_at !== null &&
+        found.deleted_at !== undefined
+      ) {
+        return null;
+      }
+      return { ...found, bank_bin: String(found.bank_bin) };
+    };
+
+    try {
+      const rows: SupportedBankRow[] = await manager.query(
+        `SELECT id,
+                bank_bin,
+                bank_code,
+                bank_name,
+                short_name,
+                logo_url,
+                provider,
+                provider_supported,
+                verified_at,
+                source,
+                enabled,
+                supports_withdrawal,
+                supports_auto_renew,
+                display_order,
+                note,
+                existing_mandate_policy,
+                version,
+                audit_metadata,
+                audit_trail,
+                verified_by,
+                created_by,
+                updated_by,
+                deleted_at,
+                created_at,
+                updated_at
+           FROM supported_bank
+          WHERE id = $1
+          LIMIT 1`,
+        [id],
+      );
+      return normalizeFound(rows[0]);
+    } catch (error: unknown) {
+      const code = pgErrorCode(error);
+      if (code === '42703') {
+        const midRows: SupportedBankRow[] = await manager.query(
           `SELECT id,
                   bank_bin,
                   bank_code,
@@ -1832,79 +2062,35 @@ export class SubscriptionRepository {
                   source,
                   enabled,
                   display_order,
+                  note,
+                  existing_mandate_policy,
                   version,
                   audit_metadata,
+                  audit_trail,
                   verified_by,
                   created_by,
                   updated_by,
                   created_at,
                   updated_at
              FROM supported_bank
-            WHERE bank_bin = $1
+            WHERE id = $1
             LIMIT 1`,
-          [bankBin],
+          [id],
         );
-        const found = legacyRows[0];
-        return found ? { ...found, bank_bin: String(found.bank_bin) } : null;
+        return normalizeFound(midRows[0]);
       }
       if (code !== '42P01') {
-        throw error;
-      }
-      return this.fallbackSupportedBanks.get(bankBin) ?? null;
-    }
-  }
-
-  /**
-   * Tìm bản ghi `supported_bank` theo `id` số nguyên (dành cho Admin CRUD).
-   */
-  async findSupportedBankById(
-    manager: EntityManager,
-    id: number,
-  ): Promise<SupportedBankRow | null> {
-    try {
-      const rows: SupportedBankRow[] = await manager.query(
-        `SELECT id,
-                bank_bin,
-                bank_code,
-                bank_name,
-                short_name,
-                logo_url,
-                provider,
-                provider_supported,
-                verified_at,
-                source,
-                enabled,
-                display_order,
-                note,
-                existing_mandate_policy,
-                version,
-                audit_metadata,
-                audit_trail,
-                verified_by,
-                created_by,
-                updated_by,
-                created_at,
-                updated_at
-           FROM supported_bank
-          WHERE id = $1
-          LIMIT 1`,
-        [id],
-      );
-      const found = rows[0];
-      return found ? { ...found, bank_bin: String(found.bank_bin) } : null;
-    } catch (error: unknown) {
-      if (pgErrorCode(error) !== '42P01') {
         throw error;
       }
       const found = [...this.fallbackSupportedBanks.values()].find(
         (b) => Number(b.id) === id,
       );
-      return found ? { ...found, bank_bin: String(found.bank_bin) } : null;
+      return normalizeFound(found);
     }
   }
 
   /**
-   * Tạo mới bản ghi `supported_bank` bởi Admin (`POST /admin/direct-debit/banks` hoặc `/sync`).
+   * Tạo mới bản ghi `supported_bank` bởi Admin (`POST /admin/direct-debit/banks`, `/sync` hoặc `/admin/banks`).
    */
   async insertAdminSupportedBank(
     manager: EntityManager,
@@ -1919,6 +2105,8 @@ export class SubscriptionRepository {
       verifiedAt: Date | null;
       source: string;
       enabled: boolean;
+      supportsWithdrawal?: boolean;
+      supportsAutoRenew?: boolean;
       displayOrder: number;
       note: string | null;
       existingMandatePolicy: string;
@@ -1930,44 +2118,100 @@ export class SubscriptionRepository {
       now: Date;
     },
   ): Promise<SupportedBankRow> {
-    const rows: SupportedBankRow[] = await manager.query(
-      `INSERT INTO supported_bank
-         (bank_bin, bank_code, bank_name, short_name, logo_url, provider, provider_supported,
-          verified_at, source, enabled, display_order, note, existing_mandate_policy,
-          version, audit_metadata, audit_trail, verified_by, created_by, updated_by, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7,
-               $8, $9, $10, $11, $12, $13,
-               1, $14::jsonb, $15::jsonb, $16, $17, $18, $19, $19)
-       RETURNING id, bank_bin, bank_code, bank_name, short_name, logo_url, provider,
-                 provider_supported, verified_at, source, enabled, display_order, note,
-                 existing_mandate_policy, version, audit_metadata, audit_trail,
-                 verified_by, created_by, updated_by, created_at, updated_at`,
-      [
-        params.bankBin,
-        params.bankCode,
-        params.bankName,
-        params.shortName,
-        params.logoUrl,
-        params.provider,
-        params.providerSupported,
-        params.verifiedAt,
-        params.source,
-        params.enabled,
-        params.displayOrder,
-        params.note,
-        params.existingMandatePolicy,
-        JSON.stringify(params.auditMetadata),
-        JSON.stringify(params.auditTrail),
-        params.verifiedBy,
-        params.createdBy,
-        params.updatedBy,
-        params.now,
-      ],
-    );
-    return {
-      ...rows[0],
-      bank_bin: String(rows[0].bank_bin),
-    };
+    const supportsWithdrawal = params.supportsWithdrawal ?? true;
+    const supportsAutoRenew =
+      params.supportsAutoRenew ??
+      Boolean(params.providerSupported && params.verifiedAt);
+
+    try {
+      const rows: SupportedBankRow[] = await manager.query(
+        `INSERT INTO supported_bank
+           (bank_bin, bank_code, bank_name, short_name, logo_url, provider, provider_supported,
+            verified_at, source, enabled, supports_withdrawal, supports_auto_renew,
+            display_order, note, existing_mandate_policy,
+            version, audit_metadata, audit_trail, verified_by, created_by, updated_by, deleted_at, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7,
+                 $8, $9, $10, $11, $12,
+                 $13, $14, $15,
+                 1, $16::jsonb, $17::jsonb, $18, $19, $20, NULL, $21, $21)
+         RETURNING id, bank_bin, bank_code, bank_name, short_name, logo_url, provider,
+                   provider_supported, verified_at, source, enabled, supports_withdrawal, supports_auto_renew,
+                   display_order, note, existing_mandate_policy, version, audit_metadata, audit_trail,
+                   verified_by, created_by, updated_by, deleted_at, created_at, updated_at`,
+        [
+          params.bankBin,
+          params.bankCode,
+          params.bankName,
+          params.shortName,
+          params.logoUrl,
+          params.provider,
+          params.providerSupported,
+          params.verifiedAt,
+          params.source,
+          params.enabled,
+          supportsWithdrawal,
+          supportsAutoRenew,
+          params.displayOrder,
+          params.note,
+          params.existingMandatePolicy,
+          JSON.stringify(params.auditMetadata),
+          JSON.stringify(params.auditTrail),
+          params.verifiedBy,
+          params.createdBy,
+          params.updatedBy,
+          params.now,
+        ],
+      );
+      return {
+        ...rows[0],
+        bank_bin: String(rows[0].bank_bin),
+      };
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      const rows: SupportedBankRow[] = await manager.query(
+        `INSERT INTO supported_bank
+           (bank_bin, bank_code, bank_name, short_name, logo_url, provider, provider_supported,
+            verified_at, source, enabled, display_order, note, existing_mandate_policy,
+            version, audit_metadata, audit_trail, verified_by, created_by, updated_by, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7,
+                 $8, $9, $10, $11, $12, $13,
+                 1, $14::jsonb, $15::jsonb, $16, $17, $18, $19, $19)
+         RETURNING id, bank_bin, bank_code, bank_name, short_name, logo_url, provider,
+                   provider_supported, verified_at, source, enabled, display_order, note,
+                   existing_mandate_policy, version, audit_metadata, audit_trail,
+                   verified_by, created_by, updated_by, created_at, updated_at`,
+        [
+          params.bankBin,
+          params.bankCode,
+          params.bankName,
+          params.shortName,
+          params.logoUrl,
+          params.provider,
+          params.providerSupported,
+          params.verifiedAt,
+          params.source,
+          params.enabled,
+          params.displayOrder,
+          params.note,
+          params.existingMandatePolicy,
+          JSON.stringify(params.auditMetadata),
+          JSON.stringify(params.auditTrail),
+          params.verifiedBy,
+          params.createdBy,
+          params.updatedBy,
+          params.now,
+        ],
+      );
+      return {
+        ...rows[0],
+        bank_bin: String(rows[0].bank_bin),
+        supports_withdrawal: supportsWithdrawal,
+        supports_auto_renew: supportsAutoRenew,
+        deleted_at: null,
+      };
+    }
   }
 
   /**
@@ -1988,6 +2232,9 @@ export class SubscriptionRepository {
       verifiedAt: Date | null;
       source: string;
       enabled: boolean;
+      supportsWithdrawal?: boolean;
+      supportsAutoRenew?: boolean;
+      deletedAt?: Date | null;
       displayOrder: number;
       note: string | null;
       existingMandatePolicy: string;
@@ -1998,56 +2245,222 @@ export class SubscriptionRepository {
       now: Date;
     },
   ): Promise<SupportedBankRow | null> {
-    const rows: SupportedBankRow[] = await manager.query(
-      `UPDATE supported_bank
-          SET bank_code = $3,
-              bank_name = $4,
-              short_name = $5,
-              logo_url = $6,
-              provider = $7,
-              provider_supported = $8,
-              verified_at = $9,
-              source = $10,
-              enabled = $11,
-              display_order = $12,
-              note = $13,
-              existing_mandate_policy = $14,
-              audit_metadata = $15::jsonb,
-              audit_trail = $16::jsonb,
-              verified_by = $17,
-              updated_by = $18,
-              version = version + 1,
-              updated_at = $19
-        WHERE id = $1
-          AND version = $2
-        RETURNING id, bank_bin, bank_code, bank_name, short_name, logo_url, provider,
-                  provider_supported, verified_at, source, enabled, display_order, note,
-                  existing_mandate_policy, version, audit_metadata, audit_trail,
-                  verified_by, created_by, updated_by, created_at, updated_at`,
-      [
-        params.id,
-        params.expectedVersion,
-        params.bankCode,
-        params.bankName,
-        params.shortName,
-        params.logoUrl,
-        params.provider,
-        params.providerSupported,
-        params.verifiedAt,
-        params.source,
-        params.enabled,
-        params.displayOrder,
-        params.note,
-        params.existingMandatePolicy,
-        JSON.stringify(params.auditMetadata),
-        JSON.stringify(params.auditTrail),
-        params.verifiedBy,
-        params.updatedBy,
-        params.now,
-      ],
+    const supportsWithdrawal = params.supportsWithdrawal ?? true;
+    const supportsAutoRenew =
+      params.supportsAutoRenew ??
+      Boolean(params.providerSupported && params.verifiedAt);
+    const deletedAt = params.deletedAt === undefined ? null : params.deletedAt;
+
+    try {
+      const rows = unwrapReturningRows<SupportedBankRow>(
+        await manager.query(
+          `UPDATE supported_bank
+            SET bank_code = $3,
+                bank_name = $4,
+                short_name = $5,
+                logo_url = $6,
+                provider = $7,
+                provider_supported = $8,
+                verified_at = $9,
+                source = $10,
+                enabled = $11,
+                supports_withdrawal = $12,
+                supports_auto_renew = $13,
+                display_order = $14,
+                note = $15,
+                existing_mandate_policy = $16,
+                audit_metadata = $17::jsonb,
+                audit_trail = $18::jsonb,
+                verified_by = $19,
+                updated_by = $20,
+                deleted_at = $21,
+                version = version + 1,
+                updated_at = $22
+          WHERE id = $1
+            AND version = $2
+          RETURNING id, bank_bin, bank_code, bank_name, short_name, logo_url, provider,
+                    provider_supported, verified_at, source, enabled, supports_withdrawal, supports_auto_renew,
+                    display_order, note, existing_mandate_policy, version, audit_metadata, audit_trail,
+                    verified_by, created_by, updated_by, deleted_at, created_at, updated_at`,
+          [
+            params.id,
+            params.expectedVersion,
+            params.bankCode,
+            params.bankName,
+            params.shortName,
+            params.logoUrl,
+            params.provider,
+            params.providerSupported,
+            params.verifiedAt,
+            params.source,
+            params.enabled,
+            supportsWithdrawal,
+            supportsAutoRenew,
+            params.displayOrder,
+            params.note,
+            params.existingMandatePolicy,
+            JSON.stringify(params.auditMetadata),
+            JSON.stringify(params.auditTrail),
+            params.verifiedBy,
+            params.updatedBy,
+            deletedAt,
+            params.now,
+          ],
+        ),
+      );
+      const updated = rows[0];
+      return updated
+        ? { ...updated, bank_bin: String(updated.bank_bin) }
+        : null;
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      const rows = unwrapReturningRows<SupportedBankRow>(
+        await manager.query(
+          `UPDATE supported_bank
+            SET bank_code = $3,
+                bank_name = $4,
+                short_name = $5,
+                logo_url = $6,
+                provider = $7,
+                provider_supported = $8,
+                verified_at = $9,
+                source = $10,
+                enabled = $11,
+                display_order = $12,
+                note = $13,
+                existing_mandate_policy = $14,
+                audit_metadata = $15::jsonb,
+                audit_trail = $16::jsonb,
+                verified_by = $17,
+                updated_by = $18,
+                version = version + 1,
+                updated_at = $19
+          WHERE id = $1
+            AND version = $2
+          RETURNING id, bank_bin, bank_code, bank_name, short_name, logo_url, provider,
+                    provider_supported, verified_at, source, enabled, display_order, note,
+                    existing_mandate_policy, version, audit_metadata, audit_trail,
+                    verified_by, created_by, updated_by, created_at, updated_at`,
+          [
+            params.id,
+            params.expectedVersion,
+            params.bankCode,
+            params.bankName,
+            params.shortName,
+            params.logoUrl,
+            params.provider,
+            params.providerSupported,
+            params.verifiedAt,
+            params.source,
+            params.enabled,
+            params.displayOrder,
+            params.note,
+            params.existingMandatePolicy,
+            JSON.stringify(params.auditMetadata),
+            JSON.stringify(params.auditTrail),
+            params.verifiedBy,
+            params.updatedBy,
+            params.now,
+          ],
+        ),
+      );
+      const updated = rows[0];
+      return updated
+        ? {
+            ...updated,
+            bank_bin: String(updated.bank_bin),
+            supports_withdrawal: supportsWithdrawal,
+            supports_auto_renew: supportsAutoRenew,
+            deleted_at: deletedAt,
+          }
+        : null;
+    }
+  }
+
+  /**
+   * Đếm số bản ghi liên kết với ngân hàng (`direct_debit_mandate`, `user_bank_account`, `coin_withdrawal_request`)
+   * trước khi quyết định hard-delete hay soft-delete (`deleted_at = now(), enabled = false`).
+   */
+  async countSupportedBankReferences(
+    manager: EntityManager,
+    bankBin: string,
+    bankCode: string,
+  ): Promise<{
+    linkedMandateCount: number;
+    linkedUserBankAccountCount: number;
+    linkedWithdrawalCount: number;
+  }> {
+    const normalizedCode = bankCode.trim().toUpperCase();
+    let linkedMandateCount = 0;
+    let linkedUserBankAccountCount = 0;
+    let linkedWithdrawalCount = 0;
+
+    try {
+      const mandateRows: Array<{ cnt: number | string }> = await manager.query(
+        `SELECT COUNT(*)::int AS cnt
+           FROM direct_debit_mandate
+          WHERE bank_bin = $1`,
+        [bankBin],
+      );
+      linkedMandateCount = Number(mandateRows[0]?.cnt ?? 0);
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42P01') {
+        throw error;
+      }
+      linkedMandateCount = [
+        ...this.fallbackDirectDebitMandates.values(),
+      ].filter((m) => String(m.bank_bin) === bankBin).length;
+    }
+
+    try {
+      const accountRows: Array<{ cnt: number | string }> = await manager.query(
+        `SELECT COUNT(*)::int AS cnt
+           FROM user_bank_account
+          WHERE bank_bin = $1 OR UPPER(btrim(bank_code)) = $2`,
+        [bankBin, normalizedCode],
+      );
+      linkedUserBankAccountCount = Number(accountRows[0]?.cnt ?? 0);
+    } catch (error: unknown) {
+      const code = pgErrorCode(error);
+      if (code !== '42P01' && code !== '42703') {
+        throw error;
+      }
+    }
+
+    try {
+      const wdRows: Array<{ cnt: number | string }> = await manager.query(
+        `SELECT COUNT(*)::int AS cnt
+           FROM coin_withdrawal_request
+          WHERE bank_account_snapshot->>'bankBin' = $1
+             OR UPPER(COALESCE(bank_account_snapshot->>'bankCode', '')) = $2`,
+        [bankBin, normalizedCode],
+      );
+      linkedWithdrawalCount = Number(wdRows[0]?.cnt ?? 0);
+    } catch (error: unknown) {
+      const code = pgErrorCode(error);
+      if (code !== '42P01' && code !== '42703') {
+        throw error;
+      }
+    }
+
+    return {
+      linkedMandateCount,
+      linkedUserBankAccountCount,
+      linkedWithdrawalCount,
+    };
+  }
+
+  async hardDeleteSupportedBank(
+    manager: EntityManager,
+    id: number,
+  ): Promise<void> {
+    await manager.query(
+      `DELETE FROM supported_bank
+        WHERE id = $1`,
+      [id],
     );
-    const updated = rows[0];
-    return updated ? { ...updated, bank_bin: String(updated.bank_bin) } : null;
   }
 
   /**
@@ -2546,8 +2959,9 @@ export class SubscriptionRepository {
     };
 
     try {
-      const rows: DirectDebitMandateRow[] = await manager.query(
-        `UPDATE direct_debit_mandate
+      const rows = unwrapReturningRows<DirectDebitMandateRow>(
+        await manager.query(
+          `UPDATE direct_debit_mandate
             SET subscription_id = $2,
                 encrypted_token_ref = $3,
                 masked_account = $4,
@@ -2574,26 +2988,27 @@ export class SubscriptionRepository {
                     requires_reconciliation, last_reconciliation_error,
                     activated_at, revoked_at, revoke_reason, expires_at,
                     audit_metadata, created_at, updated_at`,
-        [
-          mandateId,
-          merged.subscription_id,
-          merged.encrypted_token_ref,
-          merged.masked_account,
-          merged.account_holder_name,
-          merged.authorization_url,
-          merged.status,
-          merged.activation_source,
-          merged.requires_account_confirmation_per_charge,
-          merged.charge_confirmation_state,
-          merged.requires_reconciliation,
-          merged.last_reconciliation_error,
-          merged.activated_at,
-          merged.revoked_at,
-          merged.revoke_reason,
-          merged.expires_at,
-          JSON.stringify(merged.audit_metadata ?? {}),
-          now,
-        ],
+          [
+            mandateId,
+            merged.subscription_id,
+            merged.encrypted_token_ref,
+            merged.masked_account,
+            merged.account_holder_name,
+            merged.authorization_url,
+            merged.status,
+            merged.activation_source,
+            merged.requires_account_confirmation_per_charge,
+            merged.charge_confirmation_state,
+            merged.requires_reconciliation,
+            merged.last_reconciliation_error,
+            merged.activated_at,
+            merged.revoked_at,
+            merged.revoke_reason,
+            merged.expires_at,
+            JSON.stringify(merged.audit_metadata ?? {}),
+            now,
+          ],
+        ),
       );
       return rows[0] ? this.normalizeMandateRow(rows[0]) : merged;
     } catch (error: unknown) {
@@ -2948,8 +3363,9 @@ export class SubscriptionRepository {
   ): Promise<SubscriptionRenewalAttemptRow | null> {
     const now = patch.updatedAt ?? new Date();
     try {
-      const rows: SubscriptionRenewalAttemptRow[] = await manager.query(
-        `UPDATE subscription_renewal_attempt
+      const rows = unwrapReturningRows<SubscriptionRenewalAttemptRow>(
+        await manager.query(
+          `UPDATE subscription_renewal_attempt
             SET provider_tx_id = COALESCE($2, provider_tx_id),
                 payment_transaction_id = COALESCE($3, payment_transaction_id),
                 status = COALESCE($4, status),
@@ -2966,19 +3382,20 @@ export class SubscriptionRepository {
                     amount, currency, price_snapshot, status, failure_code, failure_message,
                     worker_id, lease_until, next_retry_at, period_start_at, period_end_at,
                     completed_at, created_at, updated_at`,
-        [
-          attemptId,
-          patch.providerTxId ?? null,
-          patch.paymentTransactionId ?? null,
-          patch.status ?? null,
-          patch.failureCode ?? null,
-          patch.failureMessage ?? null,
-          patch.workerId ?? null,
-          patch.leaseUntil ?? null,
-          patch.nextRetryAt ?? null,
-          patch.completedAt ?? null,
-          now,
-        ],
+          [
+            attemptId,
+            patch.providerTxId ?? null,
+            patch.paymentTransactionId ?? null,
+            patch.status ?? null,
+            patch.failureCode ?? null,
+            patch.failureMessage ?? null,
+            patch.workerId ?? null,
+            patch.leaseUntil ?? null,
+            patch.nextRetryAt ?? null,
+            patch.completedAt ?? null,
+            now,
+          ],
+        ),
       );
       return rows[0] ? this.normalizeRenewalAttemptRow(rows[0]) : null;
     } catch (error: unknown) {
@@ -3415,8 +3832,9 @@ export class SubscriptionRepository {
       now: Date;
     },
   ): Promise<PlanRow | null> {
-    const rows: PlanRow[] = await manager.query(
-      `UPDATE subscription_plan
+    const rows = unwrapReturningRows<PlanRow>(
+      await manager.query(
+        `UPDATE subscription_plan
           SET tier = $3,
               name = $4,
               description = $5,
@@ -3437,22 +3855,23 @@ export class SubscriptionRepository {
                   trial_days, features, is_active, effective_at,
                   created_by_admin_id, updated_by_admin_id, audit_trail,
                   version, deleted_at, created_at, updated_at`,
-      [
-        params.id,
-        params.expectedVersion,
-        params.tier,
-        params.name,
-        params.description,
-        params.priceVnd,
-        params.billingCycleDays,
-        params.trialDays,
-        JSON.stringify(params.features),
-        params.isActive,
-        params.effectiveAt,
-        params.updatedByAdminId,
-        JSON.stringify(params.auditTrail),
-        params.now,
-      ],
+        [
+          params.id,
+          params.expectedVersion,
+          params.tier,
+          params.name,
+          params.description,
+          params.priceVnd,
+          params.billingCycleDays,
+          params.trialDays,
+          JSON.stringify(params.features),
+          params.isActive,
+          params.effectiveAt,
+          params.updatedByAdminId,
+          JSON.stringify(params.auditTrail),
+          params.now,
+        ],
+      ),
     );
     return rows[0] ?? null;
   }

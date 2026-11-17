@@ -6,6 +6,7 @@ import { BillingHealthController } from './billing-health.controller';
 import { BillingHttpModule } from './common/http/billing-http.module';
 import { enableExpressRawBodyCapture } from './common/http/raw-body.util';
 import appConfig from './config/app.config';
+import cloudinaryConfig from './config/cloudinary.config';
 import databaseConfig from './config/database.config';
 import securityConfig from './config/security.config';
 import tingeeConfig from './config/tingee.config';
@@ -30,7 +31,13 @@ import { WalletModule } from './modules/wallet/wallet.module';
     ConfigModule.forRoot({
       isGlobal: true,
       cache: true,
-      load: [appConfig, databaseConfig, securityConfig, tingeeConfig],
+      load: [
+        appConfig,
+        databaseConfig,
+        securityConfig,
+        tingeeConfig,
+        cloudinaryConfig,
+      ],
     }),
     TypeOrmModule.forRootAsync({
       useClass: BillingTypeOrmConfigService,

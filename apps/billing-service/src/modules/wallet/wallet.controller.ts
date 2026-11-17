@@ -54,6 +54,7 @@ import {
   ListUserBankAccountsQueryDto,
   UserBankAccountItemDto,
   UserBankAccountListResponseDto,
+  WalletSupportedBankListResponseDto,
 } from './dto/bank-account.dto';
 import {
   CreateWithdrawalRequestDto,
@@ -431,6 +432,17 @@ export class WalletController {
     );
   }
 
+  @Get('bank-accounts/supported-banks')
+  @UserAuth({ allowAdmin: true })
+  @ApiOperation({
+    summary:
+      'M10: Xem danh sách ngân hàng được Admin cấu hình cho phép khách hàng liên kết tài khoản thụ hưởng',
+  })
+  @ApiOkResponse({ type: WalletSupportedBankListResponseDto })
+  listSupportedBanksForUserBankAccount(): Promise<WalletSupportedBankListResponseDto> {
+    return this.walletService.listSupportedBanksForUserBankAccount();
+  }
+
   @Get('bank-accounts')
   @UserAuth({
     ownership: [{ in: 'query', field: 'userId' }],
@@ -472,13 +484,13 @@ export class WalletController {
   })
   @ApiOperation({
     summary:
-      'M10: Thêm tài khoản ngân hàng thụ hưởng (mã hóa AES-256-GCM at-rest, kiểm tra chuỗi bankBIN, giới hạn số lượng/user, chống trùng lặp và chỉ trả maskedAccount)',
+      'M10: Thêm tài khoản ngân hàng thụ hưởng (đối chiếu ngân hàng Admin cấu hình supported_bank, mã hóa AES-256-GCM at-rest, kiểm tra chuỗi bankBIN, giới hạn số lượng/user, chỉ trả maskedAccount)',
   })
   @ApiOkResponse({ type: UserBankAccountItemDto })
   @ApiResponse({
     status: 400,
     description:
-      'INVALID_BANK_BIN, INVALID_BANK_NAME, INVALID_BANK_ACCOUNT_NAME, INVALID_BANK_ACCOUNT_NUMBER hoặc CLIENT_BANK_ACCOUNT_OVERRIDE_FORBIDDEN',
+      'UNSUPPORTED_USER_BANK_BIN, INVALID_BANK_BIN, INVALID_BANK_NAME, INVALID_BANK_ACCOUNT_NAME, INVALID_BANK_ACCOUNT_NUMBER hoặc CLIENT_BANK_ACCOUNT_OVERRIDE_FORBIDDEN',
   })
   @ApiResponse({
     status: 403,

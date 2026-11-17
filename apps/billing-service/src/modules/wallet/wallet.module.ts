@@ -1,25 +1,32 @@
 import { Module } from '@nestjs/common';
 import { BillingAuthModule } from '../../common/auth/billing-auth.module';
+import { PaymentAdaptersModule } from '../payments/adapters/payment-adapters.module';
 import { AdminCoinGovernanceController } from './admin-coin-governance.controller';
 import { AdminLuckySpinController } from './admin-lucky-spin.controller';
 import { AdminRewardVideoController } from './admin-reward-video.controller';
 import { AdminVoucherController } from './admin-voucher.controller';
 import { AdminWithdrawalController } from './admin-withdrawal.controller';
+import {
+  CLOUDINARY_HTTP_TRANSPORT,
+  FetchCloudinaryHttpTransport,
+} from './cloudinary/cloudinary-http.transport';
+import { CloudinaryVideoService } from './cloudinary/cloudinary-video.service';
 import { CoinLedgerService } from './coin-ledger.service';
 import { RecipientCompletedConsumerAdapter } from './recipient-completed-consumer.adapter';
 import { ReferralController } from './referral.controller';
 import { RewardVideoController } from './reward-video.controller';
+import { TingeePayoutWebhookController } from './tingee-payout-webhook.controller';
 import { VoucherController } from './voucher.controller';
 import { WalletController } from './wallet.controller';
 import { WalletRepository } from './wallet.repository';
 import { WalletService } from './wallet.service';
 
 /**
- * M10: ví Gift Coin (billing_db), điểm danh, trừ/hoàn Coin (SERVICE), sự kiện nội bộ, quản trị/nhận thưởng video, chương trình giới thiệu, rút tiền và voucher.
+ * M10: ví Gift Coin (billing_db), điểm danh, trừ/hoàn Coin (SERVICE), sự kiện nội bộ, quản trị/nhận thưởng video, chương trình giới thiệu, rút tiền (kèm chi hộ tự động Tingee Direct Link) và voucher.
  * CoinLedgerService và RecipientCompletedConsumerAdapter được export để các module/consumer khác dùng chung.
  */
 @Module({
-  imports: [BillingAuthModule],
+  imports: [BillingAuthModule, PaymentAdaptersModule],
   controllers: [
     WalletController,
     AdminCoinGovernanceController,
@@ -30,17 +37,24 @@ import { WalletService } from './wallet.service';
     VoucherController,
     RewardVideoController,
     ReferralController,
+    TingeePayoutWebhookController,
   ],
   providers: [
     WalletService,
     CoinLedgerService,
     WalletRepository,
     RecipientCompletedConsumerAdapter,
+    {
+      provide: CLOUDINARY_HTTP_TRANSPORT,
+      useClass: FetchCloudinaryHttpTransport,
+    },
+    CloudinaryVideoService,
   ],
   exports: [
     WalletService,
     CoinLedgerService,
     RecipientCompletedConsumerAdapter,
+    CloudinaryVideoService,
   ],
 })
 export class WalletModule {}

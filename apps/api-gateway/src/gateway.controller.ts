@@ -21,6 +21,22 @@ interface RouteTarget {
   requiresJwt: boolean;
 }
 
+type GatewayRequest = Request & { rawBody?: Buffer | string };
+
+/**
+ * Danh sách trắng header kỹ thuật được phép chuyển tiếp qua API Gateway
+ * (tuyệt đối KHÔNG chuyển tiếp `x-user-id`, `x-user-role`, `x-internal-service-*`, `x-legacy-mock-webhook` từ bên ngoài).
+ */
+const SAFE_PASSTHROUGH_HEADERS = [
+  'webhook-type',
+  'x-signature',
+  'x-request-timestamp',
+  'x-client-id',
+  'x-request-id',
+  'idempotency-key',
+  'x-idempotency-key',
+] as const;
+
 @ApiTags('API Gateway (Routing, JWT Policy & Health)')
 @Controller()
 export class GatewayController {
@@ -121,6 +137,34 @@ export class GatewayController {
       defaultBaseUrl: 'http://localhost:3005',
       requiresJwt: false,
     },
+    {
+      prefix: '/api/v1/videos',
+      serviceName: 'billing-service',
+      baseUrlEnv: 'BILLING_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3005',
+      requiresJwt: false,
+    },
+    {
+      prefix: '/api/v1/referrals',
+      serviceName: 'billing-service',
+      baseUrlEnv: 'BILLING_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3005',
+      requiresJwt: false,
+    },
+    {
+      prefix: '/api/v1/vouchers',
+      serviceName: 'billing-service',
+      baseUrlEnv: 'BILLING_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3005',
+      requiresJwt: false,
+    },
+    {
+      prefix: '/api/v1/admin',
+      serviceName: 'billing-service',
+      baseUrlEnv: 'BILLING_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3005',
+      requiresJwt: true,
+    },
   ];
 
   constructor(
@@ -207,7 +251,7 @@ export class GatewayController {
     summary:
       'Reverse Proxy chuyển tiếp mọi request /api/v1/* tới đúng Microservice đích',
   })
-  async proxyRequest(@Req() req: Request, @Res() res: Response) {
+  async proxyRequest(@Req() req: GatewayRequest, @Res() res: Response) {
     // 1. Chính sách Rate Limit tại Gateway
     this.enforceRateLimitPolicy(req.ip ?? 'unknown');
 
@@ -222,11 +266,24 @@ export class GatewayController {
       return;
     }
 
-    // 2. Chính sách xác thực JWT tại API Gateway (+0.25đ điểm cộng)
+    // 2. Chính sách xác thực JWT tại API Gateway (+0.25đ điểm cộng) & bảo toàn header chữ ký Webhook
     const forwardHeaders: Record<string, string> = {};
+    for (const headerName of SAFE_PASSTHROUGH_HEADERS) {
+      const headerVal = req.headers[headerName];
+      if (typeof headerVal === 'string' && headerVal.trim() !== '') {
+        forwardHeaders[headerName] = headerVal;
+      } else if (Array.isArray(headerVal) && headerVal.length > 0) {
+        forwardHeaders[headerName] = headerVal[0];
+      }
+    }
+
     const authHeader = req.headers.authorization;
     const enforceJwt =
       matched.requiresJwt || process.env.GATEWAY_ENFORCE_JWT === 'true';
+    const isWebhookPath =
+      fullPath === '/api/v1/payments/webhook' ||
+      fullPath.startsWith('/api/v1/payments/tingee/') ||
+      fullPath.startsWith('/api/v1/wallet/tingee/');
 
     if (authHeader?.startsWith('Bearer ')) {
       const token = authHeader.slice(7).trim();
@@ -251,6 +308,9 @@ export class GatewayController {
               'JWT Token không hợp lệ hoặc đã hết hạn (chặn tại API Gateway).',
           });
         }
+        if (isWebhookPath) {
+          forwardHeaders['authorization'] = authHeader;
+        }
       }
     } else if (enforceJwt) {
       throw new UnauthorizedException({
@@ -272,12 +332,18 @@ export class GatewayController {
         | 'PATCH'
         | 'DELETE';
       const hasBody = ['POST', 'PUT', 'PATCH'].includes(method);
+      const rawBody =
+        hasBody &&
+        (Buffer.isBuffer(req.rawBody) || typeof req.rawBody === 'string')
+          ? req.rawBody
+          : undefined;
 
       const result = await this.resilientHttp.request({
         serviceName: matched.serviceName,
         url: targetUrl,
         method,
         body: hasBody ? req.body : undefined,
+        rawBody,
         headers: forwardHeaders,
         timeoutMs: Number(process.env.HTTP_TIMEOUT_MS ?? 3000),
         maxRetries: method === 'GET' ? 2 : 1,

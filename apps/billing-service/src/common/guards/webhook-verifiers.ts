@@ -1,14 +1,18 @@
-import { createHash, createHmac } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { TingeeSecret } from '../../config/tingee-config.type';
 import {
+  computeTingeeUrlValidationToken,
   formatTingeeRequestTimestamp,
   verifyTingeeSignature,
 } from '../../modules/tingee/tingee-signer';
-import { constantTimeEqualDigest, constantTimeEqualString } from './guard.util';
+import {
+  TINGEE_WEBHOOK_TYPE_URL_VALIDATION,
+  TingeeUrlValidationResponse,
+} from '../../modules/tingee/tingee.types';
+import { constantTimeEqualString } from './guard.util';
 
 /**
- * Bộ xác minh chữ ký webhook theo từng provider. KHÔNG dùng JWT.
- * Định dạng dựa trên tài liệu công khai của provider; cần xác nhận lại bằng sandbox/UAT (credential chưa có).
+ * Bộ xác minh chữ ký webhook chuẩn Tingee Open API (`HMAC-SHA512`). KHÔNG dùng JWT.
  */
 
 export type WebhookVerifyFailure =
@@ -79,143 +83,6 @@ export function sha256Hex(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
-/**
- * SePay: header `Authorization: Apikey <API_KEY>` (kiểu chứng thực API Key của SePay webhook).
- * Lưu ý: API key không ký nội dung body => chống replay dựa vào cửa sổ thời gian + dedupe theo `id` giao dịch.
- */
-export function verifySepayWebhook(
-  authorizationHeader: string | undefined,
-  body: unknown,
-  apiKeyDigest: Buffer | null,
-  rawBodyText?: string | null,
-): WebhookVerifyResult {
-  if (!apiKeyDigest) {
-    return { ok: false, reason: 'WEBHOOK_PROVIDER_NOT_CONFIGURED' };
-  }
-  const match = authorizationHeader
-    ? /^Apikey (\S+)$/.exec(authorizationHeader.trim())
-    : null;
-  if (!match) {
-    return { ok: false, reason: 'WEBHOOK_SIGNATURE_MISSING' };
-  }
-  if (!constantTimeEqualDigest(match[1], apiKeyDigest)) {
-    return { ok: false, reason: 'WEBHOOK_SIGNATURE_INVALID' };
-  }
-  const payload = asRecord(body);
-  if (!payload) {
-    return { ok: false, reason: 'WEBHOOK_PAYLOAD_INVALID' };
-  }
-  const timestamp = parseVietnamDateTime(payload.transactionDate);
-  if (!timestamp) {
-    return { ok: false, reason: 'WEBHOOK_TIMESTAMP_MISSING' };
-  }
-  const id = payload.id;
-  const serialized = rawBodyText ?? JSON.stringify(payload);
-  return {
-    ok: true,
-    eventId:
-      typeof id === 'number' || typeof id === 'string' ? String(id) : null,
-    providerTimestamp: timestamp,
-    rawBodyText: serialized,
-    payloadHash: sha256Hex(serialized),
-  };
-}
-
-function sortObjectByKey(value: unknown): unknown {
-  const record = asRecord(value);
-  if (!record) {
-    return value;
-  }
-  return Object.keys(record)
-    .sort()
-    .reduce<Record<string, unknown>>((acc, key) => {
-      acc[key] = record[key];
-      return acc;
-    }, {});
-}
-
-/**
- * Chuỗi ký PayOS: các khoá của `data` sắp xếp theo alphabet, nối `key=value` bằng `&`;
- * null/undefined/"null"/"undefined" => chuỗi rỗng; mảng => JSON của các phần tử đã sắp xếp khoá.
- */
-export function buildPayosSignaturePayload(
-  data: Record<string, unknown>,
-): string {
-  return Object.keys(data)
-    .sort()
-    .filter((key) => data[key] !== undefined)
-    .map((key) => {
-      let value: unknown = data[key];
-      if (Array.isArray(value)) {
-        value = JSON.stringify(value.map((item) => sortObjectByKey(item)));
-      }
-      if (
-        value === null ||
-        value === undefined ||
-        value === 'undefined' ||
-        value === 'null'
-      ) {
-        value = '';
-      }
-      return `${key}=${String(value)}`;
-    })
-    .join('&');
-}
-
-export function computePayosSignature(
-  data: Record<string, unknown>,
-  checksumKey: string,
-): string {
-  return createHmac('sha256', checksumKey)
-    .update(buildPayosSignaturePayload(data), 'utf8')
-    .digest('hex');
-}
-
-/** PayOS: body `{ code, desc, success, data, signature }`, signature = HMAC-SHA256(checksumKey, data). */
-export function verifyPayosWebhook(
-  body: unknown,
-  checksumKey: string | null,
-  rawBodyText?: string | null,
-): WebhookVerifyResult {
-  if (!checksumKey) {
-    return { ok: false, reason: 'WEBHOOK_PROVIDER_NOT_CONFIGURED' };
-  }
-  const payload = asRecord(body);
-  const data = payload ? asRecord(payload.data) : null;
-  const signature = payload?.signature;
-  if (
-    !payload ||
-    !data ||
-    typeof signature !== 'string' ||
-    signature.length === 0
-  ) {
-    return { ok: false, reason: 'WEBHOOK_SIGNATURE_MISSING' };
-  }
-  const expected = computePayosSignature(data, checksumKey);
-  if (!constantTimeEqualString(signature.toLowerCase(), expected)) {
-    return { ok: false, reason: 'WEBHOOK_SIGNATURE_INVALID' };
-  }
-  const timestamp = parseVietnamDateTime(data.transactionDateTime);
-  if (!timestamp) {
-    return { ok: false, reason: 'WEBHOOK_TIMESTAMP_MISSING' };
-  }
-  const orderCode = data.orderCode;
-  const reference = data.reference;
-  const eventId =
-    (typeof orderCode === 'number' || typeof orderCode === 'string') &&
-    typeof reference === 'string'
-      ? `${String(orderCode)}:${reference}`
-      : null;
-  const serialized = rawBodyText ?? JSON.stringify(payload);
-  return {
-    ok: true,
-    eventId,
-    providerTimestamp: timestamp,
-    rawBodyText: serialized,
-    payloadHash: sha256Hex(serialized),
-  };
-}
-
 export interface TingeeWebhookVerifyConfig {
   configured: boolean;
   clientId: string | null;
@@ -226,6 +93,7 @@ export interface TingeeWebhookHeaders {
   signature?: string;
   timestamp?: string;
   clientId?: string;
+  requestId?: string;
 }
 
 function readOptionalString(
@@ -248,10 +116,12 @@ function readOptionalString(
 }
 
 /**
- * Tingee Gateway Webhook:
+ * Tingee Webhook (`HMAC-SHA512`):
  * - Đọc trực tiếp `rawBodyText` để tính `HMAC-SHA512(secretToken, "${timestamp}:${rawBodyText}")`.
  * - So sánh chữ ký và `clientId`/`merchantId` bằng thuật toán constant-time.
  * - Kiểm tra `x-request-timestamp` định dạng `yyyyMMddHHmmssSSS` (UTC+7).
+ * - Trích xuất `eventId` ưu tiên từ header `x-request-id` (theo chuẩn IPN của Tingee),
+ *   sau đó fallback về `eventId` / `requestId` / `webhookId` / `transactionCode` trong payload.
  */
 export function verifyTingeeWebhook(
   headers: TingeeWebhookHeaders,
@@ -339,9 +209,23 @@ export function verifyTingeeWebhook(
     return { ok: false, reason: 'WEBHOOK_MERCHANT_MISMATCH' };
   }
 
+  const headerRequestId = headers.requestId?.trim() || null;
   const eventId =
-    readOptionalString(payload, 'eventId', 'requestId', 'webhookId') ??
-    readOptionalString(nestedData, 'eventId', 'requestId', 'webhookId');
+    headerRequestId ??
+    readOptionalString(
+      payload,
+      'eventId',
+      'requestId',
+      'webhookId',
+      'transactionCode',
+    ) ??
+    readOptionalString(
+      nestedData,
+      'eventId',
+      'requestId',
+      'webhookId',
+      'transactionCode',
+    );
 
   return {
     ok: true,
@@ -351,5 +235,196 @@ export function verifyTingeeWebhook(
     payloadHash: sha256Hex(rawBodyText),
     merchantId: config.clientId,
     parsedBody: payload,
+  };
+}
+
+/** Giới hạn kích thước body tối đa cho request `url-validation` theo tài liệu Tingee (16 KB). */
+export const TINGEE_URL_VALIDATION_MAX_BODY_BYTES = 16 * 1024;
+export const TINGEE_PLAIN_TOKEN_MAX_LENGTH = 512;
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
+
+export interface TingeeUrlValidationHeaders {
+  webhookType?: string;
+  queryPlainToken?: string;
+}
+
+export interface TingeeUrlValidationVerifyConfig {
+  secretToken: TingeeSecret | string | null;
+  verifyClientId?: string | null;
+}
+
+export type TingeeUrlValidationCheckResult =
+  | { isUrlValidation: false }
+  | {
+      isUrlValidation: true;
+      ok: true;
+      response: TingeeUrlValidationResponse;
+    }
+  | {
+      isUrlValidation: true;
+      ok: false;
+      reason: WebhookVerifyFailure;
+    };
+
+function hasUsableSecret(
+  secret: TingeeSecret | string | null | undefined,
+): secret is TingeeSecret | string {
+  if (!secret) {
+    return false;
+  }
+  if (typeof secret === 'string') {
+    return secret.trim().length > 0;
+  }
+  return secret.length > 0;
+}
+
+/**
+ * Xác thực challenge URL webhook Tingee (`webhook-type: url-validation` / `event: "url-validation"`):
+ * - Tính `encryptedToken = HMAC-SHA256(secretToken, plainToken)` dạng hex thường.
+ * - Fail-closed nếu chưa cấu hình Webhook Secret Token hoặc `plainToken` thiếu/sai định dạng.
+ * - Chỉ nhận diện đúng challenge `url-validation`; mọi webhook giao dịch tiếp tục đi qua `verifyTingeeWebhook` (`HMAC-SHA512`).
+ */
+export function verifyTingeeUrlValidation(
+  headers: TingeeUrlValidationHeaders,
+  rawBodyText: string | null,
+  body: unknown,
+  config: TingeeUrlValidationVerifyConfig | null | undefined,
+): TingeeUrlValidationCheckResult {
+  const rawWebhookType = headers.webhookType?.trim();
+  const normalizedWebhookType = rawWebhookType?.toLowerCase();
+  const hasUrlValidationHeader =
+    normalizedWebhookType === TINGEE_WEBHOOK_TYPE_URL_VALIDATION;
+
+  let payload: Record<string, unknown> | null = null;
+  const bodyRecord = asRecord(body);
+
+  if (rawBodyText !== null && rawBodyText.trim() !== '') {
+    let parsedRaw: unknown = null;
+    try {
+      parsedRaw = JSON.parse(rawBodyText);
+    } catch {
+      return hasUrlValidationHeader
+        ? {
+            isUrlValidation: true,
+            ok: false,
+            reason: 'WEBHOOK_PAYLOAD_INVALID',
+          }
+        : { isUrlValidation: false };
+    }
+    payload = asRecord(parsedRaw);
+    if (!payload) {
+      return hasUrlValidationHeader
+        ? {
+            isUrlValidation: true,
+            ok: false,
+            reason: 'WEBHOOK_PAYLOAD_INVALID',
+          }
+        : { isUrlValidation: false };
+    }
+  } else {
+    payload = bodyRecord;
+  }
+
+  const rawEvent = payload?.event;
+  const hasUrlValidationEvent =
+    typeof rawEvent === 'string' &&
+    rawEvent.trim() === TINGEE_WEBHOOK_TYPE_URL_VALIDATION;
+
+  if (!hasUrlValidationHeader && !hasUrlValidationEvent) {
+    return { isUrlValidation: false };
+  }
+
+  if (
+    rawWebhookType !== undefined &&
+    rawWebhookType !== '' &&
+    !hasUrlValidationHeader
+  ) {
+    return {
+      isUrlValidation: true,
+      ok: false,
+      reason: 'WEBHOOK_PAYLOAD_INVALID',
+    };
+  }
+
+  if (
+    payload !== null &&
+    payload.event !== undefined &&
+    payload.event !== TINGEE_WEBHOOK_TYPE_URL_VALIDATION
+  ) {
+    return {
+      isUrlValidation: true,
+      ok: false,
+      reason: 'WEBHOOK_PAYLOAD_INVALID',
+    };
+  }
+
+  if (
+    payload !== null &&
+    bodyRecord !== null &&
+    Object.keys(bodyRecord).length > 0 &&
+    JSON.stringify(bodyRecord) !== JSON.stringify(payload)
+  ) {
+    return {
+      isUrlValidation: true,
+      ok: false,
+      reason: 'WEBHOOK_PAYLOAD_INVALID',
+    };
+  }
+
+  const candidatePlainToken =
+    payload?.plainToken !== undefined
+      ? payload.plainToken
+      : hasUrlValidationHeader
+        ? headers.queryPlainToken
+        : undefined;
+
+  if (
+    typeof candidatePlainToken !== 'string' ||
+    candidatePlainToken.length === 0 ||
+    candidatePlainToken.length > TINGEE_PLAIN_TOKEN_MAX_LENGTH ||
+    candidatePlainToken.trim() !== candidatePlainToken ||
+    CONTROL_CHAR_PATTERN.test(candidatePlainToken)
+  ) {
+    return {
+      isUrlValidation: true,
+      ok: false,
+      reason: 'WEBHOOK_PAYLOAD_INVALID',
+    };
+  }
+
+  if (!config || !hasUsableSecret(config.secretToken)) {
+    return {
+      isUrlValidation: true,
+      ok: false,
+      reason: 'WEBHOOK_PROVIDER_NOT_CONFIGURED',
+    };
+  }
+
+  const expectedVerifyClientId = config.verifyClientId?.trim() || null;
+  const payloadClientId = readOptionalString(payload, 'clientId');
+  if (
+    expectedVerifyClientId !== null &&
+    payloadClientId !== null &&
+    !constantTimeEqualString(payloadClientId, expectedVerifyClientId)
+  ) {
+    return {
+      isUrlValidation: true,
+      ok: false,
+      reason: 'WEBHOOK_MERCHANT_MISMATCH',
+    };
+  }
+
+  const encryptedToken = computeTingeeUrlValidationToken(
+    config.secretToken,
+    candidatePlainToken,
+  );
+
+  return {
+    isUrlValidation: true,
+    ok: true,
+    response: {
+      plainToken: candidatePlainToken,
+      encryptedToken,
+    },
   };
 }

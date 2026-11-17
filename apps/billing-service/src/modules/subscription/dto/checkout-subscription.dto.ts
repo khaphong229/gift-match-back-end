@@ -43,9 +43,9 @@ export class CheckoutSubscriptionDto {
 
   @ApiPropertyOptional({
     enum: SUPPORTED_PAYMENT_PROVIDERS,
-    example: 'SEPAY',
+    example: 'TINGEE',
     description:
-      'Cổng thanh toán (SEPAY | PAYOS). Mặc định SEPAY nếu bỏ trống.',
+      'Cổng thanh toán độc quyền (TINGEE). Mặc định TINGEE nếu bỏ trống.',
   })
   @IsOptional()
   @IsString()
@@ -163,23 +163,64 @@ export class GetCheckoutOrderQueryDto {
 }
 
 export class CheckoutPaymentLinkDto {
-  @ApiProperty({ example: 'SEPAY' })
+  @ApiProperty({ example: 'TINGEE' })
   provider: SupportedPaymentProvider;
 
-  @ApiProperty({ example: 'sepay-uat-link-GM7123456' })
+  @ApiProperty({ example: 'tingee-uat-link-GM8K4P9X2A' })
   providerOrderRef: string;
 
   @ApiProperty({
-    example:
-      'https://img.vietqr.io/image/MB-0987654321-compact2.png?amount=49000&addInfo=GM7123456',
+    example: 'https://uat-checkout.tingee.vn/pay/GM8K4P9X2A',
   })
   checkoutUrl: string;
 
   @ApiProperty({
-    example:
-      'https://img.vietqr.io/image/MB-0987654321-compact2.png?amount=49000&addInfo=GM7123456',
+    example: 'https://uat-qr.tingee.vn/vietqr/GM8K4P9X2A.png',
   })
   qrCodeUrl: string;
+
+  @ApiPropertyOptional({
+    example: '00020101021238570010A000000727...',
+    nullable: true,
+    description: 'Chuỗi dữ liệu EMVCo Dynamic VietQR từ Tingee',
+  })
+  qrCode?: string | null;
+
+  @ApiPropertyOptional({
+    example: 'https://uat-qr.tingee.vn/vietqr/GM8K4P9X2A.png',
+    nullable: true,
+    description: 'Ảnh mã VietQR (HTTPS URL hoặc data:image/png;base64,...)',
+  })
+  qrCodeImage?: string | null;
+
+  @ApiPropertyOptional({
+    example: 'VQRGM8K4P9X2A',
+    nullable: true,
+    description: 'Tài khoản định danh VA VietQR động do Tingee sinh',
+  })
+  qrAccount?: string | null;
+
+  @ApiPropertyOptional({
+    example: 'MB',
+    nullable: true,
+    description: 'Mã ngân hàng thụ hưởng VietQR',
+  })
+  bankName?: string | null;
+
+  @ApiPropertyOptional({
+    example: 'GM8K4P9X2A',
+    nullable: true,
+    description: 'Mã tham chiếu định danh VietQR động (referenceLabelCode)',
+  })
+  referenceLabelCode?: string | null;
+
+  @ApiPropertyOptional({
+    example: 'GIFTMATCH PLUS GM8K4P9X2A',
+    nullable: true,
+    description:
+      'Nội dung chuyển khoản chuẩn hoá: tiền tố cố định + tên gói + mã đối soát chữ và số',
+  })
+  transferContent?: string | null;
 
   @ApiProperty({ example: '2026-11-08T06:15:00.000Z' })
   expiresAt: string;
@@ -189,7 +230,7 @@ export class CheckoutPaymentLinkDto {
 }
 
 export class DirectDebitAttemptDto {
-  @ApiProperty({ example: 'sepay-uat-dd-GM7123456-1' })
+  @ApiProperty({ example: 'tingee-uat-dd-GM8K4P9X2A-1' })
   attemptId: string;
 
   @ApiProperty({ example: '********7001' })
@@ -198,8 +239,8 @@ export class DirectDebitAttemptDto {
   @ApiProperty({ example: 1 })
   attemptNumber: number;
 
-  @ApiProperty({ enum: ['PENDING'], example: 'PENDING' })
-  status: 'PENDING';
+  @ApiProperty({ enum: ['PENDING', 'SUCCEEDED'], example: 'PENDING' })
+  status: 'PENDING' | 'SUCCEEDED';
 
   @ApiProperty({ example: false })
   autoRenew: boolean;
@@ -247,7 +288,7 @@ export class CheckoutSubscriptionResponseDto {
   @ApiProperty({ example: 'VND' })
   currency: 'VND';
 
-  @ApiProperty({ enum: SUPPORTED_PAYMENT_PROVIDERS, example: 'SEPAY' })
+  @ApiProperty({ enum: SUPPORTED_PAYMENT_PROVIDERS, example: 'TINGEE' })
   provider: string;
 
   @ApiProperty({ enum: CHECKOUT_PAYMENT_METHODS, example: 'BANK_TRANSFER' })
@@ -260,14 +301,42 @@ export class CheckoutSubscriptionResponseDto {
   status: 'PENDING' | 'PAID' | 'PAID_PENDING_SYNC';
 
   @ApiProperty({
-    example:
-      'https://img.vietqr.io/image/MB-0987654321-compact2.png?amount=49000&addInfo=GM7123456',
+    example: 'https://uat-qr.tingee.vn/vietqr/GM8K4P9X2A.png',
   })
   qrCodeUrl: string;
 
+  @ApiPropertyOptional({
+    example: '00020101021238570010A000000727...',
+    nullable: true,
+  })
+  qrCode?: string | null;
+
+  @ApiPropertyOptional({
+    example: 'https://uat-qr.tingee.vn/vietqr/GM8K4P9X2A.png',
+    nullable: true,
+  })
+  qrCodeImage?: string | null;
+
+  @ApiPropertyOptional({
+    example: 'VQRGM8K4P9X2A',
+    nullable: true,
+  })
+  qrAccount?: string | null;
+
+  @ApiPropertyOptional({
+    example: 'MB',
+    nullable: true,
+  })
+  bankName?: string | null;
+
+  @ApiPropertyOptional({
+    example: 'GIFTMATCH PLUS GM8K4P9X2A',
+    nullable: true,
+  })
+  transferContent?: string | null;
+
   @ApiProperty({
-    example:
-      'https://img.vietqr.io/image/MB-0987654321-compact2.png?amount=49000&addInfo=GM7123456',
+    example: 'https://uat-checkout.tingee.vn/pay/GM8K4P9X2A',
     nullable: true,
   })
   checkoutUrl: string | null;
@@ -348,7 +417,7 @@ export class CheckoutOrderDetailResponseDto {
   @ApiProperty({ enum: CHECKOUT_PAYMENT_METHODS, example: 'BANK_TRANSFER' })
   paymentMethod: CheckoutPaymentMethod;
 
-  @ApiProperty({ enum: SUPPORTED_PAYMENT_PROVIDERS, example: 'SEPAY' })
+  @ApiProperty({ enum: SUPPORTED_PAYMENT_PROVIDERS, example: 'TINGEE' })
   provider: string;
 
   @ApiProperty({ example: 'INITIAL' })
@@ -397,14 +466,18 @@ export class CheckoutOrderDetailResponseDto {
   autoRenewConsent: boolean;
 
   @ApiProperty({
-    example:
-      'https://img.vietqr.io/image/MB-0987654321-compact2.png?amount=49000&addInfo=GM7123456',
+    example: 'https://uat-qr.tingee.vn/vietqr/GM8K4P9X2A.png',
   })
   qrCodeUrl: string;
 
+  @ApiPropertyOptional({
+    example: 'GIFTMATCH PLUS GM8K4P9X2A',
+    nullable: true,
+  })
+  transferContent?: string | null;
+
   @ApiProperty({
-    example:
-      'https://img.vietqr.io/image/MB-0987654321-compact2.png?amount=49000&addInfo=GM7123456',
+    example: 'https://uat-checkout.tingee.vn/pay/GM8K4P9X2A',
     nullable: true,
   })
   checkoutUrl: string | null;

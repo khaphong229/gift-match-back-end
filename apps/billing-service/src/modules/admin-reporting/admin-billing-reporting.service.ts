@@ -29,6 +29,7 @@ import {
   ADMIN_REFERRALS_SORT_WHITELIST,
   ADMIN_SUBSCRIPTIONS_SORT_WHITELIST,
   ADMIN_WALLET_LEDGER_SORT_WHITELIST,
+  ADMIN_WALLETS_SORT_WHITELIST,
   AdminAuditCategory,
   AdminBillingAuditLogItemDto,
   AdminBillingAuditLogListResponseDto,
@@ -39,16 +40,20 @@ import {
   AdminListReferralsQueryDto,
   AdminListSubscriptionsQueryDto,
   AdminListWalletLedgerQueryDto,
+  AdminListWalletsQueryDto,
   AdminPaymentListItemDto,
   AdminPaymentListResponseDto,
   AdminReferralListItemDto,
   AdminReferralListResponseDto,
+  AdminReferralUserSummaryDto,
   AdminReportingPaginationMetaDto,
   AdminSubscriptionListItemDto,
   AdminSubscriptionListResponseDto,
   AdminSubscriptionMandateMaskedSummaryDto,
   AdminWalletLedgerItemDto,
   AdminWalletLedgerListResponseDto,
+  AdminWalletListResponseDto,
+  AdminWalletSummaryItemDto,
 } from './dto/admin-billing-reporting.dto';
 
 const CALENDAR_DATE_ONLY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -534,6 +539,7 @@ export class AdminBillingReportingService {
 
   async listAdminReferrals(
     query: AdminListReferralsQueryDto = {},
+    authorizationHeader?: string,
   ): Promise<AdminReferralListResponseDto> {
     const page = this.normalizePage(query.page);
     const limit = this.normalizeLimit(query.limit);
@@ -572,42 +578,71 @@ export class AdminBillingReportingService {
         },
       );
 
-    const items: AdminReferralListItemDto[] = rows.map((row) => ({
-      id: row.id,
-      referrerUserId: Number(row.referrer_user_id),
-      referredUserId: Number(row.referred_user_id),
-      referralCode: String(row.referral_code),
-      rewardStage: String(row.reward_stage),
-      status: String(row.status),
-      sourceService: String(row.source_service),
-      configVersion: Number(row.config_version ?? 1),
-      referrerCoinsRewarded: Math.max(
-        0,
-        Number(row.referrer_coins_rewarded ?? 0),
+    const uniqueUserIds = Array.from(
+      new Set(
+        rows
+          .flatMap((row) => [
+            Number(row.referrer_user_id),
+            Number(row.referred_user_id),
+          ])
+          .filter((id) => Number.isInteger(id) && id > 0),
       ),
-      refereeCoinsRewarded: Math.max(
-        0,
-        Number(row.referee_coins_rewarded ?? 0),
-      ),
-      referrerLedgerId:
-        row.referrer_ledger_id !== null && row.referrer_ledger_id !== undefined
-          ? String(row.referrer_ledger_id)
-          : null,
-      refereeLedgerId:
-        row.referee_ledger_id !== null && row.referee_ledger_id !== undefined
-          ? String(row.referee_ledger_id)
-          : null,
-      rewardSnapshot: row.reward_snapshot
-        ? redactAdminSensitiveData(row.reward_snapshot)
-        : {},
-      qualifiedAt: toIsoOrNull(row.qualified_at),
-      rewardedAt: toIsoOrNull(row.rewarded_at),
-      createdAt: toIsoOrNull(row.created_at) ?? new Date().toISOString(),
-      updatedAt:
-        toIsoOrNull(row.updated_at) ??
-        toIsoOrNull(row.created_at) ??
-        new Date().toISOString(),
-    }));
+    );
+    const userMap = await this.resolveReferralUsersViaHttp(
+      uniqueUserIds,
+      authorizationHeader,
+    );
+
+    const items: AdminReferralListItemDto[] = rows.map((row) => {
+      const referrerUserId = Number(row.referrer_user_id);
+      const referredUserId = Number(row.referred_user_id);
+      const referrerUser = userMap.get(referrerUserId) ?? null;
+      const referredUser = userMap.get(referredUserId) ?? null;
+
+      return {
+        id: row.id,
+        referrerUserId,
+        referredUserId,
+        referrerUser,
+        referredUser,
+        referrerEmail: referrerUser?.email ?? null,
+        referrerFullName: referrerUser?.fullName ?? null,
+        referredEmail: referredUser?.email ?? null,
+        referredFullName: referredUser?.fullName ?? null,
+        referralCode: String(row.referral_code),
+        rewardStage: String(row.reward_stage),
+        status: String(row.status),
+        sourceService: String(row.source_service),
+        configVersion: Number(row.config_version ?? 1),
+        referrerCoinsRewarded: Math.max(
+          0,
+          Number(row.referrer_coins_rewarded ?? 0),
+        ),
+        refereeCoinsRewarded: Math.max(
+          0,
+          Number(row.referee_coins_rewarded ?? 0),
+        ),
+        referrerLedgerId:
+          row.referrer_ledger_id !== null &&
+          row.referrer_ledger_id !== undefined
+            ? String(row.referrer_ledger_id)
+            : null,
+        refereeLedgerId:
+          row.referee_ledger_id !== null && row.referee_ledger_id !== undefined
+            ? String(row.referee_ledger_id)
+            : null,
+        rewardSnapshot: row.reward_snapshot
+          ? redactAdminSensitiveData(row.reward_snapshot)
+          : {},
+        qualifiedAt: toIsoOrNull(row.qualified_at),
+        rewardedAt: toIsoOrNull(row.rewarded_at),
+        createdAt: toIsoOrNull(row.created_at) ?? new Date().toISOString(),
+        updatedAt:
+          toIsoOrNull(row.updated_at) ??
+          toIsoOrNull(row.created_at) ??
+          new Date().toISOString(),
+      };
+    });
 
     return {
       sourceOfTruth: 'billing_db.referral_reward_record',
@@ -634,6 +669,155 @@ export class AdminBillingReportingService {
       items,
       meta: this.buildPaginationMeta(page, limit, total, sort),
     };
+  }
+
+  async listAdminWallets(
+    query: AdminListWalletsQueryDto = {},
+  ): Promise<AdminWalletListResponseDto> {
+    const page = this.normalizePage(query.page);
+    const limit = this.normalizeLimit(query.limit);
+    const sort = this.assertWhitelistedSort(
+      query.sort,
+      ADMIN_WALLETS_SORT_WHITELIST,
+      'updatedAt:desc',
+    );
+
+    const { rows, ledgerAggregates, total } =
+      await this.reportingRepository.findAdminWalletsPage(
+        this.dataSource.manager,
+        {
+          userId:
+            query.userId !== undefined && Number(query.userId) > 0
+              ? Number(query.userId)
+              : null,
+          minBalance:
+            query.minBalance !== undefined && Number(query.minBalance) >= 0
+              ? Number(query.minBalance)
+              : null,
+          hasLockedCoin:
+            typeof query.hasLockedCoin === 'boolean'
+              ? query.hasLockedCoin
+              : null,
+          sort,
+          page,
+          limit,
+        },
+      );
+
+    const items: AdminWalletSummaryItemDto[] = rows.map((row) => {
+      const userId = Number(row.user_id);
+      const coinBalance = Math.max(0, Number(row.coin_balance ?? 0));
+      const lockedCoin = Math.max(0, Number(row.locked_coin ?? 0));
+      const availableCoin =
+        row.available_coin !== null && row.available_coin !== undefined
+          ? Math.max(0, Number(row.available_coin))
+          : Math.max(0, coinBalance - lockedCoin);
+      const ledgerAgg = ledgerAggregates.get(userId);
+      const lastCheckinRaw = row.last_checkin_date;
+      let lastCheckinDate: string | null = null;
+      if (typeof lastCheckinRaw === 'string' && lastCheckinRaw.trim()) {
+        lastCheckinDate = lastCheckinRaw.trim().slice(0, 10);
+      } else if (lastCheckinRaw instanceof Date) {
+        lastCheckinDate = lastCheckinRaw.toISOString().slice(0, 10);
+      }
+
+      return {
+        userId,
+        coinBalance,
+        availableCoin,
+        lockedCoin,
+        totalEarned: Math.max(0, Number(ledgerAgg?.total_earned ?? 0)),
+        totalSpent: Math.max(0, Number(ledgerAgg?.total_spent ?? 0)),
+        transactionCount: Math.max(
+          0,
+          Number(ledgerAgg?.transaction_count ?? 0),
+        ),
+        currentStreak: Math.max(0, Number(row.current_streak ?? 0)),
+        lastCheckinDate,
+        updatedAt: toIsoOrNull(row.updated_at) ?? new Date().toISOString(),
+      };
+    });
+
+    return {
+      sourceOfTruth: 'billing_db.user_wallet',
+      items,
+      meta: this.buildPaginationMeta(page, limit, total, sort),
+    };
+  }
+
+  private async resolveReferralUsersViaHttp(
+    userIds: number[],
+    authorizationHeader?: string,
+  ): Promise<Map<number, AdminReferralUserSummaryDto>> {
+    const result = new Map<number, AdminReferralUserSummaryDto>();
+    if (!this.httpService || userIds.length === 0) {
+      return result;
+    }
+
+    const baseUrl = getServiceUrl('user-service').replace(/\/+$/, '');
+    const headers: Record<string, string> | undefined =
+      typeof authorizationHeader === 'string' &&
+      authorizationHeader.trim().length > 0
+        ? { Authorization: authorizationHeader.trim() }
+        : undefined;
+
+    await Promise.all(
+      userIds.map(async (uid) => {
+        try {
+          const response = await this.httpService!.request<
+            Record<string, unknown>
+          >({
+            serviceName: 'user-service',
+            url: `${baseUrl}/api/v1/users/${uid}`,
+            method: 'GET',
+            headers,
+            timeoutMs: 1200,
+            maxRetries: 0,
+          });
+          const data =
+            response.data && typeof response.data === 'object'
+              ? response.data
+              : null;
+          if (!data) {
+            return;
+          }
+          const email =
+            typeof data.email === 'string' && data.email.trim().length > 0
+              ? data.email.trim()
+              : null;
+          let fullName: string | null = null;
+          if (
+            typeof data.fullName === 'string' &&
+            data.fullName.trim().length > 0
+          ) {
+            fullName = data.fullName.trim();
+          } else {
+            const parts = [data.firstName, data.lastName]
+              .filter(
+                (part): part is string =>
+                  typeof part === 'string' && part.trim().length > 0,
+              )
+              .map((part) => part.trim());
+            if (parts.length > 0) {
+              fullName = parts.join(' ');
+            }
+          }
+          result.set(uid, {
+            userId: uid,
+            email,
+            fullName,
+          });
+        } catch (error: unknown) {
+          const reason =
+            error instanceof Error ? error.message : 'SVC-1 user lookup failed';
+          this.logger.debug(
+            `[AdminReferrals] Optional SVC-1 user enrichment skipped for userId=${uid}: ${reason}`,
+          );
+        }
+      }),
+    );
+
+    return result;
   }
 
   async listAdminWalletLedger(

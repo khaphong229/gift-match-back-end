@@ -7,6 +7,7 @@ import {
   AdminReferralsSortOption,
   AdminSubscriptionsSortOption,
   AdminWalletLedgerSortOption,
+  AdminWalletsSortOption,
 } from './dto/admin-billing-reporting.dto';
 
 const ADMIN_PAYMENTS_SORT_SQL_MAP: Record<AdminPaymentsSortOption, string> = {
@@ -60,6 +61,17 @@ const ADMIN_AUDIT_LOGS_SORT_SQL_MAP: Record<AdminAuditLogsSortOption, string> =
     'id:desc': 'bal.id DESC',
     'id:asc': 'bal.id ASC',
   };
+
+const ADMIN_WALLETS_SORT_SQL_MAP: Record<AdminWalletsSortOption, string> = {
+  'updatedAt:desc': 'uw.updated_at DESC, uw.user_id DESC',
+  'updatedAt:asc': 'uw.updated_at ASC, uw.user_id ASC',
+  'coinBalance:desc': 'uw.coin_balance DESC, uw.user_id DESC',
+  'coinBalance:asc': 'uw.coin_balance ASC, uw.user_id ASC',
+  'lockedCoin:desc':
+    'uw.locked_coin DESC, uw.coin_balance DESC, uw.user_id DESC',
+  'userId:asc': 'uw.user_id ASC',
+  'userId:desc': 'uw.user_id DESC',
+};
 
 export interface DashboardRevenueAggregateRow {
   verified_paid_amount_vnd: string | number;
@@ -255,6 +267,23 @@ export interface AdminBillingAuditLogRow {
   after_data: Record<string, unknown> | null;
   metadata: Record<string, unknown> | null;
   created_at: Date | string;
+}
+
+export interface AdminWalletSummaryRow {
+  user_id: number | string;
+  coin_balance: number | string;
+  locked_coin: number | string;
+  available_coin: number | string;
+  current_streak: number | string;
+  last_checkin_date: string | Date | null;
+  updated_at: Date | string;
+}
+
+export interface AdminWalletLedgerUserAggregateRow {
+  user_id: number | string;
+  total_earned: number | string;
+  total_spent: number | string;
+  transaction_count: number | string;
 }
 
 /**
@@ -1073,5 +1102,147 @@ export class AdminBillingReportingRepository {
       }
       throw error;
     }
+  }
+
+  async findAdminWalletsPage(
+    manager: EntityManager,
+    filter: {
+      userId: number | null;
+      minBalance: number | null;
+      hasLockedCoin: boolean | null;
+      sort: AdminWalletsSortOption;
+      page: number;
+      limit: number;
+    },
+  ): Promise<{
+    rows: AdminWalletSummaryRow[];
+    ledgerAggregates: Map<number, AdminWalletLedgerUserAggregateRow>;
+    total: number;
+  }> {
+    const baseParams = [filter.userId, filter.minBalance, filter.hasLockedCoin];
+    const orderBySql = ADMIN_WALLETS_SORT_SQL_MAP[filter.sort];
+    const offset = (filter.page - 1) * filter.limit;
+
+    let rows: AdminWalletSummaryRow[] = [];
+    let total = 0;
+
+    try {
+      const whereClause = `
+        ($1::int IS NULL OR uw.user_id = $1)
+        AND ($2::int IS NULL OR uw.coin_balance >= $2)
+        AND (
+          $3::boolean IS NULL
+          OR ($3 = TRUE AND uw.locked_coin > 0)
+          OR ($3 = FALSE AND uw.locked_coin = 0)
+        )
+      `;
+      const [countRows, pageRows] = await Promise.all([
+        manager.query<Array<{ total: number | string }>>(
+          `/* ADMIN_REPORT_WALLETS_COUNT */
+           SELECT COUNT(*)::int AS total
+             FROM user_wallet uw
+            WHERE ${whereClause}`,
+          baseParams,
+        ),
+        manager.query<AdminWalletSummaryRow[]>(
+          `/* ADMIN_REPORT_WALLETS_PAGE */
+           SELECT uw.user_id,
+                  uw.coin_balance,
+                  uw.locked_coin,
+                  uw.available_coin,
+                  uw.current_streak,
+                  uw.last_checkin_date,
+                  uw.updated_at
+             FROM user_wallet uw
+            WHERE ${whereClause}
+            ORDER BY ${orderBySql}
+            LIMIT $4 OFFSET $5`,
+          [...baseParams, filter.limit, offset],
+        ),
+      ]);
+      rows = pageRows;
+      total = Number(countRows[0]?.total ?? 0);
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      const fallbackOrderSql =
+        filter.sort === 'lockedCoin:desc'
+          ? 'uw.coin_balance DESC, uw.user_id DESC'
+          : orderBySql;
+      const fallbackWhere = `
+        ($1::int IS NULL OR uw.user_id = $1)
+        AND ($2::int IS NULL OR uw.coin_balance >= $2)
+        AND ($3::boolean IS NULL OR $3 = FALSE)
+      `;
+      const [countRows, pageRows] = await Promise.all([
+        manager.query<Array<{ total: number | string }>>(
+          `SELECT COUNT(*)::int AS total
+             FROM user_wallet uw
+            WHERE ${fallbackWhere}`,
+          baseParams,
+        ),
+        manager.query<
+          Array<{
+            user_id: number | string;
+            coin_balance: number | string;
+            current_streak: number | string;
+            last_checkin_date: string | Date | null;
+            updated_at: Date | string;
+          }>
+        >(
+          `SELECT uw.user_id,
+                  uw.coin_balance,
+                  uw.current_streak,
+                  uw.last_checkin_date,
+                  uw.updated_at
+             FROM user_wallet uw
+            WHERE ${fallbackWhere}
+            ORDER BY ${fallbackOrderSql}
+            LIMIT $4 OFFSET $5`,
+          [...baseParams, filter.limit, offset],
+        ),
+      ]);
+      rows = pageRows.map((r) => ({
+        user_id: r.user_id,
+        coin_balance: r.coin_balance,
+        locked_coin: 0,
+        available_coin: r.coin_balance,
+        current_streak: r.current_streak,
+        last_checkin_date: r.last_checkin_date,
+        updated_at: r.updated_at,
+      }));
+      total = Number(countRows[0]?.total ?? 0);
+    }
+
+    const ledgerAggregates = new Map<
+      number,
+      AdminWalletLedgerUserAggregateRow
+    >();
+    const userIds = Array.from(
+      new Set(rows.map((r) => Number(r.user_id)).filter((id) => id > 0)),
+    );
+    if (userIds.length > 0) {
+      const aggRows = await manager.query<AdminWalletLedgerUserAggregateRow[]>(
+        `/* ADMIN_REPORT_WALLETS_LEDGER_AGG */
+         SELECT cl.user_id,
+                COALESCE(SUM(cl.amount) FILTER (WHERE cl.amount > 0), 0) AS total_earned,
+                COALESCE(SUM(-cl.amount) FILTER (WHERE cl.amount < 0), 0) AS total_spent,
+                COUNT(*)::int AS transaction_count
+           FROM coin_ledger cl
+          WHERE cl.user_id = ANY($1::int[])
+          GROUP BY cl.user_id`,
+        [userIds],
+      );
+      for (const agg of aggRows) {
+        ledgerAggregates.set(Number(agg.user_id), agg);
+      }
+    }
+
+    return {
+      rows,
+      ledgerAggregates,
+      total,
+    };
   }
 }

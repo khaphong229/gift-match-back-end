@@ -101,7 +101,7 @@ const STRICT_SECRET_KEY_PATTERN =
   /(token[-_]?ref|encrypted[-_]?token|encrypted[-_]?phone|account[-_]?number[-_]?encrypted|account[-_]?number[-_]?hash|code[-_]?encrypted|code[-_]?fingerprint|raw[-_]?webhook[-_]?payload|authorization[-_]?url|authorization|secret|password|passwd|api[-_]?key|checksum|signature|private[-_]?key|cookie|access[-_]?token|refresh[-_]?token|webhook[-_]?token)/i;
 
 const RAW_BANK_OR_CARD_KEY_PATTERN =
-  /^(account[-_]?(number|no)|full[-_]?account[-_]?number|bank[-_]?account[-_]?(number|no)|bank[-_]?account|sub[-_]?account|virtual[-_]?account|card[-_]?number)$/i;
+  /^(account[-_]?(number|no)|debit[-_]?account[-_]?(number|no)?|full[-_]?account[-_]?number|bank[-_]?account[-_]?(number|no)|bank[-_]?account|sub[-_]?account|virtual[-_]?account|card[-_]?number)$/i;
 
 const RAW_PHONE_KEY_PATTERN =
   /^(phone|phone[-_]?number|raw[-_]?phone|mobile)$/i;

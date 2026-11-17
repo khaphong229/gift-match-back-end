@@ -56,7 +56,7 @@ export class UserSubscriptionEntity {
     name: 'preferred_provider',
     type: 'varchar',
     length: 30,
-    default: 'SEPAY',
+    default: 'TINGEE',
   })
   preferredProvider: string;
 

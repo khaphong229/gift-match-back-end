@@ -22,13 +22,13 @@ export class BillingSubscriptionPlanAdminConfig1794096000017 implements Migratio
 
     await queryRunner.query(`
       ALTER TABLE subscription_plan
-        ADD COLUMN tier VARCHAR(20),
-        ADD COLUMN trial_days INT NOT NULL DEFAULT 0,
-        ADD COLUMN effective_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        ADD COLUMN created_by_admin_id INT,
-        ADD COLUMN updated_by_admin_id INT,
-        ADD COLUMN audit_trail JSONB NOT NULL DEFAULT '[]'::jsonb,
-        ADD COLUMN updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        ADD COLUMN IF NOT EXISTS tier VARCHAR(20),
+        ADD COLUMN IF NOT EXISTS trial_days INT NOT NULL DEFAULT 0,
+        ADD COLUMN IF NOT EXISTS effective_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        ADD COLUMN IF NOT EXISTS created_by_admin_id INT,
+        ADD COLUMN IF NOT EXISTS updated_by_admin_id INT,
+        ADD COLUMN IF NOT EXISTS audit_trail JSONB NOT NULL DEFAULT '[]'::jsonb,
+        ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
     `);
 
     await queryRunner.query(`
@@ -80,17 +80,16 @@ export class BillingSubscriptionPlanAdminConfig1794096000017 implements Migratio
 
     await queryRunner.query(`
       ALTER TABLE subscription_plan
-        DROP CONSTRAINT chk_subscription_plan_admin_ids,
-        DROP CONSTRAINT chk_subscription_plan_trial_days,
-        DROP CONSTRAINT chk_subscription_plan_tier,
-        DROP CONSTRAINT chk_subscription_plan_price_integer,
-        DROP COLUMN updated_at,
-        DROP COLUMN audit_trail,
-        DROP COLUMN updated_by_admin_id,
-        DROP COLUMN created_by_admin_id,
-        DROP COLUMN effective_at,
-        DROP COLUMN trial_days,
-        DROP COLUMN tier
+        DROP CONSTRAINT IF EXISTS chk_subscription_plan_admin_ids,
+        DROP CONSTRAINT IF EXISTS chk_subscription_plan_trial_days,
+        DROP CONSTRAINT IF EXISTS chk_subscription_plan_tier,
+        DROP CONSTRAINT IF EXISTS chk_subscription_plan_price_integer,
+        DROP COLUMN IF EXISTS audit_trail,
+        DROP COLUMN IF EXISTS updated_by_admin_id,
+        DROP COLUMN IF EXISTS created_by_admin_id,
+        DROP COLUMN IF EXISTS effective_at,
+        DROP COLUMN IF EXISTS trial_days,
+        DROP COLUMN IF EXISTS tier
     `);
   }
 }

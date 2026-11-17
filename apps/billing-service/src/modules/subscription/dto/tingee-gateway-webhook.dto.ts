@@ -221,6 +221,58 @@ export class TingeeGatewayWebhookDto {
   paidAt?: string;
 
   @ApiPropertyOptional({
+    example: 'GIFTMATCH PLUS GM8K4P9X2A',
+    description:
+      'Nội dung chuyển khoản từ Tingee VietQR / biến động số dư (tự động bóc tách mã GM... ngay cả khi ngân hàng xoá khoảng trắng)',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(512)
+  content?: string;
+
+  @ApiPropertyOptional({
+    example: 'MB',
+    description: 'Mã ngân hàng gửi từ Tingee VietQR IPN',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  bank?: string;
+
+  @ApiPropertyOptional({
+    example: '0987654321',
+    description: 'Số tài khoản thụ hưởng thực từ Tingee VietQR IPN',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  accountNumber?: string;
+
+  @ApiPropertyOptional({
+    example: 'VQRGM8K4P9X2A',
+    description: 'Số tài khoản định danh VA VietQR động',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  vaAccountNumber?: string;
+
+  @ApiPropertyOptional({
+    example: '20261109100000000',
+    description: 'Thời điểm giao dịch theo định dạng ngân hàng/Tingee',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  transactionDate?: string;
+
+  @ApiPropertyOptional({
+    description: 'Dữ liệu mở rộng từ Tingee VietQR IPN (additionalData)',
+  })
+  @IsOptional()
+  additionalData?: unknown;
+
+  @ApiPropertyOptional({
     description: 'Dữ liệu lồng bên trong envelope Tingee (nếu có)',
   })
   @IsOptional()

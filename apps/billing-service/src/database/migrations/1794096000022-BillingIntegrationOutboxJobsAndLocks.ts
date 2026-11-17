@@ -145,13 +145,14 @@ export class BillingIntegrationOutboxJobsAndLocks1794096000022 implements Migrat
         last_completed_at TIMESTAMPTZ,
         last_status VARCHAR(24),
         metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         CONSTRAINT chk_billing_job_lock_fence CHECK (fence_token >= 1)
       )
     `);
 
     await queryRunner.query(`
       CREATE TABLE IF NOT EXISTS billing_job_execution_log (
-        id BIGSERIAL PRIMARY KEY,
+        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
         job_name VARCHAR(80) NOT NULL,
         worker_id VARCHAR(120) NOT NULL,
         fence_token BIGINT,
@@ -161,9 +162,20 @@ export class BillingIntegrationOutboxJobsAndLocks1794096000022 implements Migrat
         finished_at TIMESTAMPTZ,
         duration_ms INT,
         summary JSONB NOT NULL DEFAULT '{}'::jsonb,
-        error_message VARCHAR(500),
+        error_message VARCHAR(1000),
         CONSTRAINT chk_billing_job_exec_status
-          CHECK (status IN ('STARTED', 'SUCCEEDED', 'SKIPPED_LOCKED', 'SKIPPED_SHUTDOWN', 'FAILED'))
+          CHECK (
+            status IN (
+              'RUNNING',
+              'COMPLETED',
+              'FAILED',
+              'SKIPPED_LOCK_HELD',
+              'STARTED',
+              'SUCCEEDED',
+              'SKIPPED_LOCKED',
+              'SKIPPED_SHUTDOWN'
+            )
+          )
       )
     `);
     await queryRunner.query(`

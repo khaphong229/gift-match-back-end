@@ -147,18 +147,18 @@ export class BillingReferralAndRewardRecord1794096000012 implements MigrationInt
   public async down(queryRunner: QueryRunner): Promise<void> {
     await assertSafeToRollback(
       queryRunner,
+      'SELECT count(*) AS count FROM referral_reward_record',
       'referral_reward_record',
-      'BillingReferralAndRewardRecord1794096000012',
     );
     await assertSafeToRollback(
       queryRunner,
+      'SELECT count(*) AS count FROM referral_code_mapping',
       'referral_code_mapping',
-      'BillingReferralAndRewardRecord1794096000012',
     );
     await assertSafeToRollback(
       queryRunner,
+      'SELECT count(*) AS count FROM referral_reward_config WHERE version > 1 OR updated_by_admin_id IS NOT NULL',
       'referral_reward_config',
-      'BillingReferralAndRewardRecord1794096000012',
     );
     await queryRunner.query(
       `DROP INDEX IF EXISTS idx_referral_reward_referred`,
