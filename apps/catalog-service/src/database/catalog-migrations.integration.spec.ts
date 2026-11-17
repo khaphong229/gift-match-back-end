@@ -11,6 +11,7 @@ import {
 } from 'typeorm';
 import type { PostgresConnectionOptions } from 'typeorm/driver/postgres/PostgresConnectionOptions';
 import { CatalogModule } from '../catalog.module';
+import { CatalogService } from '../catalog.service';
 import {
   buildCatalogDatabaseConfig,
   CatalogDatabaseConfig,
@@ -310,6 +311,38 @@ describeDb(
         expect(activeProducts).toHaveLength(5);
         expect(activeProducts[0].sku).toBe('GM-TEA-101');
         expect(activeProducts[0].price).toBe(650000);
+
+        const catalogService = moduleRef.get(CatalogService);
+        const filtered = await catalogService.listProducts({
+          tag: 'mother',
+          meaning: 'biet-on',
+          q: 'Trà\\',
+          sort: 'price_asc',
+        });
+        expect(filtered).toHaveLength(0);
+
+        const motherGifts = await catalogService.listProducts({
+          tag: 'mother',
+          meaning: 'biet-on',
+          sort: 'price_asc',
+        });
+        expect(motherGifts.map((p) => p.sku)).toEqual([
+          'GM-TEA-101',
+          'GM-SILK-102',
+        ]);
+        expect(motherGifts[0].tagSlugs.length).toBeGreaterThan(2);
+
+        const clickRes = await catalogService.recordAffiliateClick(
+          101,
+          { recipientId: 1, sourceScreen: 'PRODUCT_DETAIL' },
+          {
+            userId: 1,
+            ipAddress: '203.0.113.88',
+            userAgent: 'JestLivePostgres/1.0',
+          },
+        );
+        expect(clickRes.productId).toBe(101);
+        expect(clickRes.clickCount).toBe(143);
       } finally {
         await moduleRef.close();
         if (prevDbName === undefined) {

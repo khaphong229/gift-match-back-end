@@ -5,6 +5,7 @@ import {
   CatalogController,
   CatalogHealthController,
 } from './catalog.controller';
+import { CatalogService } from './catalog.service';
 import catalogDatabaseConfig from './config/catalog-database.config';
 import { CatalogTypeOrmConfigService } from './database/catalog-typeorm-config.service';
 import { CATALOG_ENTITIES } from './entities';
@@ -22,5 +23,7 @@ import { CATALOG_ENTITIES } from './entities';
     TypeOrmModule.forFeature([...CATALOG_ENTITIES]),
   ],
   controllers: [CatalogHealthController, CatalogController],
+  providers: [CatalogService],
+  exports: [CatalogService],
 })
 export class CatalogModule {}
