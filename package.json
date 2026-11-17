@@ -12,6 +12,8 @@
     "migration:create": "npm run typeorm -- migration:create",
     "migration:run": "npm run typeorm -- --dataSource=apps/user-service/src/database/data-source.ts migration:run",
     "migration:revert": "npm run typeorm -- --dataSource=apps/user-service/src/database/data-source.ts migration:revert",
+    "migration:run:catalog": "ts-node -r tsconfig-paths/register ./node_modules/typeorm/cli.js --dataSource=apps/catalog-service/src/database/data-source.ts migration:run",
+    "migration:revert:catalog": "ts-node -r tsconfig-paths/register ./node_modules/typeorm/cli.js --dataSource=apps/catalog-service/src/database/data-source.ts migration:revert",
     "schema:drop": "npm run typeorm -- --dataSource=apps/user-service/src/database/data-source.ts schema:drop",
     "seed:run": "ts-node -r tsconfig-paths/register ./apps/user-service/src/database/seeds/run-seed.ts",
     "seed:run:relational": "ts-node -r tsconfig-paths/register ./apps/user-service/src/database/seeds/run-seed.ts",
