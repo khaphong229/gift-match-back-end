@@ -39,6 +39,10 @@ export class CreateUserDto {
   @IsNotEmpty()
   lastName: string | null;
 
+  @ApiPropertyOptional({ example: 'John Doe', type: String })
+  @IsOptional()
+  fullName?: string | null;
+
   @ApiPropertyOptional({ type: () => FileDto })
   @IsOptional()
   photo?: FileDto | null;

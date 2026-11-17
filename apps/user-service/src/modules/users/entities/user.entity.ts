@@ -54,6 +54,11 @@ export class UserEntity extends EntityRelationalHelper {
   @Column({ name: 'last_name', type: String, nullable: true })
   lastName: string | null;
 
+  @ApiProperty({ type: String, example: 'John Doe', nullable: true })
+  @Index()
+  @Column({ name: 'full_name', type: String, nullable: true })
+  fullName: string | null;
+
   @ApiProperty({ type: () => FileEntity })
   @OneToOne(() => FileEntity, { eager: true })
   @JoinColumn({ name: 'photo_id' })
