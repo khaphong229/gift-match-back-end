@@ -94,4 +94,65 @@ describe('ResilientHttpService & Shared Contracts', () => {
     ).rejects.toThrow(ServiceUnavailableException);
     expect(mockFetch.mock.calls.length).toBe(callsBefore);
   });
+
+  it('should return downstream HTTP status code such as 201 Created inside ResilientCallResult', async () => {
+    const mockFetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 201,
+      text: () => Promise.resolve(JSON.stringify({ id: 105 })),
+    });
+    global.fetch = mockFetch as unknown as typeof global.fetch;
+
+    const result = await service.request<{ id: number }>({
+      serviceName: 'catalog-service',
+      url: 'http://localhost:3002/api/v1/admin/products',
+      method: 'POST',
+      maxRetries: 0,
+    });
+
+    expect(result.status).toBe(201);
+    expect(result.data).toEqual({ id: 105 });
+  });
+
+  it('should execute exactly 1 attempt without retry when maxRetries is 0 and downstream returns 503', async () => {
+    const mockFetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 503,
+      text: () => Promise.resolve(JSON.stringify({ message: 'Outage' })),
+    });
+    global.fetch = mockFetch as unknown as typeof global.fetch;
+
+    await expect(
+      service.request({
+        serviceName: 'catalog-service',
+        url: 'http://localhost:3002/api/v1/admin/products',
+        method: 'POST',
+        maxRetries: 0,
+      }),
+    ).rejects.toThrow(ServiceUnavailableException);
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('should forward exact rawBody bytes without JSON re-serialization when rawBody is provided', async () => {
+    const mockFetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: () => Promise.resolve(JSON.stringify({ code: '00' })),
+    });
+    global.fetch = mockFetch as unknown as typeof global.fetch;
+
+    const exactPayload = '{ "code": "00",  "orderCode": "ORD-99" }';
+    await service.request({
+      serviceName: 'billing-service',
+      url: 'http://localhost:3005/api/v1/payments/tingee/gateway-webhook',
+      method: 'POST',
+      rawBody: Buffer.from(exactPayload, 'utf8'),
+      maxRetries: 0,
+    });
+
+    const sentBody = mockFetch.mock.calls[0][1].body as Buffer;
+    expect(Buffer.isBuffer(sentBody)).toBe(true);
+    expect(sentBody.toString('utf8')).toBe(exactPayload);
+  });
 });

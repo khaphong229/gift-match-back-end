@@ -20,8 +20,9 @@ export interface CircuitBreakerStatus {
 export interface ResilientRequestOptions {
   serviceName: string;
   url: string;
-  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD' | 'OPTIONS';
   body?: unknown;
+  rawBody?: string | Uint8Array;
   headers?: Record<string, string>;
   timeoutMs?: number;
   maxRetries?: number;
@@ -29,6 +30,7 @@ export interface ResilientRequestOptions {
 }
 
 export interface ResilientCallResult<T> {
+  status?: number;
   data: T;
   telemetry: {
     serviceName: string;
@@ -93,6 +95,7 @@ export class ResilientHttpService {
       url,
       method = 'GET',
       body,
+      rawBody,
       headers = {},
       timeoutMs = Number(process.env.HTTP_TIMEOUT_MS ?? 2000),
       maxRetries = Number(process.env.HTTP_MAX_RETRIES ?? 2),
@@ -120,13 +123,19 @@ export class ResilientHttpService {
     while (attempt < totalAllowedAttempts) {
       attempt += 1;
       try {
+        const serializedBody: BodyInit | undefined =
+          rawBody !== undefined
+            ? (rawBody as BodyInit)
+            : body !== undefined
+              ? JSON.stringify(body)
+              : undefined;
         const response = await fetch(url, {
           method,
           headers: {
             'content-type': 'application/json',
             ...headers,
           },
-          body: body !== undefined ? JSON.stringify(body) : undefined,
+          body: serializedBody,
           signal: AbortSignal.timeout(timeoutMs),
         });
 
@@ -164,6 +173,7 @@ export class ResilientHttpService {
         // Thành công -> đóng Circuit Breaker về CLOSED
         this.recordSuccess(serviceName);
         return {
+          status: response.status,
           data: parsedBody as T,
           telemetry: {
             serviceName,

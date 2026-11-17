@@ -733,8 +733,27 @@ describe('[FINAL VERIFICATION — PROMPT 40] API Catalog, OpenAPI Swagger, Scope
       billingPrefixes.push(match[1]);
     }
     expect(billingPrefixes.sort()).toEqual([
+      '/api/v1/admin/billing',
+      '/api/v1/admin/coin-conversion-rules',
+      '/api/v1/admin/coin-settings',
+      '/api/v1/admin/direct-debit',
+      '/api/v1/admin/lucky-spin',
+      '/api/v1/admin/payments',
+      '/api/v1/admin/referrals',
+      '/api/v1/admin/reward-videos',
+      '/api/v1/admin/subscription-plans',
+      '/api/v1/admin/subscriptions',
+      '/api/v1/admin/video-reward-settings',
+      '/api/v1/admin/voucher-redemptions',
+      '/api/v1/admin/vouchers',
+      '/api/v1/admin/wallet',
+      '/api/v1/admin/withdrawal-settings',
+      '/api/v1/admin/withdrawals',
       '/api/v1/payments',
+      '/api/v1/referrals',
       '/api/v1/subscriptions',
+      '/api/v1/videos',
+      '/api/v1/vouchers',
       '/api/v1/wallet',
     ]);
 
@@ -761,9 +780,9 @@ describe('[FINAL VERIFICATION — PROMPT 40] API Catalog, OpenAPI Swagger, Scope
     }
 
     expect(healthRoutes).toBe(1);
-    expect(routedByGatewayPrefix).toBe(41);
-    expect(missingClientRoutes).toBe(11); // /videos/* (4) + /referrals/* (3) + /vouchers/* (4)
-    expect(missingAdminRoutes).toBe(50); // /admin/*
+    expect(routedByGatewayPrefix).toBe(102);
+    expect(missingClientRoutes).toBe(0);
+    expect(missingAdminRoutes).toBe(0);
     expect(internalOnlyRoutes).toBe(2); // /internal/subscriptions/renew + /internal/referrals/eligible-event
     expect(
       healthRoutes +
