@@ -19,6 +19,7 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { AuthGuard } from '@nestjs/passport';
+import { ResponseMessage } from '@app/common';
 
 import { AuthService } from './auth.service';
 import { AuthEmailLoginDto } from './dto/auth-email-login.dto';
@@ -58,6 +59,7 @@ export class AuthController {
     groups: ['me'],
   })
   @Post('email/login')
+  @ResponseMessage('Đăng nhập thành công')
   @ApiOperation({ summary: 'Đăng nhập bằng Email & Mật khẩu (M01)' })
   @ApiOkResponse({
     type: LoginResponseDto,
