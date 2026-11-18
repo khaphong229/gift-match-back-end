@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
   IsArray,
   IsBoolean,
   IsIn,
@@ -9,9 +10,11 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  Matches,
   Max,
   MaxLength,
   Min,
+  ValidateIf,
 } from 'class-validator';
 import { ProductStatus } from '../entities/product.entity';
 
@@ -44,23 +47,59 @@ function emptyToUndefined({ value }: { value: unknown }): unknown {
   return value === '' || value === null ? undefined : value;
 }
 
+function toOptionalNumber({ value }: { value: unknown }): unknown {
+  if (value === '' || value === null || value === undefined) {
+    return undefined;
+  }
+  if (typeof value === 'boolean') {
+    return Number.NaN;
+  }
+  return Number(value);
+}
+
+function toNullableNumber({ value }: { value: unknown }): unknown {
+  if (value === null) {
+    return null;
+  }
+  if (value === undefined) {
+    return undefined;
+  }
+  if (
+    typeof value === 'boolean' ||
+    (typeof value === 'string' && value.trim() === '')
+  ) {
+    return Number.NaN;
+  }
+  return Number(value);
+}
+
+function sanitizeStrictIntArray({ value }: { value: unknown }): unknown {
+  if (!Array.isArray(value)) {
+    return value;
+  }
+  return value.map((item) => {
+    if (
+      typeof item === 'boolean' ||
+      item === null ||
+      (typeof item === 'string' && item.trim() === '')
+    ) {
+      return Number.NaN;
+    }
+    return Number(item);
+  });
+}
+
 export class ListProductsQueryDto {
   @ApiPropertyOptional({ example: 100000 })
   @IsOptional()
-  @Transform(({ value }) =>
-    value === '' || value === null ? undefined : value,
-  )
-  @Type(() => Number)
+  @Transform(toOptionalNumber)
   @IsNumber()
   @Min(0)
   minPrice?: number;
 
   @ApiPropertyOptional({ example: 900000 })
   @IsOptional()
-  @Transform(({ value }) =>
-    value === '' || value === null ? undefined : value,
-  )
-  @Type(() => Number)
+  @Transform(toOptionalNumber)
   @IsNumber()
   @Min(0)
   maxPrice?: number;
@@ -70,10 +109,7 @@ export class ListProductsQueryDto {
     description: 'Giới hạn số bản ghi trả về (1..100)',
   })
   @IsOptional()
-  @Transform(({ value }) =>
-    value === '' || value === null ? undefined : value,
-  )
-  @Type(() => Number)
+  @Transform(toOptionalNumber)
   @IsInt()
   @Min(1)
   @Max(CATALOG_MAX_LIST_LIMIT)
@@ -144,8 +180,7 @@ export class CreateProductDto {
 
   @ApiPropertyOptional({ example: 820000 })
   @IsOptional()
-  @Transform(emptyToUndefined)
-  @Type(() => Number)
+  @Transform(toOptionalNumber)
   @IsNumber()
   originalPrice?: number;
 
@@ -262,10 +297,7 @@ export class AdminListProductsQueryDto {
 
   @ApiPropertyOptional({ example: 50 })
   @IsOptional()
-  @Transform(({ value }) =>
-    value === '' || value === null ? undefined : value,
-  )
-  @Type(() => Number)
+  @Transform(toOptionalNumber)
   @IsInt()
   @Min(1)
   @Max(CATALOG_MAX_LIST_LIMIT)
@@ -283,15 +315,13 @@ export class UpdateProductDto {
 
   @ApiPropertyOptional({ example: 680000 })
   @IsOptional()
-  @Transform(emptyToUndefined)
-  @Type(() => Number)
+  @Transform(toOptionalNumber)
   @IsNumber()
   price?: number;
 
   @ApiPropertyOptional({ example: 850000 })
   @IsOptional()
-  @Transform(emptyToUndefined)
-  @Type(() => Number)
+  @Transform(toOptionalNumber)
   @IsNumber()
   originalPrice?: number;
 
@@ -500,6 +530,209 @@ export class UpdateGiftMeaningDto {
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+}
+
+export class CreateDiscoveryCollectionDto {
+  @ApiProperty({ example: 'UNDER_300K' })
+  @Transform(trimIfString)
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(40)
+  sectionType: string;
+
+  @ApiProperty({ example: 'Quà tinh tế dưới 300k' })
+  @Transform(trimIfString)
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(150)
+  title: string;
+
+  @ApiPropertyOptional({
+    example: 'Gợi ý món quà nhỏ gọn nhưng chứa đựng trọn vẹn thành ý.',
+  })
+  @IsOptional()
+  @Transform(trimIfString)
+  @IsString()
+  @MaxLength(300)
+  subtitle?: string;
+
+  @ApiPropertyOptional({ example: 2 })
+  @IsOptional()
+  @Transform(toOptionalNumber)
+  @IsInt()
+  @Min(1)
+  @Max(PG_INT4_MAX)
+  meaningId?: number;
+
+  @ApiPropertyOptional({ example: 300000 })
+  @IsOptional()
+  @Transform(toOptionalNumber)
+  @IsInt()
+  @Min(1)
+  @Max(CATALOG_MAX_PRICE_VND)
+  maxPriceFilter?: number;
+
+  @ApiPropertyOptional({ example: '2026-11-18' })
+  @IsOptional()
+  @Transform(emptyToUndefined)
+  @Transform(trimIfString)
+  @IsString()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, {
+    message: 'displayDate phải theo định dạng YYYY-MM-DD.',
+  })
+  displayDate?: string;
+
+  @ApiPropertyOptional({ example: 6, default: 0 })
+  @IsOptional()
+  @Transform(toOptionalNumber)
+  @IsInt()
+  @Min(0)
+  @Max(10000)
+  sortOrder?: number;
+
+  @ApiPropertyOptional({ default: true })
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+
+  @ApiPropertyOptional({ example: [101, 103, 105] })
+  @ValidateIf((_, value) => value !== undefined)
+  @Transform(sanitizeStrictIntArray)
+  @IsArray()
+  @ArrayMaxSize(200)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  @Max(PG_INT4_MAX, { each: true })
+  productIds?: number[];
+}
+
+export class UpdateDiscoveryCollectionDto {
+  @ApiPropertyOptional({ example: 'UNDER_300K' })
+  @ValidateIf((_, value) => value !== undefined)
+  @Transform(trimIfString)
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(40)
+  sectionType?: string;
+
+  @ApiPropertyOptional({ example: 'Quà tinh tế dưới 300k (Cập nhật)' })
+  @ValidateIf((_, value) => value !== undefined)
+  @Transform(trimIfString)
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(150)
+  title?: string;
+
+  @ApiPropertyOptional({ example: 'Mô tả bộ sưu tập mới.' })
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @Transform(trimIfString)
+  @IsString()
+  @MaxLength(300)
+  subtitle?: string | null;
+
+  @ApiPropertyOptional({ example: 2, nullable: true })
+  @ValidateIf((_, value) => value !== undefined && value !== null)
+  @Transform(toNullableNumber)
+  @IsInt()
+  @Min(1)
+  @Max(PG_INT4_MAX)
+  meaningId?: number | null;
+
+  @ApiPropertyOptional({ example: 300000, nullable: true })
+  @ValidateIf((_, value) => value !== undefined && value !== null)
+  @Transform(toNullableNumber)
+  @IsInt()
+  @Min(1)
+  @Max(CATALOG_MAX_PRICE_VND)
+  maxPriceFilter?: number | null;
+
+  @ApiPropertyOptional({ example: '2026-11-18', nullable: true })
+  @ValidateIf((_, value) => value !== undefined && value !== null)
+  @Transform(trimIfString)
+  @IsString()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, {
+    message: 'displayDate phải theo định dạng YYYY-MM-DD.',
+  })
+  displayDate?: string | null;
+
+  @ApiPropertyOptional({ example: 1 })
+  @IsOptional()
+  @Transform(toOptionalNumber)
+  @IsInt()
+  @Min(0)
+  @Max(10000)
+  sortOrder?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+
+  @ApiPropertyOptional({ example: [101, 102] })
+  @ValidateIf((_, value) => value !== undefined)
+  @Transform(sanitizeStrictIntArray)
+  @IsArray()
+  @ArrayMaxSize(200)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  @Max(PG_INT4_MAX, { each: true })
+  productIds?: number[];
+}
+
+export interface DiscoveryCollectionSummary {
+  id: number;
+  sectionType: string;
+  title: string;
+  subtitle: string | null;
+  meaningId: number | null;
+  meaningSlug: string | null;
+  meaningName: string | null;
+  maxPriceFilter: number | null;
+  displayDate: string | null;
+  sortOrder: number;
+  isActive: boolean;
+  productIds: number[];
+  items: CatalogProductItem[];
+}
+
+export interface DiscoveryTodaysMeaningSummary {
+  slug: string;
+  title: string;
+  description: string;
+  quote: string;
+  featuredProducts: CatalogProductItem[];
+}
+
+export interface DiscoveryHomeResponse {
+  todaysMeaning: DiscoveryTodaysMeaningSummary;
+  featuredDeals: CatalogProductItem[];
+  dailyGiftIdeas: CatalogProductItem[];
+  trendingProducts: CatalogProductItem[];
+  under100kCollection: CatalogProductItem[];
+  under500kCollection: CatalogProductItem[];
+  collections: DiscoveryCollectionSummary[];
+}
+
+export interface AffiliateMerchantStat {
+  merchantSource: string;
+  productCount: number;
+  totalClicks: number;
+}
+
+export interface AffiliateSourceScreenStat {
+  sourceScreen: string;
+  totalClicks: number;
+}
+
+export interface AffiliateStatsResponse {
+  totalProducts: number;
+  activeProducts: number;
+  totalClicks: number;
+  clicksLast7Days: number;
+  byMerchant: AffiliateMerchantStat[];
+  bySourceScreen: AffiliateSourceScreenStat[];
+  topTrendingProducts: CatalogProductItem[];
 }
 
 export interface CatalogTagSummary {

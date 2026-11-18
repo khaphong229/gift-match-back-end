@@ -255,6 +255,9 @@ CREATE TABLE IF NOT EXISTS affiliate_click (
   user_agent TEXT,
   clicked_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE INDEX IF NOT EXISTS idx_affiliate_click_product_id ON affiliate_click(product_id);
+CREATE INDEX IF NOT EXISTS idx_affiliate_click_clicked_at ON affiliate_click(clicked_at);
+CREATE INDEX IF NOT EXISTS idx_affiliate_click_source_screen ON affiliate_click(source_screen);
 
 CREATE TABLE IF NOT EXISTS discovery_collection (
   id SERIAL PRIMARY KEY,

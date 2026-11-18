@@ -2,6 +2,7 @@ import {
   Column,
   CreateDateColumn,
   Entity,
+  Index,
   JoinColumn,
   ManyToOne,
   PrimaryColumn,
@@ -10,6 +11,9 @@ import { integerNumericTransformer } from '../common/numeric.transformer';
 import { ProductEntity } from './product.entity';
 
 @Entity({ name: 'affiliate_click' })
+@Index('idx_affiliate_click_product_id', ['productId'])
+@Index('idx_affiliate_click_clicked_at', ['clickedAt'])
+@Index('idx_affiliate_click_source_screen', ['sourceScreen'])
 export class AffiliateClickEntity {
   @PrimaryColumn({
     name: 'id',

@@ -9,6 +9,7 @@ import {
 } from '../config/catalog-database.config';
 import { CATALOG_ENTITIES } from '../entities';
 import { InitCatalogSchema1762000000000 } from './migrations/1762000000000-InitCatalogSchema';
+import { AddAffiliateClickIndexes1762000100000 } from './migrations/1762000100000-AddAffiliateClickIndexes';
 
 export const CATALOG_MIGRATIONS_TABLE = 'catalog_migrations';
 export const CATALOG_DB_APPLICATION_NAME = 'catalog-service';
@@ -19,7 +20,10 @@ export const CATALOG_MIGRATION_GLOB = join(
   '*{.ts,.js}',
 );
 
-export const CATALOG_MIGRATIONS = [InitCatalogSchema1762000000000] as const;
+export const CATALOG_MIGRATIONS = [
+  InitCatalogSchema1762000000000,
+  AddAffiliateClickIndexes1762000100000,
+] as const;
 
 export type CatalogTypeOrmOptions = PostgresConnectionOptions & {
   retryAttempts: number;

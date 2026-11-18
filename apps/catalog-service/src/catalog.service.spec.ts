@@ -3,6 +3,7 @@ import {
   ConflictException,
   ExecutionContext,
   ForbiddenException,
+  InternalServerErrorException,
   NotFoundException,
   ServiceUnavailableException,
   UnauthorizedException,
@@ -215,12 +216,19 @@ describe('CatalogService (M03 Public Catalog, Idempotent Seed & Affiliate Click)
     } as unknown as jest.Mocked<Repository<ProductMeaningEntity>>;
     affiliateClickRepo = {
       save: jest.fn(),
+      createQueryBuilder: jest.fn(),
     } as unknown as jest.Mocked<Repository<AffiliateClickEntity>>;
     discoveryCollectionRepo = {
       find: jest.fn(),
+      findOne: jest.fn(),
+      save: jest.fn(),
+      update: jest.fn(),
+      delete: jest.fn(),
       createQueryBuilder: jest.fn(),
     } as unknown as jest.Mocked<Repository<DiscoveryCollectionEntity>>;
     discoveryCollectionItemRepo = {
+      save: jest.fn(),
+      delete: jest.fn(),
       createQueryBuilder: jest.fn(),
     } as unknown as jest.Mocked<Repository<DiscoveryCollectionItemEntity>>;
 
@@ -649,7 +657,7 @@ describe('CatalogService (M03 Public Catalog, Idempotent Seed & Affiliate Click)
     ).rejects.toThrow(ConflictException);
   });
 
-  it('should filter avoidSlugs (case/whitespace normalized) and throw 503 on simulateFail in getCandidateProducts', async () => {
+  it('should filter avoidSlugs (case/whitespace normalized), leave budgetMin unfiltered for SVC-3/4, avoid 100-item cap, and throw 503 on simulateFail in getCandidateProducts', async () => {
     await expect(
       service.getCandidateProducts({ simulateFail: true }),
     ).rejects.toThrow(ServiceUnavailableException);
@@ -673,15 +681,31 @@ describe('CatalogService (M03 Public Catalog, Idempotent Seed & Affiliate Click)
         } as ProductTagEntity,
       ],
     });
-    const qb = createQueryBuilderMock([p1, p2]);
+    const extraBulk = Array.from({ length: 103 }, (_, idx) =>
+      buildMockProductEntity({
+        id: 500 + idx,
+        sku: `GM-BULK-CAND-${idx}`,
+        price: 120000 + idx * 1000,
+        productTags: [],
+      }),
+    );
+    const qb = createQueryBuilderMock([p1, p2, ...extraBulk]);
     productRepo.createQueryBuilder.mockReturnValue(qb as never);
 
     const res = await service.getCandidateProducts({
+      budgetMin: 500000,
       budgetMax: 700000,
       avoidSlugs: [' TRA-THAO-MOC '],
     });
-    expect(res.totalCandidates).toBe(1);
+    expect(qb.take).not.toHaveBeenCalled();
+    expect(
+      qb._calls.andWhere.some(
+        ([clause]) => typeof clause === 'string' && clause.includes('minPrice'),
+      ),
+    ).toBe(false);
+    expect(res.totalCandidates).toBe(104);
     expect(res.items[0].sku).toBe('GM-CANDLE-103');
+    expect(res.items[1].price).toBe(120000);
   });
 
   it('should support Admin listProducts, updateProduct (preserving secondary images & clickCount), status toggle, and softDelete setting status=HIDDEN', async () => {
@@ -940,7 +964,9 @@ describe('CatalogService (M03 Public Catalog, Idempotent Seed & Affiliate Click)
     expect(await service.deleteMeaning(2)).toEqual({ deleted: true, id: 2 });
   });
 
-  it('should enforce HS256 Admin JWT in CatalogAdminGuard for direct SVC-2 calls', () => {
+  it('should enforce HS256 Admin JWT in CatalogAdminGuard (dev fallback & production strength check)', () => {
+    const prevSecret = process.env.AUTH_JWT_SECRET;
+    const prevNodeEnv = process.env.NODE_ENV;
     const guard = new CatalogAdminGuard();
     const makeCtx = (authorization?: string) =>
       ({
@@ -951,33 +977,534 @@ describe('CatalogService (M03 Public Catalog, Idempotent Seed & Affiliate Click)
         }),
       }) as unknown as ExecutionContext;
 
-    const signJwt = (payload: Record<string, unknown>) => {
+    const signJwt = (payload: Record<string, unknown>, jwtSecret: string) => {
       const header = Buffer.from(
         JSON.stringify({ alg: 'HS256', typ: 'JWT' }),
       ).toString('base64url');
       const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
-      const sig = createHmac('sha256', 'giftmatch_dev_jwt_secret_key')
+      const sig = createHmac('sha256', jwtSecret)
         .update(`${header}.${body}`)
         .digest('base64url');
       return `${header}.${body}.${sig}`;
     };
 
-    expect(() => guard.canActivate(makeCtx())).toThrow(UnauthorizedException);
+    try {
+      delete process.env.AUTH_JWT_SECRET;
+      delete process.env.NODE_ENV;
 
-    const userToken = signJwt({
-      id: 1,
-      role: 'USER',
-      exp: Math.floor(Date.now() / 1000) + 300,
+      expect(() => guard.canActivate(makeCtx())).toThrow(UnauthorizedException);
+
+      const userToken = signJwt(
+        {
+          id: 1,
+          role: 'USER',
+          exp: Math.floor(Date.now() / 1000) + 300,
+        },
+        'secret_jwt_giftmatch_mvp',
+      );
+      expect(() => guard.canActivate(makeCtx(`Bearer ${userToken}`))).toThrow(
+        ForbiddenException,
+      );
+
+      const adminToken = signJwt(
+        {
+          id: 2,
+          role: { id: 1, name: 'Admin' },
+          exp: Math.floor(Date.now() / 1000) + 300,
+        },
+        'secret_jwt_giftmatch_mvp',
+      );
+      expect(guard.canActivate(makeCtx(`Bearer ${adminToken}`))).toBe(true);
+
+      process.env.NODE_ENV = 'production';
+      delete process.env.AUTH_JWT_SECRET;
+      expect(() => guard.canActivate(makeCtx(`Bearer ${adminToken}`))).toThrow(
+        InternalServerErrorException,
+      );
+
+      process.env.AUTH_JWT_SECRET = 'secret_jwt_giftmatch_mvp';
+      expect(() => guard.canActivate(makeCtx(`Bearer ${adminToken}`))).toThrow(
+        InternalServerErrorException,
+      );
+
+      const strongSecret = 'prod_strong_jwt_secret_at_least_32_chars_ok';
+      process.env.AUTH_JWT_SECRET = strongSecret;
+      const prodAdminToken = signJwt(
+        {
+          id: 2,
+          role: 'ADMIN',
+          exp: Math.floor(Date.now() / 1000) + 300,
+        },
+        strongSecret,
+      );
+      expect(guard.canActivate(makeCtx(`Bearer ${prodAdminToken}`))).toBe(true);
+    } finally {
+      if (prevSecret === undefined) {
+        delete process.env.AUTH_JWT_SECRET;
+      } else {
+        process.env.AUTH_JWT_SECRET = prevSecret;
+      }
+      if (prevNodeEnv === undefined) {
+        delete process.env.NODE_ENV;
+      } else {
+        process.env.NODE_ENV = prevNodeEnv;
+      }
+    }
+  });
+
+  it('should build hybrid getDiscoveryHome with Admin title/subtitle precedence, displayDate scheduling, deactivated section handling, and >100 items', async () => {
+    const sachet = buildMockProductEntity({
+      id: 105,
+      sku: 'GM-SACHET-105',
+      price: 89000,
+      originalPrice: 120000,
+      clickCount: 64,
     });
-    expect(() => guard.canActivate(makeCtx(`Bearer ${userToken}`))).toThrow(
-      ForbiddenException,
+    const tea = buildMockProductEntity({
+      id: 101,
+      sku: 'GM-TEA-101',
+      price: 650000,
+      originalPrice: 820000,
+      clickCount: 142,
+    });
+    const candle = buildMockProductEntity({
+      id: 103,
+      sku: 'GM-CANDLE-103',
+      price: 450000,
+      originalPrice: 550000,
+      clickCount: 215,
+    });
+
+    const listQb = createQueryBuilderMock([candle, tea, sachet]);
+    productRepo.createQueryBuilder.mockReturnValueOnce(listQb as never);
+
+    const bietOnMeaning = {
+      id: 2,
+      name: 'Biết ơn & Trân quý',
+      slug: 'biet-on',
+      description: 'Tấm lòng hiếu thảo và biết ơn sâu sắc.',
+      defaultQuote: 'Cảm ơn vì đã luôn đồng hành.',
+      isActive: true,
+    } as GiftMeaningEntity;
+
+    discoveryCollectionRepo.find.mockResolvedValueOnce([
+      {
+        id: 1,
+        sectionType: 'TODAYS_MEANING',
+        title: 'Ý nghĩa hôm nay: Biết ơn & Trân quý',
+        subtitle: 'Quà gửi gắm lòng biết ơn.',
+        meaningId: 2,
+        meaning: bietOnMeaning,
+        maxPriceFilter: null,
+        displayDate: null,
+        sortOrder: 1,
+        isActive: true,
+        items: [{ collectionId: 1, productId: 101, sortOrder: 1 }],
+        createdAt: new Date('2026-11-18T00:00:00.000Z'),
+        updatedAt: new Date('2026-11-18T00:00:00.000Z'),
+      } as DiscoveryCollectionEntity,
+      {
+        id: 3,
+        sectionType: 'UNDER_100K',
+        title: 'Dưới 100k tinh tế',
+        subtitle: null,
+        meaningId: null,
+        meaning: null,
+        maxPriceFilter: 100000,
+        displayDate: null,
+        sortOrder: 3,
+        isActive: true,
+        items: [],
+        createdAt: new Date('2026-11-18T00:00:00.000Z'),
+        updatedAt: new Date('2026-11-18T00:00:00.000Z'),
+      } as DiscoveryCollectionEntity,
+    ]);
+
+    const home = await service.getDiscoveryHome();
+
+    expect(listQb.take).not.toHaveBeenCalled();
+    expect(home.todaysMeaning.slug).toBe('biet-on');
+    expect(home.todaysMeaning.title).toBe(
+      'Ý nghĩa hôm nay: Biết ơn & Trân quý',
+    );
+    expect(home.todaysMeaning.description).toBe('Quà gửi gắm lòng biết ơn.');
+    expect(home.todaysMeaning.quote).toBe('Cảm ơn vì đã luôn đồng hành.');
+    expect(home.todaysMeaning.featuredProducts.map((p) => p.id)).toEqual([101]);
+    expect(home.under100kCollection.map((p) => p.sku)).toEqual([
+      'GM-SACHET-105',
+    ]);
+    expect(home.under500kCollection.map((p) => p.sku)).toEqual([
+      'GM-CANDLE-103',
+      'GM-SACHET-105',
+    ]);
+    expect(home.dailyGiftIdeas.length).toBeGreaterThanOrEqual(3);
+    // Hybrid collection #3 không có item tường minh -> fallback lọc động <= 100k
+    expect(home.collections).toHaveLength(2);
+    expect(home.collections[1].items.map((p) => p.id)).toEqual([105]);
+
+    // Kiểm tra displayDate scheduling: bỏ qua ngày tương lai, ưu tiên ngày quá khứ gần nhất hơn null,
+    // fallback description từ meaning khi subtitle = null, và ẩn featuredDeals khi section bị tắt (isActive=false)
+    const sucKhoeMeaning = {
+      id: 1,
+      name: 'Sức khỏe & Bình an',
+      slug: 'suc-khoe',
+      description: 'Chúc bình an từ GiftMeaning.',
+      defaultQuote: 'Sức khỏe là vàng.',
+      isActive: true,
+    } as GiftMeaningEntity;
+    const bulkProducts = [
+      candle,
+      tea,
+      sachet,
+      ...Array.from({ length: 105 }, (_, idx) =>
+        buildMockProductEntity({
+          id: 900 + idx,
+          sku: `GM-HOME-${idx}`,
+          price: 250000,
+        }),
+      ),
+    ];
+    const scheduledQb = createQueryBuilderMock(bulkProducts);
+    productRepo.createQueryBuilder.mockReturnValueOnce(scheduledQb as never);
+
+    discoveryCollectionRepo.find.mockResolvedValueOnce([
+      {
+        id: 11,
+        sectionType: 'TODAYS_MEANING',
+        title: 'Mặc định null',
+        subtitle: null,
+        meaningId: 2,
+        meaning: bietOnMeaning,
+        maxPriceFilter: null,
+        displayDate: null,
+        sortOrder: 1,
+        isActive: true,
+        items: [{ collectionId: 11, productId: 105, sortOrder: 1 }],
+        createdAt: new Date('2026-11-18T00:00:00.000Z'),
+        updatedAt: new Date('2026-11-18T00:00:00.000Z'),
+      } as DiscoveryCollectionEntity,
+      {
+        id: 12,
+        sectionType: 'TODAYS_MEANING',
+        title: 'Chủ đề Quá Khứ Gần Nhất',
+        subtitle: null,
+        meaningId: 1,
+        meaning: sucKhoeMeaning,
+        maxPriceFilter: null,
+        displayDate: '2020-05-01',
+        sortOrder: 2,
+        isActive: true,
+        items: [{ collectionId: 12, productId: 1004, sortOrder: 1 }],
+        createdAt: new Date('2026-11-18T00:00:00.000Z'),
+        updatedAt: new Date('2026-11-18T00:00:00.000Z'),
+      } as DiscoveryCollectionEntity,
+      {
+        id: 13,
+        sectionType: 'TODAYS_MEANING',
+        title: 'Chủ đề Tương Lai Chưa Tới',
+        subtitle: 'Không được hiển thị hôm nay',
+        meaningId: 2,
+        meaning: bietOnMeaning,
+        maxPriceFilter: null,
+        displayDate: '2999-12-31',
+        sortOrder: 0,
+        isActive: true,
+        items: [{ collectionId: 13, productId: 101, sortOrder: 1 }],
+        createdAt: new Date('2026-11-18T00:00:00.000Z'),
+        updatedAt: new Date('2026-11-18T00:00:00.000Z'),
+      } as DiscoveryCollectionEntity,
+      {
+        id: 14,
+        sectionType: 'FEATURED_DEALS',
+        title: 'Deals đã tắt',
+        subtitle: null,
+        meaningId: null,
+        meaning: null,
+        maxPriceFilter: null,
+        displayDate: null,
+        sortOrder: 4,
+        isActive: false,
+        items: [],
+        createdAt: new Date('2026-11-18T00:00:00.000Z'),
+        updatedAt: new Date('2026-11-18T00:00:00.000Z'),
+      } as DiscoveryCollectionEntity,
+    ]);
+
+    const scheduledHome = await service.getDiscoveryHome();
+    expect(scheduledHome.todaysMeaning.title).toBe('Chủ đề Quá Khứ Gần Nhất');
+    expect(scheduledHome.todaysMeaning.slug).toBe('suc-khoe');
+    expect(scheduledHome.todaysMeaning.description).toBe(
+      'Chúc bình an từ GiftMeaning.',
+    );
+    expect(
+      scheduledHome.todaysMeaning.featuredProducts.map((p) => p.id),
+    ).toEqual([1004]);
+    expect(scheduledHome.featuredDeals).toEqual([]);
+  });
+
+  it('should reject invalid calendar dates (422), execute Admin Discovery Collection CRUD & listAdminDiscoveryCollections (>100 items), and handle atomic delete', async () => {
+    await expect(
+      service.createDiscoveryCollection({
+        sectionType: 'CUSTOM',
+        title: 'Sai ngày',
+        displayDate: '2026-02-31',
+      }),
+    ).rejects.toThrow(UnprocessableEntityException);
+
+    const p101 = buildMockProductEntity({ id: 101 });
+    const p105 = buildMockProductEntity({ id: 105 });
+    productRepo.find
+      .mockResolvedValueOnce([p101, p105])
+      .mockResolvedValueOnce([p101, p105]);
+    discoveryCollectionRepo.save.mockResolvedValueOnce({
+      id: 10,
+      sectionType: 'CUSTOM',
+      title: 'Tâm giao',
+      subtitle: null,
+      meaningId: null,
+      maxPriceFilter: null,
+      displayDate: '2026-11-18',
+      sortOrder: 6,
+      isActive: true,
+    } as DiscoveryCollectionEntity);
+    discoveryCollectionItemRepo.save.mockResolvedValueOnce([] as never);
+
+    discoveryCollectionRepo.findOne.mockResolvedValueOnce({
+      id: 10,
+      sectionType: 'CUSTOM',
+      title: 'Tâm giao',
+      subtitle: null,
+      meaningId: null,
+      meaning: null,
+      maxPriceFilter: null,
+      displayDate: '2026-11-18',
+      sortOrder: 6,
+      isActive: true,
+      items: [
+        { collectionId: 10, productId: 105, sortOrder: 1 },
+        { collectionId: 10, productId: 101, sortOrder: 2 },
+      ],
+    } as DiscoveryCollectionEntity);
+
+    const created = await service.createDiscoveryCollection({
+      sectionType: 'custom',
+      title: 'Tâm giao',
+      displayDate: '2026-11-18',
+      sortOrder: 6,
+      productIds: [105, 101],
+    });
+    expect(created.sectionType).toBe('CUSTOM');
+    expect(created.productIds).toEqual([105, 101]);
+
+    // listAdminDiscoveryCollections hỗ trợ >100 sản phẩm tường minh qua loadExplicitProductMap
+    const bulk105Ids = Array.from({ length: 105 }, (_, i) => 2000 + i);
+    const bulk105Entities = bulk105Ids.map((id) =>
+      buildMockProductEntity({ id, sku: `GM-LIST-${id}` }),
+    );
+    discoveryCollectionRepo.find.mockResolvedValueOnce([
+      {
+        id: 20,
+        sectionType: 'CUSTOM',
+        title: 'Collection 105 items',
+        subtitle: null,
+        meaningId: null,
+        meaning: null,
+        maxPriceFilter: null,
+        displayDate: null,
+        sortOrder: 1,
+        isActive: true,
+        items: bulk105Ids.map((pid, idx) => ({
+          collectionId: 20,
+          productId: pid,
+          sortOrder: idx + 1,
+        })),
+        createdAt: new Date('2026-11-18T00:00:00.000Z'),
+        updatedAt: new Date('2026-11-18T00:00:00.000Z'),
+      } as DiscoveryCollectionEntity,
+    ]);
+    productRepo.find.mockResolvedValueOnce(bulk105Entities);
+    const adminCols = await service.listAdminDiscoveryCollections();
+    expect(adminCols).toHaveLength(1);
+    expect(adminCols[0].items).toHaveLength(105);
+
+    // updateDiscoveryCollection: từ chối null trên sectionType/title/productIds và thay thế productIds trong transaction
+    await expect(
+      service.updateDiscoveryCollection(10, {
+        productIds: null as unknown as number[],
+      }),
+    ).rejects.toThrow(UnprocessableEntityException);
+    await expect(
+      service.updateDiscoveryCollection(10, {
+        title: null as unknown as string,
+      }),
+    ).rejects.toThrow(UnprocessableEntityException);
+
+    const txColRepo = {
+      findOne: jest.fn().mockResolvedValue({
+        id: 10,
+        sectionType: 'CUSTOM',
+        title: 'Tâm giao',
+        subtitle: null,
+        meaningId: 2,
+        maxPriceFilter: null,
+        displayDate: '2026-11-18',
+        sortOrder: 6,
+        isActive: true,
+      }),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
+    };
+    const txColItemRepo = {
+      delete: jest.fn().mockResolvedValue({ affected: 2 }),
+      save: jest.fn().mockResolvedValue([]),
+    };
+    const txProdRepo = {
+      find: jest.fn().mockResolvedValue([p101]),
+    };
+    dataSource.isInitialized = true;
+    dataSource.transaction.mockImplementationOnce(
+      (
+        cb: (m: { getRepository: (e: unknown) => unknown }) => Promise<unknown>,
+      ) =>
+        cb({
+          getRepository: (e: unknown) => {
+            if (e === DiscoveryCollectionEntity) return txColRepo;
+            if (e === DiscoveryCollectionItemEntity) return txColItemRepo;
+            if (e === ProductEntity) return txProdRepo;
+            return {};
+          },
+        }),
+    );
+    discoveryCollectionRepo.findOne.mockResolvedValueOnce({
+      id: 10,
+      sectionType: 'CUSTOM',
+      title: 'Tâm giao cập nhật',
+      subtitle: null,
+      meaningId: null,
+      meaning: null,
+      maxPriceFilter: null,
+      displayDate: null,
+      sortOrder: 2,
+      isActive: true,
+      items: [{ collectionId: 10, productId: 101, sortOrder: 1 }],
+    } as DiscoveryCollectionEntity);
+    productRepo.find.mockResolvedValueOnce([p101]);
+
+    const updatedCol = await service.updateDiscoveryCollection(10, {
+      title: 'Tâm giao cập nhật',
+      meaningId: null,
+      displayDate: null,
+      sortOrder: 2,
+      productIds: [101],
+    });
+    dataSource.isInitialized = false;
+    expect(txColRepo.update).toHaveBeenCalledWith(
+      { id: 10 },
+      expect.objectContaining({
+        meaningId: null,
+        displayDate: null,
+        sortOrder: 2,
+      }),
+    );
+    expect(txColItemRepo.delete).toHaveBeenCalledWith({ collectionId: 10 });
+    expect(txColItemRepo.save).toHaveBeenCalledWith([
+      { collectionId: 10, productId: 101, sortOrder: 1 },
+    ]);
+    expect(updatedCol.productIds).toEqual([101]);
+
+    discoveryCollectionRepo.delete.mockResolvedValueOnce({
+      affected: 0,
+      raw: [],
+    } as never);
+    await expect(service.deleteDiscoveryCollection(999)).rejects.toThrow(
+      NotFoundException,
     );
 
-    const adminToken = signJwt({
-      id: 2,
-      role: { id: 1, name: 'Admin' },
-      exp: Math.floor(Date.now() / 1000) + 300,
+    discoveryCollectionRepo.delete.mockResolvedValueOnce({
+      affected: 1,
+      raw: [],
+    } as never);
+    expect(await service.deleteDiscoveryCollection(10)).toEqual({
+      deleted: true,
+      id: 10,
     });
-    expect(guard.canActivate(makeCtx(`Bearer ${adminToken}`))).toBe(true);
+  });
+
+  it('should aggregate ADM04 affiliate stats across product and affiliate_click tables while excluding soft-deleted products', async () => {
+    const createStatsQb = (rawOneVal: unknown, rawManyVal: unknown[] = []) => {
+      const qb = {
+        select: jest.fn().mockReturnThis(),
+        addSelect: jest.fn().mockReturnThis(),
+        innerJoin: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        groupBy: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        addOrderBy: jest.fn().mockReturnThis(),
+        getRawOne: jest.fn().mockResolvedValue(rawOneVal),
+        getRawMany: jest.fn().mockResolvedValue(rawManyVal),
+        getCount: jest.fn().mockResolvedValue(Number(rawOneVal ?? 0)),
+      };
+      return qb;
+    };
+
+    const summaryQb = createStatsQb({
+      totalProducts: '5',
+      activeProducts: '4',
+      totalClicks: '595',
+    });
+    const merchantQb = createStatsQb(null, [
+      { merchantSource: 'SHOPEE', productCount: '3', totalClicks: '304' },
+      { merchantSource: 'TIKTOK', productCount: '1', totalClicks: '215' },
+      { merchantSource: 'LAZADA', productCount: '1', totalClicks: '76' },
+    ]);
+    productRepo.createQueryBuilder
+      .mockReturnValueOnce(summaryQb as never)
+      .mockReturnValueOnce(merchantQb as never);
+
+    const click7dQb = createStatsQb(12);
+    const screenQb = createStatsQb(null, [
+      { sourceScreen: 'PRODUCT_DETAIL', totalClicks: '8' },
+      { sourceScreen: 'DISCOVERY', totalClicks: '4' },
+    ]);
+    affiliateClickRepo.createQueryBuilder
+      .mockReturnValueOnce(click7dQb as never)
+      .mockReturnValueOnce(screenQb as never);
+
+    productRepo.find.mockResolvedValueOnce([
+      buildMockProductEntity({
+        id: 103,
+        sku: 'GM-CANDLE-103',
+        clickCount: 215,
+      }),
+      buildMockProductEntity({ id: 101, sku: 'GM-TEA-101', clickCount: 142 }),
+    ]);
+
+    const stats = await service.getAffiliateStats();
+    expect(click7dQb.innerJoin).toHaveBeenCalledWith(
+      'click.product',
+      'product',
+    );
+    expect(click7dQb.where).toHaveBeenCalledWith(
+      "click.clickedAt >= NOW() - INTERVAL '7 days'",
+    );
+    expect(screenQb.innerJoin).toHaveBeenCalledWith('click.product', 'product');
+    expect(screenQb.groupBy).toHaveBeenCalledWith('UPPER(click.sourceScreen)');
+    expect(screenQb.orderBy).toHaveBeenCalledWith('COUNT(click.id)', 'DESC');
+    expect(stats.totalProducts).toBe(5);
+    expect(stats.activeProducts).toBe(4);
+    expect(stats.totalClicks).toBe(595);
+    expect(stats.clicksLast7Days).toBe(12);
+    expect(stats.byMerchant).toEqual([
+      { merchantSource: 'SHOPEE', productCount: 3, totalClicks: 304 },
+      { merchantSource: 'TIKTOK', productCount: 1, totalClicks: 215 },
+      { merchantSource: 'LAZADA', productCount: 1, totalClicks: 76 },
+    ]);
+    expect(stats.bySourceScreen).toEqual([
+      { sourceScreen: 'PRODUCT_DETAIL', totalClicks: 8 },
+      { sourceScreen: 'DISCOVERY', totalClicks: 4 },
+    ]);
+    expect(stats.topTrendingProducts.map((p) => p.sku)).toEqual([
+      'GM-CANDLE-103',
+      'GM-TEA-101',
+    ]);
   });
 });

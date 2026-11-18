@@ -120,8 +120,22 @@ describeDb(
       await testDs.query(catalogSql);
 
       const executed = await testDs.runMigrations();
-      expect(executed).toHaveLength(1);
-      expect(executed[0].name).toBe('InitCatalogSchema1762000000000');
+      expect(executed).toHaveLength(2);
+      expect(executed.map((m) => m.name)).toEqual([
+        'InitCatalogSchema1762000000000',
+        'AddAffiliateClickIndexes1762000100000',
+      ]);
+
+      const clickIndexes: Array<{ indexname: string }> = await testDs.query(
+        `SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'affiliate_click'`,
+      );
+      expect(clickIndexes.map((r) => r.indexname)).toEqual(
+        expect.arrayContaining([
+          'idx_affiliate_click_product_id',
+          'idx_affiliate_click_clicked_at',
+          'idx_affiliate_click_source_screen',
+        ]),
+      );
 
       const countOf = async (table: string): Promise<number> => {
         const rows: Array<{ count: string }> = await testDs.query(
@@ -272,7 +286,13 @@ describeDb(
       expect(constraintCode).toBe('23514');
     });
 
-    it('should revert (down) all 8 catalog tables cleanly and re-run (up) from scratch', async () => {
+    it('should revert (down) both catalog migrations and re-run (up) cleanly with indexes and seed data', async () => {
+      await testDs.undoLastMigration();
+      const idxAfterFirstUndo: Array<{ exists: boolean }> = await testDs.query(
+        `SELECT to_regclass('public.idx_affiliate_click_clicked_at') IS NOT NULL AS exists`,
+      );
+      expect(idxAfterFirstUndo[0].exists).toBe(false);
+
       await testDs.undoLastMigration();
       const afterDown: Array<{ exists: boolean }> = await testDs.query(
         `SELECT to_regclass('public.product') IS NOT NULL AS exists`,
@@ -280,11 +300,21 @@ describeDb(
       expect(afterDown[0].exists).toBe(false);
 
       const reApplied = await testDs.runMigrations();
-      expect(reApplied).toHaveLength(1);
+      expect(reApplied).toHaveLength(2);
       const afterReUp: Array<{ count: string }> = await testDs.query(
         `SELECT COUNT(*) AS count FROM product`,
       );
       expect(Number(afterReUp[0].count)).toBe(5);
+      const restoredIndexes: Array<{ indexname: string }> = await testDs.query(
+        `SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'affiliate_click'`,
+      );
+      expect(restoredIndexes.map((r) => r.indexname)).toEqual(
+        expect.arrayContaining([
+          'idx_affiliate_click_product_id',
+          'idx_affiliate_click_clicked_at',
+          'idx_affiliate_click_source_screen',
+        ]),
+      );
     });
 
     it('should bootstrap NestJS CatalogModule and resolve all 8 TypeORM entity repositories against live PostgreSQL 17', async () => {
@@ -343,6 +373,77 @@ describeDb(
         );
         expect(clickRes.productId).toBe(101);
         expect(clickRes.clickCount).toBe(143);
+
+        // Kiểm chứng Phase 5 trên PostgreSQL 17: Daily Discovery, Collection CRUD & ADM04 Affiliate Stats
+        const discoveryHome = await catalogService.getDiscoveryHome();
+        expect(discoveryHome.todaysMeaning.slug).toBe('biet-on');
+        expect(discoveryHome.collections).toHaveLength(5);
+        expect(discoveryHome.under100kCollection.map((p) => p.sku)).toEqual([
+          'GM-SACHET-105',
+        ]);
+        expect(discoveryHome.dailyGiftIdeas.length).toBeGreaterThanOrEqual(4);
+
+        const adminCols = await catalogService.listAdminDiscoveryCollections();
+        expect(adminCols).toHaveLength(5);
+
+        const createdCol = await catalogService.createDiscoveryCollection({
+          sectionType: 'UNDER_300K',
+          title: 'Dưới 300k thử nghiệm',
+          maxPriceFilter: 300000,
+          displayDate: '2026-11-18',
+          sortOrder: 6,
+          productIds: [105],
+        });
+        expect(createdCol.productIds).toEqual([105]);
+
+        const updatedCol = await catalogService.updateDiscoveryCollection(
+          createdCol.id,
+          {
+            maxPriceFilter: null,
+            sortOrder: 2,
+            productIds: [101, 103],
+          },
+        );
+        expect(updatedCol.maxPriceFilter).toBeNull();
+        expect(updatedCol.sortOrder).toBe(2);
+        expect(updatedCol.productIds).toEqual([101, 103]);
+
+        const delCol = await catalogService.deleteDiscoveryCollection(
+          createdCol.id,
+        );
+        expect(delCol).toEqual({ deleted: true, id: createdCol.id });
+
+        // Tạo sản phẩm tạm + affiliate click rồi xóa mềm -> xác minh getAffiliateStats loại trừ click của sản phẩm đã xóa mềm
+        const tempProduct = await catalogService.createProduct({
+          sku: 'GM-PG17-SOFTDEL',
+          name: 'Sản phẩm kiểm thử soft-delete stats',
+          price: 199000,
+          affiliateUrl: 'https://shopee.vn/softdel-test',
+          merchantSource: 'LAZADA',
+          customMeaningText: 'Chúc bình an',
+        });
+        await catalogService.recordAffiliateClick(
+          tempProduct.id,
+          { sourceScreen: 'SOFT_DELETED_TEST' },
+          { userId: 1, ipAddress: '203.0.113.89', userAgent: 'JestLive/1.0' },
+        );
+        const beforeSoftDeleteStats = await catalogService.getAffiliateStats();
+        expect(beforeSoftDeleteStats.bySourceScreen).toEqual(
+          expect.arrayContaining([
+            { sourceScreen: 'SOFT_DELETED_TEST', totalClicks: 1 },
+          ]),
+        );
+
+        await catalogService.softDeleteProduct(tempProduct.id);
+
+        const affiliateStats = await catalogService.getAffiliateStats();
+        expect(affiliateStats.totalProducts).toBe(5);
+        expect(affiliateStats.totalClicks).toBe(596);
+        expect(affiliateStats.clicksLast7Days).toBe(1);
+        expect(affiliateStats.bySourceScreen).toEqual([
+          { sourceScreen: 'PRODUCT_DETAIL', totalClicks: 1 },
+        ]);
+        expect(affiliateStats.topTrendingProducts[0].sku).toBe('GM-CANDLE-103');
       } finally {
         await moduleRef.close();
         if (prevDbName === undefined) {

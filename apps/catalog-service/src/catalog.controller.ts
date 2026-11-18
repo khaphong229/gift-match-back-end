@@ -21,12 +21,14 @@ import { CatalogAdminGuard } from './common/catalog-admin.guard';
 import {
   AdminListProductsQueryDto,
   CandidateProductsDto,
+  CreateDiscoveryCollectionDto,
   CreateGiftMeaningDto,
   CreateProductDto,
   CreateTagDto,
   ImportProductsCsvDto,
   ListProductsQueryDto,
   RecordAffiliateClickDto,
+  UpdateDiscoveryCollectionDto,
   UpdateGiftMeaningDto,
   UpdateProductDto,
   UpdateProductStatusDto,
@@ -318,10 +320,67 @@ export class CatalogController {
   @Get('discovery/home')
   @ApiOperation({
     summary:
-      'M07: Trang chủ Daily Discovery (Featured Deals, Trending, Today Meaning, Price Collection)',
+      'M07: Trang chủ Daily Discovery (Today Meaning, Featured Deals, Daily Gift Ideas, Trending, Collections)',
   })
   getDiscoveryHome() {
     return this.catalogService.getDiscoveryHome();
+  }
+
+  // ==================== ADMIN M07 & ADM04: DISCOVERY COLLECTIONS & AFFILIATE STATS ====================
+
+  @Get('admin/discovery/collections')
+  @UseGuards(CatalogAdminGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'ADM/M07: Danh sách toàn bộ Collection trang chủ (Admin)',
+  })
+  adminListDiscoveryCollections() {
+    return this.catalogService.listAdminDiscoveryCollections();
+  }
+
+  @Post('admin/discovery/collections')
+  @UseGuards(CatalogAdminGuard)
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({
+    summary:
+      'ADM/M07: Tạo mới Discovery Collection kèm danh sách sản phẩm trong Transaction',
+  })
+  adminCreateDiscoveryCollection(@Body() dto: CreateDiscoveryCollectionDto) {
+    return this.catalogService.createDiscoveryCollection(dto);
+  }
+
+  @Patch('admin/discovery/collections/:id')
+  @UseGuards(CatalogAdminGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary:
+      'ADM/M07: Cập nhật Discovery Collection, thứ tự hiển thị và danh sách sản phẩm',
+  })
+  adminUpdateDiscoveryCollection(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UpdateDiscoveryCollectionDto,
+  ) {
+    return this.catalogService.updateDiscoveryCollection(id, dto);
+  }
+
+  @Delete('admin/discovery/collections/:id')
+  @UseGuards(CatalogAdminGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'ADM/M07: Xóa Discovery Collection' })
+  adminDeleteDiscoveryCollection(@Param('id', ParseIntPipe) id: number) {
+    return this.catalogService.deleteDiscoveryCollection(id);
+  }
+
+  @Get('admin/catalog/affiliate-stats')
+  @UseGuards(CatalogAdminGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary:
+      'ADM04: Thống kê Affiliate toàn Catalog (tổng click, 7 ngày gần nhất, theo sàn, màn hình nguồn & top trending)',
+  })
+  adminGetAffiliateStats() {
+    return this.catalogService.getAffiliateStats();
   }
 
   @Post('internal/products/candidates')

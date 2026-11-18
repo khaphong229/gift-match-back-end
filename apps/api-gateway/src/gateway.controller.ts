@@ -6,7 +6,6 @@ import {
   Get,
   HttpException,
   HttpStatus,
-  InternalServerErrorException,
   Req,
   Res,
   UnauthorizedException,
@@ -14,7 +13,13 @@ import {
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtService } from '@nestjs/jwt';
 import { Request, Response } from 'express';
-import { ResilientHttpService } from '@app/common';
+import {
+  BEARER_HEADER_PATTERN,
+  extractVerifiedSubjectId,
+  isAdminRoleClaim,
+  ResilientHttpService,
+  resolveAuthJwtSecret,
+} from '@app/common';
 
 interface RouteTarget {
   prefix: string;
@@ -36,19 +41,6 @@ const PUBLIC_AFFILIATE_CLICK_PATTERN =
   /^\/api\/v1\/products\/[1-9]\d*\/affiliate-click$/;
 const DISALLOWED_RAW_PATH_PATTERN = /\\|%2f|%5c|%2e|%00/i;
 const RAW_DOT_SEGMENT_PATTERN = /(?:^|\/)\.\.?(?:\/|$)/;
-const BEARER_HEADER_PATTERN = /^Bearer\s+(\S+)$/i;
-
-const WEAK_PRODUCTION_JWT_SECRETS = new Set([
-  'secret',
-  'secret_jwt_giftmatch_mvp',
-  'giftmatch_dev_jwt_secret_key',
-  'password',
-  'admin',
-  '123456',
-  'changeme',
-  'change_me',
-]);
-const MIN_PRODUCTION_JWT_SECRET_LENGTH = 32;
 
 const SAFE_PASSTHROUGH_HEADERS = [
   'idempotency-key',
@@ -114,66 +106,6 @@ function parseCanonicalGatewayUrl(originalUrl: string): {
     fullPath: normalizedPath,
     search: parsed.search,
   };
-}
-
-function resolveGatewayJwtSecret(): string {
-  const configured = process.env.AUTH_JWT_SECRET?.trim();
-  if (process.env.NODE_ENV === 'production') {
-    if (
-      !configured ||
-      configured.length < MIN_PRODUCTION_JWT_SECRET_LENGTH ||
-      WEAK_PRODUCTION_JWT_SECRETS.has(configured.toLowerCase())
-    ) {
-      throw new InternalServerErrorException({
-        errorCode: 'GATEWAY_JWT_MISCONFIGURED',
-        message:
-          'Cấu hình AUTH_JWT_SECRET tại API Gateway thiếu hoặc chưa đủ độ mạnh cho production.',
-      });
-    }
-    return configured;
-  }
-  return configured || 'secret_jwt_giftmatch_mvp';
-}
-
-function extractVerifiedUserId(rawId: unknown): string | null {
-  if (typeof rawId === 'number') {
-    return Number.isInteger(rawId) && rawId > 0 ? String(rawId) : null;
-  }
-  if (typeof rawId === 'string') {
-    const trimmed = rawId.trim();
-    const lowered = trimmed.toLowerCase();
-    if (
-      trimmed.length > 0 &&
-      lowered !== 'null' &&
-      lowered !== 'undefined' &&
-      lowered !== 'nan'
-    ) {
-      return trimmed;
-    }
-  }
-  return null;
-}
-
-function isAdminRoleClaim(roleClaim: unknown): boolean {
-  if (roleClaim === 1 || roleClaim === '1') {
-    return true;
-  }
-  if (typeof roleClaim === 'string') {
-    return roleClaim.trim().toUpperCase() === 'ADMIN';
-  }
-  if (Array.isArray(roleClaim)) {
-    return roleClaim.some((item) => isAdminRoleClaim(item));
-  }
-  if (typeof roleClaim === 'object' && roleClaim !== null) {
-    const claim = roleClaim as Record<string, unknown>;
-    if (claim.id !== undefined) {
-      return claim.id === 1 || claim.id === '1';
-    }
-    if (typeof claim.name === 'string') {
-      return claim.name.trim().toUpperCase() === 'ADMIN';
-    }
-  }
-  return false;
 }
 
 function isProtectedCatalogMutation(method: string, fullPath: string): boolean {
@@ -738,7 +670,7 @@ export class GatewayController {
         }
       } else {
         const token = bearerMatch[1];
-        const secret = resolveGatewayJwtSecret();
+        const secret = resolveAuthJwtSecret();
         try {
           const payload = this.jwtService.verify<Record<string, unknown>>(
             token,
@@ -747,7 +679,7 @@ export class GatewayController {
               algorithms: ['HS256'],
             },
           );
-          const verifiedUserId = extractVerifiedUserId(payload?.id);
+          const verifiedUserId = extractVerifiedSubjectId(payload?.id);
           if (!verifiedUserId) {
             throw new Error('JWT missing valid subject id');
           }
@@ -768,7 +700,7 @@ export class GatewayController {
         }
       }
     } else if (enforceJwt) {
-      resolveGatewayJwtSecret();
+      resolveAuthJwtSecret();
       throw new UnauthorizedException({
         errorCode: 'GATEWAY_MISSING_JWT',
         message: 'Endpoint này yêu cầu Bearer JWT Token tại API Gateway.',
