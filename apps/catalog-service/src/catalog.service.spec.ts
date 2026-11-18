@@ -1,7 +1,11 @@
+import { createHmac } from 'node:crypto';
 import {
   ConflictException,
+  ExecutionContext,
+  ForbiddenException,
   NotFoundException,
   ServiceUnavailableException,
+  UnauthorizedException,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { DataSource, QueryFailedError, Repository } from 'typeorm';
@@ -11,6 +15,7 @@ import {
   CatalogService,
   escapeLikePattern,
 } from './catalog.service';
+import { CatalogAdminGuard } from './common/catalog-admin.guard';
 import {
   CATALOG_MAX_PRICE_VND,
   PG_INT4_MAX,
@@ -179,23 +184,33 @@ describe('CatalogService (M03 Public Catalog, Idempotent Seed & Affiliate Click)
       find: jest.fn(),
       findOne: jest.fn(),
       save: jest.fn(),
+      update: jest.fn(),
+      softDelete: jest.fn(),
       increment: jest.fn(),
       createQueryBuilder: jest.fn(),
     } as unknown as jest.Mocked<Repository<ProductEntity>>;
     tagRepo = {
       find: jest.fn(),
+      findOne: jest.fn(),
+      save: jest.fn(),
+      delete: jest.fn(),
       createQueryBuilder: jest.fn(),
     } as unknown as jest.Mocked<Repository<TagEntity>>;
     meaningRepo = {
       find: jest.fn(),
+      findOne: jest.fn(),
+      save: jest.fn(),
+      delete: jest.fn(),
       createQueryBuilder: jest.fn(),
     } as unknown as jest.Mocked<Repository<GiftMeaningEntity>>;
     productTagRepo = {
       save: jest.fn(),
+      delete: jest.fn(),
       createQueryBuilder: jest.fn(),
     } as unknown as jest.Mocked<Repository<ProductTagEntity>>;
     productMeaningRepo = {
       save: jest.fn(),
+      delete: jest.fn(),
       createQueryBuilder: jest.fn(),
     } as unknown as jest.Mocked<Repository<ProductMeaningEntity>>;
     affiliateClickRepo = {
@@ -667,5 +682,302 @@ describe('CatalogService (M03 Public Catalog, Idempotent Seed & Affiliate Click)
     });
     expect(res.totalCandidates).toBe(1);
     expect(res.items[0].sku).toBe('GM-CANDLE-103');
+  });
+
+  it('should support Admin listProducts, updateProduct (preserving secondary images & clickCount), status toggle, and softDelete setting status=HIDDEN', async () => {
+    const existing = buildMockProductEntity({
+      id: 101,
+      status: 'ACTIVE',
+      images: [
+        'https://images.unsplash.com/photo-1544787219-7f47ccb76574',
+        'https://images.unsplash.com/photo-secondary-2',
+      ],
+    });
+    const adminQb = createQueryBuilderMock([existing]);
+    productRepo.createQueryBuilder.mockReturnValueOnce(adminQb as never);
+    const adminList = await service.listAdminProducts({ status: 'ACTIVE' });
+    expect(adminList).toHaveLength(1);
+    expect(adminQb._calls.andWhere).toContainEqual([
+      'product.status = :status',
+      { status: 'ACTIVE' },
+    ]);
+
+    productRepo.findOne
+      .mockResolvedValueOnce(existing)
+      .mockResolvedValueOnce({ ...existing, price: 720000 });
+    productRepo.update.mockResolvedValueOnce({} as never);
+    const updatedProduct = await service.updateProduct(101, { price: 720000 });
+    expect(updatedProduct.price).toBe(720000);
+    expect(updatedProduct.images).toHaveLength(2);
+    expect(productRepo.update).toHaveBeenCalledWith(
+      { id: 101 },
+      expect.not.objectContaining({ images: expect.anything() }),
+    );
+
+    productRepo.findOne
+      .mockResolvedValueOnce(existing)
+      .mockResolvedValueOnce({ ...existing, status: 'OUT_OF_STOCK' });
+    productRepo.update.mockResolvedValueOnce({} as never);
+
+    const updatedStatus = await service.updateProductStatus(
+      101,
+      'OUT_OF_STOCK',
+    );
+    expect(updatedStatus.status).toBe('OUT_OF_STOCK');
+
+    productRepo.findOne.mockResolvedValueOnce(existing);
+    productRepo.update.mockResolvedValueOnce({} as never);
+    productRepo.softDelete.mockResolvedValueOnce({} as never);
+
+    const deleted = await service.softDeleteProduct(101);
+    expect(deleted).toEqual({
+      deleted: true,
+      id: 101,
+      sku: 'GM-TEA-101',
+      status: 'HIDDEN',
+    });
+    expect(productRepo.update).toHaveBeenCalledWith(
+      { id: 101 },
+      { status: 'HIDDEN' },
+    );
+    expect(productRepo.softDelete).toHaveBeenCalledWith({ id: 101 });
+  });
+
+  it('should handle UTF-8 BOM, reject formula SKUs/unknown slugs, check soft-deleted SKUs, and execute dryRun & transactional CSV import', async () => {
+    await expect(
+      service.importProductsFromCsv({
+        csvContent: 'sku,name\nGM-1,Test',
+      }),
+    ).rejects.toThrow(UnprocessableEntityException);
+
+    await expect(
+      service.importProductsFromCsv({
+        csvContent:
+          'sku,name,price,affiliateUrl,customMeaningText\n=EVIL-1,Trà Sen,250000,https://shopee.vn/1,Chúc bình an',
+      }),
+    ).rejects.toThrow(UnprocessableEntityException);
+
+    const tooManyRows = [
+      'sku,name,price,affiliateUrl,customMeaningText',
+      ...Array.from(
+        { length: 201 },
+        (_, i) =>
+          `GM-BULK-${i},SP ${i},150000,https://shopee.vn/${i},Chúc bình an`,
+      ),
+    ].join('\n');
+    await expect(
+      service.importProductsFromCsv({ csvContent: tooManyRows }),
+    ).rejects.toThrow(UnprocessableEntityException);
+
+    // Chặn trùng SKU với bản ghi đã xóa mềm (withDeleted: true)
+    productRepo.find.mockResolvedValueOnce([
+      buildMockProductEntity({ sku: 'GM-CSV-201', deletedAt: new Date() }),
+    ]);
+    await expect(
+      service.importProductsFromCsv({
+        csvContent:
+          'sku,name,price,affiliateUrl,customMeaningText\nGM-CSV-201,Trà Sen,250000,https://shopee.vn/201,Chúc bình an',
+      }),
+    ).rejects.toThrow(ConflictException);
+
+    // Chặn tagSlug không tồn tại ngay cả trong dryRun
+    productRepo.find.mockResolvedValueOnce([]);
+    tagRepo.find.mockResolvedValueOnce([]);
+    await expect(
+      service.importProductsFromCsv({
+        csvContent:
+          'sku,name,price,affiliateUrl,customMeaningText,tagSlugs\nGM-CSV-999,Trà Sen,250000,https://shopee.vn/999,Chúc bình an,non-existent-tag',
+        dryRun: true,
+      }),
+    ).rejects.toThrow(UnprocessableEntityException);
+
+    // Kiểm tra UTF-8 BOM + dryRun: sanitize công thức '=cmd' và không ghi DB
+    productRepo.find.mockResolvedValueOnce([]);
+    tagRepo.find.mockResolvedValueOnce([
+      { id: 1, slug: 'tra-thao-moc' } as TagEntity,
+      { id: 10, slug: 'mother' } as TagEntity,
+    ]);
+    meaningRepo.find.mockResolvedValueOnce([
+      { id: 1, slug: 'suc-khoe' } as GiftMeaningEntity,
+    ]);
+    const dryRes = await service.importProductsFromCsv({
+      csvContent:
+        '\uFEFFsku,name,price,originalPrice,thumbnailUrl,affiliateUrl,merchantSource,customMeaningText,tagSlugs,meaningSlugs\nGM-CSV-202,"=Hộp Quà Trà Sen",290000,350000,https://images.unsplash.com/photo-1544787219-7f47ccb76574,https://shopee.vn/202,SHOPEE,"+Chúc sức khỏe",tra-thao-moc|mother,suc-khoe',
+      dryRun: true,
+    });
+    expect(dryRes.dryRun).toBe(true);
+    expect(dryRes.valid).toBe(true);
+    expect(dryRes).toMatchObject({ previewCount: 1 });
+    expect(dryRes.items[0].name).toBe('Hộp Quà Trà Sen');
+    expect(dryRes.items[0].customMeaningText).toBe('Chúc sức khỏe');
+    expect(productRepo.save).not.toHaveBeenCalled();
+
+    // Kiểm tra dryRun=false thực thi bên trong DataSource.transaction
+    productRepo.find.mockResolvedValueOnce([]);
+    tagRepo.find.mockResolvedValueOnce([
+      { id: 1, slug: 'tra-thao-moc' } as TagEntity,
+    ]);
+    meaningRepo.find.mockResolvedValueOnce([
+      { id: 1, slug: 'suc-khoe' } as GiftMeaningEntity,
+    ]);
+    const txSavedProduct = buildMockProductEntity({
+      id: 205,
+      sku: 'GM-CSV-205',
+      name: 'Hộp Quà CSV Thật',
+    });
+    const txProductsRepo = {
+      save: jest.fn().mockResolvedValue(txSavedProduct),
+    };
+    const txProductTagsRepo = { save: jest.fn().mockResolvedValue([]) };
+    const txProductMeaningsRepo = { save: jest.fn().mockResolvedValue([]) };
+    dataSource.isInitialized = true;
+    dataSource.transaction.mockImplementationOnce(
+      (
+        cb: (m: { getRepository: (e: unknown) => unknown }) => Promise<unknown>,
+      ) =>
+        cb({
+          getRepository: (e: unknown) => {
+            if (e === ProductEntity) return txProductsRepo;
+            if (e === ProductTagEntity) return txProductTagsRepo;
+            if (e === ProductMeaningEntity) return txProductMeaningsRepo;
+            return {};
+          },
+        }),
+    );
+    productRepo.find.mockResolvedValueOnce([txSavedProduct]);
+
+    const commitRes = await service.importProductsFromCsv({
+      csvContent:
+        'sku,name,price,affiliateUrl,customMeaningText,tagSlugs,meaningSlugs\nGM-CSV-205,Hộp Quà CSV Thật,290000,https://shopee.vn/205,Chúc sức khỏe,tra-thao-moc,suc-khoe',
+      dryRun: false,
+    });
+    expect(commitRes.dryRun).toBe(false);
+    expect(commitRes).toMatchObject({ importedCount: 1 });
+    expect(txProductsRepo.save).toHaveBeenCalledTimes(1);
+    expect(txProductTagsRepo.save).toHaveBeenCalledWith([
+      { productId: 205, tagId: 1 },
+    ]);
+  });
+
+  it('should enforce Admin CRUD Tag & GiftMeaning uniqueness (409), 23505 handling, and missing checks (404)', async () => {
+    tagRepo.find.mockResolvedValueOnce([
+      {
+        id: 1,
+        name: 'Trà',
+        slug: 'tra',
+        category: 'INTEREST',
+        isActive: true,
+      } as TagEntity,
+    ]);
+    expect(await service.listAdminTags()).toHaveLength(1);
+
+    tagRepo.findOne.mockResolvedValueOnce({
+      id: 1,
+      slug: 'tra-thao-moc',
+    } as TagEntity);
+    await expect(
+      service.createTag({
+        name: 'Trà thảo mộc',
+        slug: 'tra-thao-moc',
+        category: 'INTEREST',
+      }),
+    ).rejects.toThrow(ConflictException);
+
+    tagRepo.findOne.mockResolvedValueOnce({
+      id: 1,
+      name: 'Trà',
+      slug: 'tra',
+      category: 'INTEREST',
+      isActive: true,
+    } as TagEntity);
+    tagRepo.save.mockResolvedValueOnce({
+      id: 1,
+      name: 'Trà Mới',
+      slug: 'tra',
+      category: 'INTEREST',
+      isActive: true,
+    } as TagEntity);
+    const updatedTag = await service.updateTag(1, { name: 'Trà Mới' });
+    expect(updatedTag.name).toBe('Trà Mới');
+
+    tagRepo.findOne.mockResolvedValueOnce(null);
+    await expect(service.deleteTag(999)).rejects.toThrow(NotFoundException);
+
+    meaningRepo.find.mockResolvedValueOnce([
+      {
+        id: 2,
+        name: 'Biết ơn',
+        slug: 'biet-on',
+        description: 'Mô tả',
+        defaultQuote: null,
+        isActive: true,
+      } as GiftMeaningEntity,
+    ]);
+    expect(await service.listAdminMeanings()).toHaveLength(1);
+
+    meaningRepo.findOne.mockResolvedValueOnce({
+      id: 2,
+      slug: 'biet-on',
+    } as GiftMeaningEntity);
+    await expect(
+      service.createMeaning({
+        name: 'Biết ơn',
+        slug: 'biet-on',
+        description: 'Mô tả',
+      }),
+    ).rejects.toThrow(ConflictException);
+
+    meaningRepo.findOne.mockResolvedValueOnce(null);
+    await expect(service.updateMeaning(999, { name: 'Mới' })).rejects.toThrow(
+      NotFoundException,
+    );
+
+    meaningRepo.findOne.mockResolvedValueOnce({
+      id: 2,
+      slug: 'biet-on',
+    } as GiftMeaningEntity);
+    meaningRepo.delete.mockResolvedValueOnce({} as never);
+    expect(await service.deleteMeaning(2)).toEqual({ deleted: true, id: 2 });
+  });
+
+  it('should enforce HS256 Admin JWT in CatalogAdminGuard for direct SVC-2 calls', () => {
+    const guard = new CatalogAdminGuard();
+    const makeCtx = (authorization?: string) =>
+      ({
+        switchToHttp: () => ({
+          getRequest: () => ({
+            headers: authorization ? { authorization } : {},
+          }),
+        }),
+      }) as unknown as ExecutionContext;
+
+    const signJwt = (payload: Record<string, unknown>) => {
+      const header = Buffer.from(
+        JSON.stringify({ alg: 'HS256', typ: 'JWT' }),
+      ).toString('base64url');
+      const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+      const sig = createHmac('sha256', 'giftmatch_dev_jwt_secret_key')
+        .update(`${header}.${body}`)
+        .digest('base64url');
+      return `${header}.${body}.${sig}`;
+    };
+
+    expect(() => guard.canActivate(makeCtx())).toThrow(UnauthorizedException);
+
+    const userToken = signJwt({
+      id: 1,
+      role: 'USER',
+      exp: Math.floor(Date.now() / 1000) + 300,
+    });
+    expect(() => guard.canActivate(makeCtx(`Bearer ${userToken}`))).toThrow(
+      ForbiddenException,
+    );
+
+    const adminToken = signJwt({
+      id: 2,
+      role: { id: 1, name: 'Admin' },
+      exp: Math.floor(Date.now() / 1000) + 300,
+    });
+    expect(guard.canActivate(makeCtx(`Bearer ${adminToken}`))).toBe(true);
   });
 });

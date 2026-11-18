@@ -1,24 +1,36 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Headers,
   HttpCode,
   HttpStatus,
   Param,
   ParseIntPipe,
+  Patch,
   Post,
   Query,
   Req,
+  UseGuards,
 } from '@nestjs/common';
-import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Request } from 'express';
 import { CatalogService, isValidPgInt4Id } from './catalog.service';
+import { CatalogAdminGuard } from './common/catalog-admin.guard';
 import {
+  AdminListProductsQueryDto,
   CandidateProductsDto,
+  CreateGiftMeaningDto,
   CreateProductDto,
+  CreateTagDto,
+  ImportProductsCsvDto,
   ListProductsQueryDto,
   RecordAffiliateClickDto,
+  UpdateGiftMeaningDto,
+  UpdateProductDto,
+  UpdateProductStatusDto,
+  UpdateTagDto,
 } from './dto/catalog.dto';
 
 export { CreateProductDto };
@@ -112,6 +124,8 @@ export class CatalogController {
   }
 
   @Post('products')
+  @UseGuards(CatalogAdminGuard)
+  @ApiBearerAuth()
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
     summary:
@@ -119,6 +133,165 @@ export class CatalogController {
   })
   createProduct(@Body() dto: CreateProductDto) {
     return this.catalogService.createProduct(dto);
+  }
+
+  @Post('products/import-csv')
+  @UseGuards(CatalogAdminGuard)
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({
+    summary:
+      'M03: Import sản phẩm hàng loạt từ CSV trong Transaction (tương thích ngược, đã bảo vệ Admin Guard)',
+  })
+  importProductsCsvCompat(@Body() dto: ImportProductsCsvDto) {
+    return this.catalogService.importProductsFromCsv(dto);
+  }
+
+  // ==================== ADMIN M03: PRODUCTS, CSV IMPORT, TAGS, MEANINGS ====================
+
+  @Get('admin/products')
+  @UseGuards(CatalogAdminGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary:
+      'ADM/M03: Danh sách toàn bộ sản phẩm cho Admin (bao gồm ACTIVE, HIDDEN, OUT_OF_STOCK)',
+  })
+  listAdminProducts(@Query() query: AdminListProductsQueryDto) {
+    return this.catalogService.listAdminProducts(query);
+  }
+
+  @Post('admin/products')
+  @UseGuards(CatalogAdminGuard)
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({
+    summary: 'ADM/M03: Tạo sản phẩm mới trong Transaction (Admin)',
+  })
+  adminCreateProduct(@Body() dto: CreateProductDto) {
+    return this.catalogService.createProduct(dto);
+  }
+
+  @Post('admin/products/import-csv')
+  @UseGuards(CatalogAdminGuard)
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({
+    summary:
+      'ADM/M03: Import sản phẩm hàng loạt từ CSV (tối đa 200 dòng, hỗ trợ dryRun)',
+  })
+  adminImportProductsCsv(@Body() dto: ImportProductsCsvDto) {
+    return this.catalogService.importProductsFromCsv(dto);
+  }
+
+  @Patch('admin/products/:id')
+  @UseGuards(CatalogAdminGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'ADM/M03: Cập nhật thông tin sản phẩm, tag và ý nghĩa món quà',
+  })
+  adminUpdateProduct(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UpdateProductDto,
+  ) {
+    return this.catalogService.updateProduct(id, dto);
+  }
+
+  @Patch('admin/products/:id/status')
+  @UseGuards(CatalogAdminGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary:
+      'ADM/M03: Đổi nhanh trạng thái sản phẩm (ACTIVE | HIDDEN | OUT_OF_STOCK)',
+  })
+  adminUpdateProductStatus(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UpdateProductStatusDto,
+  ) {
+    return this.catalogService.updateProductStatus(id, dto.status);
+  }
+
+  @Delete('admin/products/:id')
+  @UseGuards(CatalogAdminGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'ADM/M03: Xóa mềm sản phẩm (deleted_at = now(), status = HIDDEN)',
+  })
+  adminDeleteProduct(@Param('id', ParseIntPipe) id: number) {
+    return this.catalogService.softDeleteProduct(id);
+  }
+
+  @Get('admin/tags')
+  @UseGuards(CatalogAdminGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'ADM/M03: Danh sách toàn bộ Tag (Admin)' })
+  adminListTags() {
+    return this.catalogService.listAdminTags();
+  }
+
+  @Post('admin/tags')
+  @UseGuards(CatalogAdminGuard)
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({ summary: 'ADM/M03: Tạo Tag mới' })
+  adminCreateTag(@Body() dto: CreateTagDto) {
+    return this.catalogService.createTag(dto);
+  }
+
+  @Patch('admin/tags/:id')
+  @UseGuards(CatalogAdminGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'ADM/M03: Cập nhật Tag' })
+  adminUpdateTag(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UpdateTagDto,
+  ) {
+    return this.catalogService.updateTag(id, dto);
+  }
+
+  @Delete('admin/tags/:id')
+  @UseGuards(CatalogAdminGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'ADM/M03: Xóa Tag' })
+  adminDeleteTag(@Param('id', ParseIntPipe) id: number) {
+    return this.catalogService.deleteTag(id);
+  }
+
+  @Get('admin/meanings')
+  @UseGuards(CatalogAdminGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'ADM/M03: Danh sách toàn bộ Ý nghĩa món quà (Admin)',
+  })
+  adminListMeanings() {
+    return this.catalogService.listAdminMeanings();
+  }
+
+  @Post('admin/meanings')
+  @UseGuards(CatalogAdminGuard)
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({ summary: 'ADM/M03: Tạo Ý nghĩa món quà mới' })
+  adminCreateMeaning(@Body() dto: CreateGiftMeaningDto) {
+    return this.catalogService.createMeaning(dto);
+  }
+
+  @Patch('admin/meanings/:id')
+  @UseGuards(CatalogAdminGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'ADM/M03: Cập nhật Ý nghĩa món quà' })
+  adminUpdateMeaning(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UpdateGiftMeaningDto,
+  ) {
+    return this.catalogService.updateMeaning(id, dto);
+  }
+
+  @Delete('admin/meanings/:id')
+  @UseGuards(CatalogAdminGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'ADM/M03: Xóa Ý nghĩa món quà' })
+  adminDeleteMeaning(@Param('id', ParseIntPipe) id: number) {
+    return this.catalogService.deleteMeaning(id);
   }
 
   @Post('products/:id/affiliate-click')
