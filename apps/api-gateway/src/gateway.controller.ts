@@ -345,7 +345,9 @@ export class GatewayController {
         body: hasBody ? req.body : undefined,
         rawBody,
         headers: forwardHeaders,
-        timeoutMs: Number(process.env.HTTP_TIMEOUT_MS ?? 3000),
+        timeoutMs: targetUrl.includes('/ai/')
+          ? 10000
+          : Number(process.env.HTTP_TIMEOUT_MS ?? 3000),
         maxRetries: method === 'GET' ? 2 : 1,
       });
 

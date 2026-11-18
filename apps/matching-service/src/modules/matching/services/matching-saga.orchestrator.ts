@@ -1,0 +1,297 @@
+import {
+  Injectable,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { ResilientHttpService } from '@app/common';
+import { MatchingConfig } from '../../../config/matching-config.type';
+import { CreateMatchingSessionDto } from '../dto/create-matching-session.dto';
+import { MatchingRuleConfigEntity } from '../entities/matching-rule-config.entity';
+import {
+  CandidateProduct,
+  MatchingEngineService,
+  RecipientProfileData,
+  ScoredRecommendation,
+} from './matching-engine.service';
+
+export interface SagaExecutionResult {
+  recommendations: ScoredRecommendation[];
+  walletTxRef?: string;
+  telemetry?: Record<string, unknown>;
+}
+
+@Injectable()
+export class MatchingSagaOrchestrator {
+  private readonly logger = new Logger(MatchingSagaOrchestrator.name);
+
+  constructor(
+    private readonly resilientHttp: ResilientHttpService,
+    private readonly matchingEngine: MatchingEngineService,
+    private readonly configService: ConfigService<MatchingConfig, true>,
+  ) {}
+
+  async execute(
+    dto: CreateMatchingSessionDto,
+    sessionId: string,
+    ruleConfigs?: MatchingRuleConfigEntity[],
+  ): Promise<SagaExecutionResult> {
+    const appConfig = this.configService.get('app', { infer: true });
+    const billingUrl = appConfig.billingServiceUrl;
+    const userUrl = appConfig.userServiceUrl;
+    const catalogUrl = appConfig.catalogServiceUrl;
+
+    let walletDeducted = false;
+    let walletTxRef: string | undefined;
+    const idempotencyKey = `saga-match-${sessionId}`;
+
+    // Bước 1 của Saga: Trừ 10 Coin tại SVC-5 nếu bật useCoinBoost
+    if (dto.useCoinBoost) {
+      this.logger.log(
+        `[Saga Step 1] Deducting 10 coins for user ${dto.userId}`,
+      );
+      const deductRes = await this.resilientHttp.request<{
+        ledgerId: number;
+        balanceAfter: number;
+      }>({
+        serviceName: 'billing-service',
+        url: `${billingUrl}/api/v1/wallet/deduct`,
+        method: 'POST',
+        body: {
+          userId: dto.userId,
+          amount: 10,
+          reasonCode: 'MATCHING_DEDUCT',
+          refId: sessionId,
+          idempotencyKey,
+        },
+        timeoutMs: appConfig.httpTimeoutMs,
+        maxRetries: 1,
+      });
+
+      walletDeducted = true;
+      walletTxRef = String(deductRes.data.ledgerId);
+    }
+
+    try {
+      // Bước 2 của Saga: Lấy hồ sơ người nhận từ SVC-1 (User Service)
+      this.logger.log(
+        `[Saga Step 2] Fetching recipient profile #${dto.recipientId ?? 'ad-hoc'} from SVC-1`,
+      );
+      let recipient: RecipientProfileData;
+      let userServiceTelemetry: Record<string, unknown> | undefined;
+
+      const RELATIONSHIP_NAME_MAP: Record<string, string> = {
+        LOVER: 'Người yêu',
+        MOTHER: 'Mẹ',
+        FATHER: 'Bố',
+        PARENT: 'Bố mẹ',
+        FRIEND: 'Bạn bè',
+        COLLEAGUE: 'Đồng nghiệp',
+        BOSS: 'Sếp',
+        PARTNER: 'Đối tác',
+        CHILD: 'Bé yêu',
+        OTHER: 'Người nhận',
+      };
+
+      const DEFAULT_REL_INTERESTS: Record<string, string[]> = {
+        LOVER: ['my-pham', 'nen-thom', 'trang-suc', 'thoi-trang'],
+        MOTHER: ['cham-soc-suc-khoe', 'tra-thao-moc', 'khan-lua'],
+        FATHER: ['tra-thao-moc', 'cham-soc-suc-khoe', 'do-da'],
+        BOSS: ['do-cong-so', 'do-da', 'but-ky', 'tra-thao-moc'],
+        PARTNER: ['do-cong-so', 'tra-thao-moc', 'thu-cong'],
+        FRIEND: ['do-an-vat', 'do-gia-dung', 'thoi-trang'],
+        CHILD: ['me-va-be', 'do-an-vat'],
+      };
+
+      if (!dto.recipientId) {
+        // Tìm quà tự do (Ad-hoc) không qua hồ sơ CRM
+        recipient = {
+          id: 0,
+          name:
+            dto.recipientName ??
+            RELATIONSHIP_NAME_MAP[dto.relationship.toUpperCase()] ??
+            'Người nhận',
+          relationship: dto.relationship,
+          interestSlugs:
+            dto.interestSlugs && dto.interestSlugs.length > 0
+              ? dto.interestSlugs
+              : (DEFAULT_REL_INTERESTS[dto.relationship.toUpperCase()] ?? []),
+          avoidSlugs: [],
+        };
+        userServiceTelemetry = { status: 'AD_HOC_PROFILE' };
+      } else {
+        try {
+          const recipientRes =
+            await this.resilientHttp.request<RecipientProfileData>({
+              serviceName: 'user-service',
+              url: `${userUrl}/api/v1/recipients/${dto.recipientId}`,
+              method: 'GET',
+              timeoutMs: appConfig.httpTimeoutMs,
+              maxRetries: appConfig.httpMaxRetries,
+            });
+          recipient = (recipientRes.data as any)?.data ?? recipientRes.data;
+          userServiceTelemetry = recipientRes.telemetry;
+
+          const isSameRel =
+            recipient.relationship?.toUpperCase() ===
+            dto.relationship?.toUpperCase();
+
+          if (!isSameRel || dto.recipientName) {
+            recipient.name =
+              dto.recipientName ??
+              (isSameRel
+                ? recipient.name
+                : (RELATIONSHIP_NAME_MAP[dto.relationship.toUpperCase()] ??
+                  dto.relationship));
+            recipient.relationship = dto.relationship;
+            recipient.interestSlugs =
+              dto.interestSlugs && dto.interestSlugs.length > 0
+                ? dto.interestSlugs
+                : (DEFAULT_REL_INTERESTS[dto.relationship.toUpperCase()] ?? []);
+          } else if (dto.interestSlugs && dto.interestSlugs.length > 0) {
+            recipient.interestSlugs = Array.from(
+              new Set([
+                ...(recipient.interestSlugs ?? []),
+                ...dto.interestSlugs,
+              ]),
+            );
+          }
+        } catch (userErr) {
+          this.logger.warn(
+            `[Saga Step 2 Fallback] Recipient #${dto.recipientId} not found or SVC-1 unavailable: ${
+              userErr instanceof Error ? userErr.message : String(userErr)
+            }. Applying sparse profile fallback.`,
+          );
+          recipient = {
+            id: dto.recipientId,
+            name:
+              dto.recipientName ??
+              RELATIONSHIP_NAME_MAP[dto.relationship.toUpperCase()] ??
+              'Người nhận',
+            relationship: dto.relationship,
+            interestSlugs:
+              dto.interestSlugs && dto.interestSlugs.length > 0
+                ? dto.interestSlugs
+                : (DEFAULT_REL_INTERESTS[dto.relationship.toUpperCase()] ?? []),
+            avoidSlugs: [],
+          };
+          userServiceTelemetry = { status: 'FALLBACK_SPARSE_PROFILE' };
+        }
+      }
+
+      if (
+        (!recipient.interestSlugs || recipient.interestSlugs.length === 0) &&
+        DEFAULT_REL_INTERESTS[dto.relationship.toUpperCase()]
+      ) {
+        recipient.interestSlugs =
+          DEFAULT_REL_INTERESTS[dto.relationship.toUpperCase()];
+      }
+
+      // Bước 3 của Saga: Lấy danh sách sản phẩm ứng viên từ SVC-2 (Catalog Service)
+      this.logger.log(`[Saga Step 3] Fetching product candidates from SVC-2`);
+      const candidatesRes = await this.resilientHttp.request<{
+        items: CandidateProduct[];
+      }>({
+        serviceName: 'catalog-service',
+        url: `${catalogUrl}/api/v1/internal/products/candidates`,
+        method: 'POST',
+        body: {
+          budgetMin: dto.budgetMin,
+          budgetMax: dto.budgetMax,
+          avoidSlugs: recipient.avoidSlugs,
+          simulateDelayMs: dto.simulateCatalogDelayMs,
+          simulateFail: dto.simulateCatalogFailure,
+        },
+        timeoutMs: 1500,
+        maxRetries: appConfig.httpMaxRetries,
+      });
+
+      // Bước 4: Chấm điểm 2 tầng & Fallback bằng MatchingEngineService
+      const candidateItems: CandidateProduct[] =
+        (candidatesRes.data as any)?.items ??
+        (candidatesRes.data as any)?.data?.items ??
+        [];
+
+      this.logger.log(
+        `[Saga Step 4] Scoring ${candidateItems.length} candidate products`,
+      );
+      const recommendations = this.matchingEngine.scoreAndRank(
+        candidateItems,
+        recipient,
+        {
+          occasionSlug: dto.occasionSlug,
+          relationship: dto.relationship,
+          meaningSlugs: dto.meaningSlugs,
+          budgetMin: dto.budgetMin,
+          budgetMax: dto.budgetMax,
+        },
+        ruleConfigs,
+      );
+
+      return {
+        recommendations,
+        walletTxRef,
+        telemetry: {
+          userServiceTelemetry,
+          catalogServiceTelemetry: candidatesRes.telemetry,
+        },
+      };
+    } catch (error: unknown) {
+      this.logger.error(
+        `[Saga Mid-Failure] Downstream error occurred for session ${sessionId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+
+      // KÍCH HOẠT BỒI HOÀN SAGA (COMPENSATION):
+      // Nếu đã trừ coin, gọi SVC-5 để hoàn trả lại 10 Coin
+      let compensationStatus = 'NOT_REQUIRED';
+      if (walletDeducted) {
+        try {
+          await this.resilientHttp.request({
+            serviceName: 'billing-service',
+            url: `${billingUrl}/api/v1/wallet/refund`,
+            method: 'POST',
+            body: {
+              userId: dto.userId,
+              amount: 10,
+              refId: sessionId,
+              idempotencyKey: `refund-${idempotencyKey}`,
+            },
+            timeoutMs: appConfig.httpTimeoutMs,
+            maxRetries: 2,
+          });
+          compensationStatus = 'COMPENSATED_REFUNDED_10_COINS';
+          this.logger.log(
+            `[Saga Compensated] Successfully refunded 10 coins for session ${sessionId}`,
+          );
+        } catch (refundError) {
+          compensationStatus = 'PENDING_COMPENSATION_RETRY';
+          this.logger.error(
+            `[Saga Compensation Failed] Could not refund coins for session ${sessionId}: ${
+              refundError instanceof Error
+                ? refundError.message
+                : String(refundError)
+            }`,
+          );
+        }
+      }
+
+      const errorReason =
+        error instanceof Error ? error.message : 'DOWNSTREAM_FAILURE';
+
+      throw new ServiceUnavailableException({
+        errorCode: 'MATCHING_SAGA_FAILED_AND_COMPENSATED',
+        message:
+          'Không thể hoàn tất phiên gợi ý do service phụ thuộc gặp sự cố. Hệ thống đã tự động hoàn tác (Saga Compensation).',
+        sessionId,
+        sessionStatus: 'FAILED_COMPENSATED',
+        compensationStatus,
+        downstreamError:
+          error instanceof ServiceUnavailableException
+            ? error.getResponse()
+            : errorReason,
+      });
+    }
+  }
+}

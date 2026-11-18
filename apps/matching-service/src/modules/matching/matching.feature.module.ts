@@ -1,0 +1,42 @@
+import { Module } from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { ResilientHttpService } from '@app/common';
+import { MatchingAdminController } from './controllers/matching-admin.controller';
+import { MatchingController } from '../../matching.controller';
+import { MatchingRecommendationEntity } from './entities/matching-recommendation.entity';
+import { MatchingRuleConfigEntity } from './entities/matching-rule-config.entity';
+import { MatchingSessionEntity } from './entities/matching-session.entity';
+import { RecipientSavedProductEntity } from './entities/recipient-saved-product.entity';
+import { GigiAiService } from './services/gigi-ai.service';
+import { MatchingAdminService } from './services/matching-admin.service';
+import { MatchingEngineService } from './services/matching-engine.service';
+import { MatchingSagaOrchestrator } from './services/matching-saga.orchestrator';
+import { MatchingService } from './services/matching.service';
+
+@Module({
+  imports: [
+    TypeOrmModule.forFeature([
+      MatchingSessionEntity,
+      MatchingRecommendationEntity,
+      MatchingRuleConfigEntity,
+      RecipientSavedProductEntity,
+    ]),
+  ],
+  controllers: [MatchingController, MatchingAdminController],
+  providers: [
+    MatchingService,
+    MatchingAdminService,
+    MatchingSagaOrchestrator,
+    MatchingEngineService,
+    GigiAiService,
+    ResilientHttpService,
+  ],
+  exports: [
+    MatchingService,
+    MatchingAdminService,
+    MatchingSagaOrchestrator,
+    MatchingEngineService,
+    GigiAiService,
+  ],
+})
+export class MatchingFeatureModule {}

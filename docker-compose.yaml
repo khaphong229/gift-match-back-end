@@ -129,6 +129,8 @@ services:
       BILLING_SERVICE_URL: http://billing-service:3005
       HTTP_TIMEOUT_MS: 2000
       HTTP_MAX_RETRIES: 2
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3-flash-preview}
     depends_on:
       - user-service
       - catalog-service
