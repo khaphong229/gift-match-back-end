@@ -33,7 +33,7 @@
     "start:matching:dev": "nest start matching-service --watch",
     "start:reminder:dev": "nest start reminder-service --watch",
     "start:billing:dev": "nest start billing-service --watch",
-    "start:prod": "node dist/apps/api-gateway/main",
+    "start:prod": "node dist/apps/api-gateway/apps/api-gateway/src/main",
     "lint": "eslint \"{apps,libs,test}/**/*.ts\"",
     "test": "jest",
     "test:watch": "jest --watch",

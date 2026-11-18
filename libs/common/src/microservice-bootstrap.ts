@@ -90,11 +90,7 @@ export async function bootstrapMicroservice(
     },
   });
 
-  const port = Number(
-    process.env[options.portEnvKey] ||
-      process.env.APP_PORT ||
-      options.defaultPort,
-  );
+  const port = Number(process.env[options.portEnvKey] || options.defaultPort);
   await app.listen(port);
 
   logger.log(
