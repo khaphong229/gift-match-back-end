@@ -124,4 +124,72 @@ describe('ReminderController (SVC-4 M06 CRUD Events & 4xx Business Rules)', () =
 
     expect(() => controller.getEventById('2')).toThrow(NotFoundException);
   });
+
+  it('should list notifications with category filter and unread count', () => {
+    const all = controller.listNotifications({ userId: 1 });
+    expect(all.items.length).toBeGreaterThan(0);
+    expect(all.unreadCount).toBeGreaterThanOrEqual(1);
+
+    const reminderOnly = controller.listNotifications({
+      userId: 1,
+      category: 'REMINDER' as any,
+    });
+    expect(reminderOnly.items.every((n) => n.category === 'REMINDER')).toBe(
+      true,
+    );
+  });
+
+  it('should mark a notification as read and mark all as read', () => {
+    const unread = controller
+      .listNotifications({ userId: 1 })
+      .items.find((n) => !n.isRead);
+    expect(unread).toBeDefined();
+
+    const readRes = controller.markNotificationAsRead(String(unread!.id), '1');
+    expect(readRes.isRead).toBe(true);
+    expect(readRes.readAt).toBeDefined();
+
+    const markAllRes = controller.markAllNotificationsAsRead('1');
+    expect(markAllRes.success).toBe(true);
+    expect(markAllRes.unreadCount).toBe(0);
+  });
+
+  it('should reject deleting mandatory security notifications with 400', () => {
+    const mandatory = controller
+      .listNotifications({ userId: 1 })
+      .items.find((n) => n.isMandatory);
+    expect(mandatory).toBeDefined();
+
+    expect(() =>
+      controller.deleteNotification(String(mandatory!.id), '1'),
+    ).toThrow(BadRequestException);
+  });
+
+  it('should reject disabling mandatory notifications in settings with 400', () => {
+    expect(() =>
+      controller.updateNotificationSettings({ accountSecurity: false }, '1'),
+    ).toThrow(BadRequestException);
+
+    expect(() =>
+      controller.updateNotificationSettings(
+        { criticalTransactions: false },
+        '1',
+      ),
+    ).toThrow(BadRequestException);
+  });
+
+  it('should update optional notification settings successfully', () => {
+    const updated = controller.updateNotificationSettings(
+      {
+        remindEvent7Days: false,
+        promotionsAndVouchers: true,
+      },
+      '1',
+    );
+
+    expect(updated.remindEvent7Days).toBe(false);
+    expect(updated.promotionsAndVouchers).toBe(true);
+    expect(updated.accountSecurity).toBe(true);
+    expect(updated.criticalTransactions).toBe(true);
+  });
 });

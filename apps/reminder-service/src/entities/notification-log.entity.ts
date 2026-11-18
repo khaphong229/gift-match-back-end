@@ -1,0 +1,87 @@
+import {
+  Column,
+  CreateDateColumn,
+  Entity,
+  Index,
+  PrimaryGeneratedColumn,
+} from 'typeorm';
+
+@Entity('notification_log')
+export class NotificationLog {
+  @PrimaryGeneratedColumn('increment', { type: 'bigint' })
+  id: number;
+
+  @Column({ name: 'user_id', type: 'int' })
+  @Index('idx_notification_user_id')
+  userId: number;
+
+  @Column({ name: 'event_id', type: 'int', nullable: true })
+  eventId?: number | null;
+
+  @Column({ name: 'occurrence_date', type: 'date', nullable: true })
+  occurrenceDate?: string | null;
+
+  @Column({ name: 'days_before', type: 'smallint', nullable: true })
+  daysBefore?: number | null;
+
+  @Column({ type: 'varchar', length: 20 })
+  channel: string;
+
+  @Column({ type: 'varchar', length: 30, default: 'REMINDER' })
+  category: string;
+
+  @Column({ type: 'varchar', length: 200 })
+  title: string;
+
+  @Column({ type: 'text' })
+  body: string;
+
+  @Column({ name: 'action_url', type: 'varchar', length: 300, nullable: true })
+  actionUrl?: string | null;
+
+  @Column({
+    name: 'action_label',
+    type: 'varchar',
+    length: 60,
+    default: 'Xem ngay',
+  })
+  actionLabel?: string | null;
+
+  @Column({
+    name: 'icon_type',
+    type: 'varchar',
+    length: 40,
+    default: 'GIGI_REMINDER',
+  })
+  iconType: string;
+
+  @Column({ name: 'is_mandatory', type: 'boolean', default: false })
+  isMandatory: boolean;
+
+  @Column({
+    name: 'suggested_products',
+    type: 'jsonb',
+    default: () => "'[]'::jsonb",
+  })
+  suggestedProducts: unknown[];
+
+  @Column({
+    name: 'send_status',
+    type: 'varchar',
+    length: 20,
+    default: 'PENDING',
+  })
+  sendStatus: string;
+
+  @Column({ name: 'is_read', type: 'boolean', default: false })
+  isRead: boolean;
+
+  @Column({ name: 'sent_at', type: 'timestamptz', nullable: true })
+  sentAt?: Date | null;
+
+  @Column({ name: 'read_at', type: 'timestamptz', nullable: true })
+  readAt?: Date | null;
+
+  @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
+  createdAt: Date;
+}
