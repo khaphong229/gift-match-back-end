@@ -17,11 +17,13 @@ import {
 import { ApiOperation, ApiProperty, ApiTags } from '@nestjs/swagger';
 import {
   IsArray,
+  IsDateString,
   IsInt,
   IsNotEmpty,
   IsNumber,
   IsOptional,
   IsString,
+  MaxLength,
   Min,
 } from 'class-validator';
 import { ResilientHttpService } from '@app/common';
@@ -45,6 +47,17 @@ export class CreateRecipientDto {
   @IsOptional()
   @IsString()
   gender?: string;
+
+  @ApiProperty({ example: '1995-03-15', required: false })
+  @IsOptional()
+  @IsDateString()
+  birthday?: string;
+
+  @ApiProperty({ example: 'Thích đồ công nghệ', required: false })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  notes?: string;
 
   @ApiProperty({ example: '46_60', required: false })
   @IsOptional()
@@ -98,6 +111,8 @@ export interface RecipientRecord {
   name: string;
   relationship: string;
   gender: string;
+  birthday?: string;
+  notes?: string;
   ageGroup: string;
   interestSlugs: string[];
   avoidSlugs: string[];
@@ -253,6 +268,8 @@ export class CrmController {
       name: dto.name,
       relationship: dto.relationship,
       gender: dto.gender ?? 'OTHER',
+      birthday: dto.birthday,
+      notes: dto.notes,
       ageGroup: dto.ageGroup ?? '26_35',
       interestSlugs,
       avoidSlugs,

@@ -378,6 +378,7 @@ CREATE TABLE IF NOT EXISTS recipient_event (
   user_id INT NOT NULL,
   recipient_id INT NOT NULL,
   recipient_name_snapshot VARCHAR(100) NOT NULL,
+  recipient_relationship VARCHAR(100),
   title VARCHAR(150) NOT NULL,
   event_type VARCHAR(40) NOT NULL,
   calendar_type VARCHAR(10) NOT NULL DEFAULT 'SOLAR',
@@ -396,6 +397,8 @@ CREATE TABLE IF NOT EXISTS recipient_event (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   CONSTRAINT uq_recipient_event_duplicate UNIQUE (user_id, recipient_id, event_type, event_day, event_month)
 );
+ALTER TABLE recipient_event
+  ADD COLUMN IF NOT EXISTS recipient_relationship VARCHAR(100);
 CREATE INDEX IF NOT EXISTS idx_event_active_next_solar ON recipient_event(is_active, next_occurrence_solar);
 
 CREATE TABLE IF NOT EXISTS push_subscription (
