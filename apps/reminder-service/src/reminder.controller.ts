@@ -10,12 +10,18 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   Query,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { ResilientHttpService } from '@app/common';
 import { CreateEventDto } from './dto/create-event.dto';
 import { UpdateEventDto } from './dto/update-event.dto';
+import {
+  NotificationCategoryFilter,
+  QueryNotificationDto,
+} from './dto/query-notification.dto';
+import { UpdateNotificationSettingDto } from './dto/update-notification-setting.dto';
 import {
   calculateNextOccurrenceSolar,
   isValidSolarDate,
@@ -45,6 +51,30 @@ export interface ReminderEventRecord {
   createdAt: string;
   updatedAt: string;
   daysLeft?: number;
+}
+
+export interface NotificationRecord {
+  id: number;
+  userId: number;
+  eventId?: number | null;
+  title: string;
+  body: string;
+  category: 'REMINDER' | 'COIN' | 'SYSTEM';
+  iconType:
+    | 'GIGI_REMINDER'
+    | 'GIGI_COIN'
+    | 'GIGI_HAPPY'
+    | 'GIGI_THINKING'
+    | 'GIGI_EMPTY';
+  actionUrl?: string | null;
+  actionLabel?: string | null;
+  isMandatory: boolean;
+  suggestedProducts?: Array<{ id: number; name: string; price: number }>;
+  sendStatus: 'SENT' | 'SENT_WITH_FALLBACK' | 'FAILED';
+  channel: string;
+  isRead: boolean;
+  readAt?: string | null;
+  createdAt: string;
 }
 
 @Controller()
@@ -158,18 +188,132 @@ export class ReminderController {
     },
   ];
 
-  private readonly notificationLogs: Array<{
-    id: number;
-    userId: number;
-    eventId: number;
-    title: string;
-    body: string;
-    suggestedProducts: Array<{ id: number; name: string; price: number }>;
-    sendStatus: 'SENT' | 'SENT_WITH_FALLBACK' | 'FAILED';
-    channel: string;
-    isRead: boolean;
-    createdAt: string;
-  }> = [];
+  private readonly notificationLogs: NotificationRecord[] = [
+    {
+      id: 1,
+      userId: 1,
+      eventId: 1,
+      title: 'Còn 3 ngày: sinh nhật chị Lan',
+      body: 'GiGi đã chọn sẵn 5 món hợp gu chị ấy.',
+      category: 'REMINDER',
+      iconType: 'GIGI_REMINDER',
+      actionUrl: '/trang-chu?recipientId=1',
+      actionLabel: 'Xem gợi ý',
+      isMandatory: false,
+      suggestedProducts: [
+        { id: 101, name: 'Bộ quà Trà Thảo Mộc', price: 650000 },
+        { id: 102, name: 'Khăn Lụa Tơ Tằm Bảo Lộc', price: 890000 },
+      ],
+      sendStatus: 'SENT',
+      channel: 'WEB_PUSH',
+      isRead: false,
+      createdAt: new Date(Date.now() - 2 * 60 * 1000).toISOString(),
+    },
+    {
+      id: 2,
+      userId: 1,
+      eventId: 2,
+      title: 'Flash sale hợp gu Mẹ: khăn lụa -20%',
+      body: 'Còn 2 giờ · dựa trên hồ sơ "Mẹ yêu".',
+      category: 'REMINDER',
+      iconType: 'GIGI_COIN',
+      actionUrl: '/trang-chu?recipientId=2',
+      actionLabel: 'Xem ngay',
+      isMandatory: false,
+      sendStatus: 'SENT',
+      channel: 'WEB_PUSH',
+      isRead: false,
+      createdAt: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+    },
+    {
+      id: 3,
+      userId: 1,
+      title: '+15 Gift Coin',
+      body: 'Bạn đã hoàn thiện hồ sơ Hà đạt 90%.',
+      category: 'COIN',
+      iconType: 'GIGI_HAPPY',
+      actionUrl: '/vi-xu',
+      actionLabel: 'Xem ví',
+      isMandatory: false,
+      sendStatus: 'SENT',
+      channel: 'IN_APP',
+      isRead: true,
+      readAt: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
+      createdAt: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
+    },
+    {
+      id: 4,
+      userId: 1,
+      title: 'Chuỗi điểm danh sắp mất!',
+      body: 'Điểm danh trước 23:59 để giữ chuỗi 4 ngày.',
+      category: 'COIN',
+      iconType: 'GIGI_EMPTY',
+      actionUrl: '/vi-xu',
+      actionLabel: 'Điểm danh',
+      isMandatory: false,
+      sendStatus: 'SENT',
+      channel: 'WEB_PUSH',
+      isRead: true,
+      readAt: new Date(Date.now() - 26 * 60 * 60 * 1000).toISOString(),
+      createdAt: new Date(Date.now() - 26 * 60 * 60 * 1000).toISOString(),
+    },
+    {
+      id: 5,
+      userId: 1,
+      title: 'Cảnh báo bảo mật: Đăng nhập mới',
+      body: 'Tài khoản của bạn vừa đăng nhập từ thiết bị Windows Chrome tại Hà Nội.',
+      category: 'SYSTEM',
+      iconType: 'GIGI_THINKING',
+      actionUrl: '/dashboard/user-profile',
+      actionLabel: 'Kiểm tra',
+      isMandatory: true,
+      sendStatus: 'SENT',
+      channel: 'EMAIL',
+      isRead: true,
+      readAt: new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString(),
+      createdAt: new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString(),
+    },
+  ];
+
+  private readonly userSettings = new Map<
+    number,
+    {
+      accountSecurity: boolean;
+      criticalTransactions: boolean;
+      remindEvent7Days: boolean;
+      remindEvent3Days: boolean;
+      remindEvent1Day: boolean;
+      remindEventSameDay: boolean;
+      giftRecommendations: boolean;
+      priceDropAlerts: boolean;
+      promotionsAndVouchers: boolean;
+      dailyCheckinReminder: boolean;
+      luckySpinReminder: boolean;
+      channelWebPush: boolean;
+      channelEmail: boolean;
+      channelInApp: boolean;
+    }
+  >([
+    [
+      1,
+      {
+        accountSecurity: true,
+        criticalTransactions: true,
+        remindEvent7Days: true,
+        remindEvent3Days: true,
+        remindEvent1Day: true,
+        remindEventSameDay: true,
+        giftRecommendations: true,
+        priceDropAlerts: true,
+        promotionsAndVouchers: false,
+        dailyCheckinReminder: true,
+        luckySpinReminder: true,
+        channelWebPush: true,
+        channelEmail: true,
+        channelInApp: true,
+      },
+    ],
+  ]);
 
   constructor(private readonly resilientHttp: ResilientHttpService) {
     for (const event of this.events) {
@@ -546,17 +690,213 @@ export class ReminderController {
       suggestedProducts,
       sendStatus,
       channel: event.notifyChannels[0] ?? 'WEB_PUSH',
+      category: 'REMINDER' as const,
+      iconType: 'GIGI_REMINDER' as const,
+      actionUrl: `/trang-chu?recipientId=${event.recipientId}`,
+      actionLabel: 'Xem gợi ý',
+      isMandatory: false,
       isRead: false,
       createdAt: new Date().toISOString(),
     };
-    this.notificationLogs.push(logRecord);
+    this.notificationLogs.unshift(logRecord);
     return logRecord;
   }
 
   @Get('notifications')
-  @ApiOperation({ summary: 'M06: Trung tâm thông báo & lịch sử nhắc hẹn' })
-  listNotifications(@Query('userId') userId?: string) {
+  @ApiOperation({
+    summary:
+      'M06: Danh sách thông báo theo bộ lọc danh mục (Tất cả, Nhắc quà, Coin, Hệ thống) và trạng thái đọc',
+  })
+  listNotifications(@Query() query: QueryNotificationDto) {
+    const uid = query.userId ? Number(query.userId) : 1;
+    let list = this.notificationLogs.filter((n) => n.userId === uid);
+
+    if (query.category && query.category !== NotificationCategoryFilter.ALL) {
+      list = list.filter((n) => n.category === query.category);
+    }
+
+    if (query.isRead !== undefined) {
+      const readBool = String(query.isRead) === 'true';
+      list = list.filter((n) => n.isRead === readBool);
+    }
+
+    const unreadCount = this.notificationLogs.filter(
+      (n) => n.userId === uid && !n.isRead,
+    ).length;
+
+    const page = query.page ? Number(query.page) : 1;
+    const limit = query.limit ? Number(query.limit) : 20;
+    const startIndex = (page - 1) * limit;
+    const items = list.slice(startIndex, startIndex + limit);
+
+    return {
+      items,
+      total: list.length,
+      unreadCount,
+      page,
+      limit,
+    };
+  }
+
+  @Patch('notifications/:id/read')
+  @ApiOperation({ summary: 'M06: Đánh dấu một thông báo là đã đọc' })
+  markNotificationAsRead(
+    @Param('id') id: string,
+    @Query('userId') userId?: string,
+  ) {
     const uid = userId ? Number(userId) : 1;
-    return this.notificationLogs.filter((n) => n.userId === uid);
+    const notif = this.notificationLogs.find(
+      (n) => n.id === Number(id) && n.userId === uid,
+    );
+    if (!notif) {
+      throw new NotFoundException({
+        errorCode: 'NOTIFICATION_NOT_FOUND',
+        message: `Không tìm thấy thông báo #${id}`,
+      });
+    }
+
+    notif.isRead = true;
+    notif.readAt = new Date().toISOString();
+    return notif;
+  }
+
+  @Patch('notifications/read-all')
+  @ApiOperation({
+    summary: 'M06: Đánh dấu toàn bộ thông báo của người dùng là đã đọc',
+  })
+  markAllNotificationsAsRead(@Query('userId') userId?: string) {
+    const uid = userId ? Number(userId) : 1;
+    let updatedCount = 0;
+    for (const notif of this.notificationLogs) {
+      if (notif.userId === uid && !notif.isRead) {
+        notif.isRead = true;
+        notif.readAt = new Date().toISOString();
+        updatedCount += 1;
+      }
+    }
+    return {
+      success: true,
+      updatedCount,
+      unreadCount: 0,
+    };
+  }
+
+  @Delete('notifications/:id')
+  @ApiOperation({
+    summary:
+      'M06: Xóa một thông báo (Chặn xóa thông báo hệ thống / bảo mật bắt buộc)',
+  })
+  deleteNotification(
+    @Param('id') id: string,
+    @Query('userId') userId?: string,
+  ) {
+    const uid = userId ? Number(userId) : 1;
+    const idx = this.notificationLogs.findIndex(
+      (n) => n.id === Number(id) && n.userId === uid,
+    );
+    if (idx === -1) {
+      throw new NotFoundException({
+        errorCode: 'NOTIFICATION_NOT_FOUND',
+        message: `Không tìm thấy thông báo #${id}`,
+      });
+    }
+
+    const item = this.notificationLogs[idx];
+    if (item.isMandatory) {
+      throw new BadRequestException({
+        errorCode: 'CANNOT_DELETE_MANDATORY_NOTIFICATION',
+        message: 'Không thể xóa thông báo bảo mật và hệ thống bắt buộc.',
+      });
+    }
+
+    const [removed] = this.notificationLogs.splice(idx, 1);
+    return {
+      deleted: true,
+      id: removed.id,
+    };
+  }
+
+  @Get('notifications/settings')
+  @ApiOperation({
+    summary:
+      'M06: Lấy cấu hình bật/tắt nhận thông báo của người dùng (Bắt buộc vs Tùy chọn)',
+  })
+  getNotificationSettings(@Query('userId') userId?: string) {
+    const uid = userId ? Number(userId) : 1;
+    const settings = this.userSettings.get(uid) ?? {
+      accountSecurity: true,
+      criticalTransactions: true,
+      remindEvent7Days: true,
+      remindEvent3Days: true,
+      remindEvent1Day: true,
+      remindEventSameDay: true,
+      giftRecommendations: true,
+      priceDropAlerts: true,
+      promotionsAndVouchers: false,
+      dailyCheckinReminder: true,
+      luckySpinReminder: true,
+      channelWebPush: true,
+      channelEmail: true,
+      channelInApp: true,
+    };
+
+    return {
+      userId: uid,
+      ...settings,
+      // Đảm bảo các cài đặt bảo mật bắt buộc luôn luôn là true
+      accountSecurity: true,
+      criticalTransactions: true,
+    };
+  }
+
+  @Put('notifications/settings')
+  @ApiOperation({
+    summary:
+      'M06: Cập nhật cấu hình thông báo tùy chọn (Từ chối nếu cố tắt thông báo bắt buộc)',
+  })
+  updateNotificationSettings(
+    @Body() dto: UpdateNotificationSettingDto,
+    @Query('userId') userId?: string,
+  ) {
+    const uid = userId ? Number(userId) : 1;
+
+    // Rule 4xx: Nghiêm cấm tắt các thông báo bảo mật và giao dịch bắt buộc
+    if (dto.accountSecurity === false || dto.criticalTransactions === false) {
+      throw new BadRequestException({
+        errorCode: 'CANNOT_DISABLE_MANDATORY_NOTIFICATION',
+        message:
+          'Thông báo bảo mật và giao dịch là bắt buộc để bảo vệ tài khoản, không thể tắt.',
+      });
+    }
+
+    const current = this.userSettings.get(uid) ?? {
+      accountSecurity: true,
+      criticalTransactions: true,
+      remindEvent7Days: true,
+      remindEvent3Days: true,
+      remindEvent1Day: true,
+      remindEventSameDay: true,
+      giftRecommendations: true,
+      priceDropAlerts: true,
+      promotionsAndVouchers: false,
+      dailyCheckinReminder: true,
+      luckySpinReminder: true,
+      channelWebPush: true,
+      channelEmail: true,
+      channelInApp: true,
+    };
+
+    const updated = {
+      ...current,
+      ...dto,
+      accountSecurity: true,
+      criticalTransactions: true,
+    };
+
+    this.userSettings.set(uid, updated);
+    return {
+      userId: uid,
+      ...updated,
+    };
   }
 }
