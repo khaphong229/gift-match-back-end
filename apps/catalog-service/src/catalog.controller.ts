@@ -76,6 +76,7 @@ export interface CatalogProductItem {
   clickCount: number;
   rating?: number;
   status: 'ACTIVE' | 'HIDDEN' | 'OUT_OF_STOCK';
+  targetGender?: 'MALE' | 'FEMALE' | 'UNISEX';
 }
 
 @Controller()
@@ -235,6 +236,8 @@ export class CatalogController {
       avoidSlugs?: string[];
       simulateDelayMs?: number;
       simulateFail?: boolean;
+      gender?: string;
+      targetGender?: string;
     },
   ) {
     if (body.simulateDelayMs && body.simulateDelayMs > 0) {
@@ -249,10 +252,21 @@ export class CatalogController {
     }
 
     const avoid = new Set(body.avoidSlugs ?? []);
+    const reqGender = (body.gender ?? body.targetGender ?? '').toUpperCase();
+
     const candidates = this.products.filter((p) => {
       if (p.status !== 'ACTIVE') return false;
       if (body.budgetMax && p.price > body.budgetMax) return false;
       if (p.tagSlugs.some((t) => avoid.has(t))) return false;
+
+      // Hard filter theo targetGender chuẩn Enterprise
+      if (reqGender === 'FEMALE' && p.targetGender === 'MALE') {
+        return false;
+      }
+      if (reqGender === 'MALE' && p.targetGender === 'FEMALE') {
+        return false;
+      }
+
       return true;
     });
 

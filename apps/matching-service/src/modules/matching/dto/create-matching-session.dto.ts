@@ -119,4 +119,23 @@ export class CreateMatchingSessionDto {
   @IsOptional()
   @IsString()
   tone?: string;
+
+  @ApiProperty({
+    example: 'FEMALE',
+    required: false,
+    description: 'Giới tính người nhận (FEMALE | MALE | UNKNOWN)',
+  })
+  @IsOptional()
+  @IsString()
+  gender?: string;
+
+  @ApiProperty({
+    example: 'NEW_DATING',
+    required: false,
+    description:
+      'Giai đoạn mối quan hệ (NEW_DATING | DATING | COMMITTED | MARRIED)',
+  })
+  @IsOptional()
+  @IsString()
+  relationshipStage?: string;
 }

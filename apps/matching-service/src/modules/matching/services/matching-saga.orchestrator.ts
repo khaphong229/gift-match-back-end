@@ -156,6 +156,12 @@ export class MatchingSagaOrchestrator {
               ]),
             );
           }
+          if (dto.gender) {
+            recipient.gender = dto.gender.toUpperCase();
+          }
+          if (dto.relationshipStage) {
+            recipient.relationshipStage = dto.relationshipStage.toUpperCase();
+          }
         } catch (userErr) {
           this.logger.warn(
             `[Saga Step 2 Fallback] Recipient #${dto.recipientId} not found or SVC-1 unavailable: ${
@@ -174,6 +180,10 @@ export class MatchingSagaOrchestrator {
                 ? dto.interestSlugs
                 : (DEFAULT_REL_INTERESTS[dto.relationship.toUpperCase()] ?? []),
             avoidSlugs: [],
+            gender: dto.gender ? dto.gender.toUpperCase() : undefined,
+            relationshipStage: dto.relationshipStage
+              ? dto.relationshipStage.toUpperCase()
+              : undefined,
           };
           userServiceTelemetry = { status: 'FALLBACK_SPARSE_PROFILE' };
         }
@@ -199,6 +209,8 @@ export class MatchingSagaOrchestrator {
           budgetMin: dto.budgetMin,
           budgetMax: dto.budgetMax,
           avoidSlugs: recipient.avoidSlugs,
+          gender: dto.gender ?? recipient.gender,
+          targetGender: dto.gender ?? recipient.gender,
           simulateDelayMs: dto.simulateCatalogDelayMs,
           simulateFail: dto.simulateCatalogFailure,
         },
@@ -224,6 +236,10 @@ export class MatchingSagaOrchestrator {
           meaningSlugs: dto.meaningSlugs,
           budgetMin: dto.budgetMin,
           budgetMax: dto.budgetMax,
+          tone: dto.tone,
+          gender: dto.gender ?? recipient.gender,
+          relationshipStage:
+            dto.relationshipStage ?? recipient.relationshipStage,
         },
         ruleConfigs,
       );

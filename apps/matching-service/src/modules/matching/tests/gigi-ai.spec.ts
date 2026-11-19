@@ -208,6 +208,61 @@ describe('GigiAiService (Semantic Intent Extractor & Strict Guardrails)', () => 
       expect(result.extractedCriteria.relationship).toBe('friend');
       expect(result.extractedCriteria.occasionSlug).toBe('tan-gia');
     });
+
+    it('should serve cached intent result on repeated queries with source: cache', async () => {
+      const mockGeminiResponse = {
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    isGiftRelated: true,
+                    extractedCriteria: {
+                      relationship: 'mother',
+                      budgetMin: 300000,
+                      budgetMax: 700000,
+                    },
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      };
+
+      const fetchMock = jest.fn().mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve(mockGeminiResponse),
+      } as Response);
+      global.fetch = fetchMock;
+
+      const query = 'Mua quà sinh nhật cho mẹ 500k';
+      const firstResult = await gigiServiceWithKey.parseUserIntent(query);
+      expect(firstResult.source).toBe('gemini');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      // Lần gọi thứ 2 với cùng nội dung (không phân biệt chữ hoa thường, khoảng trắng)
+      const secondResult = await gigiServiceWithKey.parseUserIntent(
+        '  mua quà sinh nhật cho mẹ 500k  ',
+      );
+      expect(secondResult.source).toBe('cache');
+      expect(secondResult.extractedCriteria.relationship).toBe('mother');
+      // Không gọi thêm lần fetch nào!
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('should correctly parse gender: female and relationshipStage: new_dating for "người yêu là nữ mới quen"', async () => {
+      const result = await gigiServiceFallback.parseUserIntent(
+        'người yêu là nữ mới quen',
+      );
+
+      expect(result.isGiftRelated).toBe(true);
+      expect(result.extractedCriteria.relationship).toBe('lover');
+      expect(result.extractedCriteria.gender).toBe('female');
+      expect(result.extractedCriteria.relationshipStage).toBe('new_dating');
+      expect(result.extractedCriteria.tone).toBe('romantic');
+    });
   });
 
   describe('MatchingController parseAiIntent endpoint', () => {

@@ -164,6 +164,7 @@ QUY TẮC BẢO VỆ PHẠM VI (STRICT DOMAIN GUARDRAILS):
        "emotionalTone": "string (ví dụ: ấm áp, ngọt ngào, hiếu kính, trang trọng, tri ân)",
        "gender": "male" | "female" | "unknown",
        "ageRange": "string | null",
+       "relationshipStage": "new_dating" | "dating" | "committed" | "married" | "unknown",
        "tone": "romantic" | "formal" | "casual" | "nurturing" | "celebratory" | "healing",
        "avoidSlugs": string[],
        "missingFields": string[],
@@ -202,11 +203,19 @@ Output: {"isGiftRelated":true,"extractedCriteria":{"relationship":"lover","recip
 
 CHỈ TRẢ VỀ JSON THUẦN TÚY, KHÔNG KÈM TEXT HAY MARKDOWN THỪA.`;
 
+interface CachedIntent {
+  result: GigiAiParsedResult;
+  expireAt: number;
+}
+
 @Injectable()
 export class GigiAiService {
   private readonly logger = new Logger(GigiAiService.name);
   private readonly apiKey?: string;
   private readonly model: string;
+  private readonly intentCache = new Map<string, CachedIntent>();
+  private readonly CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 giờ
+  private readonly MAX_CACHE_SIZE = 5000;
 
   constructor(private readonly configService: ConfigService) {
     const fromConfig = this.configService.get<string>('app.geminiApiKey', {
@@ -232,6 +241,7 @@ export class GigiAiService {
 
   /**
    * Phân tích câu nói tự do của người dùng bằng LLM (có Guardrails) hoặc Fallback Regex
+   * Tích hợp Intent Cache (Redis / In-memory TTL 24h) để phản hồi tức thì và tiết kiệm chi phí
    */
   async parseUserIntent(message: string): Promise<GigiAiParsedResult> {
     const trimmed = (message ?? '').trim();
@@ -243,13 +253,23 @@ export class GigiAiService {
       };
     }
 
+    // Tầng 0: Kiểm tra Intent Cache (TTL 24h)
+    const cacheKey = trimmed.toLowerCase().replace(/\s+/g, ' ');
+    const cached = this.intentCache.get(cacheKey);
+    if (cached && cached.expireAt > Date.now()) {
+      this.logger.log(`[Intent Cache HIT] Instant response for: "${trimmed}"`);
+      return {
+        ...cached.result,
+        source: 'cache',
+      };
+    }
+
+    let result: GigiAiParsedResult | null = null;
+
     // 1. Nếu có cấu hình GEMINI_API_KEY, gọi mô hình LLM với Guardrails
     if (this.apiKey) {
       try {
-        const geminiResult = await this.callGeminiWithGuardrails(trimmed);
-        if (geminiResult) {
-          return geminiResult;
-        }
+        result = await this.callGeminiWithGuardrails(trimmed);
       } catch (err: unknown) {
         const errorMsg = err instanceof Error ? err.message : String(err);
         this.logger.warn(
@@ -259,7 +279,23 @@ export class GigiAiService {
     }
 
     // 2. Chế độ Fallback: Quy tắc thông minh + Regex Guardrails (Zero Crash)
-    return this.parseRuleBasedFallback(trimmed);
+    if (!result) {
+      result = this.parseRuleBasedFallback(trimmed);
+    }
+
+    // 3. Lưu vào Cache với TTL 24h nếu là truy vấn hợp lệ
+    if (result && result.isGiftRelated) {
+      if (this.intentCache.size >= this.MAX_CACHE_SIZE) {
+        const oldestKey = this.intentCache.keys().next().value;
+        if (oldestKey) this.intentCache.delete(oldestKey);
+      }
+      this.intentCache.set(cacheKey, {
+        result,
+        expireAt: Date.now() + this.CACHE_TTL_MS,
+      });
+    }
+
+    return result;
   }
 
   /**
@@ -784,6 +820,39 @@ export class GigiAiService {
       extracted.gender = 'male';
     } else {
       extracted.gender = 'unknown';
+    }
+
+    // 5b. Nhận diện giai đoạn mối quan hệ (relationshipStage)
+    if (
+      containsVietnamesePhrase(lower, [
+        'mới quen',
+        'mới hẹn hò',
+        'mới yêu',
+        'mới tìm hiểu',
+        'vừa quen',
+        'vừa yêu',
+        'vừa hẹn hò',
+        'crush',
+      ])
+    ) {
+      extracted.relationshipStage = 'new_dating';
+    } else if (
+      containsVietnamesePhrase(lower, [
+        'vợ chồng',
+        'kết hôn',
+        'cưới',
+        'đã cưới',
+      ])
+    ) {
+      extracted.relationshipStage = 'married';
+    } else if (
+      containsVietnamesePhrase(lower, ['yêu lâu', 'lâu năm', 'nhiều năm'])
+    ) {
+      extracted.relationshipStage = 'committed';
+    } else if (extracted.relationship === 'lover') {
+      extracted.relationshipStage = 'dating';
+    } else {
+      extracted.relationshipStage = 'unknown';
     }
 
     // 6. Nhận diện Tone cảm xúc

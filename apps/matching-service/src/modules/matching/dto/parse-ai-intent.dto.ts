@@ -19,6 +19,12 @@ export interface GigiExtractedCriteria {
   recipientName?: string;
   gender?: 'male' | 'female' | 'unknown'; // MỚI
   ageRange?: string; // MỚI: vd "50-65", "18-25"
+  relationshipStage?:
+    | 'new_dating'
+    | 'dating'
+    | 'committed'
+    | 'married'
+    | 'unknown'; // MỚI
   occasion?: string;
   occasionSlug?: string;
   budgetMin?: number;
@@ -47,5 +53,5 @@ export interface GigiAiParsedResult {
   isGiftRelated: boolean;
   refusalMessage?: string;
   extractedCriteria: GigiExtractedCriteria;
-  source: 'gemini' | 'rule_based_fallback';
+  source: 'gemini' | 'rule_based_fallback' | 'cache';
 }
