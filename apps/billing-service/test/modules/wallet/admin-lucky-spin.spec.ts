@@ -149,6 +149,15 @@ describe('AdminLuckySpinGovernance (Prompt 36 — Admin Lucky Spin Config, Slots
       { method: 'delete', path: '/api/v1/admin/lucky-spin/rewards/1' },
       { method: 'post', path: '/api/v1/admin/lucky-spin/publish', body: {} },
       { method: 'get', path: '/api/v1/admin/lucky-spin/statistics' },
+      {
+        method: 'post',
+        path: '/api/v1/admin/lucky-spin/wheels',
+        body: {
+          name: 'Vòng quay mới',
+          slots: [{ name: 'Trượt', rewardType: 'NONE', probabilityPct: 100 }],
+        },
+      },
+      { method: 'delete', path: '/api/v1/admin/lucky-spin/wheels/2' },
     ];
 
     for (const ep of endpoints) {
@@ -303,23 +312,45 @@ describe('AdminLuckySpinGovernance (Prompt 36 — Admin Lucky Spin Config, Slots
   });
 
   it('should reject invalid weight/reward', async () => {
-    // 1. Validate biên cấu hình (PUT /config)
-    const invalidDailyFree = await request(ctx.app.getHttpServer())
+    // 1. Validate biên cấu hình (PUT /config) và chính sách cấm quay bằng xu
+    const invalidNameRes = await request(ctx.app.getHttpServer())
       .put('/api/v1/admin/lucky-spin/config')
       .set(adminHeaders)
-      .send({ dailyFreeSpins: -1 });
-    expect(invalidDailyFree.status).toBe(422);
-    expect(invalidDailyFree.body.errorCode).toBe(
+      .send({ name: '   ' });
+    expect(invalidNameRes.status).toBe(422);
+    expect(invalidNameRes.body.errorCode).toBe(
       'INVALID_LUCKY_SPIN_CONFIG_BOUNDS',
     );
 
-    const invalidPaidCost = await request(ctx.app.getHttpServer())
+    const invalidFreeFlagRes = await request(ctx.app.getHttpServer())
       .put('/api/v1/admin/lucky-spin/config')
       .set(adminHeaders)
-      .send({ paidSpinCostCoin: 0 });
-    expect(invalidPaidCost.status).toBe(422);
-    expect(invalidPaidCost.body.errorCode).toBe(
+      .send({ freeSpinEnabled: 'yes' });
+    expect(invalidFreeFlagRes.status).toBe(422);
+    expect(invalidFreeFlagRes.body.errorCode).toBe(
       'INVALID_LUCKY_SPIN_CONFIG_BOUNDS',
+    );
+
+    const forbiddenPaidConfigRes = await request(ctx.app.getHttpServer())
+      .put('/api/v1/admin/lucky-spin/config')
+      .set(adminHeaders)
+      .send({ name: 'Thử bật quay bằng xu', paidSpinEnabled: true });
+    expect(forbiddenPaidConfigRes.status).toBe(403);
+    expect(forbiddenPaidConfigRes.body.errorCode).toBe(
+      'PAID_SPIN_POLICY_NOT_ENABLED',
+    );
+
+    const forbiddenPaidWheelRes = await request(ctx.app.getHttpServer())
+      .post('/api/v1/admin/lucky-spin/wheels')
+      .set(adminHeaders)
+      .send({
+        name: 'Vòng quay thử bật trả xu',
+        paidSpinEnabled: true,
+        slots: [{ name: 'Trượt', rewardType: 'NONE', probabilityPct: 100 }],
+      });
+    expect(forbiddenPaidWheelRes.status).toBe(403);
+    expect(forbiddenPaidWheelRes.body.errorCode).toBe(
+      'PAID_SPIN_POLICY_NOT_ENABLED',
     );
 
     const invalidEffectiveAt = await request(ctx.app.getHttpServer())
@@ -335,8 +366,6 @@ describe('AdminLuckySpinGovernance (Prompt 36 — Admin Lucky Spin Config, Slots
       .set(adminHeaders)
       .send({
         name: 'Draft kiểm thử ràng buộc phần thưởng',
-        dailyFreeSpins: 1,
-        paidSpinCostCoin: 20,
         clonePublishedSlots: false,
       });
     expect(createEmptyDraft.status).toBe(200);
@@ -535,11 +564,7 @@ describe('AdminLuckySpinGovernance (Prompt 36 — Admin Lucky Spin Config, Slots
       .set(adminHeaders)
       .send({
         name: 'Vòng quay mùa lễ hội v2',
-        dailyFreeSpins: 2,
         freeSpinEnabled: true,
-        paidSpinEnabled: true,
-        paidSpinCostCoin: 15,
-        dailyPaidSpinLimit: 5,
         exposeWeightsPublicly: true,
         clonePublishedSlots: false,
         changeReason: 'Chuẩn bị chiến dịch vòng quay lễ hội v2',
@@ -584,17 +609,6 @@ describe('AdminLuckySpinGovernance (Prompt 36 — Admin Lucky Spin Config, Slots
       });
     expect(extraSpinSlotRes.status).toBe(201);
 
-    const noneSlotRes = await request(ctx.app.getHttpServer())
-      .post('/api/v1/admin/lucky-spin/rewards')
-      .set(adminHeaders)
-      .send({
-        name: 'Chúc bạn may mắn lần sau',
-        rewardType: 'NONE',
-        weight: 25,
-        sortOrder: 3,
-      });
-    expect(noneSlotRes.status).toBe(201);
-
     const tempSlotRes = await request(ctx.app.getHttpServer())
       .post('/api/v1/admin/lucky-spin/rewards')
       .set(adminHeaders)
@@ -607,6 +621,21 @@ describe('AdminLuckySpinGovernance (Prompt 36 — Admin Lucky Spin Config, Slots
       });
     expect(tempSlotRes.status).toBe(201);
 
+    // Tổng tỉ lệ rơi hiện tại 85%: thêm ô 25% sẽ vượt 100% -> 422 LUCKY_SPIN_TOTAL_PROBABILITY_EXCEEDED
+    const overflowSlotRes = await request(ctx.app.getHttpServer())
+      .post('/api/v1/admin/lucky-spin/rewards')
+      .set(adminHeaders)
+      .send({
+        name: 'Chúc bạn may mắn lần sau',
+        rewardType: 'NONE',
+        weight: 25,
+        sortOrder: 3,
+      });
+    expect(overflowSlotRes.status).toBe(422);
+    expect(overflowSlotRes.body.errorCode).toBe(
+      'LUCKY_SPIN_TOTAL_PROBABILITY_EXCEEDED',
+    );
+
     // Chỉnh sửa rồi xóa ô tạm thời trên DRAFT v2
     const patchTempRes = await request(ctx.app.getHttpServer())
       .patch(`/api/v1/admin/lucky-spin/rewards/${tempSlotRes.body.id}`)
@@ -615,12 +644,43 @@ describe('AdminLuckySpinGovernance (Prompt 36 — Admin Lucky Spin Config, Slots
     expect(patchTempRes.status).toBe(200);
     expect(patchTempRes.body.probabilityWeight).toBe(12.5);
 
+    const patchOverflowRes = await request(ctx.app.getHttpServer())
+      .patch(`/api/v1/admin/lucky-spin/rewards/${tempSlotRes.body.id}`)
+      .set(adminHeaders)
+      .send({ weight: 30 });
+    expect(patchOverflowRes.status).toBe(422);
+    expect(patchOverflowRes.body.errorCode).toBe(
+      'LUCKY_SPIN_TOTAL_PROBABILITY_EXCEEDED',
+    );
+
+    // Publish khi tổng tỉ lệ rơi chưa đủ 100% -> 422 LUCKY_SPIN_TOTAL_PROBABILITY_NOT_100
+    const notFullPublish = await request(ctx.app.getHttpServer())
+      .post('/api/v1/admin/lucky-spin/publish')
+      .set(adminHeaders)
+      .send({ configVersion: 2 });
+    expect(notFullPublish.status).toBe(422);
+    expect(notFullPublish.body.errorCode).toBe(
+      'LUCKY_SPIN_TOTAL_PROBABILITY_NOT_100',
+    );
+
     const deleteTempRes = await request(ctx.app.getHttpServer())
       .delete(`/api/v1/admin/lucky-spin/rewards/${tempSlotRes.body.id}`)
       .set(adminHeaders);
     expect(deleteTempRes.status).toBe(200);
     expect(deleteTempRes.body.deleted).toBe(true);
-    expect(deleteTempRes.body.remainingActiveWeight).toBe(100);
+    expect(deleteTempRes.body.remainingActiveWeight).toBe(75);
+
+    const noneSlotRes = await request(ctx.app.getHttpServer())
+      .post('/api/v1/admin/lucky-spin/rewards')
+      .set(adminHeaders)
+      .send({
+        name: 'Chúc bạn may mắn lần sau',
+        rewardType: 'NONE',
+        weight: 25,
+        sortOrder: 3,
+      });
+    expect(noneSlotRes.status).toBe(201);
+    expect(noneSlotRes.body.totalActiveWeight).toBe(100);
 
     // 2. Khi v2 đang là DRAFT, runtime công khai BẮT BUỘC vẫn đọc v1 PUBLISHED (không rò rỉ DRAFT)
     const runtimeBeforePublish = await request(ctx.app.getHttpServer()).get(
@@ -678,20 +738,19 @@ describe('AdminLuckySpinGovernance (Prompt 36 — Admin Lucky Spin Config, Slots
     expect(publishRes.body.archivedConfigVersion).toBe(1);
     expect(publishRes.body.publishedConfig.configVersion).toBe(2);
     expect(publishRes.body.publishedConfig.status).toBe('PUBLISHED');
-    expect(publishRes.body.publishedConfig.dailyFreeSpins).toBe(2);
-    expect(publishRes.body.publishedConfig.paidSpinEnabled).toBe(true);
-    expect(publishRes.body.publishedConfig.paidSpinCostCoin).toBe(15);
+    expect(publishRes.body.publishedConfig.paidSpinEnabled).toBe(false);
+    expect(publishRes.body.publishedConfig.dailyPaidSpinLimit).toBe(0);
     expect(publishRes.body.publishedConfig.totalActiveWeight).toBe(100);
     expect(publishRes.body.publishedConfig.slots).toHaveLength(4);
 
-    // 6. Runtime công khai lập tức chuyển sang dùng v2 PUBLISHED
+    // 6. Runtime công khai lập tức chuyển sang dùng v2 PUBLISHED (luôn tắt paidSpinEnabled)
     const runtimeAfterPublish = await request(ctx.app.getHttpServer()).get(
       '/api/v1/wallet/lucky-spin/config',
     );
     expect(runtimeAfterPublish.status).toBe(200);
     expect(runtimeAfterPublish.body.configVersion).toBe(2);
-    expect(runtimeAfterPublish.body.paidSpinEnabled).toBe(true);
-    expect(runtimeAfterPublish.body.paidSpinCostCoin).toBe(15);
+    expect(runtimeAfterPublish.body.paidSpinEnabled).toBe(false);
+    expect(runtimeAfterPublish.body.dailyPaidSpinLimit).toBe(0);
     expect(runtimeAfterPublish.body.weightsExposed).toBe(true);
     expect(runtimeAfterPublish.body.slots).toHaveLength(4);
 
@@ -722,11 +781,7 @@ describe('AdminLuckySpinGovernance (Prompt 36 — Admin Lucky Spin Config, Slots
       .set(adminHeaders)
       .send({
         name: 'Vòng quay thống kê v2',
-        dailyFreeSpins: 3,
         freeSpinEnabled: true,
-        paidSpinEnabled: true,
-        paidSpinCostCoin: 10,
-        dailyPaidSpinLimit: 30,
         exposeWeightsPublicly: true,
         clonePublishedSlots: false,
       });
@@ -784,7 +839,31 @@ describe('AdminLuckySpinGovernance (Prompt 36 — Admin Lucky Spin Config, Slots
     expect(spoofRes.status).toBe(400);
     expect(spoofRes.body.errorCode).toBe('CLIENT_OUTCOME_OVERRIDE_FORBIDDEN');
 
-    // 3. Chạy 60 lượt quay thật trên nhiều user (3 lượt FREE theo dailyFreeSpins=3 + lượt PAID)
+    // 3. Cấu hình gói FREE 10 lượt quay miễn phí/ngày tại subscription_plan rồi chạy 60 lượt FREE trên 6 user
+    await ctx.dataSource.manager.query(
+      'UPDATE subscription_plan SET tier = $3, name = $4, description = $5, price = $6, billing_cycle_days = $7, trial_days = $8, features = $9::jsonb, is_active = $10, effective_at = $11, updated_by_admin_id = $12, audit_trail = $13::jsonb, version = version + 1, updated_at = $14 WHERE id = $1 AND version = $2',
+      [
+        1,
+        1,
+        'FREE',
+        'Gói Miễn Phí Thống Kê',
+        'Cấu hình 10 lượt quay miễn phí/ngày cho kiểm thử thống kê',
+        0,
+        30,
+        0,
+        JSON.stringify({
+          max_recipients: 3,
+          daily_free_spins: 10,
+          bonus_coins: 0,
+        }),
+        true,
+        new Date(),
+        1,
+        JSON.stringify([]),
+        new Date(),
+      ],
+    );
+
     const userIds = [501, 502, 503, 504, 505, 506];
     for (const uid of userIds) {
       await seedUserCoins(uid, 500);
@@ -804,8 +883,16 @@ describe('AdminLuckySpinGovernance (Prompt 36 — Admin Lucky Spin Config, Slots
       const uidAuth = {
         Authorization: bearer({ id: uid, role: { id: 2 }, sessionId: uid }),
       };
-      // 3 lượt FREE mặc định từ v2.dailyFreeSpins = 3
-      for (let i = 0; i < 3; i += 1) {
+      // Mọi nỗ lực quay bằng xu đều bị từ chối 403 PAID_SPIN_POLICY_NOT_ENABLED
+      const rejectedPaid = await request(ctx.app.getHttpServer())
+        .post('/api/v1/wallet/lucky-spin')
+        .set(uidAuth)
+        .send({ userId: uid, mode: 'PAID' });
+      expect(rejectedPaid.status).toBe(403);
+      expect(rejectedPaid.body.errorCode).toBe('PAID_SPIN_POLICY_NOT_ENABLED');
+
+      // 10 lượt FREE theo hạn mức gói đăng ký
+      for (let i = 0; i < 10; i += 1) {
         const res = await request(ctx.app.getHttpServer())
           .post('/api/v1/wallet/lucky-spin')
           .set(uidAuth)
@@ -816,30 +903,7 @@ describe('AdminLuckySpinGovernance (Prompt 36 — Admin Lucky Spin Config, Slots
           });
         expect(res.status).toBe(200);
         expect(res.body.configVersion).toBe(2);
-        spinResults.push({
-          spinLogId: Number(res.body.spinLogId),
-          userId: uid,
-          mode: String(res.body.mode),
-          rewardType: String(res.body.rewardType),
-          coinsWon: Number(res.body.coinsWon),
-          paidCostCoin: Number(res.body.paidCostCoin),
-          extraSpinsWon: Number(res.body.extraSpinsWon),
-        });
-      }
-
-      // 7 lượt PAID (paidSpinCostCoin = 10)
-      for (let j = 0; j < 7; j += 1) {
-        const res = await request(ctx.app.getHttpServer())
-          .post('/api/v1/wallet/lucky-spin')
-          .set(uidAuth)
-          .send({
-            userId: uid,
-            mode: 'PAID',
-            idempotencyKey: `stat-paid-${uid}-${j}`,
-          });
-        expect(res.status).toBe(200);
-        expect(res.body.configVersion).toBe(2);
-        expect(res.body.paidCostCoin).toBe(10);
+        expect(res.body.paidCostCoin).toBe(0);
         spinResults.push({
           spinLogId: Number(res.body.spinLogId),
           userId: uid,
@@ -900,10 +964,6 @@ describe('AdminLuckySpinGovernance (Prompt 36 — Admin Lucky Spin Config, Slots
       (sum, s) => sum + s.coinsWon,
       0,
     );
-    const expectedPaidCollected = spinResults.reduce(
-      (sum, s) => sum + s.paidCostCoin,
-      0,
-    );
     const expectedExtraSpins = spinResults.reduce(
       (sum, s) => sum + s.extraSpinsWon,
       0,
@@ -923,11 +983,11 @@ describe('AdminLuckySpinGovernance (Prompt 36 — Admin Lucky Spin Config, Slots
     expect(statsPage1.body.summary).toEqual({
       totalSpins: 60,
       uniqueUsers: 6,
-      freeSpinsCount: 18,
-      paidSpinsCount: 42,
+      freeSpinsCount: 60,
+      paidSpinsCount: 0,
       totalCoinsRewarded: expectedCoinsRewarded,
-      totalPaidSpinCoinsCollected: expectedPaidCollected,
-      netCoinEmission: expectedCoinsRewarded - expectedPaidCollected,
+      totalPaidSpinCoinsCollected: 0,
+      netCoinEmission: expectedCoinsRewarded,
       totalExtraSpinsGranted: expectedExtraSpins,
       totalVouchersIssued: expectedVouchers,
       totalNoneOutcomes: expectedNone,
@@ -956,15 +1016,25 @@ describe('AdminLuckySpinGovernance (Prompt 36 — Admin Lucky Spin Config, Slots
     expect(statsPage2.body.items[0].spinDate).toBe('2026-05-01');
     expect(statsPage2.body.items[0].totalSpins).toBe(20);
 
-    // Lọc theo khoảng ngày fromDate / toDate + mode=PAID
+    // Lọc theo khoảng ngày fromDate / toDate + mode=FREE (và xác nhận mode=PAID = 0)
     const filteredRangeRes = await request(ctx.app.getHttpServer())
+      .get(
+        '/api/v1/admin/lucky-spin/statistics?fromDate=2026-05-02&toDate=2026-05-03&mode=FREE',
+      )
+      .set(adminHeaders);
+    expect(filteredRangeRes.status).toBe(200);
+    expect(filteredRangeRes.body.summary.freeSpinsCount).toBe(40);
+    expect(filteredRangeRes.body.summary.paidSpinsCount).toBe(0);
+    expect(filteredRangeRes.body.meta.total).toBe(2);
+
+    const paidFilterRes = await request(ctx.app.getHttpServer())
       .get(
         '/api/v1/admin/lucky-spin/statistics?fromDate=2026-05-02&toDate=2026-05-03&mode=PAID',
       )
       .set(adminHeaders);
-    expect(filteredRangeRes.status).toBe(200);
-    expect(filteredRangeRes.body.summary.freeSpinsCount).toBe(0);
-    expect(filteredRangeRes.body.meta.total).toBe(2);
+    expect(paidFilterRes.status).toBe(200);
+    expect(paidFilterRes.body.summary.totalSpins).toBe(0);
+    expect(paidFilterRes.body.meta.total).toBe(0);
 
     // Validate lỗi khoảng ngày không hợp lệ (fromDate > toDate)
     const badRangeRes = await request(ctx.app.getHttpServer())
@@ -976,5 +1046,432 @@ describe('AdminLuckySpinGovernance (Prompt 36 — Admin Lucky Spin Config, Slots
     expect(badRangeRes.body.errorCode).toBe(
       'INVALID_SPIN_STATISTICS_DATE_RANGE',
     );
+  });
+
+  it('should allow adding, editing, and deleting any slot without fixed slots, auto-create draft when requested, and recalculate all drop percentages to 100%', async () => {
+    // 1. Ô #4 mặc định ('EMPTY' trong seed) phải được chuẩn hóa thành 'NONE' trên Admin API
+    const initialRewardsRes = await request(ctx.app.getHttpServer())
+      .get('/api/v1/admin/lucky-spin/rewards')
+      .set(adminHeaders);
+    expect(initialRewardsRes.status).toBe(200);
+    expect(initialRewardsRes.body.totalNormalizedPct).toBe(100);
+    const initialSlots = initialRewardsRes.body.slots as Array<{
+      id: number;
+      rewardType: string;
+      probabilityWeight: number;
+      normalizedProbabilityPct: number;
+    }>;
+    expect(initialSlots).toHaveLength(4);
+    expect(initialSlots[3].rewardType).toBe('NONE');
+
+    // 2. Xóa trực tiếp ô #4 ("Chúc bạn may mắn lần sau") từ bản v1 PUBLISHED với ?autoCreateDraft=true
+    // -> Tự động mở DRAFT v2, xóa bản sao ô #4, tính lại % rơi của 3 ô còn lại [45, 25, 10] => [56.25%, 31.25%, 12.5%] = 100%
+    const deleteNoneRes = await request(ctx.app.getHttpServer())
+      .delete(
+        `/api/v1/admin/lucky-spin/rewards/${initialSlots[3].id}?autoCreateDraft=true`,
+      )
+      .set(adminHeaders);
+    expect(deleteNoneRes.status).toBe(200);
+    expect(deleteNoneRes.body.deleted).toBe(true);
+    expect(deleteNoneRes.body.autoCreatedDraft).toBe(true);
+    expect(deleteNoneRes.body.configVersion).toBe(2);
+    expect(deleteNoneRes.body.remainingActiveWeight).toBe(80);
+    expect(deleteNoneRes.body.totalNormalizedPct).toBe(100);
+    const afterDeleteSlots = deleteNoneRes.body.slots as Array<{
+      id: number;
+      name: string;
+      rewardType: string;
+      probabilityWeight: number;
+      normalizedProbabilityPct: number;
+    }>;
+    expect(afterDeleteSlots).toHaveLength(3);
+    expect(afterDeleteSlots.map((s) => s.normalizedProbabilityPct)).toEqual([
+      56.25, 31.25, 12.5,
+    ]);
+
+    // 3. Sửa đổi tự do ô đầu tiên (đổi từ COIN sang EXTRA_SPIN và đặt trọng số chia lẻ [10, 10, 10])
+    for (const s of afterDeleteSlots) {
+      const patchRes = await request(ctx.app.getHttpServer())
+        .patch(`/api/v1/admin/lucky-spin/rewards/${s.id}`)
+        .set(adminHeaders)
+        .send(
+          s.id === afterDeleteSlots[0].id
+            ? {
+                name: '+2 Lượt quay miễn phí',
+                rewardType: 'EXTRA_SPIN',
+                extraSpins: 2,
+                weight: 10,
+              }
+            : { weight: 10 },
+        );
+      expect(patchRes.status).toBe(200);
+      expect(patchRes.body.totalNormalizedPct).toBe(100);
+    }
+
+    const equalWeightList = await request(ctx.app.getHttpServer())
+      .get('/api/v1/admin/lucky-spin/rewards')
+      .set(adminHeaders);
+    expect(equalWeightList.status).toBe(200);
+    const eqPcts = (
+      equalWeightList.body.slots as Array<{ normalizedProbabilityPct: number }>
+    ).map((s) => s.normalizedProbabilityPct);
+    expect(eqPcts).toEqual([33.34, 33.33, 33.33]);
+    expect(Math.round(eqPcts.reduce((sum, p) => sum + p, 0) * 100) / 100).toBe(
+      100,
+    );
+
+    // 4. Thêm ô quà mới bằng targetProbabilityPct=40% -> ô mới nhận đúng 40%, 3 ô cũ tự cân đối 60% còn lại (20% mỗi ô)
+    const addByPctRes = await request(ctx.app.getHttpServer())
+      .post('/api/v1/admin/lucky-spin/rewards')
+      .set(adminHeaders)
+      .send({
+        name: '+200 Gift Coin Jackpot',
+        rewardType: 'COIN',
+        coinAmount: 200,
+        targetProbabilityPct: 40,
+        sortOrder: 10,
+      });
+    expect(addByPctRes.status).toBe(201);
+    expect(addByPctRes.body.normalizedProbabilityPct).toBe(40);
+    expect(addByPctRes.body.totalActiveWeight).toBe(100);
+    expect(addByPctRes.body.totalNormalizedPct).toBe(100);
+    const rebalancedSlots = addByPctRes.body.slots as Array<{
+      id: number;
+      normalizedProbabilityPct: number;
+    }>;
+    expect(rebalancedSlots).toHaveLength(4);
+    expect(rebalancedSlots.map((s) => s.normalizedProbabilityPct)).toEqual([
+      20, 20, 20, 40,
+    ]);
+
+    // 5. Sửa trực tiếp % rơi của ô Jackpot từ 40% lên 55% -> 3 ô còn lại tự động chia đều 45% (15% mỗi ô)
+    const patchByPctRes = await request(ctx.app.getHttpServer())
+      .patch(`/api/v1/admin/lucky-spin/rewards/${addByPctRes.body.id}`)
+      .set(adminHeaders)
+      .send({
+        targetProbabilityPct: 55,
+      });
+    expect(patchByPctRes.status).toBe(200);
+    expect(patchByPctRes.body.normalizedProbabilityPct).toBe(55);
+    expect(patchByPctRes.body.totalNormalizedPct).toBe(100);
+    expect(
+      (
+        patchByPctRes.body.slots as Array<{ normalizedProbabilityPct: number }>
+      ).map((s) => s.normalizedProbabilityPct),
+    ).toEqual([15, 15, 15, 55]);
+
+    // 6. Xuất bản v2 (không có bất kỳ ô NONE/EMPTY nào) và quay thử thành công
+    const publishCustomRes = await request(ctx.app.getHttpServer())
+      .post('/api/v1/admin/lucky-spin/publish')
+      .set(adminHeaders)
+      .send({ configVersion: 2 });
+    expect(publishCustomRes.status).toBe(200);
+    expect(publishCustomRes.body.publishedConfig.slots).toHaveLength(4);
+    expect(publishCustomRes.body.publishedConfig.totalNormalizedPct).toBe(100);
+
+    const spinRes = await request(ctx.app.getHttpServer())
+      .post('/api/v1/wallet/lucky-spin')
+      .set(userHeaders)
+      .send({ userId: USER_7.id, mode: 'FREE' });
+    expect(spinRes.status).toBe(200);
+    expect(spinRes.body.configVersion).toBe(2);
+    expect(['COIN', 'EXTRA_SPIN']).toContain(spinRes.body.rewardType);
+  });
+
+  it('should create up to 4 complete draft wheels with all slots, cap total probability at 100% and publish exactly one wheel', async () => {
+    const buildWheel = (
+      name: string,
+      pcts: number[],
+    ): Record<string, unknown> => ({
+      name,
+      dailyFreeSpins: 2,
+      slots: pcts.map((pct, idx) =>
+        idx === pcts.length - 1
+          ? {
+              name: 'Chúc bạn may mắn lần sau',
+              rewardType: 'NONE',
+              probabilityPct: pct,
+            }
+          : {
+              name: `+${(idx + 1) * 10} Gift Coin`,
+              rewardType: 'COIN',
+              coinAmount: (idx + 1) * 10,
+              probabilityPct: pct,
+            },
+      ),
+    });
+
+    // 1. Tổng tỉ lệ rơi vượt 100% -> 422, không tạo vòng quay nào
+    const overflowRes = await request(ctx.app.getHttpServer())
+      .post('/api/v1/admin/lucky-spin/wheels')
+      .set(adminHeaders)
+      .send(buildWheel('Vòng quay vượt 100%', [60, 30, 20]));
+    expect(overflowRes.status).toBe(422);
+    expect(overflowRes.body.errorCode).toBe(
+      'LUCKY_SPIN_TOTAL_PROBABILITY_EXCEEDED',
+    );
+
+    // Thiếu danh sách ô thưởng / thiếu tỉ lệ -> 422
+    const noSlotsRes = await request(ctx.app.getHttpServer())
+      .post('/api/v1/admin/lucky-spin/wheels')
+      .set(adminHeaders)
+      .send({ name: 'Vòng quay rỗng', slots: [] });
+    expect(noSlotsRes.status).toBe(422);
+    expect(noSlotsRes.body.errorCode).toBe('INVALID_LUCKY_SPIN_WHEEL_SLOTS');
+
+    const missingPctRes = await request(ctx.app.getHttpServer())
+      .post('/api/v1/admin/lucky-spin/wheels')
+      .set(adminHeaders)
+      .send({
+        name: 'Vòng quay thiếu tỉ lệ',
+        slots: [{ name: 'Trượt', rewardType: 'NONE' }],
+      });
+    expect(missingPctRes.status).toBe(422);
+    expect(missingPctRes.body.errorCode).toBe('INVALID_LUCKY_SPIN_WEIGHT');
+
+    // 2. Thêm 4 vòng quay hoàn chỉnh (mỗi vòng thêm toàn bộ ô thưởng trong 1 request)
+    const wheelSpecs: Array<{ name: string; pcts: number[] }> = [
+      { name: 'Vòng quay A', pcts: [50, 30, 20] },
+      { name: 'Vòng quay B', pcts: [40, 25, 15, 20] },
+      { name: 'Vòng quay C', pcts: [45, 45] },
+      { name: 'Vòng quay D (chưa đủ 100%)', pcts: [30, 20, 10] },
+    ];
+    const createdVersions: number[] = [];
+    for (const spec of wheelSpecs) {
+      const res = await request(ctx.app.getHttpServer())
+        .post('/api/v1/admin/lucky-spin/wheels')
+        .set(adminHeaders)
+        .send(buildWheel(spec.name, spec.pcts));
+      expect(res.status).toBe(201);
+      expect(res.body.status).toBe('DRAFT');
+      expect(res.body.name).toBe(spec.name);
+      expect(res.body.slots).toHaveLength(spec.pcts.length);
+      expect(
+        (res.body.slots as Array<{ probabilityWeight: number }>).map(
+          (s) => s.probabilityWeight,
+        ),
+      ).toEqual(spec.pcts);
+      createdVersions.push(Number(res.body.configVersion));
+    }
+    expect(createdVersions).toEqual([2, 3, 4, 5]);
+
+    // Vòng quay thứ 5 -> 409 vượt giới hạn 4 vòng quay nháp
+    const fifthRes = await request(ctx.app.getHttpServer())
+      .post('/api/v1/admin/lucky-spin/wheels')
+      .set(adminHeaders)
+      .send(buildWheel('Vòng quay E', [100]));
+    expect(fifthRes.status).toBe(409);
+    expect(fifthRes.body.errorCode).toBe(
+      'LUCKY_SPIN_DRAFT_WHEEL_LIMIT_REACHED',
+    );
+
+    const overview = await request(ctx.app.getHttpServer())
+      .get('/api/v1/admin/lucky-spin/config')
+      .set(adminHeaders);
+    expect(overview.status).toBe(200);
+    expect(overview.body.maxDraftWheels).toBe(4);
+    expect(overview.body.maxTotalProbabilityPct).toBe(100);
+    expect(
+      (overview.body.draftConfigs as Array<{ configVersion: number }>).map(
+        (c) => c.configVersion,
+      ),
+    ).toEqual([5, 4, 3, 2]);
+    expect(overview.body.publishedConfig.configVersion).toBe(1);
+
+    // 3. Thêm ô vào đúng vòng quay C (configVersion=4) nhưng làm tổng vượt 100% -> 422
+    const addOverflowRes = await request(ctx.app.getHttpServer())
+      .post('/api/v1/admin/lucky-spin/rewards')
+      .set(adminHeaders)
+      .send({
+        configVersion: 4,
+        name: '+5 Gift Coin',
+        rewardType: 'COIN',
+        coinAmount: 5,
+        weight: 15,
+      });
+    expect(addOverflowRes.status).toBe(422);
+    expect(addOverflowRes.body.errorCode).toBe(
+      'LUCKY_SPIN_TOTAL_PROBABILITY_EXCEEDED',
+    );
+
+    const addToCRes = await request(ctx.app.getHttpServer())
+      .post('/api/v1/admin/lucky-spin/rewards')
+      .set(adminHeaders)
+      .send({
+        configVersion: 4,
+        name: '+5 Gift Coin',
+        rewardType: 'COIN',
+        coinAmount: 5,
+        weight: 10,
+      });
+    expect(addToCRes.status).toBe(201);
+    expect(addToCRes.body.configVersion).toBe(4);
+    expect(addToCRes.body.totalActiveWeight).toBe(100);
+
+    // 4. Có nhiều vòng quay nháp -> publish bắt buộc chỉ định configVersion
+    const ambiguousPublish = await request(ctx.app.getHttpServer())
+      .post('/api/v1/admin/lucky-spin/publish')
+      .set(adminHeaders)
+      .send({});
+    expect(ambiguousPublish.status).toBe(409);
+    expect(ambiguousPublish.body.errorCode).toBe(
+      'LUCKY_SPIN_DRAFT_VERSION_REQUIRED',
+    );
+
+    // Vòng quay D mới đạt 60% -> không được xuất bản
+    const publishD = await request(ctx.app.getHttpServer())
+      .post('/api/v1/admin/lucky-spin/publish')
+      .set(adminHeaders)
+      .send({ configVersion: 5 });
+    expect(publishD.status).toBe(422);
+    expect(publishD.body.errorCode).toBe(
+      'LUCKY_SPIN_TOTAL_PROBABILITY_NOT_100',
+    );
+
+    // 5. Xuất bản vòng quay B -> chỉ duy nhất B PUBLISHED, v1 ARCHIVED, các vòng quay nháp khác giữ nguyên
+    const publishB = await request(ctx.app.getHttpServer())
+      .post('/api/v1/admin/lucky-spin/publish')
+      .set(adminHeaders)
+      .send({ configVersion: 3 });
+    expect(publishB.status).toBe(200);
+    expect(publishB.body.publishedConfig.configVersion).toBe(3);
+    expect(publishB.body.archivedConfigVersion).toBe(1);
+
+    const publishA = await request(ctx.app.getHttpServer())
+      .post('/api/v1/admin/lucky-spin/publish')
+      .set(adminHeaders)
+      .send({ configVersion: 2 });
+    expect(publishA.status).toBe(200);
+    expect(publishA.body.publishedConfig.configVersion).toBe(2);
+    expect(publishA.body.archivedConfigVersion).toBe(3);
+
+    const afterPublish = await request(ctx.app.getHttpServer())
+      .get('/api/v1/admin/lucky-spin/config')
+      .set(adminHeaders);
+    const statuses = (
+      afterPublish.body.history as Array<{
+        configVersion: number;
+        status: string;
+      }>
+    )
+      .map((c) => `${c.configVersion}:${c.status}`)
+      .sort();
+    expect(statuses).toEqual([
+      '1:ARCHIVED',
+      '2:PUBLISHED',
+      '3:ARCHIVED',
+      '4:DRAFT',
+      '5:DRAFT',
+    ]);
+
+    const runtimeConfig = await request(ctx.app.getHttpServer()).get(
+      '/api/v1/wallet/lucky-spin/config',
+    );
+    expect(runtimeConfig.status).toBe(200);
+    expect(runtimeConfig.body.configVersion).toBe(2);
+    expect(runtimeConfig.body.slots).toHaveLength(3);
+
+    // 6. Xóa vòng quay nháp D VÀ xóa được cả vòng quay đang xuất bản A (kể cả sau khi đã có lượt quay)
+    const spinBeforeDelete = await request(ctx.app.getHttpServer())
+      .post('/api/v1/wallet/lucky-spin')
+      .set(userHeaders)
+      .send({ userId: USER_7.id, mode: 'FREE' });
+    expect(spinBeforeDelete.status).toBe(200);
+    expect(spinBeforeDelete.body.configVersion).toBe(2);
+
+    const deleteD = await request(ctx.app.getHttpServer())
+      .delete('/api/v1/admin/lucky-spin/wheels/5')
+      .set(adminHeaders);
+    expect(deleteD.status).toBe(200);
+    expect(deleteD.body).toEqual({
+      deleted: true,
+      configVersion: 5,
+      deletedSlotsCount: 3,
+    });
+
+    const rewardsOfDeleted = await request(ctx.app.getHttpServer())
+      .get('/api/v1/admin/lucky-spin/rewards?configVersion=5')
+      .set(adminHeaders);
+    expect(rewardsOfDeleted.status).toBe(404);
+
+    const deletePublished = await request(ctx.app.getHttpServer())
+      .delete('/api/v1/admin/lucky-spin/wheels/2')
+      .set(adminHeaders);
+    expect(deletePublished.status).toBe(200);
+    expect(deletePublished.body).toEqual({
+      deleted: true,
+      configVersion: 2,
+      deletedSlotsCount: 3,
+    });
+
+    const afterDeletePublished = await request(ctx.app.getHttpServer())
+      .get('/api/v1/admin/lucky-spin/config')
+      .set(adminHeaders);
+    expect(afterDeletePublished.status).toBe(200);
+    expect(afterDeletePublished.body.publishedConfig).toBeNull();
+    expect(
+      (
+        afterDeletePublished.body.draftConfigs as Array<{
+          configVersion: number;
+        }>
+      ).map((c) => c.configVersion),
+    ).toEqual([4]);
+
+    const deleteMissing = await request(ctx.app.getHttpServer())
+      .delete('/api/v1/admin/lucky-spin/wheels/99')
+      .set(adminHeaders);
+    expect(deleteMissing.status).toBe(404);
+    expect(deleteMissing.body.errorCode).toBe('LUCKY_SPIN_CONFIG_NOT_FOUND');
+  });
+
+  it('should allow deleting the sole default published wheel without resurrecting it and allow creating a new wheel afterwards', async () => {
+    const deleteV1 = await request(ctx.app.getHttpServer())
+      .delete('/api/v1/admin/lucky-spin/wheels/1')
+      .set(adminHeaders);
+    expect(deleteV1.status).toBe(200);
+    expect(deleteV1.body).toEqual({
+      deleted: true,
+      configVersion: 1,
+      deletedSlotsCount: 4,
+    });
+
+    const overviewAfter = await request(ctx.app.getHttpServer())
+      .get('/api/v1/admin/lucky-spin/config')
+      .set(adminHeaders);
+    expect(overviewAfter.status).toBe(200);
+    expect(overviewAfter.body.publishedConfig).toBeNull();
+    expect(overviewAfter.body.draftConfigs).toEqual([]);
+    expect(overviewAfter.body.history).toEqual([]);
+
+    const rewardsAfter = await request(ctx.app.getHttpServer())
+      .get('/api/v1/admin/lucky-spin/rewards')
+      .set(adminHeaders);
+    expect(rewardsAfter.status).toBe(200);
+    expect(rewardsAfter.body.slots).toEqual([]);
+
+    const publicRuntimeWhenEmpty = await request(ctx.app.getHttpServer()).get(
+      '/api/v1/wallet/lucky-spin/config',
+    );
+    expect(publicRuntimeWhenEmpty.status).toBe(422);
+    expect(publicRuntimeWhenEmpty.body.errorCode).toBe(
+      'LUCKY_SPIN_CONFIG_INVALID_WEIGHTS',
+    );
+
+    const createV2 = await request(ctx.app.getHttpServer())
+      .post('/api/v1/admin/lucky-spin/wheels')
+      .set(adminHeaders)
+      .send({
+        name: 'Vòng quay mới v2 sau khi xóa v1',
+        slots: [
+          {
+            name: '+15 Gift Coin',
+            rewardType: 'COIN',
+            coinAmount: 15,
+            probabilityPct: 100,
+          },
+        ],
+      });
+    expect(createV2.status).toBe(201);
+    expect(createV2.body.configVersion).toBe(2);
   });
 });

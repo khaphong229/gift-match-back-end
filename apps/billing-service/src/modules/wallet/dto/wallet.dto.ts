@@ -454,25 +454,63 @@ export class CheckinStatusQueryDto {
 }
 
 export class CheckinRewardScheduleItemDto {
-  @ApiProperty({ example: 1 })
+  @ApiProperty({ example: 8 })
   streakDay: number;
 
   @ApiProperty({ example: 10 })
   coins: number;
+
+  @ApiProperty({ example: true })
+  checkedIn: boolean;
+
+  @ApiProperty({ example: true })
+  isCurrent: boolean;
+
+  @ApiProperty({ example: false })
+  isNext: boolean;
 }
 
 export class CheckinRewardPolicyDto {
-  @ApiProperty({ example: 'legacy-v1' })
+  @ApiProperty({ example: 'tiered-10d-v2' })
   version: string;
 
-  @ApiProperty({ example: 10 })
+  @ApiProperty({
+    example: 10,
+    description: 'Mức xu nhận mỗi ngày trong 10 ngày đầu',
+  })
   baseCoins: number;
 
-  @ApiProperty({ example: 7 })
+  @ApiProperty({
+    example: 10,
+    description: 'Số ngày liên tiếp mỗi bậc thưởng (10 ngày)',
+  })
+  tierDays: number;
+
+  @ApiProperty({
+    example: 10,
+    description:
+      'Số xu cộng thêm cho mỗi lần nhận sau mỗi chu kỳ 10 ngày liên tiếp',
+  })
+  tierStepCoins: number;
+
+  @ApiProperty({ example: 10 })
   milestoneStreakDays: number;
 
-  @ApiProperty({ example: 30 })
+  @ApiProperty({ example: 20 })
   milestoneCoins: number;
+
+  @ApiProperty({
+    example: 8,
+    description:
+      'Ngày bắt đầu của khung lịch hiển thị hiện tại (ví dụ: qua ngày 7 sẽ hiển thị từ ngày 8)',
+  })
+  windowStartDay: number;
+
+  @ApiProperty({
+    example: 14,
+    description: 'Ngày kết thúc của khung lịch hiển thị hiện tại',
+  })
+  windowEndDay: number;
 
   @ApiProperty({ type: [CheckinRewardScheduleItemDto] })
   schedule: CheckinRewardScheduleItemDto[];
@@ -561,8 +599,26 @@ export class CheckinResponseDto {
   @ApiProperty({ example: 10 })
   coinsEarned: number;
 
-  @ApiProperty({ example: 3 })
+  @ApiProperty({ example: 7 })
   currentStreak: number;
+
+  @ApiProperty({ example: 8 })
+  nextStreakDay: number;
+
+  @ApiProperty({ example: 10 })
+  nextRewardCoins: number;
+
+  @ApiProperty({ example: false })
+  wasReset: boolean;
+
+  @ApiProperty({ example: 8 })
+  windowStartDay: number;
+
+  @ApiProperty({ example: 14 })
+  windowEndDay: number;
+
+  @ApiProperty({ type: [CheckinRewardScheduleItemDto] })
+  schedule: CheckinRewardScheduleItemDto[];
 
   @ApiProperty({ example: 130 })
   coinBalance: number;

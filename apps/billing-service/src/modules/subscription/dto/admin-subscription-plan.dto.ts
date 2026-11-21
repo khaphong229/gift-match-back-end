@@ -143,13 +143,14 @@ export class AdminCreateSubscriptionPlanDto {
   @ApiPropertyOptional({
     enum: ADMIN_BILLING_CYCLES,
     example: 'MONTHLY',
+    nullable: true,
     description:
-      'Chu kỳ gói Pro trả phí: MONTHLY (30 ngày) hoặc YEARLY (365 ngày)',
+      'Chu kỳ gói Pro trả phí: MONTHLY (30 ngày) hoặc YEARLY (365 ngày); gói FREE cho phép truyền billingCycleDays tuỳ chỉnh (1..3650)',
   })
   @IsOptional()
   @IsString()
   @IsIn(ADMIN_BILLING_CYCLES)
-  billingCycle?: AdminBillingCycle;
+  billingCycle?: AdminBillingCycle | null;
 
   @ApiPropertyOptional({
     example: 30,
@@ -323,13 +324,14 @@ export class AdminUpdateSubscriptionPlanDto {
   @ApiPropertyOptional({
     enum: ADMIN_BILLING_CYCLES,
     example: 'MONTHLY',
+    nullable: true,
     description:
-      'Chu kỳ gói Pro trả phí: MONTHLY (30 ngày) hoặc YEARLY (365 ngày)',
+      'Chu kỳ gói Pro trả phí: MONTHLY (30 ngày) hoặc YEARLY (365 ngày); gói FREE cho phép truyền billingCycleDays tuỳ chỉnh (1..3650)',
   })
   @IsOptional()
   @IsString()
   @IsIn(ADMIN_BILLING_CYCLES)
-  billingCycle?: AdminBillingCycle;
+  billingCycle?: AdminBillingCycle | null;
 
   @ApiPropertyOptional({
     example: 30,

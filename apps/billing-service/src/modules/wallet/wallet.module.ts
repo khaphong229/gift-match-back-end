@@ -1,11 +1,17 @@
 import { Module } from '@nestjs/common';
 import { BillingAuthModule } from '../../common/auth/billing-auth.module';
 import { PaymentAdaptersModule } from '../payments/adapters/payment-adapters.module';
+import { TingeeModule } from '../tingee/tingee.module';
 import { AdminCoinGovernanceController } from './admin-coin-governance.controller';
 import { AdminLuckySpinController } from './admin-lucky-spin.controller';
 import { AdminRewardVideoController } from './admin-reward-video.controller';
 import { AdminVoucherController } from './admin-voucher.controller';
 import { AdminWithdrawalController } from './admin-withdrawal.controller';
+import {
+  BANK_ACCOUNT_LOOKUP_HTTP_TRANSPORT,
+  BankAccountVerificationService,
+  FetchBankAccountLookupHttpTransport,
+} from './bank-account-verification.service';
 import {
   CLOUDINARY_HTTP_TRANSPORT,
   FetchCloudinaryHttpTransport,
@@ -26,7 +32,7 @@ import { WalletService } from './wallet.service';
  * CoinLedgerService và RecipientCompletedConsumerAdapter được export để các module/consumer khác dùng chung.
  */
 @Module({
-  imports: [BillingAuthModule, PaymentAdaptersModule],
+  imports: [BillingAuthModule, PaymentAdaptersModule, TingeeModule],
   controllers: [
     WalletController,
     AdminCoinGovernanceController,
@@ -49,12 +55,18 @@ import { WalletService } from './wallet.service';
       useClass: FetchCloudinaryHttpTransport,
     },
     CloudinaryVideoService,
+    {
+      provide: BANK_ACCOUNT_LOOKUP_HTTP_TRANSPORT,
+      useClass: FetchBankAccountLookupHttpTransport,
+    },
+    BankAccountVerificationService,
   ],
   exports: [
     WalletService,
     CoinLedgerService,
     RecipientCompletedConsumerAdapter,
     CloudinaryVideoService,
+    BankAccountVerificationService,
   ],
 })
 export class WalletModule {}

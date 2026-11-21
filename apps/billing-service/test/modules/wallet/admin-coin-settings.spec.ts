@@ -1063,4 +1063,177 @@ describe('AdminCoinGovernance (Prompt 35 — Admin Coin Settings, Conversion Rul
       await prodCtx.app.close();
     }
   });
+
+  it('should default to approved non-promo sources when withdrawablePolicyEnabled is true and allowedWithdrawableSources is omitted', async () => {
+    const server = ctx.app.getHttpServer();
+
+    // 1. Admin Web UI payload for PUT /admin/withdrawal-settings (omits allowedWithdrawableSources)
+    const wdSaveRes = await request(server)
+      .put('/api/v1/admin/withdrawal-settings')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 1,
+        enabled: true,
+        minCoinAmount: 50,
+        maxCoinAmount: 5000,
+        dailyMaxCoin: 20000,
+        dailyMaxCount: 5,
+        cooldownSeconds: 0,
+        autoRejectEnabled: true,
+        pendingAutoRejectAfterHours: 72,
+        withdrawablePolicyEnabled: true,
+        changeReason: 'Bật chính sách rút Coin từ trang Admin Web',
+      })
+      .expect(200);
+
+    expect(wdSaveRes.body.activeSettings.withdrawablePolicyEnabled).toBe(true);
+    expect(wdSaveRes.body.activeSettings.allowedWithdrawableSources).toEqual([
+      'REFERRAL_REWARD',
+      'REFERRAL_REWARD_REFERRER',
+      'REFERRAL_REWARD_REFEREE',
+      'RECIPIENT_COMPLETE',
+      'WITHDRAWABLE_GRANT',
+      'ADMIN_GRANT',
+      'TOPUP',
+      'CASHBACK',
+    ]);
+
+    // 2. Promo/gamification Coin remains strictly blocked, while eligible Coin succeeds
+    await seedUserCoins(71, 200, 'VIDEO_REWARD');
+    const bank71Res = await request(server)
+      .post('/api/v1/wallet/bank-accounts')
+      .set(userAuthHeaders(71))
+      .send({
+        bankBin: '970436',
+        bankName: 'Vietcombank',
+        accountNumber: '0987654321',
+        accountName: 'TRAN VAN MINH',
+      })
+      .expect(200);
+    const quote71Res = await request(server)
+      .post('/api/v1/wallet/conversion/quote')
+      .set(userAuthHeaders(71))
+      .send({ coinAmount: 100 })
+      .expect(200);
+    expect(quote71Res.body.withdrawalEligible).toBe(false);
+
+    const promoBlockedRes = await request(server)
+      .post('/api/v1/wallet/withdrawals')
+      .set(userAuthHeaders(71))
+      .send({
+        quoteId: quote71Res.body.quoteId,
+        bankAccountId: String(bank71Res.body.id),
+      });
+    expect(promoBlockedRes.status).toBe(400);
+    expect(promoBlockedRes.body.errorCode).toBe(
+      'INSUFFICIENT_WITHDRAWABLE_COIN',
+    );
+
+    await seedUserCoins(71, 120, 'RECIPIENT_COMPLETE');
+    const eligibleQuote71Res = await request(server)
+      .post('/api/v1/wallet/conversion/quote')
+      .set(userAuthHeaders(71))
+      .send({ coinAmount: 100 })
+      .expect(200);
+    expect(eligibleQuote71Res.body.withdrawalEligible).toBe(true);
+
+    // 3. Narrow sources explicitly, then omit allowedWithdrawableSources on subsequent UI update -> preserves custom whitelist
+    await request(server)
+      .put('/api/v1/admin/withdrawal-settings')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 2,
+        enabled: true,
+        minCoinAmount: 50,
+        maxCoinAmount: 5000,
+        cooldownSeconds: 30,
+        autoRejectEnabled: false,
+        withdrawablePolicyEnabled: true,
+        allowedWithdrawableSources: ['REFERRAL_REWARD_REFERRER'],
+      })
+      .expect(200);
+
+    const wdInheritRes = await request(server)
+      .put('/api/v1/admin/withdrawal-settings')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 3,
+        enabled: true,
+        minCoinAmount: 50,
+        maxCoinAmount: 5000,
+        cooldownSeconds: 60,
+        autoRejectEnabled: false,
+        withdrawablePolicyEnabled: true,
+      })
+      .expect(200);
+    expect(wdInheritRes.body.activeSettings.allowedWithdrawableSources).toEqual(
+      ['REFERRAL_REWARD_REFERRER'],
+    );
+
+    // 4. Turn off policy via withdrawal-settings, then re-enable via Admin Web UI POST /admin/coin-conversion-rules (omits allowedWithdrawableSources)
+    await request(server)
+      .put('/api/v1/admin/withdrawal-settings')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 4,
+        enabled: true,
+        minCoinAmount: 50,
+        maxCoinAmount: 5000,
+        cooldownSeconds: 0,
+        autoRejectEnabled: false,
+        withdrawablePolicyEnabled: false,
+      })
+      .expect(200);
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    const convSaveRes = await request(server)
+      .post('/api/v1/admin/coin-conversion-rules')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 1,
+        enabled: true,
+        coinUnit: 1,
+        vndUnit: 1000,
+        roundingMode: 'FLOOR',
+        minCoinAmount: 50,
+        maxCoinAmount: 10000,
+        feeType: 'FLAT',
+        flatFeeVnd: 0,
+        feeBps: 0,
+        minNetVnd: 10000,
+        quoteTtlSeconds: 180,
+        withdrawablePolicyEnabled: true,
+        supersedeOpenEndedActive: true,
+        changeReason: 'Bật chính sách rút Coin từ tab Quy tắc tỷ giá',
+      })
+      .expect(201);
+
+    expect(convSaveRes.body.activeRule.withdrawablePolicyEnabled).toBe(true);
+    expect(convSaveRes.body.activeRule.allowedWithdrawableSources).toEqual([
+      'REFERRAL_REWARD',
+      'REFERRAL_REWARD_REFERRER',
+      'REFERRAL_REWARD_REFEREE',
+      'RECIPIENT_COMPLETE',
+      'WITHDRAWABLE_GRANT',
+      'ADMIN_GRANT',
+      'TOPUP',
+      'CASHBACK',
+    ]);
+
+    const convQuoteRes = await request(server)
+      .post('/api/v1/wallet/conversion/quote')
+      .set(userAuthHeaders(71))
+      .send({ coinAmount: 100 })
+      .expect(200);
+    const wdAfterConvRes = await request(server)
+      .post('/api/v1/wallet/withdrawals')
+      .set(userAuthHeaders(71))
+      .send({
+        quoteId: convQuoteRes.body.quoteId,
+        bankAccountId: String(bank71Res.body.id),
+      })
+      .expect(200);
+    expect(wdAfterConvRes.body.status).toBe('PENDING');
+  });
 });

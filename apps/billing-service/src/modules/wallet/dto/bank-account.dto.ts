@@ -21,6 +21,16 @@ export type BankAccountVerificationStatus =
 export const BANK_ACCOUNT_STATUSES = ['ACTIVE', 'DISABLED'] as const;
 export type BankAccountStatus = (typeof BANK_ACCOUNT_STATUSES)[number];
 
+export const BANK_ACCOUNT_VERIFICATION_REASON_CODES = [
+  'MATCHED',
+  'ALREADY_VERIFIED',
+  'ACCOUNT_NAME_MISMATCH',
+  'BANK_ACCOUNT_NOT_FOUND',
+  'PROVIDER_ACCOUNT_INVALID',
+] as const;
+export type BankAccountVerificationReasonCode =
+  (typeof BANK_ACCOUNT_VERIFICATION_REASON_CODES)[number];
+
 export class ListUserBankAccountsQueryDto {
   @ApiPropertyOptional({
     example: 7,
@@ -131,6 +141,29 @@ export class DeleteUserBankAccountBodyDto {
   @IsString()
   @MaxLength(255)
   reason?: string;
+}
+
+export class VerifyUserBankAccountBodyDto {
+  @ApiPropertyOptional({
+    example: 7,
+    description:
+      'Tương thích ngược: nếu gửi phải trùng với userId trong JWT (chống IDOR).',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  userId?: number;
+
+  @ApiPropertyOptional({
+    example: false,
+    description:
+      'Đặt true để buộc tra cứu lại với cổng ngân hàng ngay cả khi tài khoản đã ở trạng thái VERIFIED.',
+  })
+  @IsOptional()
+  @Type(() => Boolean)
+  @IsBoolean()
+  forceRecheck?: boolean;
 }
 
 export class UserBankAccountItemDto {
@@ -290,6 +323,43 @@ export class DeleteUserBankAccountResponseDto {
 
   @ApiProperty({ example: false })
   idempotentReplay!: boolean;
+}
+
+export class VerifyUserBankAccountResponseDto extends UserBankAccountItemDto {
+  @ApiProperty({
+    example: true,
+    description:
+      'True nếu tên chủ tài khoản khớp hoàn toàn với kết quả tra cứu từ cổng ngân hàng (verificationStatus = VERIFIED).',
+  })
+  verified!: boolean;
+
+  @ApiPropertyOptional({
+    example: 'VIETQR_NAPAS',
+    nullable: true,
+    description:
+      'Cổng tra cứu tài khoản ngân hàng đã thực hiện đối chiếu (VIETQR_NAPAS hoặc TINGEE_DIRECT_LINK).',
+  })
+  verificationProvider!: string | null;
+
+  @ApiProperty({
+    example: 'MATCHED',
+    enum: BANK_ACCOUNT_VERIFICATION_REASON_CODES,
+    description: 'Mã lý do kết quả xác minh từ nhà cung cấp.',
+  })
+  verificationReasonCode!: BankAccountVerificationReasonCode;
+
+  @ApiProperty({
+    example: 'Xác minh thành công chủ tài khoản ngân hàng qua cổng thanh toán.',
+    description:
+      'Thông báo thân thiện cho người dùng (không chứa số tài khoản gốc).',
+  })
+  verificationMessage!: string;
+
+  @ApiProperty({
+    example: '2026-11-19T09:00:00.000Z',
+    description: 'Thời điểm hoàn tất kiểm tra với cổng ngân hàng.',
+  })
+  checkedAt!: string;
 }
 
 export class WalletSupportedBankItemDto {

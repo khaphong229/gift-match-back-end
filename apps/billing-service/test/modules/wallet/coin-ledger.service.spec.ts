@@ -4,7 +4,10 @@ import {
   InternalServerErrorException,
 } from '@nestjs/common';
 import { EntityManager, QueryFailedError } from 'typeorm';
-import { createInMemoryWalletDataSource } from '../../billing-test-app';
+import {
+  createInMemoryWalletDataSource,
+  DEFAULT_SIM_PLANS,
+} from '../../billing-test-app';
 import {
   CoinChangeCommand,
   CoinLedgerService,
@@ -466,5 +469,78 @@ describe('CoinLedgerService & WalletService atomic ledger invariants', () => {
         }),
       ),
     ).toBe(true);
+  });
+
+  it('should grant WELCOME_FREE_BONUS once on first wallet initialization when FREE plan bonusCoins > 0', async () => {
+    const plansWithFreeBonus = DEFAULT_SIM_PLANS.map((p) =>
+      p.code === 'FREE'
+        ? {
+            ...p,
+            features: {
+              max_recipients: 3,
+              daily_free_spins: 1,
+              bonus_coins: 50,
+            },
+          }
+        : p,
+    );
+    const dataSource = createInMemoryWalletDataSource(
+      [
+        {
+          user_id: 1,
+          coin_balance: 0,
+          current_streak: 0,
+          last_checkin_date: null,
+        },
+      ],
+      [],
+      [],
+      plansWithFreeBonus,
+    );
+    const walletService = new WalletService(dataSource, coinLedger, walletRepo);
+
+    // 1. User 99 mới hoàn toàn mở ví lần đầu (GET /wallet) -> nhận đúng 50 Coin WELCOME_FREE_BONUS
+    const firstOpen = await walletService.getWallet(99);
+    expect(firstOpen).toMatchObject({
+      userId: 99,
+      coinBalance: 50,
+      availableCoin: 50,
+    });
+    expect(firstOpen.ledgers).toHaveLength(1);
+    expect(firstOpen.ledgers[0]).toMatchObject({
+      userId: 99,
+      amount: 50,
+      balanceAfter: 50,
+      reasonCode: 'WELCOME_FREE_BONUS',
+      idempotencyKey: 'welcome-free-bonus:99',
+    });
+
+    // 2. Mở ví lần 2 và điểm danh -> không cộng trùng WELCOME_FREE_BONUS (50 + 10 = 60)
+    const secondOpen = await walletService.getWallet(99);
+    expect(secondOpen.coinBalance).toBe(50);
+    expect(secondOpen.ledgers).toHaveLength(1);
+
+    const afterCheckin = await walletService.dailyCheckin(
+      99,
+      new Date('2026-11-17T02:00:00.000Z'),
+    );
+    expect(afterCheckin.coinBalance).toBe(60);
+
+    // 3. User 100 mới hoàn toàn điểm danh trước khi mở ví -> nhận cả WELCOME_FREE_BONUS (50) + DAILY_CHECKIN (10) = 60
+    const directCheckin = await walletService.dailyCheckin(
+      100,
+      new Date('2026-11-17T02:00:00.000Z'),
+    );
+    expect(directCheckin.coinBalance).toBe(60);
+    const u100Ledgers = await walletRepo.recentLedgers(dataSource.manager, 100);
+    expect(u100Ledgers.map((l) => [l.reasonCode, l.amount])).toEqual([
+      ['WELCOME_FREE_BONUS', 50],
+      ['DAILY_CHECKIN', 10],
+    ]);
+
+    // 4. User 1 đã có sẵn ví từ trước (dù số dư = 0) không bị cộng bù lại WELCOME_FREE_BONUS
+    const existingWallet = await walletService.getWallet(1);
+    expect(existingWallet.coinBalance).toBe(0);
+    expect(existingWallet.ledgers).toHaveLength(0);
   });
 });

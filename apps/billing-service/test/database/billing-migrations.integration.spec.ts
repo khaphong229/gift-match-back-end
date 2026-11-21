@@ -235,6 +235,12 @@ describeDb('Billing migrations up/down on disposable DB', () => {
       'BillingSupportedBankUnifiedFlagsAndSoftDelete1794096000024',
       'BillingSubscriptionPlanProStandardization1794096000025',
       'BillingRewardVideoPerVideoCoinAndLifetimeUnique1794096000026',
+      'BillingRewardVideoLocalMediaUrls1794096000027',
+      'BillingLuckySpinMultipleDraftWheels1794096000028',
+      'BillingRewardVideoDetectedAspectRatio1794096000029',
+      'BillingLuckySpinWheelSoftDelete1794096000030',
+      'BillingProductViewMultiTurnPerDay1794096000031',
+      'BillingRewardVideoOncePerDayPerUser1794096000032',
     ]);
     for (const relation of NEW_RELATIONS) {
       expect({ relation, exists: await relationExists(relation) }).toEqual({
@@ -340,7 +346,13 @@ describeDb('Billing migrations up/down on disposable DB', () => {
   });
 
   it('should roll back M027..M024 cleanly on empty columns, upgrade legacy M016 rows without data loss, and re-apply', async () => {
-    // Undo M027, M026, M025, M024 theo thứ tự ngược lại
+    // Undo M033, M032, M031, M030, M029, M028, M027, M026, M025, M024 theo thứ tự ngược lại
+    await db.undoLastMigration({ transaction: 'each' });
+    await db.undoLastMigration({ transaction: 'each' });
+    await db.undoLastMigration({ transaction: 'each' });
+    await db.undoLastMigration({ transaction: 'each' });
+    await db.undoLastMigration({ transaction: 'each' });
+    await db.undoLastMigration({ transaction: 'each' });
     await db.undoLastMigration({ transaction: 'each' });
     await db.undoLastMigration({ transaction: 'each' });
     await db.undoLastMigration({ transaction: 'each' });
@@ -408,6 +420,12 @@ describeDb('Billing migrations up/down on disposable DB', () => {
       'BillingSupportedBankUnifiedFlagsAndSoftDelete1794096000024',
       'BillingSubscriptionPlanProStandardization1794096000025',
       'BillingRewardVideoPerVideoCoinAndLifetimeUnique1794096000026',
+      'BillingRewardVideoLocalMediaUrls1794096000027',
+      'BillingLuckySpinMultipleDraftWheels1794096000028',
+      'BillingRewardVideoDetectedAspectRatio1794096000029',
+      'BillingLuckySpinWheelSoftDelete1794096000030',
+      'BillingProductViewMultiTurnPerDay1794096000031',
+      'BillingRewardVideoOncePerDayPerUser1794096000032',
     ]);
 
     const upgradedRows: Array<{
@@ -433,7 +451,11 @@ describeDb('Billing migrations up/down on disposable DB', () => {
     expect(upgradedRows[0].initiated_at).not.toBeNull();
     expect(upgradedRows[0].completed_at).not.toBeNull();
 
-    // Undo M027, M026, M025 để kiểm tra riêng M024.down() từ chối rollback khi có dữ liệu payout lịch sử
+    // Undo M031, M030, M029, M028, M027, M026, M025 để kiểm tra riêng M024.down() từ chối rollback khi có dữ liệu payout lịch sử
+    await db.undoLastMigration({ transaction: 'each' });
+    await db.undoLastMigration({ transaction: 'each' });
+    await db.undoLastMigration({ transaction: 'each' });
+    await db.undoLastMigration({ transaction: 'each' });
     await db.undoLastMigration({ transaction: 'each' });
     await db.undoLastMigration({ transaction: 'each' });
     await db.undoLastMigration({ transaction: 'each' });

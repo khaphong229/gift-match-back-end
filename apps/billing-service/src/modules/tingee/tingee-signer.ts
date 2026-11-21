@@ -30,13 +30,15 @@ export function formatTingeeRequestTimestamp(date: Date): string {
 }
 
 /**
- * Chuỗi ký theo tài liệu: `${timestamp}:${minifiedBody}` (request có body) hoặc `${timestamp}:` (GET).
+ * Chuỗi ký theo chuẩn chính thức `@tingee/sdk-node`:
+ * - Request có body (POST/PUT/DELETE): `${timestamp}:${minifiedBody}`.
+ * - Request GET (không body): `${timestamp}:{}`.
  */
 export function buildTingeeSigningPayload(
   timestamp: string,
   bodyText: string | null,
 ): string {
-  return `${timestamp}:${bodyText ?? ''}`;
+  return `${timestamp}:${bodyText ?? '{}'}`;
 }
 
 /** HMAC-SHA256 hex thường (dùng cho challenge xác thực URL webhook Tingee). */

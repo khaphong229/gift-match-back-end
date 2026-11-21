@@ -4,29 +4,51 @@ import { addCalendarDays } from '../../common/utils/date.util';
 export interface CheckinRewardScheduleItem {
   streakDay: number;
   coins: number;
+  checkedIn: boolean;
+  isCurrent: boolean;
+  isNext: boolean;
 }
 
 /**
- * Cấu hình thưởng điểm danh có đánh phiên bản (Admin config versioned).
- * Khi chưa chốt chính sách mới từ tài liệu ngoài repo, giữ nguyên công thức legacy:
- * - Chuỗi 1..6 ngày: +10 Coin
- * - Chuỗi từ 7 ngày trở lên: +30 Coin
+ * Cấu hình thưởng điểm danh chuỗi ngày lũy tiến theo bậc (Admin config versioned):
+ * - 10 ngày đầu (`streakDay` 1..10): nhận `baseCoins` (+10 Xu / lần).
+ * - Cứ mỗi `tierDays` (10 ngày) liên tiếp tiếp theo: cộng thêm `tierStepCoins` (+10 Xu / lần)
+ *   => Ngày 11..20: +20 Xu; Ngày 21..30: +30 Xu; Ngày 31..40: +40 Xu...
+ * - Nếu bỏ lỡ >= 1 ngày không điểm danh: reset chuỗi và mức xu thưởng về lại từ đầu (Ngày 1 = +10 Xu).
+ * - Khung hiển thị (`scheduleDays`, mặc định 7 ô): khi hoàn thành Ngày 7 (`nextStreakDay = 8`),
+ *   tự động chuyển khung sang Ngày 8..14, hoàn thành Ngày 14 chuyển sang Ngày 15..21...
  * Tuyệt đối không nhận số Coin thưởng từ request của Frontend.
  */
 export interface CheckinRewardPolicy {
   version: string;
   baseCoins: number;
+  tierDays: number;
+  tierStepCoins: number;
   milestoneStreakDays: number;
   milestoneCoins: number;
   scheduleDays: number;
 }
 
+export interface CheckinScheduleWindowState {
+  currentStreak?: number;
+  nextStreakDay?: number;
+  todayCheckedIn?: boolean;
+}
+
+export interface CheckinScheduleWindow {
+  windowStartDay: number;
+  windowEndDay: number;
+  schedule: CheckinRewardScheduleItem[];
+}
+
 export const DEFAULT_CHECKIN_REWARD_POLICY: Readonly<CheckinRewardPolicy> =
   Object.freeze({
-    version: 'legacy-v1',
+    version: 'tiered-10d-v2',
     baseCoins: 10,
-    milestoneStreakDays: 7,
-    milestoneCoins: 30,
+    tierDays: 10,
+    tierStepCoins: 10,
+    milestoneStreakDays: 10,
+    milestoneCoins: 20,
     scheduleDays: 7,
   });
 
@@ -37,28 +59,71 @@ export function computeCheckinReward(
   if (!Number.isSafeInteger(streakDay) || streakDay < 1) {
     throw new RangeError('streakDay phải là số nguyên dương >= 1');
   }
-  return streakDay >= policy.milestoneStreakDays
-    ? policy.milestoneCoins
-    : policy.baseCoins;
+  const tierDays = Math.max(
+    1,
+    Math.trunc(policy.tierDays ?? policy.milestoneStreakDays ?? 10),
+  );
+  const tierStepCoins = Math.max(
+    0,
+    Math.trunc(
+      policy.tierStepCoins !== undefined
+        ? policy.tierStepCoins
+        : Math.max(0, (policy.milestoneCoins ?? 20) - policy.baseCoins),
+    ),
+  );
+  const tierIndex = Math.floor((streakDay - 1) / tierDays);
+  return policy.baseCoins + tierIndex * tierStepCoins;
+}
+
+export function computeCheckinScheduleWindow(
+  policy: CheckinRewardPolicy = DEFAULT_CHECKIN_REWARD_POLICY,
+  state: CheckinScheduleWindowState = {},
+): CheckinScheduleWindow {
+  const windowSize = Math.max(1, Math.trunc(policy.scheduleDays || 7));
+  const currentStreak = Math.max(0, Math.trunc(state.currentStreak ?? 0));
+  const todayCheckedIn = Boolean(state.todayCheckedIn);
+  const nextStreakDay = Math.max(
+    1,
+    Math.trunc(state.nextStreakDay ?? currentStreak + 1),
+  );
+  const windowStartDay =
+    Math.floor((nextStreakDay - 1) / windowSize) * windowSize + 1;
+  const windowEndDay = windowStartDay + windowSize - 1;
+
+  const schedule: CheckinRewardScheduleItem[] = Array.from(
+    { length: windowSize },
+    (_, idx) => {
+      const streakDay = windowStartDay + idx;
+      return {
+        streakDay,
+        coins: computeCheckinReward(streakDay, policy),
+        checkedIn: currentStreak >= streakDay,
+        isCurrent: todayCheckedIn && currentStreak === streakDay,
+        isNext: streakDay === nextStreakDay,
+      };
+    },
+  );
+
+  return {
+    windowStartDay,
+    windowEndDay,
+    schedule,
+  };
 }
 
 export function buildCheckinRewardSchedule(
   policy: CheckinRewardPolicy = DEFAULT_CHECKIN_REWARD_POLICY,
+  state: CheckinScheduleWindowState = {},
 ): CheckinRewardScheduleItem[] {
-  return Array.from({ length: policy.scheduleDays }, (_, idx) => {
-    const streakDay = idx + 1;
-    return {
-      streakDay,
-      coins: computeCheckinReward(streakDay, policy),
-    };
-  });
+  return computeCheckinScheduleWindow(policy, state).schedule;
 }
 
 /**
  * Tính chuỗi Streak mới khi người dùng thực hiện điểm danh vào ngày `today` (`YYYY-MM-DD` theo Asia/Ho_Chi_Minh).
  * - Nếu `lastCheckinDate === yesterday`: duy trì chuỗi (`storedStreak + 1`).
- * - Nếu `lastCheckinDate !== null && lastCheckinDate < yesterday`: bỏ lỡ ít nhất 1 ngày => reset chuỗi về `1`.
- * - Nếu `lastCheckinDate === null`: ví mới (`storedStreak = 0 => 1`) hoặc ví seed legacy (`storedStreak + 1`).
+ * - Nếu `lastCheckinDate === today`: giữ nguyên chuỗi hiện tại.
+ * - Nếu `lastCheckinDate === null` hoặc `lastCheckinDate < yesterday`: bỏ lỡ ít nhất 1 ngày (hoặc chưa từng điểm danh)
+ *   => reset chuỗi về `1` và tính lại mức xu từ đầu.
  */
 export function computeNextCheckinStreak(
   lastCheckinDate: string | null,
@@ -67,7 +132,7 @@ export function computeNextCheckinStreak(
 ): { nextStreak: number; wasReset: boolean } {
   const safeStored = Math.max(0, Math.trunc(storedStreak));
   if (lastCheckinDate === null) {
-    return { nextStreak: safeStored + 1, wasReset: false };
+    return { nextStreak: 1, wasReset: safeStored > 0 };
   }
   const yesterday = addCalendarDays(today, -1);
   if (lastCheckinDate === yesterday) {
@@ -76,7 +141,7 @@ export function computeNextCheckinStreak(
   if (lastCheckinDate === today) {
     return { nextStreak: Math.max(1, safeStored), wasReset: false };
   }
-  // Đã bỏ lỡ >= 1 ngày (lastCheckinDate < yesterday) -> reset chuỗi về 1
+  // Đã bỏ lỡ >= 1 ngày (lastCheckinDate < yesterday) -> reset chuỗi và mức xu về 1
   return { nextStreak: 1, wasReset: safeStored > 0 };
 }
 
@@ -86,7 +151,8 @@ export function computeNextCheckinStreak(
  *   `currentStreak = storedStreak`, `nextStreakDay = currentStreak + 1`, `streakBroken = false`.
  * - Nếu đã điểm danh hôm qua (`lastCheckinDate === yesterday`):
  *   chuỗi đang duy trì (`currentStreak = storedStreak`), lần điểm danh hôm nay sẽ đạt `storedStreak + 1`.
- * - Nếu `lastCheckinDate < yesterday`: đã bỏ lỡ ngày => `currentStreak = 0`, `nextStreakDay = 1`, `streakBroken = storedStreak > 0`.
+ * - Nếu `lastCheckinDate === null` hoặc `lastCheckinDate < yesterday`:
+ *   đã bỏ lỡ ngày (hoặc chưa từng điểm danh) => `currentStreak = 0`, `nextStreakDay = 1`, `streakBroken = lastCheckinDate !== null && storedStreak > 0`.
  */
 export function computeEffectiveCheckinStreak(
   lastCheckinDate: string | null,
@@ -109,8 +175,8 @@ export function computeEffectiveCheckinStreak(
   }
   if (lastCheckinDate === null) {
     return {
-      currentStreak: safeStored,
-      nextStreakDay: safeStored + 1,
+      currentStreak: 0,
+      nextStreakDay: 1,
       streakBroken: false,
     };
   }

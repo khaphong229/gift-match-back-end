@@ -883,4 +883,162 @@ describe('[TINGEE FULL AUTOMATION E2E] Dynamic VietQR, Calendar-Month Auto-Debit
       'WEBHOOK_SIGNATURE_MISSING',
     );
   });
+
+  it('should succeed BANK_TRANSFER checkout with real Tingee VietQR even when payment-gateway create-link is disabled and reconcile via transaction paging', async () => {
+    const server = app.getHttpServer() as Parameters<typeof request>[0];
+
+    jest.spyOn(tingeeClient, 'generateVietQr').mockImplementation((req) =>
+      Promise.resolve({
+        qrCode: `000201010212_LIVE_VIETQR_${req.content}`,
+        qrCodeImage:
+          'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+        qrAccount: null,
+        referenceLabelCode: null,
+        rawCode: '00',
+      }),
+    );
+    jest
+      .spyOn(tingeeClient, 'createPaymentLink')
+      .mockRejectedValue(
+        new Error('Vui lòng cấu hình cổng thanh toán để sử dụng dịch vụ'),
+      );
+
+    const checkoutRes = await request(server)
+      .post('/api/v1/subscriptions/checkout')
+      .set('Authorization', bearer(USER_11))
+      .send({
+        planCode: 'PLUS_MONTHLY',
+        paymentMethod: 'BANK_TRANSFER',
+        returnUrl: 'http://localhost:3000/thanh-toan?planCode=PLUS_MONTHLY',
+      })
+      .expect(201);
+
+    const orderId = String(checkoutRes.body.orderId);
+    const orderCode = String(checkoutRes.body.orderCode);
+    const transferContent = String(checkoutRes.body.transferContent);
+    expect(checkoutRes.body.qrCodeImage).toMatch(/^data:image\/png;base64,/);
+    expect(checkoutRes.body.qrCodeUrl).toBe(checkoutRes.body.qrCodeImage);
+    expect(checkoutRes.body.qrAccount).toBe(TEST_MERCHANT_QR_ACCOUNT);
+    expect(checkoutRes.body.bankName).toBe('VCB');
+    expect(checkoutRes.body.checkoutUrl).toBeNull();
+
+    // Đối soát qua /v1/transaction/get-paging (khi chạy local không có webhook)
+    jest.spyOn(tingeeClient, 'getTransactionPaging').mockResolvedValueOnce({
+      totalCount: 1,
+      items: [
+        {
+          transactionId: `TG-VQR-PAGING-${orderCode}`,
+          code: `FT-${orderCode}`,
+          amount: 49000,
+          type: 'credit',
+          content: transferContent.replace(/\s+/g, ''),
+          currency: 'VND',
+          accountNumber: TEST_MERCHANT_QR_ACCOUNT,
+          vaAccountNumber: null,
+          bankBin: '970436',
+          transactionDate: '20261119150000',
+        },
+      ],
+      rawCode: '00',
+    });
+
+    const detailRes = await request(server)
+      .get(`/api/v1/subscriptions/checkout/${orderId}`)
+      .query({ reconcile: 'true' })
+      .set('Authorization', bearer(USER_11))
+      .expect(200);
+
+    expect(detailRes.body.status).toBe('PAID');
+    expect(detailRes.body.isVerifiedPaid).toBe(true);
+    expect(detailRes.body.qrAccount).toBe(TEST_MERCHANT_QR_ACCOUNT);
+    expect(detailRes.body.bankName).toBe('VCB');
+  });
+
+  it('should send UUID requestId and HTTPS returnUrl to Tingee direct-debit/register and activate from nested payload register webhook', async () => {
+    const server = app.getHttpServer() as Parameters<typeof request>[0];
+
+    let capturedRegisterReq: Record<string, unknown> | null = null;
+    jest.spyOn(ddAdapter, 'registerMandate').mockImplementation((req) => {
+      capturedRegisterReq = { ...req };
+      return Promise.resolve({
+        subscriptionId: null,
+        confirmId: null,
+        redirectUrl: `https://direct-debit.tingee.vn/direct-debit?requestId=${req.requestId}&bankName=VCB`,
+        rawCode: '00',
+      });
+    });
+    jest.spyOn(ddAdapter, 'getSubscriptionStatus').mockImplementation((q) =>
+      Promise.resolve({
+        subscriptionId: q.subscriptionId,
+        status: 'ACTIVE',
+        providerStatus: 'active',
+        rawCode: '00',
+      }),
+    );
+
+    const authRes = await request(server)
+      .post('/api/v1/subscriptions/direct-debit/authorize')
+      .set('Authorization', bearer(USER_12))
+      .send({
+        bankBin: '970436',
+        phone: '0912345678',
+        accountHolderName: 'NGUYEN VAN TEST',
+        returnUrl: 'http://localhost:3000/thanh-toan?planCode=PRO_MONTHLY',
+      })
+      .expect(201);
+
+    const providerRequestId = String(authRes.body.providerRequestId);
+    expect(providerRequestId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    );
+    expect(authRes.body.authorizationUrl).toContain(
+      'https://direct-debit.tingee.vn/direct-debit?requestId=',
+    );
+    expect(capturedRegisterReq).toMatchObject({
+      requestId: providerRequestId,
+      bankBin: '970436',
+      phone: '0912345678',
+      accountName: 'NGUYEN VAN TEST',
+      returnUrl: 'https://app.giftmatch.vn/thanh-toan?planCode=PRO_MONTHLY',
+    });
+
+    // Mô phỏng webhook thật từ Tingee có cấu trúc { type: "register", partnerCode: "one-pay", payload: { ... } }
+    const nestedWebhookRaw = JSON.stringify({
+      type: 'register',
+      partnerCode: 'one-pay',
+      payload: {
+        requestId: providerRequestId,
+        clientId: TEST_TINGEE_CLIENT_ID,
+        subscriptionId: '550760e0-1cc2-44b9-85ba-eb318e228b4f',
+        tokenRef: 'TKN-NESTED-REAL-001',
+        bankBin: '970436',
+        accountNumber: '0071000123456',
+        customer: {
+          name: 'NGUYEN VAN TEST',
+          phone: '0912345678',
+        },
+        status: 'success',
+      },
+    });
+    const signedNested = signRawTingee(nestedWebhookRaw);
+    await request(server)
+      .post('/api/v1/payments/tingee/direct-debit-webhook')
+      .set('Content-Type', 'application/json')
+      .set('x-request-timestamp', signedNested.timestamp)
+      .set('x-signature', signedNested.signature)
+      .send(nestedWebhookRaw)
+      .expect(200);
+
+    const statusRes = await request(server)
+      .get('/api/v1/subscriptions/direct-debit/status')
+      .set('Authorization', bearer(USER_12))
+      .expect(200);
+
+    expect(statusRes.body).toMatchObject({
+      hasMandate: true,
+      status: 'ACTIVE',
+      bankBin: '970436',
+      maskedAccount: '****3456',
+    });
+  });
 });

@@ -10,6 +10,8 @@ import { normalizeDbNumeric } from '../../common/utils/numeric.transformer';
 
 /** reason_code VARCHAR(40): chữ hoa, số, gạch dưới. */
 export const COIN_REASON_CODE_PATTERN = /^[A-Z][A-Z0-9_]{1,39}$/;
+export const REASON_WELCOME_FREE_BONUS = 'WELCOME_FREE_BONUS';
+export const REASON_SUBSCRIPTION_BONUS = 'SUBSCRIPTION_BONUS';
 /** Giới hạn một lần thay đổi (an toàn với INT4 và chống nhập sai). */
 export const MAX_COIN_CHANGE = 1_000_000_000;
 /** coin_balance INT4. */
@@ -204,19 +206,25 @@ export class CoinLedgerService {
     }
   }
 
-  /** Tạo ví 0 Coin nếu chưa có rồi khoá dòng ví cho tới hết transaction. */
+  /**
+   * Tạo ví nếu chưa có rồi khoá dòng ví cho tới hết transaction.
+   * Nếu đây là lần đầu tiên tài khoản khởi tạo ví và gói `FREE` đang cấu hình `bonusCoins > 0`,
+   * tự động tặng 1 lần duy nhất (`WELCOME_FREE_BONUS`) ngay trong cùng transaction.
+   */
   async lockWallet(
     manager: EntityManager,
     userId: number,
+    options?: { skipWelcomeFreeBonus?: boolean },
   ): Promise<LockedWallet> {
     this.assertTransaction(manager);
     if (!Number.isSafeInteger(userId) || userId <= 0) {
       throw invalid('INVALID_COIN_CHANGE', 'userId phải là số nguyên dương.');
     }
-    await manager.query(
-      'INSERT INTO user_wallet (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING',
+    const insertedWallet: Array<{ user_id: number }> = await manager.query(
+      'INSERT INTO user_wallet (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING RETURNING user_id',
       [userId],
     );
+    const wasNewlyCreated = insertedWallet.length > 0;
     const rows: WalletRow[] = await manager.query(
       `SELECT user_id, coin_balance, current_streak,
               to_char(last_checkin_date, 'YYYY-MM-DD') AS last_checkin_date
@@ -229,12 +237,101 @@ export class CoinLedgerService {
         message: 'Không khoá được ví.',
       });
     }
+
+    let currentBalance = rows[0].coin_balance;
+    if (wasNewlyCreated && !options?.skipWelcomeFreeBonus) {
+      const freeBonusCoins = await this.readFreePlanWelcomeBonusCoins(manager);
+      if (
+        freeBonusCoins > 0 &&
+        currentBalance + freeBonusCoins <= MAX_COIN_BALANCE
+      ) {
+        const welcomeKey = `welcome-free-bonus:${userId}`;
+        const nextBalance = currentBalance + freeBonusCoins;
+        const bonusInserted: LedgerRow[] = await manager.query(
+          `INSERT INTO coin_ledger
+             (user_id, amount, balance_after, reason_code, ref_type, ref_id, idempotency_key, description)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+           ON CONFLICT (idempotency_key) DO NOTHING
+           RETURNING ${LEDGER_COLUMNS}`,
+          [
+            userId,
+            freeBonusCoins,
+            nextBalance,
+            REASON_WELCOME_FREE_BONUS,
+            'SUBSCRIPTION_PLAN',
+            'FREE',
+            welcomeKey,
+            `Thưởng ${freeBonusCoins} Coin chào mừng gói Miễn Phí (FREE)`,
+          ],
+        );
+        if (bonusInserted.length > 0) {
+          await manager.query(
+            'UPDATE user_wallet SET coin_balance = $2, updated_at = now() WHERE user_id = $1',
+            [userId, nextBalance],
+          );
+          currentBalance = nextBalance;
+        }
+      }
+    }
+
     return {
       userId: rows[0].user_id,
-      coinBalance: rows[0].coin_balance,
+      coinBalance: currentBalance,
       currentStreak: rows[0].current_streak,
       lastCheckinDate: rows[0].last_checkin_date,
     };
+  }
+
+  private async readFreePlanWelcomeBonusCoins(
+    manager: EntityManager,
+  ): Promise<number> {
+    const planRows: Array<{ features?: unknown }> = await manager.query(
+      `SELECT id, code, name, description, price, billing_cycle_days, features, is_active
+         FROM subscription_plan
+        WHERE code = $1`,
+      ['FREE'],
+    );
+    const rawFeatures = planRows[0]?.features;
+    let parsed: Record<string, unknown> | null = null;
+    if (typeof rawFeatures === 'string') {
+      try {
+        const decoded: unknown = JSON.parse(rawFeatures);
+        if (typeof decoded === 'object' && decoded !== null) {
+          parsed = decoded as Record<string, unknown>;
+        }
+      } catch {
+        parsed = null;
+      }
+    } else if (typeof rawFeatures === 'object' && rawFeatures !== null) {
+      parsed = rawFeatures as Record<string, unknown>;
+    }
+    const rawBonus = parsed?.bonus_coins ?? parsed?.bonusCoins ?? 0;
+    const bonus = Number(rawBonus);
+    return Number.isSafeInteger(bonus) && bonus > 0 && bonus <= MAX_COIN_CHANGE
+      ? bonus
+      : 0;
+  }
+
+  /**
+   * Tra cứu bút toán sổ cái theo `idempotency_key` để trả kết quả Replay mà không phụ thuộc
+   * cấu hình mức thưởng lũy tiến đã thay đổi ở các lượt tiếp theo.
+   */
+  async findByIdempotencyKey(
+    manager: EntityManager,
+    idempotencyKey: string,
+  ): Promise<CoinChangeResult | null> {
+    const trimmed = idempotencyKey.trim();
+    if (!trimmed) {
+      return null;
+    }
+    const rows: LedgerRow[] = await manager.query(
+      `SELECT ${LEDGER_COLUMNS} FROM coin_ledger WHERE idempotency_key = $1`,
+      [trimmed],
+    );
+    if (rows.length === 0) {
+      return null;
+    }
+    return toResult(rows[0], true);
   }
 
   /**
@@ -262,7 +359,9 @@ export class CoinLedgerService {
   ): Promise<CoinChangeResult> {
     this.assertTransaction(manager);
     const normalized = validateCoinChange(command);
-    const wallet = await this.lockWallet(manager, normalized.userId);
+    const wallet = await this.lockWallet(manager, normalized.userId, {
+      skipWelcomeFreeBonus: normalized.reasonCode === REASON_SUBSCRIPTION_BONUS,
+    });
 
     const replay = await this.findReplay(manager, normalized);
     if (replay) {

@@ -221,6 +221,28 @@ export class WalletRepository {
     }
   }
 
+  async findFreePlanBonusCoins(manager: EntityManager): Promise<number> {
+    try {
+      const rows: Array<{ features?: unknown }> = await manager.query(
+        `SELECT id, code, name, description, price, billing_cycle_days, features, is_active
+           FROM subscription_plan
+          WHERE code = $1`,
+        ['FREE'],
+      );
+      const rawFeatures = rows[0]?.features;
+      const parsed =
+        typeof rawFeatures === 'string'
+          ? (JSON.parse(rawFeatures) as Record<string, unknown>)
+          : typeof rawFeatures === 'object' && rawFeatures !== null
+            ? (rawFeatures as Record<string, unknown>)
+            : null;
+      const bonus = Number(parsed?.bonus_coins ?? parsed?.bonusCoins ?? 0);
+      return Number.isSafeInteger(bonus) && bonus > 0 ? bonus : 0;
+    } catch {
+      return 0;
+    }
+  }
+
   /**
    * Tính số lượt quay Vòng quay may mắn miễn phí còn lại trong ngày (`calendarDate` YYYY-MM-DD)
    * từ gói subscription đang ACTIVE kết hợp cấu hình `lucky_spin_config.daily_free_spins` đã phát hành
@@ -241,7 +263,10 @@ export class WalletRepository {
            (
              CASE
                WHEN (
-                 SELECT (sp.features->>'daily_free_spins')::int
+                 SELECT COALESCE(
+                          (sp.features->>'daily_free_spins')::int,
+                          (sp.features->>'dailyFreeSpins')::int
+                        )
                    FROM user_subscription us
                    JOIN subscription_plan sp ON sp.id = us.plan_id
                   WHERE us.user_id = $1
@@ -251,7 +276,10 @@ export class WalletRepository {
                   LIMIT 1
                ) IS NOT NULL THEN GREATEST(
                  (
-                   SELECT (sp.features->>'daily_free_spins')::int
+                   SELECT COALESCE(
+                            (sp.features->>'daily_free_spins')::int,
+                            (sp.features->>'dailyFreeSpins')::int
+                          )
                      FROM user_subscription us
                      JOIN subscription_plan sp ON sp.id = us.plan_id
                     WHERE us.user_id = $1
@@ -276,7 +304,82 @@ export class WalletRepository {
                    1
                  )
                )
+               WHEN (
+                 SELECT (lsc.version > 1 OR lsc.daily_free_spins <> 1)
+                   FROM lucky_spin_config lsc
+                  WHERE (
+                          lsc.status = 'PUBLISHED'
+                          OR (lsc.status = 'ARCHIVED' AND lsc.published_at IS NOT NULL)
+                        )
+                    AND COALESCE(lsc.effective_at, lsc.created_at, now()) <= now()
+                  ORDER BY CASE WHEN lsc.status = 'PUBLISHED' THEN 0 ELSE 1 END ASC,
+                           lsc.version DESC
+                  LIMIT 1
+               ) IS TRUE THEN
+                 CASE
+                   WHEN COALESCE(
+                     (
+                       SELECT sp.version
+                         FROM subscription_plan sp
+                        WHERE sp.code = 'FREE'
+                        LIMIT 1
+                     ),
+                     1
+                   ) > 1 THEN GREATEST(
+                     COALESCE(
+                       (
+                         SELECT lsc.daily_free_spins
+                           FROM lucky_spin_config lsc
+                          WHERE (
+                                  lsc.status = 'PUBLISHED'
+                                  OR (lsc.status = 'ARCHIVED' AND lsc.published_at IS NOT NULL)
+                                )
+                            AND COALESCE(lsc.effective_at, lsc.created_at, now()) <= now()
+                          ORDER BY CASE WHEN lsc.status = 'PUBLISHED' THEN 0 ELSE 1 END ASC,
+                                   lsc.version DESC
+                          LIMIT 1
+                       ),
+                       0
+                     ),
+                     COALESCE(
+                       (
+                         SELECT COALESCE(
+                                  (sp.features->>'daily_free_spins')::int,
+                                  (sp.features->>'dailyFreeSpins')::int
+                                )
+                           FROM subscription_plan sp
+                          WHERE sp.code = 'FREE'
+                          LIMIT 1
+                       ),
+                       1
+                     )
+                   )
+                   ELSE COALESCE(
+                     (
+                       SELECT lsc.daily_free_spins
+                         FROM lucky_spin_config lsc
+                        WHERE (
+                                lsc.status = 'PUBLISHED'
+                                OR (lsc.status = 'ARCHIVED' AND lsc.published_at IS NOT NULL)
+                              )
+                          AND COALESCE(lsc.effective_at, lsc.created_at, now()) <= now()
+                        ORDER BY CASE WHEN lsc.status = 'PUBLISHED' THEN 0 ELSE 1 END ASC,
+                                 lsc.version DESC
+                        LIMIT 1
+                     ),
+                     1
+                   )
+                 END
                ELSE COALESCE(
+                 (
+                   SELECT COALESCE(
+                            (sp.features->>'daily_free_spins')::int,
+                            (sp.features->>'dailyFreeSpins')::int
+                          )
+                     FROM subscription_plan sp
+                    WHERE sp.code = 'FREE'
+                    LIMIT 1
+                 ),
                  (
                    SELECT lsc.daily_free_spins
                      FROM lucky_spin_config lsc
@@ -287,12 +390,6 @@ export class WalletRepository {
                       AND COALESCE(lsc.effective_at, lsc.created_at, now()) <= now()
                     ORDER BY CASE WHEN lsc.status = 'PUBLISHED' THEN 0 ELSE 1 END ASC,
                              lsc.version DESC
-                    LIMIT 1
-                 ),
-                 (
-                   SELECT (sp.features->>'daily_free_spins')::int
-                     FROM subscription_plan sp
-                    WHERE sp.code = 'FREE'
                     LIMIT 1
                  ),
                  1
@@ -332,7 +429,10 @@ export class WalletRepository {
         `SELECT
            COALESCE(
              (
-               SELECT (sp.features->>'daily_free_spins')::int
+               SELECT COALESCE(
+                        (sp.features->>'daily_free_spins')::int,
+                        (sp.features->>'dailyFreeSpins')::int
+                      )
                  FROM user_subscription us
                  JOIN subscription_plan sp ON sp.id = us.plan_id
                 WHERE us.user_id = $1
@@ -342,7 +442,10 @@ export class WalletRepository {
                 LIMIT 1
              ),
              (
-               SELECT (sp.features->>'daily_free_spins')::int
+               SELECT COALESCE(
+                        (sp.features->>'daily_free_spins')::int,
+                        (sp.features->>'dailyFreeSpins')::int
+                      )
                  FROM subscription_plan sp
                 WHERE sp.code = 'FREE'
                 LIMIT 1
@@ -627,10 +730,12 @@ export class WalletRepository {
                 published_by_admin_id,
                 change_reason,
                 audit_trail,
+                deleted_at,
                 created_at,
                 updated_at
            FROM lucky_spin_config
-          WHERE (
+          WHERE deleted_at IS NULL
+            AND (
                   status = 'PUBLISHED'
                   OR (status = 'ARCHIVED' AND published_at IS NOT NULL)
                 )
@@ -811,19 +916,14 @@ export class WalletRepository {
         used_paid_spins_today: number | string | null;
       }> = await manager.query(
         `SELECT
-           CASE
-             WHEN (
-               SELECT (sp.features->>'daily_free_spins')::int
-                 FROM user_subscription us
-                 JOIN subscription_plan sp ON sp.id = us.plan_id
-                WHERE us.user_id = $1
-                  AND us.status = 'ACTIVE'
-                  AND (us.expires_at IS NULL OR us.expires_at > now())
-                ORDER BY sp.price DESC, us.id DESC
-                LIMIT 1
-             ) IS NOT NULL THEN GREATEST(
+           GREATEST(
+             0,
+             COALESCE(
                (
-                 SELECT (sp.features->>'daily_free_spins')::int
+                 SELECT COALESCE(
+                          (sp.features->>'daily_free_spins')::int,
+                          (sp.features->>'dailyFreeSpins')::int
+                        )
                    FROM user_subscription us
                    JOIN subscription_plan sp ON sp.id = us.plan_id
                   WHERE us.user_id = $1
@@ -832,44 +932,18 @@ export class WalletRepository {
                   ORDER BY sp.price DESC, us.id DESC
                   LIMIT 1
                ),
-               COALESCE(
-                 (
-                   SELECT lsc.daily_free_spins
-                     FROM lucky_spin_config lsc
-                    WHERE (
-                            lsc.status = 'PUBLISHED'
-                            OR (lsc.status = 'ARCHIVED' AND lsc.published_at IS NOT NULL)
-                          )
-                      AND COALESCE(lsc.effective_at, lsc.created_at, now()) <= now()
-                    ORDER BY CASE WHEN lsc.status = 'PUBLISHED' THEN 0 ELSE 1 END ASC,
-                             lsc.version DESC
-                    LIMIT 1
-                 ),
-                 1
-               )
-             )
-             ELSE COALESCE(
                (
-                 SELECT lsc.daily_free_spins
-                   FROM lucky_spin_config lsc
-                  WHERE (
-                          lsc.status = 'PUBLISHED'
-                          OR (lsc.status = 'ARCHIVED' AND lsc.published_at IS NOT NULL)
+                 SELECT COALESCE(
+                          (sp.features->>'daily_free_spins')::int,
+                          (sp.features->>'dailyFreeSpins')::int
                         )
-                    AND COALESCE(lsc.effective_at, lsc.created_at, now()) <= now()
-                  ORDER BY CASE WHEN lsc.status = 'PUBLISHED' THEN 0 ELSE 1 END ASC,
-                           lsc.version DESC
-                  LIMIT 1
-               ),
-               (
-                 SELECT (sp.features->>'daily_free_spins')::int
                    FROM subscription_plan sp
                   WHERE sp.code = 'FREE'
                   LIMIT 1
                ),
                1
              )
-           END AS base_daily_free_spins,
+           ) AS base_daily_free_spins,
            COALESCE(
              (
                SELECT SUM(COALESCE(lsl.extra_spins_won, 0))::int
@@ -2391,8 +2465,8 @@ export class WalletRepository {
 
   /**
    * Thống kê tổng số Coin đã nhận từ xem video trong ngày (`watchDate`, múi giờ `Asia/Ho_Chi_Minh`),
-   * số phiên đã nhận thưởng hôm nay, và kiểm tra xem `videoId` đã từng được nhận thưởng trọn đời chưa
-   * (1 người dùng chỉ được nhận xu tối đa 1 lần duy nhất trọn đời cho mỗi `videoId`).
+   * số phiên đã nhận thưởng hôm nay, và kiểm tra xem `videoId` đã được nhận thưởng trong ngày `watchDate` chưa
+   * (1 tài khoản nhận xu tối đa 1 lần / 1 ngày cho mỗi `videoId`, sang ngày mới có thể xem lại và nhận xu).
    */
   async getVideoRewardDailyQuotaStats(
     manager: EntityManager,
@@ -2408,7 +2482,6 @@ export class WalletRepository {
     const rows: Array<{
       earned_today: number | string | null;
       rewarded_sessions_today: number | string | null;
-      video_rewarded_lifetime_count?: number | string | null;
       video_rewarded_today_count?: number | string | null;
     }> = await manager.query(
       `SELECT
@@ -2431,8 +2504,9 @@ export class WalletRepository {
              FROM reward_video_session rvs
             WHERE rvs.user_id = $1
               AND ($2::uuid IS NOT NULL AND rvs.video_id = $2::uuid)
+              AND rvs.watch_date = $3
               AND rvs.is_rewarded = TRUE
-         ) AS video_rewarded_lifetime_count`,
+         ) AS video_rewarded_today_count`,
       [userId, videoId, watchDate],
     );
 
@@ -2441,46 +2515,44 @@ export class WalletRepository {
       0,
       Number(rows[0]?.rewarded_sessions_today ?? 0),
     );
-    const videoRewardedLifetimeCount = Math.max(
+    const videoRewardedTodayCount = Math.max(
       0,
-      Number(
-        rows[0]?.video_rewarded_lifetime_count ??
-          rows[0]?.video_rewarded_today_count ??
-          0,
-      ),
+      Number(rows[0]?.video_rewarded_today_count ?? 0),
     );
-    const alreadyRewarded = videoRewardedLifetimeCount > 0;
+    const alreadyRewardedToday = videoRewardedTodayCount > 0;
 
     return {
       earnedToday,
       rewardedSessionsToday,
-      alreadyRewardedForVideo: alreadyRewarded,
-      alreadyRewardedForVideoToday: alreadyRewarded,
+      alreadyRewardedForVideo: alreadyRewardedToday,
+      alreadyRewardedForVideoToday: alreadyRewardedToday,
     };
   }
 
   /**
-   * Tra cứu tập `videoId` mà `userId` đã từng nhận thưởng trọn đời (`is_rewarded = TRUE`)
-   * để gắn cờ `alreadyRewarded` trên `GET /api/v1/videos/feed`.
+   * Tra cứu tập `videoId` mà `userId` đã nhận thưởng trong ngày `watchDate` (`is_rewarded = TRUE`)
+   * để gắn cờ `alreadyRewarded` trên `GET /api/v1/videos/feed` (sang ngày mới tự động mở khóa lại).
    */
   async findRewardedVideoIdsForUser(
     manager: EntityManager,
     userId: number,
+    watchDate: string,
     videoIds: string[],
   ): Promise<Set<string>> {
     if (!Number.isInteger(userId) || userId <= 0 || videoIds.length === 0) {
       return new Set<string>();
     }
     const placeholders = videoIds
-      .map((_, idx) => `$${idx + 2}::uuid`)
+      .map((_, idx) => `$${idx + 3}::uuid`)
       .join(', ');
     const rows: Array<{ video_id: string }> = await manager.query(
       `SELECT DISTINCT rvs.video_id::text AS video_id
          FROM reward_video_session rvs
         WHERE rvs.user_id = $1
+          AND rvs.watch_date = $2
           AND rvs.is_rewarded = TRUE
           AND rvs.video_id IN (${placeholders})`,
-      [userId, ...videoIds],
+      [userId, watchDate, ...videoIds],
     );
     return new Set(rows.map((row) => String(row.video_id)));
   }
@@ -3437,6 +3509,70 @@ export class WalletRepository {
                 created_at,
                 updated_at`,
       [input.id, input.userId, input.now, input.disableReason],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Cập nhật kết quả xác minh chủ tài khoản ngân hàng từ nhà cung cấp (`VERIFIED` hoặc `FAILED`)
+   * và gộp vết kiểm toán không chứa số tài khoản rõ vào `audit_metadata`.
+   */
+  async updateUserBankAccountVerification(
+    manager: EntityManager,
+    input: {
+      id: string;
+      userId: number;
+      isVerified: boolean;
+      verificationStatus:
+        | 'UNVERIFIED'
+        | 'PENDING_PROVIDER'
+        | 'VERIFIED'
+        | 'FAILED';
+      verifiedAt: Date | null;
+      auditMetadataPatch: Record<string, unknown>;
+      now: Date;
+    },
+  ): Promise<UserBankAccountRow | null> {
+    const rows = await this.queryReturning<UserBankAccountRow>(
+      manager,
+      `UPDATE user_bank_account
+          SET is_verified = $3,
+              verification_status = $4,
+              verified_at = $5,
+              audit_metadata = COALESCE(audit_metadata, '{}'::jsonb) || $6::jsonb,
+              updated_at = $7
+        WHERE id = $1
+          AND user_id = $2
+          AND status = 'ACTIVE'
+          AND disabled_at IS NULL
+      RETURNING id,
+                user_id,
+                bank_bin,
+                bank_name,
+                account_name,
+                account_number_encrypted,
+                account_number_hash,
+                account_last4,
+                masked_account,
+                is_verified,
+                verification_status,
+                verified_at,
+                status,
+                disabled_at,
+                disable_reason,
+                idempotency_key,
+                audit_metadata,
+                created_at,
+                updated_at`,
+      [
+        input.id,
+        input.userId,
+        input.isVerified,
+        input.verificationStatus,
+        input.verifiedAt,
+        JSON.stringify(input.auditMetadataPatch),
+        input.now,
+      ],
     );
     return rows[0] ?? null;
   }
@@ -5679,19 +5815,30 @@ export class WalletRepository {
   }
 
   /**
-   * Đếm số lượng voucher người dùng `userId` đã nhận/đổi thuộc chương trình `voucherId` (không tính `REVOKED`).
+   * Đếm số lượng voucher người dùng `userId` đã ĐỔI BẰNG XU (`channel = 'WALLET_EXCHANGE'`)
+   * thuộc chương trình `voucherId` (không tính `REVOKED` và không tính voucher trúng thưởng
+   * từ Vòng quay may mắn `LUCKY_SPIN` — người dùng trúng vòng quay vẫn có thể đổi thêm bằng xu).
    */
   async countUserVouchersForCampaign(
     manager: EntityManager,
     userId: number,
     voucherId: string,
   ): Promise<number> {
+    const channelExpr = `COALESCE(
+      NULLIF(UPPER(BTRIM(vr.channel)), ''),
+      CASE
+        WHEN uv.cost_coin_paid = 0 AND COALESCE(uv.idempotency_key, '') LIKE 'spin-voucher:%' THEN 'LUCKY_SPIN'
+        ELSE 'WALLET_EXCHANGE'
+      END
+    )`;
     const rows: Array<{ count: number | string }> = await manager.query(
       `SELECT COUNT(*)::int AS count
-         FROM user_voucher
-        WHERE user_id = $1
-          AND voucher_id = $2
-          AND status <> 'REVOKED'`,
+         FROM user_voucher uv
+         LEFT JOIN voucher_redemption vr ON vr.user_voucher_id = uv.id
+        WHERE uv.user_id = $1
+          AND uv.voucher_id = $2
+          AND uv.status <> 'REVOKED'
+          AND ${channelExpr} = 'WALLET_EXCHANGE'`,
       [userId, voucherId],
     );
     return Math.max(0, Number(rows[0]?.count ?? 0));
@@ -5807,7 +5954,8 @@ export class WalletRepository {
   }
 
   /**
-   * Danh sách voucher của chính chủ (`GET /api/v1/vouchers/me`) có phân trang và lọc `status`, `voucherId`.
+   * Danh sách kho voucher của chính chủ (`GET /api/v1/vouchers/me`) gồm tất cả voucher đã đổi bằng xu
+   * và voucher trúng thưởng, hỗ trợ phân trang và lọc theo `status`, `voucherId`, `channel`, `search`.
    */
   async findOwnerUserVouchersPage(
     manager: EntityManager,
@@ -5817,19 +5965,58 @@ export class WalletRepository {
       limit: number;
       status?: string;
       voucherId?: string;
+      channel?: string;
+      search?: string;
+      now?: Date;
     },
   ): Promise<{ rows: UserVoucherRow[]; total: number }> {
     const offset = (input.page - 1) * input.limit;
     const statusParam = input.status ?? null;
     const voucherIdParam = input.voucherId ?? null;
+    const channelParam = input.channel ?? null;
+    const searchParam =
+      input.search && input.search.trim().length > 0
+        ? input.search.trim()
+        : null;
+    const nowParam = input.now ?? new Date();
+
+    const channelExpr = `COALESCE(
+      NULLIF(UPPER(BTRIM(vr.channel)), ''),
+      CASE
+        WHEN uv.cost_coin_paid = 0 AND COALESCE(uv.idempotency_key, '') LIKE 'spin-voucher:%' THEN 'LUCKY_SPIN'
+        ELSE 'WALLET_EXCHANGE'
+      END
+    )`;
 
     const countRows: Array<{ total: number | string }> = await manager.query(
       `SELECT COUNT(*)::int AS total
          FROM user_voucher uv
+         LEFT JOIN voucher_redemption vr ON vr.user_voucher_id = uv.id
+         LEFT JOIN voucher v ON v.id = uv.voucher_id
         WHERE uv.user_id = $1
-          AND ($2::varchar IS NULL OR uv.status = $2::varchar)
-          AND ($3::uuid IS NULL OR uv.voucher_id = $3::uuid)`,
-      [input.userId, statusParam, voucherIdParam],
+          AND (
+            $2::varchar IS NULL
+            OR ($2::varchar = 'ISSUED' AND uv.status = 'ISSUED' AND uv.valid_until > $6)
+            OR ($2::varchar = 'EXPIRED' AND (uv.status = 'EXPIRED' OR (uv.status = 'ISSUED' AND uv.valid_until <= $6)))
+            OR ($2::varchar NOT IN ('ISSUED', 'EXPIRED') AND uv.status = $2::varchar)
+          )
+          AND ($3::uuid IS NULL OR uv.voucher_id = $3::uuid)
+          AND ($4::varchar IS NULL OR ${channelExpr} = $4::varchar)
+          AND (
+            $5::varchar IS NULL
+            OR uv.committed_title ILIKE '%' || $5::varchar || '%'
+            OR COALESCE(v.code_prefix, '') ILIKE '%' || $5::varchar || '%'
+            OR COALESCE(v.partner_name, '') ILIKE '%' || $5::varchar || '%'
+            OR uv.masked_code ILIKE '%' || $5::varchar || '%'
+          )`,
+      [
+        input.userId,
+        statusParam,
+        voucherIdParam,
+        channelParam,
+        searchParam,
+        nowParam,
+      ],
     );
 
     const rows: UserVoucherRow[] = await manager.query(
@@ -5853,17 +6040,96 @@ export class WalletRepository {
               uv.created_at,
               uv.updated_at
          FROM user_voucher uv
+         LEFT JOIN voucher_redemption vr ON vr.user_voucher_id = uv.id
+         LEFT JOIN voucher v ON v.id = uv.voucher_id
         WHERE uv.user_id = $1
-          AND ($2::varchar IS NULL OR uv.status = $2::varchar)
+          AND (
+            $2::varchar IS NULL
+            OR ($2::varchar = 'ISSUED' AND uv.status = 'ISSUED' AND uv.valid_until > $6)
+            OR ($2::varchar = 'EXPIRED' AND (uv.status = 'EXPIRED' OR (uv.status = 'ISSUED' AND uv.valid_until <= $6)))
+            OR ($2::varchar NOT IN ('ISSUED', 'EXPIRED') AND uv.status = $2::varchar)
+          )
           AND ($3::uuid IS NULL OR uv.voucher_id = $3::uuid)
+          AND ($4::varchar IS NULL OR ${channelExpr} = $4::varchar)
+          AND (
+            $5::varchar IS NULL
+            OR uv.committed_title ILIKE '%' || $5::varchar || '%'
+            OR COALESCE(v.code_prefix, '') ILIKE '%' || $5::varchar || '%'
+            OR COALESCE(v.partner_name, '') ILIKE '%' || $5::varchar || '%'
+            OR uv.masked_code ILIKE '%' || $5::varchar || '%'
+          )
         ORDER BY uv.created_at DESC, uv.id DESC
-        LIMIT $4 OFFSET $5`,
-      [input.userId, statusParam, voucherIdParam, input.limit, offset],
+        LIMIT $7 OFFSET $8`,
+      [
+        input.userId,
+        statusParam,
+        voucherIdParam,
+        channelParam,
+        searchParam,
+        nowParam,
+        input.limit,
+        offset,
+      ],
     );
 
     return {
       rows,
       total: Math.max(0, Number(countRows[0]?.total ?? 0)),
+    };
+  }
+
+  /**
+   * Thống kê tổng quan kho voucher của chính chủ (`totalAll`, đã đổi bằng xu, trúng thưởng, sẵn dùng, đã dùng, hết hạn).
+   */
+  async getOwnerUserVoucherSummary(
+    manager: EntityManager,
+    userId: number,
+    now: Date,
+  ): Promise<{
+    totalAll: number;
+    exchangedCount: number;
+    rewardWonCount: number;
+    usableCount: number;
+    usedCount: number;
+    expiredCount: number;
+  }> {
+    const channelExpr = `COALESCE(
+      NULLIF(UPPER(BTRIM(vr.channel)), ''),
+      CASE
+        WHEN uv.cost_coin_paid = 0 AND COALESCE(uv.idempotency_key, '') LIKE 'spin-voucher:%' THEN 'LUCKY_SPIN'
+        ELSE 'WALLET_EXCHANGE'
+      END
+    )`;
+
+    const rows: Array<{
+      total_all: number | string;
+      exchanged_count: number | string;
+      reward_won_count: number | string;
+      usable_count: number | string;
+      used_count: number | string;
+      expired_count: number | string;
+    }> = await manager.query(
+      `/* USER_VOUCHER_VAULT_SUMMARY */
+       SELECT COUNT(*)::int AS total_all,
+              COUNT(*) FILTER (WHERE ${channelExpr} = 'WALLET_EXCHANGE')::int AS exchanged_count,
+              COUNT(*) FILTER (WHERE ${channelExpr} <> 'WALLET_EXCHANGE')::int AS reward_won_count,
+              COUNT(*) FILTER (WHERE uv.status = 'ISSUED' AND uv.valid_until > $2)::int AS usable_count,
+              COUNT(*) FILTER (WHERE uv.status = 'REDEEMED')::int AS used_count,
+              COUNT(*) FILTER (WHERE uv.status = 'EXPIRED' OR (uv.status = 'ISSUED' AND uv.valid_until <= $2))::int AS expired_count
+         FROM user_voucher uv
+         LEFT JOIN voucher_redemption vr ON vr.user_voucher_id = uv.id
+        WHERE uv.user_id = $1`,
+      [userId, now],
+    );
+
+    const row = rows[0];
+    return {
+      totalAll: Math.max(0, Number(row?.total_all ?? 0)),
+      exchangedCount: Math.max(0, Number(row?.exchanged_count ?? 0)),
+      rewardWonCount: Math.max(0, Number(row?.reward_won_count ?? 0)),
+      usableCount: Math.max(0, Number(row?.usable_count ?? 0)),
+      usedCount: Math.max(0, Number(row?.used_count ?? 0)),
+      expiredCount: Math.max(0, Number(row?.expired_count ?? 0)),
     };
   }
 
@@ -6988,40 +7254,78 @@ export class WalletRepository {
   async findAllLuckySpinConfigs(
     manager: EntityManager,
     forUpdate = false,
+    includeDeleted = false,
   ): Promise<LuckySpinConfigRow[]> {
     const lockClause = forUpdate ? 'FOR UPDATE' : '';
-    const rows: LuckySpinConfigRow[] = await manager.query(
-      `SELECT id,
-              version,
-              title,
-              COALESCE(name, title) AS name,
-              status,
-              daily_free_spins,
-              free_spin_enabled,
-              paid_spin_enabled,
-              paid_spin_cost_coin,
-              daily_paid_spin_limit,
-              expose_weights_publicly,
-              slots_snapshot,
-              effective_at,
-              published_at,
-              published_by,
-              created_by_admin_id,
-              updated_by_admin_id,
-              published_by_admin_id,
-              change_reason,
-              audit_trail,
-              created_at,
-              updated_at
-         FROM lucky_spin_config
-        ORDER BY version DESC, id DESC
-        ${lockClause}`,
-    );
-    return rows;
+    const whereClause = includeDeleted ? '' : 'WHERE deleted_at IS NULL';
+    try {
+      const rows: LuckySpinConfigRow[] = await manager.query(
+        `SELECT id,
+                version,
+                title,
+                COALESCE(name, title) AS name,
+                status,
+                daily_free_spins,
+                free_spin_enabled,
+                paid_spin_enabled,
+                paid_spin_cost_coin,
+                daily_paid_spin_limit,
+                expose_weights_publicly,
+                slots_snapshot,
+                effective_at,
+                published_at,
+                published_by,
+                created_by_admin_id,
+                updated_by_admin_id,
+                published_by_admin_id,
+                change_reason,
+                audit_trail,
+                deleted_at,
+                created_at,
+                updated_at
+           FROM lucky_spin_config
+           ${whereClause}
+          ORDER BY version DESC, id DESC
+          ${lockClause}`,
+      );
+      return rows;
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      const rows: LuckySpinConfigRow[] = await manager.query(
+        `SELECT id,
+                version,
+                title,
+                COALESCE(name, title) AS name,
+                status,
+                daily_free_spins,
+                free_spin_enabled,
+                paid_spin_enabled,
+                paid_spin_cost_coin,
+                daily_paid_spin_limit,
+                expose_weights_publicly,
+                slots_snapshot,
+                effective_at,
+                published_at,
+                published_by,
+                created_by_admin_id,
+                updated_by_admin_id,
+                published_by_admin_id,
+                change_reason,
+                audit_trail,
+                created_at,
+                updated_at
+           FROM lucky_spin_config
+          ORDER BY version DESC, id DESC
+          ${lockClause}`,
+      );
+      return rows;
+    }
   }
 
   /**
-   * Đọc 1 phiên bản `lucky_spin_config` theo `version` (tùy chọn `FOR UPDATE`).
+   * Đọc 1 phiên bản `lucky_spin_config` theo `version` (chỉ bản chưa xóa mềm, tùy chọn `FOR UPDATE`).
    */
   async findLuckySpinConfigByVersion(
     manager: EntityManager,
@@ -7029,36 +7333,74 @@ export class WalletRepository {
     forUpdate = false,
   ): Promise<LuckySpinConfigRow | null> {
     const lockClause = forUpdate ? 'FOR UPDATE' : '';
-    const rows: LuckySpinConfigRow[] = await manager.query(
-      `SELECT id,
-              version,
-              title,
-              COALESCE(name, title) AS name,
-              status,
-              daily_free_spins,
-              free_spin_enabled,
-              paid_spin_enabled,
-              paid_spin_cost_coin,
-              daily_paid_spin_limit,
-              expose_weights_publicly,
-              slots_snapshot,
-              effective_at,
-              published_at,
-              published_by,
-              created_by_admin_id,
-              updated_by_admin_id,
-              published_by_admin_id,
-              change_reason,
-              audit_trail,
-              created_at,
-              updated_at
-         FROM lucky_spin_config
-        WHERE version = $1
-        LIMIT 1
-        ${lockClause}`,
-      [version],
-    );
-    return rows[0] ?? null;
+    try {
+      const rows: LuckySpinConfigRow[] = await manager.query(
+        `SELECT id,
+                version,
+                title,
+                COALESCE(name, title) AS name,
+                status,
+                daily_free_spins,
+                free_spin_enabled,
+                paid_spin_enabled,
+                paid_spin_cost_coin,
+                daily_paid_spin_limit,
+                expose_weights_publicly,
+                slots_snapshot,
+                effective_at,
+                published_at,
+                published_by,
+                created_by_admin_id,
+                updated_by_admin_id,
+                published_by_admin_id,
+                change_reason,
+                audit_trail,
+                deleted_at,
+                created_at,
+                updated_at
+           FROM lucky_spin_config
+          WHERE version = $1
+            AND deleted_at IS NULL
+          LIMIT 1
+          ${lockClause}`,
+        [version],
+      );
+      return rows[0] ?? null;
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      const rows: LuckySpinConfigRow[] = await manager.query(
+        `SELECT id,
+                version,
+                title,
+                COALESCE(name, title) AS name,
+                status,
+                daily_free_spins,
+                free_spin_enabled,
+                paid_spin_enabled,
+                paid_spin_cost_coin,
+                daily_paid_spin_limit,
+                expose_weights_publicly,
+                slots_snapshot,
+                effective_at,
+                published_at,
+                published_by,
+                created_by_admin_id,
+                updated_by_admin_id,
+                published_by_admin_id,
+                change_reason,
+                audit_trail,
+                created_at,
+                updated_at
+           FROM lucky_spin_config
+          WHERE version = $1
+          LIMIT 1
+          ${lockClause}`,
+        [version],
+      );
+      return rows[0] ?? null;
+    }
   }
 
   /**
@@ -7519,6 +7861,132 @@ export class WalletRepository {
   }
 
   /**
+   * Xóa 1 vòng quay may mắn (cả `DRAFT` lẫn `PUBLISHED` / `ARCHIVED`):
+   * - Nếu là `DRAFT`, chưa có lịch sử quay và vẫn còn ít nhất 1 dòng cấu hình khác -> xóa cứng (`HARD_DELETED`).
+   * - Nếu là `PUBLISHED` / `ARCHIVED`, đã có lịch sử `lucky_spin_log` hoặc là dòng cấu hình cuối cùng ->
+   *   xóa mềm (`status = 'ARCHIVED', deleted_at = now()`) để không vi phạm khóa ngoại `lucky_spin_log.reward_id`
+   *   và không làm sống lại vòng quay mẫu mặc định.
+   */
+  async deleteLuckySpinWheel(
+    manager: EntityManager,
+    params: {
+      configVersion: number;
+      status: string;
+      adminUserId: number;
+      now: Date;
+    },
+  ): Promise<{ deletedConfig: boolean; deletedSlotsCount: number }> {
+    const logCountRows: Array<{ count: number | string }> = await manager.query(
+      `SELECT COUNT(*)::int AS count
+         FROM lucky_spin_log
+        WHERE config_version = $1
+           OR reward_id IN (SELECT id FROM lucky_spin_reward WHERE config_version = $1)`,
+      [params.configVersion],
+    );
+    const spinLogCount = Number(logCountRows[0]?.count ?? 0);
+
+    const otherConfigRows: Array<{ count: number | string }> =
+      await manager.query(
+        `SELECT COUNT(*)::int AS count
+           FROM lucky_spin_config
+          WHERE version <> $1`,
+        [params.configVersion],
+      );
+    const otherConfigCount = Number(otherConfigRows[0]?.count ?? 0);
+
+    if (
+      params.status === 'DRAFT' &&
+      spinLogCount === 0 &&
+      otherConfigCount > 0
+    ) {
+      const deletedSlots = await this.queryReturning<{ id: number | string }>(
+        manager,
+        `DELETE FROM lucky_spin_reward
+          WHERE config_version = $1
+            AND EXISTS (
+              SELECT 1
+                FROM lucky_spin_config
+               WHERE version = $1
+                 AND status = 'DRAFT'
+            )
+        RETURNING id`,
+        [params.configVersion],
+      );
+      const deletedConfigs = await this.queryReturning<{
+        version: number | string;
+      }>(
+        manager,
+        `DELETE FROM lucky_spin_config
+          WHERE version = $1
+            AND status = 'DRAFT'
+        RETURNING version`,
+        [params.configVersion],
+      );
+      return {
+        deletedConfig: deletedConfigs.length > 0,
+        deletedSlotsCount: deletedSlots.length,
+      };
+    }
+
+    const affectedSlots =
+      spinLogCount === 0
+        ? await this.queryReturning<{ id: number | string }>(
+            manager,
+            `DELETE FROM lucky_spin_reward
+              WHERE config_version = $1
+            RETURNING id`,
+            [params.configVersion],
+          )
+        : await this.queryReturning<{ id: number | string }>(
+            manager,
+            `UPDATE lucky_spin_reward
+                SET is_active = FALSE,
+                    updated_at = $2
+              WHERE config_version = $1
+            RETURNING id`,
+            [params.configVersion, params.now],
+          );
+
+    try {
+      const softDeleted = await this.queryReturning<{
+        version: number | string;
+      }>(
+        manager,
+        `UPDATE lucky_spin_config
+            SET status = 'ARCHIVED',
+                deleted_at = $2,
+                updated_by_admin_id = $3,
+                updated_at = $2
+          WHERE version = $1
+            AND deleted_at IS NULL
+        RETURNING version`,
+        [params.configVersion, params.now, params.adminUserId],
+      );
+      return {
+        deletedConfig: softDeleted.length > 0,
+        deletedSlotsCount: affectedSlots.length,
+      };
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703' || spinLogCount > 0) {
+        throw error;
+      }
+      const fallbackDeleted = await this.queryReturning<{
+        version: number | string;
+      }>(
+        manager,
+        `DELETE FROM lucky_spin_config
+          WHERE version = $1
+        RETURNING version`,
+        [params.configVersion],
+      );
+      return {
+        deletedConfig: fallbackDeleted.length > 0,
+        deletedSlotsCount: affectedSlots.length,
+      };
+    }
+  }
+
+  /**
    * Đếm số lượng mã `voucher_code` đang `AVAILABLE` của chương trình `voucherId`.
    */
   async countAvailableVoucherCodes(
@@ -7586,6 +8054,38 @@ export class WalletRepository {
       redeemedPoolCodes,
       voidedOrExpiredPoolCodes,
     };
+  }
+
+  /**
+   * Liệt kê danh sách bản ghi `voucher_code` của một chương trình `voucherId` phục vụ Admin kiểm tra chi tiết kho mã.
+   */
+  async findVoucherCodesByVoucherId(
+    manager: EntityManager,
+    voucherId: string,
+  ): Promise<VoucherCodeRow[]> {
+    const rows: VoucherCodeRow[] = await manager.query(
+      `SELECT id,
+              voucher_id,
+              code_fingerprint,
+              code_encrypted,
+              masked_code,
+              code_last4,
+              source_batch_ref,
+              status,
+              issued_to_user_id,
+              issued_at,
+              redeemed_at,
+              imported_by_admin_id,
+              version,
+              created_at,
+              updated_at
+         FROM voucher_code
+        WHERE voucher_id = $1
+        ORDER BY created_at ASC, id ASC
+        LIMIT 1000`,
+      [voucherId],
+    );
+    return rows;
   }
 
   /**
@@ -8005,6 +8505,7 @@ export interface LuckySpinConfigRow {
   published_by_admin_id?: number | string | null;
   change_reason?: string | null;
   audit_trail?: unknown;
+  deleted_at?: Date | string | null;
   created_at?: Date | string;
   updated_at?: Date | string;
 }
