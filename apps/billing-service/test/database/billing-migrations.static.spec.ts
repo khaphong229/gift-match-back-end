@@ -106,6 +106,12 @@ describe('Billing migrations (static safety checks)', () => {
       'BillingSupportedBankUnifiedFlagsAndSoftDelete1794096000024',
       'BillingSubscriptionPlanProStandardization1794096000025',
       'BillingRewardVideoPerVideoCoinAndLifetimeUnique1794096000026',
+      'BillingRewardVideoLocalMediaUrls1794096000027',
+      'BillingLuckySpinMultipleDraftWheels1794096000028',
+      'BillingRewardVideoDetectedAspectRatio1794096000029',
+      'BillingLuckySpinWheelSoftDelete1794096000030',
+      'BillingProductViewMultiTurnPerDay1794096000031',
+      'BillingRewardVideoOncePerDayPerUser1794096000032',
     ]);
   });
 

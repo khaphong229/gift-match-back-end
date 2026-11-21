@@ -15,6 +15,53 @@ export type SupportedBankSource =
   | 'TINGEE_GET_BANKS_VA_UNVERIFIED'
   | 'MANUAL_DRAFT';
 
+export const SUPPORTED_BANK_SOURCES: readonly SupportedBankSource[] =
+  Object.freeze([
+    'TINGEE_DIRECT_DEBIT_CERTIFIED',
+    'MERCHANT_WHITELIST_CERTIFIED',
+    'TEST_ONLY',
+    'TINGEE_GET_BANKS_VA_UNVERIFIED',
+    'MANUAL_DRAFT',
+  ]);
+
+/**
+ * Các bí danh nhập tay từ Admin UI (ví dụ `MANUAL_ADMIN_ENTRY` khi thêm/bulk ngân hàng rút tiền)
+ * được chuẩn hoá an toàn về `'MANUAL_DRAFT'` trong `billing_db.supported_bank` để khớp `chk_supported_bank_source`
+ * mà vẫn giữ nguyên cơ chế chặn kích hoạt Direct Debit khi thiếu chứng nhận thật.
+ */
+export const MANUAL_ADMIN_BANK_SOURCE_ALIASES: readonly string[] =
+  Object.freeze([
+    'MANUAL_DRAFT',
+    'MANUAL_ADMIN_ENTRY',
+    'MANUAL_ADMIN',
+    'ADMIN_MANUAL',
+    'ADMIN_MANUAL_ENTRY',
+    'MANUAL_ENTRY',
+    'ADMIN_ENTRY',
+    'MANUAL',
+    'ADMIN',
+  ]);
+
+export function normalizeManualAdminBankSourceAlias(value: string): {
+  normalized: string;
+  rawSourceAlias: string | null;
+} {
+  const trimmed = value.trim().toUpperCase();
+  if (MANUAL_ADMIN_BANK_SOURCE_ALIASES.includes(trimmed)) {
+    return {
+      normalized: 'MANUAL_DRAFT',
+      rawSourceAlias: trimmed !== 'MANUAL_DRAFT' ? trimmed : null,
+    };
+  }
+  return { normalized: trimmed, rawSourceAlias: null };
+}
+
+export function isSupportedBankDbSource(
+  value: string,
+): value is SupportedBankSource {
+  return (SUPPORTED_BANK_SOURCES as readonly string[]).includes(value);
+}
+
 export const CERTIFIED_PRODUCTION_DIRECT_DEBIT_SOURCES: readonly SupportedBankSource[] =
   Object.freeze([
     'TINGEE_DIRECT_DEBIT_CERTIFIED',

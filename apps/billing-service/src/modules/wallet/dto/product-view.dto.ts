@@ -85,31 +85,34 @@ export class StartProductViewSessionResponseDto {
 
   @ApiProperty({
     example: 30,
-    description: 'Thời lượng xem tối thiểu (giây) để đủ điều kiện nhận thưởng',
+    description:
+      'Thời lượng lướt tương tác tối thiểu (giây) của lượt hiện tại (lũy tiến: 30s, 40s, 50s, 60s, 70s)',
   })
   minDurationSeconds: number;
 
   @ApiProperty({
-    example: 5,
-    description: 'Số Gift Coin thưởng dự kiến khi hoàn thành hợp lệ',
+    example: 10,
+    description:
+      'Số Gift Coin thưởng của lượt hiện tại khi hoàn thành hợp lệ (lũy tiến: 10, 20, 30, 40, 50 xu)',
   })
   rewardCoin: number;
 
   @ApiProperty({
-    example: 3,
-    description: 'Giới hạn số lần nhận thưởng xem sản phẩm tối đa mỗi ngày',
+    example: 5,
+    description:
+      'Giới hạn số lượt lướt quà nhận xu tối đa mỗi ngày (mặc định 5 lượt/ngày)',
   })
   dailyRewardCap: number;
 
   @ApiProperty({
     example: 0,
-    description: 'Số sản phẩm đã nhận thưởng xem trong ngày hôm nay',
+    description: 'Số lượt lướt quà đã nhận thưởng trong ngày hôm nay',
   })
   rewardedTodayCount: number;
 
   @ApiProperty({
-    example: 3,
-    description: 'Số lượt nhận thưởng xem sản phẩm còn lại trong ngày hôm nay',
+    example: 5,
+    description: 'Số lượt lướt quà nhận xu còn lại trong ngày hôm nay',
   })
   remainingDailyRewards: number;
 

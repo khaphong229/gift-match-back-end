@@ -73,6 +73,7 @@ const EXPECTED_ROUTES = [
   'POST /api/v1/wallet/product-views/:sessionId/complete',
   'GET /api/v1/admin/reward-videos',
   'POST /api/v1/admin/reward-videos/upload',
+  'POST /api/v1/admin/reward-videos/upload-thumbnail',
   'POST /api/v1/admin/reward-videos',
   'PATCH /api/v1/admin/reward-videos/:videoId',
   'DELETE /api/v1/admin/reward-videos/:videoId',
@@ -92,7 +93,10 @@ const EXPECTED_ROUTES = [
   'DELETE /api/v1/admin/lucky-spin/rewards/:id',
   'POST /api/v1/admin/lucky-spin/publish',
   'GET /api/v1/admin/lucky-spin/statistics',
+  'POST /api/v1/admin/lucky-spin/wheels',
+  'DELETE /api/v1/admin/lucky-spin/wheels/:configVersion',
   'GET /api/v1/videos/feed',
+  'GET /api/v1/videos/media/:assetName',
   'POST /api/v1/videos/:videoId/view-sessions',
   'POST /api/v1/videos/view-sessions/:sessionId/heartbeat',
   'POST /api/v1/videos/view-sessions/:sessionId/claim',
@@ -102,6 +106,7 @@ const EXPECTED_ROUTES = [
   'GET /api/v1/wallet/bank-accounts/supported-banks',
   'GET /api/v1/wallet/bank-accounts',
   'POST /api/v1/wallet/bank-accounts',
+  'POST /api/v1/wallet/bank-accounts/:id/verify',
   'DELETE /api/v1/wallet/bank-accounts/:id',
   'POST /api/v1/wallet/withdrawals',
   'GET /api/v1/wallet/withdrawals',
@@ -291,12 +296,12 @@ describe('Billing contract regression (modular controllers)', () => {
 
       // SVC-3: ledgerId kiểu number, balanceAfter, idempotentReplay/compensated.
       expect(byName['SVC-3 deduct'].body).toEqual({
-        ledgerId: 2,
+        ledgerId: 3,
         balanceAfter: 290,
         idempotentReplay: false,
       });
       expect(byName['SVC-3 deduct replay'].body).toEqual({
-        ledgerId: 2,
+        ledgerId: 3,
         balanceAfter: 290,
         idempotentReplay: true,
       });
@@ -306,12 +311,12 @@ describe('Billing contract regression (modular controllers)', () => {
         requiredAmount: 100000,
       });
       expect(byName['SVC-3 refund'].body).toEqual({
-        ledgerId: 3,
+        ledgerId: 4,
         balanceAfter: 300,
         compensated: true,
       });
       expect(byName['SVC-3 refund replay'].body).toEqual({
-        ledgerId: 3,
+        ledgerId: 4,
         balanceAfter: 300,
         idempotentReplay: true,
       });
@@ -319,12 +324,12 @@ describe('Billing contract regression (modular controllers)', () => {
       // SVC-1: status REWARDED_50_COINS / IGNORED_DUPLICATE_IDEMPOTENT / ROUTED_TO_DLQ.
       expect(byName['SVC-1 recipient completed'].body).toEqual({
         status: 'REWARDED_50_COINS',
-        ledgerId: 4,
+        ledgerId: 5,
         balanceAfter: 350,
       });
       expect(byName['SVC-1 recipient replay'].body).toEqual({
         status: 'IGNORED_DUPLICATE_IDEMPOTENT',
-        ledgerId: 4,
+        ledgerId: 5,
         balanceAfter: 350,
       });
       expect(byName['SVC-1 poison to DLQ'].body).toEqual({

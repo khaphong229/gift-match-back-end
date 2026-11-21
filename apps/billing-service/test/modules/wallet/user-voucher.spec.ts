@@ -479,4 +479,507 @@ describe('Voucher User Browse / Redeem / My & Anti-Oversell (M10 - Prompt 32)', 
       .set('Authorization', bearer(USER_8))
       .expect(403);
   });
+
+  it('should issue the shared promo code to multiple users on SINGLE_CODE vouchers while enforcing quotas', async () => {
+    const httpServer = app.getHttpServer() as Parameters<typeof request>[0];
+    const now = Date.now();
+    const sharedPlainCode = 'GMV-ONE4ALL-7788';
+
+    // 1. Admin tạo ưu đãi SINGLE_CODE với hạn ngạch 2 lượt, maxPerUser = 1 (không cần import kho mã)
+    const createRes = await request(httpServer)
+      .post('/api/v1/admin/vouchers')
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        codePrefix: 'GMVALL',
+        title: 'Ưu Đãi Dùng Chung Một Mã Duy Nhất',
+        sourceType: 'INTERNAL',
+        codeMode: 'SINGLE_CODE',
+        singleCode: sharedPlainCode,
+        costCoin: 100,
+        quantity: 2,
+        maxPerUser: 1,
+        validFrom: new Date(now - 3600_000).toISOString(),
+        validUntil: new Date(now + 30 * 86400_000).toISOString(),
+        benefit: { discountType: 'PERCENT', discountValue: 15 },
+        conditions: { minOrderVnd: 150000 },
+        status: 'ACTIVE',
+      })
+      .expect(200);
+
+    const voucherId = String((createRes.body as { id: string }).id);
+
+    // 2. Danh sách công khai hiển thị còn hàng (availableQuantity = 2) và không lộ mã gốc hay 4 ký tự cuối
+    const publicRes = await request(httpServer)
+      .get('/api/v1/vouchers')
+      .expect(200);
+    expect(JSON.stringify(publicRes.body)).not.toContain(sharedPlainCode);
+    expect(JSON.stringify(publicRes.body)).not.toContain('7788');
+    expect(JSON.stringify(publicRes.body)).not.toContain('__voucherCodePolicy');
+
+    // 3. USER_7 đổi lượt thứ 1 -> nhận mã đã che ********7788 và giải mã đúng mã chung
+    const redeem7 = await request(httpServer)
+      .post(`/api/v1/vouchers/${voucherId}/redeem`)
+      .set('Authorization', bearer(USER_7))
+      .send({})
+      .expect(200);
+    const u7VoucherId = String(
+      (redeem7.body as { userVoucherId: string }).userVoucherId,
+    );
+    expect((redeem7.body as { maskedCode: string }).maskedCode).toBe(
+      '********7788',
+    );
+    expect(
+      (redeem7.body as { remainingAvailableQuantity: number })
+        .remainingAvailableQuantity,
+    ).toBe(1);
+
+    const reveal7 = await request(httpServer)
+      .get(`/api/v1/vouchers/${u7VoucherId}?revealCode=true`)
+      .set('Authorization', bearer(USER_7))
+      .expect(200);
+    expect((reveal7.body as { code: string }).code).toBe(sharedPlainCode);
+
+    // 4. USER_7 đổi thêm lần 2 -> bị chặn 409 VOUCHER_USER_QUOTA_EXCEEDED (maxPerUser = 1)
+    const quota7 = await request(httpServer)
+      .post(`/api/v1/vouchers/${voucherId}/redeem`)
+      .set('Authorization', bearer(USER_7))
+      .send({})
+      .expect(409);
+    expect((quota7.body as { errorCode: string }).errorCode).toBe(
+      'VOUCHER_USER_QUOTA_EXCEEDED',
+    );
+
+    // 5. USER_8 đổi lượt thứ 2 -> nhận cùng mã chung ********7788, remainingAvailableQuantity = 0
+    const redeem8 = await request(httpServer)
+      .post(`/api/v1/vouchers/${voucherId}/redeem`)
+      .set('Authorization', bearer(USER_8))
+      .send({})
+      .expect(200);
+    const u8VoucherId = String(
+      (redeem8.body as { userVoucherId: string }).userVoucherId,
+    );
+    expect(
+      (redeem8.body as { remainingAvailableQuantity: number })
+        .remainingAvailableQuantity,
+    ).toBe(0);
+
+    const reveal8 = await request(httpServer)
+      .get(`/api/v1/vouchers/${u8VoucherId}?revealCode=true`)
+      .set('Authorization', bearer(USER_8))
+      .expect(200);
+    expect((reveal8.body as { code: string }).code).toBe(sharedPlainCode);
+
+    // 6. Sau khi đã phát hành (issuedCount > 0), khóa sửa đổi singleCode và codeMode -> 409 VOUCHER_COMMITTED_TERMS_IMMUTABLE
+    const mutateSingleCodeRes = await request(httpServer)
+      .patch(`/api/v1/admin/vouchers/${voucherId}`)
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        singleCode: 'GMV-OTHER-9999',
+      })
+      .expect(409);
+    expect((mutateSingleCodeRes.body as { errorCode: string }).errorCode).toBe(
+      'VOUCHER_COMMITTED_TERMS_IMMUTABLE',
+    );
+  });
+
+  it('should list both exchanged and lucky-spin reward vouchers with channel filter, search, and vault summary', async () => {
+    const httpServer = app.getHttpServer() as Parameters<typeof request>[0];
+
+    // 1. Tạo 1 voucher đổi bằng xu và 1 voucher thưởng Vòng quay may mắn
+    const { voucherId: exchangeVoucherId } = await seedActiveVoucherWithCodes({
+      codePrefix: 'EXCH50',
+      title: 'Voucher Đổi Xu Giảm 50.000đ Highlands',
+      costCoin: 100,
+      maxPerUser: 2,
+      codes: ['EXCH50-CODE1234'],
+    });
+    const { voucherId: spinVoucherId } = await seedActiveVoucherWithCodes({
+      codePrefix: 'SPINWIN',
+      title: 'Voucher Trúng Thưởng Vòng Quay Giảm 30%',
+      costCoin: 200,
+      maxPerUser: 3,
+      codes: ['SPINWIN-LUCKY888'],
+    });
+
+    // 2. USER_7 đổi 1 voucher bằng xu
+    const redeemRes = await request(httpServer)
+      .post(`/api/v1/vouchers/${exchangeVoucherId}/redeem`)
+      .set('Authorization', bearer(USER_7))
+      .set('Idempotency-Key', 'vault-exchange-u7-01')
+      .send({})
+      .expect(200);
+    const exchangedUserVoucherId = String(
+      (redeemRes.body as { userVoucherId: string }).userVoucherId,
+    );
+
+    // 3. USER_7 quay trúng 1 voucher từ Vòng quay may mắn
+    await dataSource.manager.query(
+      'UPDATE lucky_spin_reward SET is_active = FALSE',
+      [],
+    );
+    await dataSource.manager.query(
+      `INSERT INTO lucky_spin_reward (config_version, name, reward_type, coin_amount, extra_spins, voucher_id, voucher_campaign_code, probability_weight, is_active)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [
+        1,
+        'Trúng Voucher Vòng Quay 30%',
+        'VOUCHER',
+        0,
+        0,
+        spinVoucherId,
+        'SPINWIN',
+        100,
+        true,
+      ],
+    );
+
+    const spinRes = await request(httpServer)
+      .post('/api/v1/wallet/lucky-spin')
+      .set('Authorization', bearer(USER_7))
+      .set('Idempotency-Key', 'vault-spin-u7-01')
+      .send({ userId: USER_7.id, mode: 'FREE' })
+      .expect(200);
+    const wonUserVoucherId = String(
+      (spinRes.body as { voucherReward?: { userVoucherId: string } })
+        .voucherReward?.userVoucherId,
+    );
+
+    // 4. GET /api/v1/vouchers/me (không truyền channel) phải trả về CẢ 2 voucher kèm summary chính xác
+    const allRes = await request(httpServer)
+      .get('/api/v1/vouchers/me')
+      .set('Authorization', bearer(USER_7))
+      .expect(200);
+
+    const allBody = allRes.body as {
+      items: Array<{
+        userVoucherId: string;
+        channel: string;
+        costCoinPaid: number;
+        partnerName: string | null;
+        sourceType: string;
+        maskedCode: string;
+        code: string | null;
+      }>;
+      summary: {
+        totalAll: number;
+        exchangedCount: number;
+        rewardWonCount: number;
+        usableCount: number;
+        usedCount: number;
+        expiredCount: number;
+      };
+    };
+    expect(allBody.items).toHaveLength(2);
+    expect(allBody.summary).toEqual({
+      totalAll: 2,
+      exchangedCount: 1,
+      rewardWonCount: 1,
+      usableCount: 2,
+      usedCount: 0,
+      expiredCount: 0,
+    });
+    expect(allBody.items.every((item) => item.code === null)).toBe(true);
+    expect(
+      allBody.items.every((item) => item.partnerName === 'GiftMatch Store'),
+    ).toBe(true);
+
+    // 5. Lọc riêng channel=WALLET_EXCHANGE -> chỉ trả voucher đã đổi bằng xu
+    const exchangedOnlyRes = await request(httpServer)
+      .get('/api/v1/vouchers/me?channel=WALLET_EXCHANGE')
+      .set('Authorization', bearer(USER_7))
+      .expect(200);
+    const exchangedOnlyItems = (
+      exchangedOnlyRes.body as {
+        items: Array<{
+          userVoucherId: string;
+          channel: string;
+          costCoinPaid: number;
+        }>;
+      }
+    ).items;
+    expect(exchangedOnlyItems).toHaveLength(1);
+    expect(exchangedOnlyItems[0].userVoucherId).toBe(exchangedUserVoucherId);
+    expect(exchangedOnlyItems[0].channel).toBe('WALLET_EXCHANGE');
+    expect(exchangedOnlyItems[0].costCoinPaid).toBe(100);
+
+    // 6. Lọc riêng channel=LUCKY_SPIN -> chỉ trả voucher trúng thưởng
+    const wonOnlyRes = await request(httpServer)
+      .get('/api/v1/vouchers/me?channel=LUCKY_SPIN')
+      .set('Authorization', bearer(USER_7))
+      .expect(200);
+    const wonOnlyItems = (
+      wonOnlyRes.body as {
+        items: Array<{
+          userVoucherId: string;
+          channel: string;
+          costCoinPaid: number;
+        }>;
+      }
+    ).items;
+    expect(wonOnlyItems).toHaveLength(1);
+    expect(wonOnlyItems[0].userVoucherId).toBe(wonUserVoucherId);
+    expect(wonOnlyItems[0].channel).toBe('LUCKY_SPIN');
+    expect(wonOnlyItems[0].costCoinPaid).toBe(0);
+
+    // 7. Tìm kiếm theo từ khóa search=Highlands -> chỉ khớp voucher đổi xu Highlands
+    const searchRes = await request(httpServer)
+      .get('/api/v1/vouchers/me?search=Highlands')
+      .set('Authorization', bearer(USER_7))
+      .expect(200);
+    expect(
+      (searchRes.body as { items: Array<{ userVoucherId: string }> }).items,
+    ).toHaveLength(1);
+    expect(
+      (searchRes.body as { items: Array<{ userVoucherId: string }> }).items[0]
+        .userVoucherId,
+    ).toBe(exchangedUserVoucherId);
+
+    // 8. Chính chủ giải mã được mã thật của voucher trúng thưởng Vòng quay may mắn
+    const revealWonRes = await request(httpServer)
+      .get(
+        `/api/v1/vouchers/${spinVoucherId}?userVoucherId=${wonUserVoucherId}&revealCode=true`,
+      )
+      .set('Authorization', bearer(USER_7))
+      .expect(200);
+    expect(
+      (revealWonRes.body as { code: string; codeRevealed: boolean }).code,
+    ).toBe('SPINWIN-LUCKY888');
+    expect((revealWonRes.body as { codeRevealed: boolean }).codeRevealed).toBe(
+      true,
+    );
+  });
+
+  it('should allow redeeming a voucher with coins after winning the same voucher via lucky spin', async () => {
+    const httpServer = app.getHttpServer() as Parameters<typeof request>[0];
+    const now = Date.now();
+    const sharedPlainCode = 'GMV-2026-CHAOMUNG';
+
+    // 1. Tạo voucher SINGLE_CODE giống "Chào mừng 2026" với maxPerUser = 1, tổng 5 suất
+    const createSingleRes = await request(httpServer)
+      .post('/api/v1/admin/vouchers')
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        codePrefix: 'GMV2026',
+        title: 'Chào mừng 2026',
+        sourceType: 'INTERNAL',
+        codeMode: 'SINGLE_CODE',
+        singleCode: sharedPlainCode,
+        costCoin: 100,
+        quantity: 5,
+        maxPerUser: 1,
+        validFrom: new Date(now - 3600_000).toISOString(),
+        validUntil: new Date(now + 30 * 86400_000).toISOString(),
+        benefit: {
+          discountType: 'PERCENT',
+          discountValue: 10,
+          maxDiscountVnd: 200000,
+        },
+        conditions: { minOrderVnd: 100000 },
+        status: 'ACTIVE',
+      })
+      .expect(200);
+
+    const singleVoucherId = String((createSingleRes.body as { id: string }).id);
+
+    // 2. Gắn voucher này vào Vòng quay may mắn (100% trúng) và cho USER_7 quay trúng
+    await dataSource.manager.query(
+      'UPDATE lucky_spin_reward SET is_active = FALSE',
+      [],
+    );
+    await dataSource.manager.query(
+      `INSERT INTO lucky_spin_reward (config_version, name, reward_type, coin_amount, extra_spins, voucher_id, voucher_campaign_code, probability_weight, is_active)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [
+        1,
+        'Trúng Chào mừng 2026',
+        'VOUCHER',
+        0,
+        0,
+        singleVoucherId,
+        'GMV2026',
+        100,
+        true,
+      ],
+    );
+
+    const spinRes = await request(httpServer)
+      .post('/api/v1/wallet/lucky-spin')
+      .set('Authorization', bearer(USER_7))
+      .set('Idempotency-Key', 'spin-win-then-coin-redeem-single-u7')
+      .send({ userId: USER_7.id, mode: 'FREE' })
+      .expect(200);
+
+    const wonSingleUserVoucherId = String(
+      (spinRes.body as { voucherReward?: { userVoucherId: string } })
+        .voucherReward?.userVoucherId,
+    );
+    expect(wonSingleUserVoucherId).toBeTruthy();
+
+    // 3. Kiểm tra GET /api/v1/vouchers và GET /api/v1/vouchers/:id:
+    //    trúng vòng quay KHÔNG trừ hạn mức đổi bằng xu (myRedeemedCount = 0, remainingQuotaForMe = 1, isRedeemable = true)
+    const publicListRes = await request(httpServer)
+      .get('/api/v1/vouchers')
+      .set('Authorization', bearer(USER_7))
+      .expect(200);
+    const singleCatalogItem = (
+      publicListRes.body as {
+        items: Array<{
+          voucherId: string;
+          availableQuantity: number;
+          myRedeemedCount?: number;
+          remainingQuotaForMe?: number;
+          isRedeemable: boolean;
+        }>;
+      }
+    ).items.find((item) => item.voucherId === singleVoucherId);
+
+    expect(singleCatalogItem).toBeDefined();
+    expect(singleCatalogItem?.availableQuantity).toBe(4);
+    expect(singleCatalogItem?.myRedeemedCount).toBe(0);
+    expect(singleCatalogItem?.remainingQuotaForMe).toBe(1);
+    expect(singleCatalogItem?.isRedeemable).toBe(true);
+
+    const detailRevealRes = await request(httpServer)
+      .get(`/api/v1/vouchers/${singleVoucherId}?revealCode=true`)
+      .set('Authorization', bearer(USER_7))
+      .expect(200);
+    expect(
+      (
+        detailRevealRes.body as {
+          myRedeemedCount?: number;
+          remainingQuotaForMe?: number;
+          isRedeemable: boolean;
+        }
+      ).myRedeemedCount,
+    ).toBe(0);
+    expect(
+      (
+        detailRevealRes.body as {
+          remainingQuotaForMe?: number;
+        }
+      ).remainingQuotaForMe,
+    ).toBe(1);
+    expect(
+      (detailRevealRes.body as { isRedeemable: boolean }).isRedeemable,
+    ).toBe(true);
+
+    // 4. USER_7 vẫn có thể đổi đúng voucher đó bằng xu thành công
+    const redeemRes = await request(httpServer)
+      .post(`/api/v1/vouchers/${singleVoucherId}/redeem`)
+      .set('Authorization', bearer(USER_7))
+      .set('Idempotency-Key', 'coin-redeem-after-spin-single-u7-1')
+      .send({})
+      .expect(200);
+
+    const redeemBody = redeemRes.body as {
+      userVoucherId: string;
+      channel: string;
+      costCoinPaid: number;
+      remainingAvailableQuantity: number;
+      userRedeemedCountForVoucher: number;
+      remainingUserQuota: number;
+      walletBalance: { availableCoin: number };
+    };
+    expect(redeemBody.userVoucherId).not.toBe(wonSingleUserVoucherId);
+    expect(redeemBody.channel).toBe('WALLET_EXCHANGE');
+    expect(redeemBody.costCoinPaid).toBe(100);
+    expect(redeemBody.remainingAvailableQuantity).toBe(3);
+    expect(redeemBody.userRedeemedCountForVoucher).toBe(1);
+    expect(redeemBody.remainingUserQuota).toBe(0);
+    expect(redeemBody.walletBalance.availableCoin).toBe(400);
+
+    // 5. Đổi bằng xu lần thứ 2 -> bây giờ mới bị chặn 409 VOUCHER_USER_QUOTA_EXCEEDED vì đã dùng hết maxPerUser = 1 lượt đổi xu
+    const secondRedeemRes = await request(httpServer)
+      .post(`/api/v1/vouchers/${singleVoucherId}/redeem`)
+      .set('Authorization', bearer(USER_7))
+      .set('Idempotency-Key', 'coin-redeem-after-spin-single-u7-2')
+      .send({})
+      .expect(409);
+    expect((secondRedeemRes.body as { errorCode: string }).errorCode).toBe(
+      'VOUCHER_USER_QUOTA_EXCEEDED',
+    );
+
+    // 6. Kho voucher của USER_7 có đủ cả 2 voucher (1 trúng thưởng + 1 đổi bằng xu)
+    const vaultRes = await request(httpServer)
+      .get('/api/v1/vouchers/me')
+      .set('Authorization', bearer(USER_7))
+      .expect(200);
+    const vaultBody = vaultRes.body as {
+      items: Array<{ userVoucherId: string; channel: string }>;
+      summary: {
+        totalAll: number;
+        exchangedCount: number;
+        rewardWonCount: number;
+        usableCount: number;
+        usedCount: number;
+        expiredCount: number;
+      };
+    };
+    expect(vaultBody.items).toHaveLength(2);
+    expect(vaultBody.summary).toEqual({
+      totalAll: 2,
+      exchangedCount: 1,
+      rewardWonCount: 1,
+      usableCount: 2,
+      usedCount: 0,
+      expiredCount: 0,
+    });
+
+    // 7. Kiểm tra tương tự với voucher MULTI_CODE (maxPerUser = 1, còn 2 mã trong kho)
+    const { voucherId: multiVoucherId } = await seedActiveVoucherWithCodes({
+      codePrefix: 'MULTISPIN',
+      title: 'Voucher Multi Code Trúng Vòng Quay Vẫn Đổi Xu Được',
+      costCoin: 120,
+      maxPerUser: 1,
+      codes: ['MULTISPIN-CODE0001', 'MULTISPIN-CODE0002'],
+    });
+
+    await dataSource.manager.query(
+      'UPDATE lucky_spin_reward SET is_active = FALSE',
+      [],
+    );
+    await dataSource.manager.query(
+      `INSERT INTO lucky_spin_reward (config_version, name, reward_type, coin_amount, extra_spins, voucher_id, voucher_campaign_code, probability_weight, is_active)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [
+        1,
+        'Trúng Multi Code',
+        'VOUCHER',
+        0,
+        0,
+        multiVoucherId,
+        'MULTISPIN',
+        100,
+        true,
+      ],
+    );
+
+    await request(httpServer)
+      .post('/api/v1/wallet/lucky-spin')
+      .set('Authorization', bearer(USER_8))
+      .set('Idempotency-Key', 'spin-win-then-coin-redeem-multi-u8')
+      .send({ userId: USER_8.id, mode: 'FREE' })
+      .expect(200);
+
+    const multiRedeemRes = await request(httpServer)
+      .post(`/api/v1/vouchers/${multiVoucherId}/redeem`)
+      .set('Authorization', bearer(USER_8))
+      .set('Idempotency-Key', 'coin-redeem-after-spin-multi-u8')
+      .send({})
+      .expect(200);
+
+    expect(
+      multiRedeemRes.body as {
+        channel: string;
+        userRedeemedCountForVoucher: number;
+        remainingUserQuota: number;
+        remainingAvailableQuantity: number;
+      },
+    ).toMatchObject({
+      channel: 'WALLET_EXCHANGE',
+      userRedeemedCountForVoucher: 1,
+      remainingUserQuota: 0,
+      remainingAvailableQuantity: 0,
+    });
+  });
 });

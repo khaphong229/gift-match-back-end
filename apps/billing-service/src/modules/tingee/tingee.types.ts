@@ -24,6 +24,13 @@ export const TINGEE_ENDPOINTS = {
     // Sinh mã QR động chỉ đọc/tạo chuỗi QR, không trừ tiền.
     safeToRetry: true,
   },
+  transactionGetPaging: {
+    channel: 'GATEWAY',
+    method: 'POST',
+    path: '/v1/transaction/get-paging',
+    // Chỉ đọc danh sách giao dịch ngân hàng để đối soát VietQR.
+    safeToRetry: true,
+  },
   gatewayCreateLink: {
     channel: 'GATEWAY',
     method: 'POST',
@@ -82,6 +89,13 @@ export const TINGEE_ENDPOINTS = {
     path: '/v1/direct-link/transaction-inquiry',
     safeToRetry: true,
   },
+  directLinkValidateChargeAccount: {
+    channel: 'PAYOUT',
+    method: 'POST',
+    path: '/v1/direct-link/financial-utility/validate-charge-account',
+    // Chỉ tra cứu/xác thực thông tin tài khoản ngân hàng, không chuyển tiền.
+    safeToRetry: true,
+  },
 } as const satisfies Record<string, TingeeEndpointSpec>;
 
 export type TingeeEndpointName = keyof typeof TINGEE_ENDPOINTS;
@@ -127,6 +141,37 @@ export interface TingeeGenerateVietQrResult {
   rawCode: string;
 }
 
+export interface TingeeTransactionPagingRequest {
+  startTime: string;
+  endTime: string;
+  filter?: string;
+  bankBin?: string;
+  bankName?: string;
+  accountNumber?: string;
+  vaAccountNumbers?: string[];
+  maxResultCount?: number;
+  skipCount?: number;
+}
+
+export interface TingeeBankTransactionItem {
+  transactionId: string | null;
+  code: string | null;
+  amount: number | null;
+  type: string | null;
+  content: string | null;
+  currency: string | null;
+  accountNumber: string | null;
+  vaAccountNumber: string | null;
+  bankBin: string | null;
+  transactionDate: string | null;
+}
+
+export interface TingeeTransactionPagingResult {
+  totalCount: number;
+  items: TingeeBankTransactionItem[];
+  rawCode: string;
+}
+
 export interface TingeeCreateLinkRequest {
   requestId: string;
   orderId: string;
@@ -151,11 +196,17 @@ export interface TingeeGatewayLinkStatusRequest {
 // ---------- Direct Debit ----------
 export interface TingeeRegisterRequest {
   requestId: string;
+  bankBin?: string;
+  phone?: string;
+  accountName?: string;
+  email?: string;
+  returnUrl?: string;
+  isSandbox?: boolean;
+  /** Trường tương thích ngược với unit tests legacy. */
   partnerCode?: string;
   serviceProviderName?: string;
-  customerId: string;
+  customerId?: string;
   description?: string;
-  returnUrl?: string;
 }
 
 export interface TingeeRegisterResult {
@@ -221,6 +272,7 @@ export interface TingeeDeleteSubscriptionRequest {
   requestId: string;
   subscriptionId: string;
   tokenRef?: string;
+  returnUrl?: string;
 }
 
 export interface TingeeDeleteSubscriptionResult {
@@ -278,4 +330,17 @@ export interface TingeeSafePayoutResult {
   transfer: TingeeDirectLinkTransferResult | null;
   requiresReconciliation: boolean;
   reconcileAttempted: boolean;
+}
+
+export interface TingeeValidateChargeAccountRequest {
+  bankBin: string;
+  accountNumber: string;
+  cif?: string;
+}
+
+export interface TingeeValidateChargeAccountResult {
+  accountName: string | null;
+  bankBin: string | null;
+  rawCode: string;
+  rawMessage: string;
 }

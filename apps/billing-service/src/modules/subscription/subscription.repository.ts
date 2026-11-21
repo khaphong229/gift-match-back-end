@@ -2393,57 +2393,68 @@ export class SubscriptionRepository {
     linkedWithdrawalCount: number;
   }> {
     const normalizedCode = bankCode.trim().toUpperCase();
-    let linkedMandateCount = 0;
-    let linkedUserBankAccountCount = 0;
-    let linkedWithdrawalCount = 0;
+    const inActiveTransaction = Boolean(
+      manager.queryRunner?.isTransactionActive,
+    );
 
-    try {
-      const mandateRows: Array<{ cnt: number | string }> = await manager.query(
-        `SELECT COUNT(*)::int AS cnt
-           FROM direct_debit_mandate
-          WHERE bank_bin = $1`,
-        [bankBin],
-      );
-      linkedMandateCount = Number(mandateRows[0]?.cnt ?? 0);
-    } catch (error: unknown) {
-      if (pgErrorCode(error) !== '42P01') {
+    const runSavepointSafeCount = async (
+      savepointName: string,
+      sql: string,
+      params: unknown[],
+      onMissingRelation?: () => number,
+    ): Promise<number> => {
+      if (inActiveTransaction) {
+        await manager.query(`SAVEPOINT ${savepointName}`);
+      }
+      try {
+        const rows: Array<{ cnt: number | string }> = await manager.query(
+          sql,
+          params,
+        );
+        if (inActiveTransaction) {
+          await manager.query(`RELEASE SAVEPOINT ${savepointName}`);
+        }
+        return Number(rows[0]?.cnt ?? 0);
+      } catch (error: unknown) {
+        if (inActiveTransaction) {
+          await manager.query(`ROLLBACK TO SAVEPOINT ${savepointName}`);
+          await manager.query(`RELEASE SAVEPOINT ${savepointName}`);
+        }
+        if (pgErrorCode(error) === '42P01') {
+          return onMissingRelation ? onMissingRelation() : 0;
+        }
         throw error;
       }
-      linkedMandateCount = [
-        ...this.fallbackDirectDebitMandates.values(),
-      ].filter((m) => String(m.bank_bin) === bankBin).length;
-    }
+    };
 
-    try {
-      const accountRows: Array<{ cnt: number | string }> = await manager.query(
-        `SELECT COUNT(*)::int AS cnt
-           FROM user_bank_account
-          WHERE bank_bin = $1 OR UPPER(btrim(bank_code)) = $2`,
-        [bankBin, normalizedCode],
-      );
-      linkedUserBankAccountCount = Number(accountRows[0]?.cnt ?? 0);
-    } catch (error: unknown) {
-      const code = pgErrorCode(error);
-      if (code !== '42P01' && code !== '42703') {
-        throw error;
-      }
-    }
+    const linkedMandateCount = await runSavepointSafeCount(
+      'sp_count_bank_mandates',
+      `SELECT COUNT(*)::int AS cnt
+         FROM direct_debit_mandate
+        WHERE bank_bin = $1`,
+      [bankBin],
+      () =>
+        [...this.fallbackDirectDebitMandates.values()].filter(
+          (m) => String(m.bank_bin) === bankBin,
+        ).length,
+    );
 
-    try {
-      const wdRows: Array<{ cnt: number | string }> = await manager.query(
-        `SELECT COUNT(*)::int AS cnt
-           FROM coin_withdrawal_request
-          WHERE bank_account_snapshot->>'bankBin' = $1
-             OR UPPER(COALESCE(bank_account_snapshot->>'bankCode', '')) = $2`,
-        [bankBin, normalizedCode],
-      );
-      linkedWithdrawalCount = Number(wdRows[0]?.cnt ?? 0);
-    } catch (error: unknown) {
-      const code = pgErrorCode(error);
-      if (code !== '42P01' && code !== '42703') {
-        throw error;
-      }
-    }
+    const linkedUserBankAccountCount = await runSavepointSafeCount(
+      'sp_count_bank_user_accounts',
+      `SELECT COUNT(*)::int AS cnt
+         FROM user_bank_account
+        WHERE bank_bin = $1`,
+      [bankBin],
+    );
+
+    const linkedWithdrawalCount = await runSavepointSafeCount(
+      'sp_count_bank_withdrawals',
+      `SELECT COUNT(*)::int AS cnt
+         FROM coin_withdrawal_request
+        WHERE COALESCE(bank_account_snapshot->>'bankBin', bank_account_snapshot->>'bankBIN', '') = $1
+           OR UPPER(COALESCE(bank_account_snapshot->>'bankCode', '')) = $2`,
+      [bankBin, normalizedCode],
+    );
 
     return {
       linkedMandateCount,

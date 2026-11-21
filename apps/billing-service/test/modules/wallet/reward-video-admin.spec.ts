@@ -201,13 +201,26 @@ describe('Reward Video Model, Admin CRUD & Video Reward Settings (P23)', () => {
       .send({
         expectedVersion: 2,
         enabled: true,
-        coinPerView: 30,
-        minWatchSeconds: 15,
-        maxCoinPerDay: 20,
+        maxViewsPerDay: 0,
         repeatRewardAllowed: false,
       });
     expect(invalidCapRes.status).toBe(422);
     expect(invalidCapRes.body.errorCode).toBe('INVALID_VIDEO_REWARD_SETTINGS');
+
+    // Chỉ cần cấu hình số lượt nhận xu miễn phí / ngày (không còn xu mặc định, giây tối thiểu, trần xu)
+    const viewsOnlyRes = await request(ctx.app.getHttpServer())
+      .put('/api/v1/admin/video-reward-settings')
+      .set('Authorization', adminAuth)
+      .send({
+        expectedVersion: 2,
+        enabled: true,
+        maxViewsPerDay: 7,
+        repeatRewardAllowed: false,
+        changeReason: 'Tăng lượt nhận xu miễn phí mỗi ngày',
+      });
+    expect(viewsOnlyRes.status).toBe(200);
+    expect(viewsOnlyRes.body.activeSettings.version).toBe(3);
+    expect(viewsOnlyRes.body.activeSettings.maxViewsPerDay).toBe(7);
   });
 
   it('should create, filter, paginate and update reward videos with 9:16 aspect ratio and optimistic version locking', async () => {

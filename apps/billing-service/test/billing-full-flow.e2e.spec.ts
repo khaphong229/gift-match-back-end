@@ -1055,6 +1055,7 @@ describe('[UNIT / IN-MEMORY HTTP E2E] Billing Full Flow (D2/D3/D4/D5 + Admin/Ops
       .expect(403);
     expect(overFreeSpin.body.errorCode).toBe('DAILY_FREE_SPIN_QUOTA_EXCEEDED');
 
+    // Nghiêm cấm quay bằng xu kể cả khi cố tình bật cờ môi trường / DB
     process.env.BILLING_PAID_LUCKY_SPIN_ENABLED = 'true';
     await dataSource.manager.query(
       'UPDATE lucky_spin_config SET paid_spin_enabled = $1',
@@ -1066,9 +1067,8 @@ describe('[UNIT / IN-MEMORY HTTP E2E] Billing Full Flow (D2/D3/D4/D5 + Admin/Ops
       .set('Authorization', bearer(USER_7))
       .set('Idempotency-Key', 'e2e-paid-spin-u7-1')
       .send({ userId: USER_7.id, mode: 'PAID' })
-      .expect(200);
-    expect(paidSpin.body.mode).toBe('PAID');
-    expect(paidSpin.body.paidCostCoin).toBeGreaterThan(0);
+      .expect(403);
+    expect(paidSpin.body.errorCode).toBe('PAID_SPIN_POLICY_NOT_ENABLED');
 
     await request(server)
       .get(`/api/v1/wallet/lucky-spin/history?userId=${USER_7.id}`)
@@ -1080,16 +1080,29 @@ describe('[UNIT / IN-MEMORY HTTP E2E] Billing Full Flow (D2/D3/D4/D5 + Admin/Ops
       .set('Authorization', bearer(ADMIN_1))
       .expect(200);
 
-    // 4. Product Views: <30s bị từ chối 422 -> >=30s nhận +5 Coin -> xem trùng sản phẩm 301 bị từ chối 409 -> đạt trần ngày 403
-    for (const productId of [301, 302, 303]) {
+    // 4. Product Views: 5 lượt lũy tiến mỗi ngày (30s..70s, +10..+50 xu) -> lượt 6 bị chặn 403 DAILY_PRODUCT_VIEW_QUOTA_EXCEEDED
+    const productViewTurns = [
+      { productId: 301, minSeconds: 30, coin: 10 },
+      { productId: 301, minSeconds: 40, coin: 20 },
+      { productId: 302, minSeconds: 50, coin: 30 },
+      { productId: 303, minSeconds: 60, coin: 40 },
+      { productId: 303, minSeconds: 70, coin: 50 },
+    ];
+    for (let idx = 0; idx < productViewTurns.length; idx += 1) {
+      const turn = productViewTurns[idx];
       const pvStart = await request(server)
         .post('/api/v1/wallet/product-views/start')
         .set('Authorization', bearer(USER_8))
-        .send({ userId: USER_8.id, productId })
+        .send({ userId: USER_8.id, productId: turn.productId })
         .expect(200);
+      expect(pvStart.body).toMatchObject({
+        minDurationSeconds: turn.minSeconds,
+        rewardCoin: turn.coin,
+        dailyRewardCap: 5,
+      });
       const pvSessionId = String(pvStart.body.sessionId);
 
-      if (productId === 301) {
+      if (idx === 0) {
         const tooFast = await request(server)
           .post(`/api/v1/wallet/product-views/${pvSessionId}/complete`)
           .set('Authorization', bearer(USER_8))
@@ -1100,7 +1113,7 @@ describe('[UNIT / IN-MEMORY HTTP E2E] Billing Full Flow (D2/D3/D4/D5 + Admin/Ops
 
       await dataSource.manager.query(
         'UPDATE product_view_session SET started_at = $1 WHERE id = $2',
-        [new Date(Date.now() - 40 * 1000), pvSessionId],
+        [new Date(Date.now() - (turn.minSeconds + 5) * 1000), pvSessionId],
       );
 
       const pvComplete = await request(server)
@@ -1108,30 +1121,10 @@ describe('[UNIT / IN-MEMORY HTTP E2E] Billing Full Flow (D2/D3/D4/D5 + Admin/Ops
         .set('Authorization', bearer(USER_8))
         .send({ userId: USER_8.id })
         .expect(200);
-      expect(pvComplete.body.rewardCoin).toBe(5);
-
-      if (productId === 301) {
-        // Tạo phiên thứ 2 cho cùng sản phẩm 301 trong ngày -> 409 VIEW_ALREADY_REWARDED
-        const dup301Start = await request(server)
-          .post('/api/v1/wallet/product-views/start')
-          .set('Authorization', bearer(USER_8))
-          .send({ userId: USER_8.id, productId: 301 })
-          .expect(200);
-        const dup301SessionId = String(dup301Start.body.sessionId);
-        await dataSource.manager.query(
-          'UPDATE product_view_session SET started_at = $1 WHERE id = $2',
-          [new Date(Date.now() - 40 * 1000), dup301SessionId],
-        );
-        const dup301Complete = await request(server)
-          .post(`/api/v1/wallet/product-views/${dup301SessionId}/complete`)
-          .set('Authorization', bearer(USER_8))
-          .send({ userId: USER_8.id })
-          .expect(409);
-        expect(dup301Complete.body.errorCode).toBe('VIEW_ALREADY_REWARDED');
-      }
+      expect(pvComplete.body.rewardCoin).toBe(turn.coin);
     }
 
-    // Đã đạt trần 3 sản phẩm/ngày (301, 302, 303) -> sản phẩm 304 bị chặn 403 DAILY_PRODUCT_VIEW_QUOTA_EXCEEDED
+    // Đã đạt trần 5 lượt lướt nhận xu/ngày -> lượt thứ 6 bị chặn 403 DAILY_PRODUCT_VIEW_QUOTA_EXCEEDED
     const dupProdStart = await request(server)
       .post('/api/v1/wallet/product-views/start')
       .set('Authorization', bearer(USER_8))
@@ -1139,7 +1132,7 @@ describe('[UNIT / IN-MEMORY HTTP E2E] Billing Full Flow (D2/D3/D4/D5 + Admin/Ops
       .expect(200);
     await dataSource.manager.query(
       'UPDATE product_view_session SET started_at = $1 WHERE id = $2',
-      [new Date(Date.now() - 40 * 1000), String(dupProdStart.body.sessionId)],
+      [new Date(Date.now() - 80 * 1000), String(dupProdStart.body.sessionId)],
     );
     const overCapProd = await request(server)
       .post(
@@ -1161,6 +1154,7 @@ describe('[UNIT / IN-MEMORY HTTP E2E] Billing Full Flow (D2/D3/D4/D5 + Admin/Ops
         coinPerView: 25,
         minWatchSeconds: 15,
         maxCoinPerDay: 50,
+        maxViewsPerDay: 2,
         repeatRewardAllowed: false,
       })
       .expect(200);
@@ -1228,12 +1222,12 @@ describe('[UNIT / IN-MEMORY HTTP E2E] Billing Full Flow (D2/D3/D4/D5 + Admin/Ops
     expect(repeatVideo1.status).toBe(409);
     expect(repeatVideo1.body.errorCode).toBe('VIDEO_REPEAT_REWARD_NOT_ALLOWED');
 
-    // Video 2 -> +25 Coin (tổng 50/50 trần ngày)
+    // Video 2 -> +25 Coin (đã dùng 2/2 lượt nhận xu miễn phí trong ngày)
     const claim2 = await completeVideoWatch(videoIds[1]);
     expect(claim2.status).toBe(200);
     expect(claim2.body.earnedToday).toBe(50);
 
-    // Video 3 -> vượt trần 50 Coin/ngày -> 403 DAILY_VIDEO_REWARD_QUOTA_EXCEEDED
+    // Video 3 -> hết lượt nhận xu miễn phí (2 lượt/ngày) -> 403 DAILY_VIDEO_REWARD_QUOTA_EXCEEDED
     const claim3 = await completeVideoWatch(videoIds[2]);
     expect(claim3.status).toBe(403);
     expect(claim3.body.errorCode).toBe('DAILY_VIDEO_REWARD_QUOTA_EXCEEDED');

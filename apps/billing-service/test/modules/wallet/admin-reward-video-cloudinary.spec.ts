@@ -1,4 +1,7 @@
 import { createHash } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import request from 'supertest';
 import { BillingAuthModule } from '../../../src/common/auth/billing-auth.module';
 import {
@@ -65,6 +68,8 @@ describe('Admin Reward Video Cloudinary Upload, Per-Video Coin & Hard/Soft Delet
   }
 
   afterEach(async () => {
+    delete process.env.CLOUDINARY_LOCAL_FALLBACK;
+    delete process.env.BILLING_LOCAL_MEDIA_DIR;
     jest.restoreAllMocks();
     if (ctx) {
       await ctx.app.close();
@@ -72,7 +77,8 @@ describe('Admin Reward Video Cloudinary Upload, Per-Video Coin & Hard/Soft Delet
     }
   });
 
-  it('should fail closed with 503 CLOUDINARY_NOT_CONFIGURED when Cloudinary env vars are missing and reject invalid files', async () => {
+  it('should fail closed with 503 CLOUDINARY_NOT_CONFIGURED when Cloudinary env vars are missing and local fallback is disabled', async () => {
+    process.env.CLOUDINARY_LOCAL_FALLBACK = 'false';
     const appCtx = await setupApp({
       CLOUDINARY_MAX_VIDEO_BYTES: String(1024 * 1024), // 1 MB
     });
@@ -193,6 +199,8 @@ describe('Admin Reward Video Cloudinary Upload, Per-Video Coin & Hard/Soft Delet
       cloudinaryPublicId: 'giftmatch/reward-videos/vid_promo_01',
       durationSeconds: 18,
       aspectRatio: '9:16',
+      width: 720,
+      height: 1280,
       format: 'mp4',
     });
 
@@ -331,5 +339,204 @@ describe('Admin Reward Video Cloudinary Upload, Per-Video Coin & Hard/Soft Delet
         errorCode: 'CLOUDINARY_UNTRUSTED_HOST',
       },
     });
+  });
+
+  it('should fallback to local storage for video and custom thumbnail uploads, stream Range 206 media, and upload thumbnail to Cloudinary when configured', async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), 'gm-reward-media-'));
+    process.env.BILLING_LOCAL_MEDIA_DIR = tempDir;
+
+    try {
+      const appCtx = await setupApp({});
+      const server = appCtx.app.getHttpServer();
+
+      // Build minimal valid MP4 mvhd atom (version 0: timescale=1000, duration=22000 => 22s)
+      const mvhdBuf = Buffer.alloc(32, 0);
+      mvhdBuf.writeUInt32BE(32, 0);
+      mvhdBuf.write('mvhd', 4, 'ascii');
+      mvhdBuf.writeUInt8(0, 8);
+      mvhdBuf.writeUInt32BE(1000, 20);
+      mvhdBuf.writeUInt32BE(22000, 24);
+
+      const localVideoRes = await request(server)
+        .post('/api/v1/admin/reward-videos/upload')
+        .set('Authorization', bearer(ADMIN_1))
+        .attach('file', mvhdBuf, {
+          filename: 'local-short.mp4',
+          contentType: 'video/mp4',
+        })
+        .expect(201);
+
+      expect(localVideoRes.body).toMatchObject({
+        durationSeconds: 22,
+        aspectRatio: '9:16',
+        format: 'mp4',
+        storageDriver: 'LOCAL',
+      });
+      expect(String(localVideoRes.body.videoUrl)).toContain(
+        '/api/v1/videos/media/rv_vid_',
+      );
+
+      const localThumbRes = await request(server)
+        .post('/api/v1/admin/reward-videos/upload-thumbnail')
+        .set('Authorization', bearer(ADMIN_1))
+        .attach('file', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]), {
+          filename: 'cover.png',
+          contentType: 'image/png',
+        })
+        .expect(201);
+
+      expect(localThumbRes.body).toMatchObject({
+        format: 'png',
+        storageDriver: 'LOCAL',
+      });
+      expect(String(localThumbRes.body.thumbnailUrl)).toContain(
+        '/api/v1/videos/media/rv_thumb_',
+      );
+
+      // Create reward video using both local fallback URLs
+      const createRes = await request(server)
+        .post('/api/v1/admin/reward-videos')
+        .set('Authorization', bearer(ADMIN_1))
+        .send({
+          title: 'Video tải trực tiếp local fallback',
+          videoUrl: localVideoRes.body.videoUrl,
+          thumbnailUrl: localThumbRes.body.thumbnailUrl,
+          durationSeconds: localVideoRes.body.durationSeconds,
+          aspectRatio: '9:16',
+          rewardCoin: 12,
+          cloudinaryPublicId: localVideoRes.body.cloudinaryPublicId,
+          status: 'PUBLISHED',
+        })
+        .expect(201);
+
+      const createdVideo = createRes.body as RewardVideoItemBody;
+      expect(createdVideo.rewardCoin).toBe(12);
+
+      // Stream partial content (206) from /api/v1/videos/media/:assetName
+      const assetName = String(localVideoRes.body.videoUrl).split('/').pop();
+      const rangeRes = await request(server)
+        .get(`/api/v1/videos/media/${assetName}`)
+        .set('Range', 'bytes=0-7')
+        .expect(206);
+      expect(rangeRes.headers['content-range']).toBe('bytes 0-7/32');
+      expect(rangeRes.headers['content-type']).toContain('video/mp4');
+
+      // Hard-delete cleans up local video file
+      const delRes = await request(server)
+        .delete(`/api/v1/admin/reward-videos/${createdVideo.videoId}`)
+        .set('Authorization', bearer(ADMIN_1))
+        .expect(200);
+      expect((delRes.body as DeleteRewardVideoBody).cloudinaryDestroyed).toBe(
+        true,
+      );
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('should auto-detect duration and real aspect ratio from MP4 tkhd (incl. 90° rotation), store it on create and reject landscape videos', async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), 'gm-reward-media-'));
+    process.env.BILLING_LOCAL_MEDIA_DIR = tempDir;
+
+    const buildMp4 = (
+      width: number,
+      height: number,
+      durationSeconds: number,
+      rotate90 = false,
+    ): Buffer => {
+      const mvhd = Buffer.alloc(32, 0);
+      mvhd.writeUInt32BE(32, 0);
+      mvhd.write('mvhd', 4, 'ascii');
+      mvhd.writeUInt32BE(1000, 20);
+      mvhd.writeUInt32BE(durationSeconds * 1000, 24);
+      // tkhd version 0 (box 92 byte): ma trận tại byte 48, width/height (16.16) tại byte 84/88
+      const tkhd = Buffer.alloc(92, 0);
+      tkhd.writeUInt32BE(92, 0);
+      tkhd.write('tkhd', 4, 'ascii');
+      tkhd.writeInt32BE(rotate90 ? 0 : 65536, 48);
+      tkhd.writeInt32BE(rotate90 ? 65536 : 0, 52);
+      tkhd.writeUInt32BE(width * 65536, 84);
+      tkhd.writeUInt32BE(height * 65536, 88);
+      return Buffer.concat([mvhd, tkhd]);
+    };
+
+    try {
+      const appCtx = await setupApp({});
+      const server = appCtx.app.getHttpServer();
+
+      const portraitRes = await request(server)
+        .post('/api/v1/admin/reward-videos/upload')
+        .set('Authorization', bearer(ADMIN_1))
+        .attach('file', buildMp4(1080, 1440, 27), {
+          filename: 'portrait-3-4.mp4',
+          contentType: 'video/mp4',
+        })
+        .expect(201);
+      expect(portraitRes.body).toMatchObject({
+        durationSeconds: 27,
+        aspectRatio: '3:4',
+        width: 1080,
+        height: 1440,
+      });
+
+      // Video quay dọc trên điện thoại: lưu khung ngang 1920x1080 kèm ma trận xoay 90°
+      const rotatedRes = await request(server)
+        .post('/api/v1/admin/reward-videos/upload')
+        .set('Authorization', bearer(ADMIN_1))
+        .attach('file', buildMp4(1920, 1080, 14, true), {
+          filename: 'rotated.mp4',
+          contentType: 'video/mp4',
+        })
+        .expect(201);
+      expect(rotatedRes.body).toMatchObject({
+        durationSeconds: 14,
+        aspectRatio: '9:16',
+        width: 1080,
+        height: 1920,
+      });
+
+      const landscapeRes = await request(server)
+        .post('/api/v1/admin/reward-videos/upload')
+        .set('Authorization', bearer(ADMIN_1))
+        .attach('file', buildMp4(1920, 1080, 10), {
+          filename: 'landscape.mp4',
+          contentType: 'video/mp4',
+        })
+        .expect(422);
+      expect(landscapeRes.body.errorCode).toBe('INVALID_VIDEO_ASPECT_RATIO');
+
+      const createRes = await request(server)
+        .post('/api/v1/admin/reward-videos')
+        .set('Authorization', bearer(ADMIN_1))
+        .send({
+          title: 'Video dọc 3:4 tự nhận diện',
+          videoUrl: portraitRes.body.videoUrl,
+          thumbnailUrl: portraitRes.body.thumbnailUrl,
+          durationSeconds: portraitRes.body.durationSeconds,
+          aspectRatio: portraitRes.body.aspectRatio,
+          cloudinaryPublicId: portraitRes.body.cloudinaryPublicId,
+        })
+        .expect(201);
+      expect(createRes.body).toMatchObject({
+        aspectRatio: '3:4',
+        durationSeconds: 27,
+      });
+
+      const updateRes = await request(server)
+        .patch(`/api/v1/admin/reward-videos/${createRes.body.videoId}`)
+        .set('Authorization', bearer(ADMIN_1))
+        .send({ expectedVersion: createRes.body.version, aspectRatio: '1:1' })
+        .expect(200);
+      expect(updateRes.body.aspectRatio).toBe('1:1');
+
+      const badUpdateRes = await request(server)
+        .patch(`/api/v1/admin/reward-videos/${createRes.body.videoId}`)
+        .set('Authorization', bearer(ADMIN_1))
+        .send({ expectedVersion: updateRes.body.version, aspectRatio: '4:3' })
+        .expect(422);
+      expect(badUpdateRes.body.errorCode).toBe('INVALID_VIDEO_ASPECT_RATIO');
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
   });
 });
