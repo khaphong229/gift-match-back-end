@@ -36,6 +36,7 @@ import {
   PutVideoRewardSettingsDto,
   RewardVideoItemDto,
   UpdateRewardVideoDto,
+  UploadRewardThumbnailResponseDto,
   UploadRewardVideoResponseDto,
   VideoRewardSettingsResponseDto,
 } from './dto/reward-video.dto';
@@ -89,6 +90,51 @@ export class AdminRewardVideoController {
     @UploadedFile() file?: UploadedMultipartVideoFile,
   ): Promise<UploadRewardVideoResponseDto> {
     return this.walletService.uploadAdminRewardVideo(adminUserId, file);
+  }
+
+  @Post('reward-videos/upload-thumbnail')
+  @HttpCode(HttpStatus.CREATED)
+  @AdminAuth()
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: {
+        fileSize: 11 * 1024 * 1024,
+      },
+    }),
+  )
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['file'],
+      properties: {
+        file: {
+          type: 'string',
+          format: 'binary',
+          description: 'Tệp ảnh bìa thumbnail (JPG, PNG, WebP tối đa 10 MB)',
+        },
+      },
+    },
+  })
+  @ApiOperation({
+    summary:
+      'M10: Tải tệp ảnh bìa (thumbnail) cho video nhận thưởng lên Cloudinary / Local fallback dành cho Admin',
+  })
+  @ApiCreatedResponse({ type: UploadRewardThumbnailResponseDto })
+  @ApiResponse({
+    status: 400,
+    description:
+      'REWARD_THUMBNAIL_FILE_REQUIRED, INVALID_REWARD_THUMBNAIL_MIME_TYPE hoặc REWARD_THUMBNAIL_FILE_TOO_LARGE',
+  })
+  @ApiResponse({
+    status: 503,
+    description: 'CLOUDINARY_NOT_CONFIGURED',
+  })
+  uploadRewardThumbnail(
+    @EffectiveUserId() adminUserId: number,
+    @UploadedFile() file?: UploadedMultipartVideoFile,
+  ): Promise<UploadRewardThumbnailResponseDto> {
+    return this.walletService.uploadAdminRewardThumbnail(adminUserId, file);
   }
 
   @Get('reward-videos')

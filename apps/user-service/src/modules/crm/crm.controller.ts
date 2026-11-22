@@ -17,11 +17,13 @@ import {
 import { ApiOperation, ApiProperty, ApiTags } from '@nestjs/swagger';
 import {
   IsArray,
+  IsDateString,
   IsInt,
   IsNotEmpty,
   IsNumber,
   IsOptional,
   IsString,
+  MaxLength,
   Min,
 } from 'class-validator';
 import { ResilientHttpService } from '@app/common';
@@ -45,6 +47,17 @@ export class CreateRecipientDto {
   @IsOptional()
   @IsString()
   gender?: string;
+
+  @ApiProperty({ example: '1995-03-15', required: false })
+  @IsOptional()
+  @IsDateString()
+  birthday?: string;
+
+  @ApiProperty({ example: 'Thích đồ công nghệ', required: false })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  notes?: string;
 
   @ApiProperty({ example: '46_60', required: false })
   @IsOptional()
@@ -98,6 +111,8 @@ export interface RecipientRecord {
   name: string;
   relationship: string;
   gender: string;
+  birthday?: string;
+  notes?: string;
   ageGroup: string;
   interestSlugs: string[];
   avoidSlugs: string[];
@@ -112,6 +127,9 @@ export interface RecipientRecord {
 @ApiTags('Recipients & Wishlists (M02 & M08)')
 @Controller({ version: '1' })
 export class CrmController {
+  private defaultFreeMaxRecipientsQuota = 3;
+  private freePlanQuotaFetchedAt = 0;
+
   private readonly userTiers = new Map<
     number,
     { tier: 'FREE' | 'PLUS' | 'PRO'; maxRecipientsQuota: number }
@@ -205,7 +223,7 @@ export class CrmController {
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
     summary:
-      'M02: Tạo hồ sơ người nhận quà (Quy tắc nghiệp vụ 4xx: Giới hạn 3 hồ sơ với gói FREE)',
+      'M02: Tạo hồ sơ người nhận quà (Quy tắc nghiệp vụ 4xx: Giới hạn hồ sơ động theo cấu hình gói FREE / PRO)',
   })
   async createRecipient(@Body() dto: CreateRecipientDto) {
     if (
@@ -219,10 +237,7 @@ export class CrmController {
       });
     }
 
-    const tierInfo = this.userTiers.get(dto.userId) ?? {
-      tier: 'FREE',
-      maxRecipientsQuota: 3,
-    };
+    const tierInfo = await this.resolveEffectiveTierInfo(dto.userId);
     const currentCount = this.recipients.filter(
       (r) => r.userId === dto.userId,
     ).length;
@@ -253,6 +268,8 @@ export class CrmController {
       name: dto.name,
       relationship: dto.relationship,
       gender: dto.gender ?? 'OTHER',
+      birthday: dto.birthday,
+      notes: dto.notes,
       ageGroup: dto.ageGroup ?? '26_35',
       interestSlugs,
       avoidSlugs,
@@ -330,19 +347,112 @@ export class CrmController {
   @Patch('internal/users/:userId/subscription-tier')
   @ApiOperation({
     summary:
-      'API nội bộ để SVC-5 (Billing Service) nâng hạn mức hồ sơ khi thanh toán gói VIP thành công',
+      'API nội bộ để SVC-5 (Billing Service) đồng bộ hạn mức hồ sơ khi thanh toán gói VIP hoặc cập nhật gói FREE mặc định',
   })
   syncSubscriptionTier(
     @Param('userId') userId: string,
-    @Body() body: { tier: 'FREE' | 'PLUS' | 'PRO'; maxRecipientsQuota: number },
+    @Body()
+    body: {
+      tier: 'FREE' | 'PLUS' | 'PRO';
+      maxRecipientsQuota: number;
+      isDefaultFreePlan?: boolean;
+    },
   ) {
     const uid = Number(userId);
+    if (
+      (uid === 0 || body.isDefaultFreePlan === true) &&
+      body.tier === 'FREE' &&
+      typeof body.maxRecipientsQuota === 'number' &&
+      Number.isInteger(body.maxRecipientsQuota) &&
+      body.maxRecipientsQuota >= 1
+    ) {
+      this.defaultFreeMaxRecipientsQuota = body.maxRecipientsQuota;
+      this.freePlanQuotaFetchedAt = Date.now();
+      for (const [key, entry] of this.userTiers.entries()) {
+        if (entry.tier === 'FREE') {
+          this.userTiers.set(key, {
+            tier: 'FREE',
+            maxRecipientsQuota: body.maxRecipientsQuota,
+          });
+        }
+      }
+      return {
+        userId: 0,
+        tier: 'FREE' as const,
+        maxRecipientsQuota: this.defaultFreeMaxRecipientsQuota,
+        isDefaultFreePlan: true,
+        syncedAt: new Date().toISOString(),
+      };
+    }
+
+    const fallbackQuota =
+      body.tier === 'FREE' ? this.defaultFreeMaxRecipientsQuota : 50;
     const updated = {
       tier: body.tier ?? 'PLUS',
-      maxRecipientsQuota: body.maxRecipientsQuota ?? 50,
+      maxRecipientsQuota: body.maxRecipientsQuota ?? fallbackQuota,
     };
     this.userTiers.set(uid, updated);
     return { userId: uid, ...updated, syncedAt: new Date().toISOString() };
+  }
+
+  private async resolveEffectiveTierInfo(
+    userId: number,
+  ): Promise<{ tier: 'FREE' | 'PLUS' | 'PRO'; maxRecipientsQuota: number }> {
+    const stored = this.userTiers.get(userId);
+    if (stored && stored.tier !== 'FREE') {
+      return stored;
+    }
+
+    const now = Date.now();
+    if (now - this.freePlanQuotaFetchedAt > 3_000) {
+      const billingUrl =
+        process.env.BILLING_SERVICE_URL ?? 'http://localhost:3005';
+      try {
+        const res = await this.resilientHttp.request<unknown>({
+          serviceName: 'billing-service',
+          url: `${billingUrl}/api/v1/subscriptions/plans`,
+          method: 'GET',
+          timeoutMs: 1500,
+          maxRetries: 1,
+        });
+        if (Array.isArray(res.data)) {
+          const freePlan = res.data.find(
+            (item): item is Record<string, unknown> =>
+              typeof item === 'object' &&
+              item !== null &&
+              String((item as Record<string, unknown>).code ?? '')
+                .trim()
+                .toUpperCase() === 'FREE',
+          );
+          const features =
+            freePlan &&
+            typeof freePlan.features === 'object' &&
+            freePlan.features !== null
+              ? (freePlan.features as Record<string, unknown>)
+              : null;
+          const rawQuota = Number(
+            features?.maxRecipients ?? features?.max_recipients,
+          );
+          if (Number.isInteger(rawQuota) && rawQuota >= 1) {
+            this.defaultFreeMaxRecipientsQuota = rawQuota;
+            if (stored?.tier === 'FREE') {
+              this.userTiers.set(userId, {
+                tier: 'FREE',
+                maxRecipientsQuota: rawQuota,
+              });
+            }
+          }
+        }
+        this.freePlanQuotaFetchedAt = now;
+      } catch {
+        // Fallback an toàn về hạn mức FREE đã lưu trên bộ nhớ đệm khi billing-service tạm ngưng
+      }
+    }
+
+    return {
+      tier: 'FREE',
+      maxRecipientsQuota: this.defaultFreeMaxRecipientsQuota,
+    };
   }
 
   @Get('wishlists')

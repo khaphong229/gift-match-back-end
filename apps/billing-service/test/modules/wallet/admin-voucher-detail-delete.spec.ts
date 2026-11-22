@@ -19,6 +19,19 @@ interface AdminVoucherStockStatsBody {
   remainingQuota: number;
 }
 
+interface AdminVoucherPoolCodeItemBody {
+  id: string;
+  code: string;
+  maskedCode: string;
+  status: 'AVAILABLE' | 'ISSUED' | 'REDEEMED' | 'EXPIRED' | 'VOIDED';
+  isUsed: boolean;
+  sourceBatchRef: string | null;
+  issuedToUserId: number | null;
+  issuedAt: string | null;
+  redeemedAt: string | null;
+  channel: string | null;
+}
+
 interface AdminVoucherDetailBody {
   id: string;
   voucherId: string;
@@ -29,6 +42,7 @@ interface AdminVoucherDetailBody {
   issuedCount: number;
   redeemedCount: number;
   codeStockStats: AdminVoucherStockStatsBody;
+  poolCodes: AdminVoucherPoolCodeItemBody[];
 }
 
 interface AdminDeleteVoucherBody {
@@ -232,19 +246,40 @@ describe('Admin Voucher Detail Stock Stats & Safe Delete (GET/DELETE /api/v1/adm
       .send({})
       .expect(200);
 
-    // Admin inspects voucher detail -> 1 assigned, 2 available
+    // Admin inspects voucher detail -> 1 assigned, 2 available + full poolCodes breakdown (used vs unused)
     const beforeDelDetail = await request(server)
       .get(`/api/v1/admin/vouchers/${voucherId}`)
       .set('Authorization', bearer(ADMIN_1))
       .expect(200);
-    expect(
-      (beforeDelDetail.body as AdminVoucherDetailBody).codeStockStats,
-    ).toMatchObject({
+    const beforeBody = beforeDelDetail.body as AdminVoucherDetailBody;
+    expect(beforeBody.codeStockStats).toMatchObject({
       totalPoolCodes: 3,
       availablePoolCodes: 2,
       assignedPoolCodes: 1,
       voidedOrExpiredPoolCodes: 0,
     });
+    expect(beforeBody.poolCodes).toHaveLength(3);
+    expect(beforeBody.poolCodes.map((item) => item.code).sort()).toEqual([
+      'GMSOFT-CODE-0001',
+      'GMSOFT-CODE-0002',
+      'GMSOFT-CODE-0003',
+    ]);
+    const usedPoolItems = beforeBody.poolCodes.filter((item) => item.isUsed);
+    const unusedPoolItems = beforeBody.poolCodes.filter(
+      (item) => item.status === 'AVAILABLE' && !item.isUsed,
+    );
+    expect(usedPoolItems).toHaveLength(1);
+    expect(unusedPoolItems).toHaveLength(2);
+    expect(usedPoolItems[0]).toMatchObject({
+      status: 'ISSUED',
+      isUsed: true,
+      issuedToUserId: USER_7.id,
+      channel: 'WALLET_EXCHANGE',
+      sourceBatchRef: 'BATCH-SOFT-01',
+    });
+    expect(unusedPoolItems.map((item) => item.code)).not.toContain(
+      usedPoolItems[0].code,
+    );
 
     // Admin deletes voucher -> SOFT_DISABLED + voids 2 unused codes
     const delRes = await request(server)

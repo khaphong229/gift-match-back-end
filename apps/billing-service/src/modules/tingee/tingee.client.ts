@@ -6,6 +6,7 @@ import { TingeeDirectDebitSigner, TingeeGatewaySigner } from './tingee-signer';
 import {
   TINGEE_ENDPOINTS,
   TINGEE_SUCCESS_CODE,
+  TingeeBankTransactionItem,
   TingeeCreateLinkRequest,
   TingeeCreateLinkResult,
   TingeeDeleteSubscriptionRequest,
@@ -27,9 +28,13 @@ import {
   TingeeSubscriptionStatus,
   TingeeSubscriptionStatusQuery,
   TingeeSubscriptionStatusResult,
+  TingeeTransactionPagingRequest,
+  TingeeTransactionPagingResult,
   TingeeTransactionResult,
   TingeeTransactionStatus,
   TingeeTransactionStatusQuery,
+  TingeeValidateChargeAccountRequest,
+  TingeeValidateChargeAccountResult,
 } from './tingee.types';
 
 export const TINGEE_CLIENT = Symbol('TINGEE_CLIENT');
@@ -85,13 +90,20 @@ function isHttpsUrl(value: string | null): value is string {
 
 const DATA_IMAGE_BASE64_PATTERN =
   /^data:image\/(?:png|jpeg|jpg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/i;
+const RAW_PNG_BASE64_PATTERN = /^iVBORw[A-Za-z0-9+/=]+$/;
 
-function isSafeQrImageSource(value: string | null): value is string {
+function normalizeQrImageSource(value: string | null): string | null {
   if (value === null) {
-    return false;
+    return null;
   }
   const trimmed = value.trim();
-  return isHttpsUrl(trimmed) || DATA_IMAGE_BASE64_PATTERN.test(trimmed);
+  if (isHttpsUrl(trimmed) || DATA_IMAGE_BASE64_PATTERN.test(trimmed)) {
+    return trimmed;
+  }
+  if (RAW_PNG_BASE64_PATTERN.test(trimmed)) {
+    return `data:image/png;base64,${trimmed}`;
+  }
+  return null;
 }
 
 const SUCCESS_TX = new Set([
@@ -309,7 +321,7 @@ export class TingeeClient {
       'qrCodeUrl',
       'qrUrl',
     );
-    const qrCodeImage = isSafeQrImageSource(rawQrImage) ? rawQrImage : null;
+    const qrCodeImage = normalizeQrImageSource(rawQrImage);
     const qrAccount = readString(
       data,
       'qrAccount',
@@ -394,23 +406,104 @@ export class TingeeClient {
     return this.toTransaction(envelope, req.requestId);
   }
 
+  /**
+   * Tra cứu lịch sử giao dịch ngân hàng qua `POST /v1/transaction/get-paging` để đối soát VietQR.
+   */
+  async getTransactionPaging(
+    req: TingeeTransactionPagingRequest,
+  ): Promise<TingeeTransactionPagingResult> {
+    assertNonEmpty(req.startTime, 'startTime');
+    assertNonEmpty(req.endTime, 'endTime');
+    const payload: Record<string, unknown> = {
+      startTime: req.startTime.trim(),
+      endTime: req.endTime.trim(),
+      maxResultCount: req.maxResultCount ?? 20,
+      skipCount: req.skipCount ?? 0,
+    };
+    if (typeof req.filter === 'string' && req.filter.trim() !== '') {
+      payload.filter = req.filter.trim();
+    }
+    if (typeof req.bankBin === 'string' && req.bankBin.trim() !== '') {
+      payload.bankBin = req.bankBin.trim();
+    }
+    if (typeof req.bankName === 'string' && req.bankName.trim() !== '') {
+      payload.bankName = req.bankName.trim();
+    }
+    if (
+      typeof req.accountNumber === 'string' &&
+      req.accountNumber.trim() !== ''
+    ) {
+      payload.accountNumber = req.accountNumber.trim();
+    }
+    if (
+      Array.isArray(req.vaAccountNumbers) &&
+      req.vaAccountNumbers.length > 0
+    ) {
+      payload.vaAccountNumbers = req.vaAccountNumbers;
+    }
+
+    const envelope = await this.call('transactionGetPaging', payload);
+    const data = isObject(envelope.data) ? envelope.data : {};
+    const rawItems = Array.isArray(data.items) ? data.items : [];
+    const items: TingeeBankTransactionItem[] = rawItems
+      .filter((entry): entry is JsonObject => isObject(entry))
+      .map((entry) => ({
+        transactionId: readString(entry, 'transactionId', 'id'),
+        code: readString(entry, 'code', 'transactionCode'),
+        amount: readNumber(entry, 'amount'),
+        type: readString(entry, 'type'),
+        content: readString(entry, 'content', 'description'),
+        currency: readString(entry, 'currency'),
+        accountNumber: readString(entry, 'accountNumber'),
+        vaAccountNumber: readString(entry, 'vaAccountNumber'),
+        bankBin: readString(entry, 'bankBin'),
+        transactionDate: readString(entry, 'transactionDate'),
+      }));
+
+    return {
+      totalCount: readNumber(data, 'totalCount') ?? items.length,
+      items,
+      rawCode: envelope.code,
+    };
+  }
+
   // ------------------------------------------------------------- Direct Debit
 
   async registerDirectDebit(
     req: TingeeRegisterRequest,
   ): Promise<TingeeRegisterResult> {
     assertNonEmpty(req.requestId, 'requestId');
-    assertNonEmpty(req.customerId, 'customerId');
-    const envelope = await this.call('directDebitRegister', {
-      requestId: req.requestId,
+    const payload: Record<string, unknown> = {
+      requestId: req.requestId.trim(),
+      bankBin: req.bankBin,
+      phone: req.phone,
+      accountName: req.accountName,
+      email: req.email,
+      returnUrl: req.returnUrl,
+      isSandbox: req.isSandbox,
       partnerCode: req.partnerCode,
       serviceProviderName: req.serviceProviderName,
       customerId: req.customerId,
       description: req.description,
-      returnUrl: req.returnUrl,
-    });
+    };
+    const envelope = await this.call('directDebitRegister', payload);
+    if (typeof envelope.data === 'string') {
+      const trimmedUrl = envelope.data.trim();
+      return {
+        subscriptionId: null,
+        confirmId: null,
+        redirectUrl: isHttpsUrl(trimmedUrl) ? trimmedUrl : null,
+        rawCode: envelope.code,
+      };
+    }
     const data = isObject(envelope.data) ? envelope.data : {};
-    const redirectUrl = readString(data, 'redirectUrl', 'confirmUrl', 'url');
+    const redirectUrl = readString(
+      data,
+      'redirectUrl',
+      'confirmUrl',
+      'url',
+      'authorizationUrl',
+    );
     return {
       subscriptionId: readString(data, 'subscriptionId'),
       confirmId: readString(data, 'confirmId'),
@@ -482,6 +575,7 @@ export class TingeeClient {
       requestId: req.requestId,
       subscriptionId: req.subscriptionId,
       tokenRef: req.tokenRef,
+      returnUrl: req.returnUrl,
     });
     return { deleted: true, rawCode: envelope.code };
   }
@@ -612,6 +706,56 @@ export class TingeeClient {
 
     const envelope = await this.call('directLinkTransactionInquiry', payload);
     return this.toDirectLinkTransfer(envelope, req.originalRequestId);
+  }
+
+  /**
+   * Tra cứu / xác thực thông tin tài khoản ngân hàng qua Tingee Direct Link
+   * (`POST /v1/direct-link/financial-utility/validate-charge-account`, `safeToRetry = true`).
+   * Tuyệt đối không ghi log số tài khoản plaintext.
+   */
+  async directLinkValidateChargeAccount(
+    req: TingeeValidateChargeAccountRequest,
+  ): Promise<TingeeValidateChargeAccountResult> {
+    assertNonEmpty(req.bankBin, 'bankBin');
+    assertNonEmpty(req.accountNumber, 'accountNumber');
+
+    const payload: Record<string, unknown> = {
+      bankBin: req.bankBin.trim(),
+      accountNumber: req.accountNumber.trim(),
+    };
+    if (typeof req.cif === 'string' && req.cif.trim() !== '') {
+      payload.cif = req.cif.trim();
+    }
+
+    const envelope = await this.call(
+      'directLinkValidateChargeAccount',
+      payload,
+    );
+    let accountName: string | null = null;
+    let responseBankBin: string | null = null;
+
+    if (typeof envelope.data === 'string' && envelope.data.trim() !== '') {
+      accountName = envelope.data.trim();
+    } else if (isObject(envelope.data)) {
+      accountName = readString(
+        envelope.data,
+        'accountName',
+        'accountHolderName',
+        'beneficiaryAccountName',
+        'ownerName',
+        'customerName',
+        'fullName',
+        'name',
+      );
+      responseBankBin = readString(envelope.data, 'bankBin', 'bankBIN', 'bin');
+    }
+
+    return {
+      accountName,
+      bankBin: responseBankBin ?? req.bankBin.trim(),
+      rawCode: envelope.code,
+      rawMessage: envelope.message,
+    };
   }
 
   /**

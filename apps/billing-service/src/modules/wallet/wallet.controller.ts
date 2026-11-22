@@ -54,6 +54,8 @@ import {
   ListUserBankAccountsQueryDto,
   UserBankAccountItemDto,
   UserBankAccountListResponseDto,
+  VerifyUserBankAccountBodyDto,
+  VerifyUserBankAccountResponseDto,
   WalletSupportedBankListResponseDto,
 } from './dto/bank-account.dto';
 import {
@@ -560,6 +562,51 @@ export class WalletController {
     @EffectiveUserId() userId: number,
   ): Promise<DeleteUserBankAccountResponseDto> {
     return this.walletService.deleteUserBankAccount(userId, id, body);
+  }
+
+  @Post('bank-accounts/:id/verify')
+  @HttpCode(HttpStatus.OK)
+  @UserAuth({
+    ownership: [{ in: 'body', field: 'userId' }],
+    allowAdmin: false,
+  })
+  @ApiParam({
+    name: 'id',
+    description:
+      'UUID của tài khoản ngân hàng cần xác minh qua cổng thanh toán',
+  })
+  @ApiOperation({
+    summary:
+      'M10: Xác minh trực tiếp chủ tài khoản ngân hàng qua Provider (VietQR/NAPAS Account Inquiry hoặc Tingee Direct Link): so khớp tên chủ tài khoản; khớp -> VERIFIED, không khớp/không tồn tại -> FAILED (fail-closed 503 nếu provider chưa cấu hình hoặc tạm dừng)',
+  })
+  @ApiOkResponse({ type: VerifyUserBankAccountResponseDto })
+  @ApiResponse({
+    status: 400,
+    description: 'INVALID_BANK_ACCOUNT_ID',
+  })
+  @ApiResponse({
+    status: 403,
+    description: 'FORBIDDEN_BANK_ACCOUNT_OWNER hoặc IDOR',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'BANK_ACCOUNT_NOT_FOUND',
+  })
+  @ApiResponse({
+    status: 422,
+    description: 'BANK_ACCOUNT_DISABLED',
+  })
+  @ApiResponse({
+    status: 503,
+    description:
+      'BANK_ENCRYPTION_KEY_NOT_CONFIGURED, BANK_VERIFICATION_PROVIDER_NOT_CONFIGURED hoặc BANK_VERIFICATION_PROVIDER_UNAVAILABLE',
+  })
+  verifyUserBankAccount(
+    @Param('id') id: string,
+    @Body() body: VerifyUserBankAccountBodyDto,
+    @EffectiveUserId() userId: number,
+  ): Promise<VerifyUserBankAccountResponseDto> {
+    return this.walletService.verifyUserBankAccount(userId, id, body);
   }
 
   @Post('withdrawals')

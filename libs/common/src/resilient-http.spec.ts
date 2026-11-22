@@ -94,4 +94,35 @@ describe('ResilientHttpService & Shared Contracts', () => {
     ).rejects.toThrow(ServiceUnavailableException);
     expect(mockFetch.mock.calls.length).toBe(callsBefore);
   });
+
+  it('should preserve binary Buffer rawBody and multipart content-type without UTF-8 corruption', async () => {
+    const binaryPayload = Buffer.from([0x00, 0xff, 0x89, 0x50, 0x4e, 0x47]);
+    const mockFetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 201,
+      text: () => Promise.resolve(JSON.stringify({ uploaded: true })),
+    });
+    global.fetch = mockFetch as unknown as typeof global.fetch;
+
+    const res = await service.request<{ uploaded: boolean }>({
+      serviceName: 'billing-service',
+      url: 'http://localhost:3005/api/v1/admin/reward-videos/upload',
+      method: 'POST',
+      rawBody: binaryPayload,
+      headers: {
+        'content-type': 'multipart/form-data; boundary=----TestBoundary123',
+      },
+      maxRetries: 0,
+    });
+
+    expect(res.data.uploaded).toBe(true);
+    const [, fetchInit] = mockFetch.mock.calls[0] as [
+      string,
+      { headers: Record<string, string>; body: Uint8Array },
+    ];
+    expect(fetchInit.headers['content-type']).toBe(
+      'multipart/form-data; boundary=----TestBoundary123',
+    );
+    expect(Buffer.from(fetchInit.body).equals(binaryPayload)).toBe(true);
+  });
 });

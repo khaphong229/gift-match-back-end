@@ -182,6 +182,11 @@ const EXPECTED_BILLING_ENDPOINTS: ReadonlyArray<{
   // V01–V05: Reward Videos
   { reqId: 'V01', method: 'GET', openApiPath: '/api/v1/videos/feed' },
   {
+    reqId: 'V01M',
+    method: 'GET',
+    openApiPath: '/api/v1/videos/media/{assetName}',
+  },
+  {
     reqId: 'V02',
     method: 'POST',
     openApiPath: '/api/v1/videos/{videoId}/view-sessions',
@@ -224,7 +229,7 @@ const EXPECTED_BILLING_ENDPOINTS: ReadonlyArray<{
     openApiPath: '/api/v1/wallet/conversion/quote',
   },
 
-  // B01–B04: User Bank Accounts & Allowed Banks
+  // B01–B05: User Bank Accounts, Provider Verification & Allowed Banks
   {
     reqId: 'B04',
     method: 'GET',
@@ -235,6 +240,11 @@ const EXPECTED_BILLING_ENDPOINTS: ReadonlyArray<{
     reqId: 'B02',
     method: 'POST',
     openApiPath: '/api/v1/wallet/bank-accounts',
+  },
+  {
+    reqId: 'B05',
+    method: 'POST',
+    openApiPath: '/api/v1/wallet/bank-accounts/{id}/verify',
   },
   {
     reqId: 'B03',
@@ -373,11 +383,26 @@ const EXPECTED_BILLING_ENDPOINTS: ReadonlyArray<{
     method: 'GET',
     openApiPath: '/api/v1/admin/lucky-spin/statistics',
   },
+  {
+    reqId: 'A21W',
+    method: 'POST',
+    openApiPath: '/api/v1/admin/lucky-spin/wheels',
+  },
+  {
+    reqId: 'A21D',
+    method: 'DELETE',
+    openApiPath: '/api/v1/admin/lucky-spin/wheels/{configVersion}',
+  },
   { reqId: 'A22', method: 'GET', openApiPath: '/api/v1/admin/reward-videos' },
   {
     reqId: 'A23U',
     method: 'POST',
     openApiPath: '/api/v1/admin/reward-videos/upload',
+  },
+  {
+    reqId: 'A23T',
+    method: 'POST',
+    openApiPath: '/api/v1/admin/reward-videos/upload-thumbnail',
   },
   { reqId: 'A23', method: 'POST', openApiPath: '/api/v1/admin/reward-videos' },
   {
@@ -560,8 +585,8 @@ describe('[FINAL VERIFICATION — PROMPT 40] API Catalog, OpenAPI Swagger, Scope
     }
   });
 
-  it('should register all 117 expected REST endpoints across S01-S16, W01-W07, V01-V05, R01-R03, C01-C02, B01-B04, X01-X03, Q01-Q04, A01-A42, D5 and Ops addenda without duplicate routes', () => {
-    expect(EXPECTED_BILLING_ENDPOINTS).toHaveLength(117);
+  it('should register all 122 expected REST endpoints across S01-S16, W01-W07, V01-V05, R01-R03, C01-C02, B01-B05, X01-X03, Q01-Q04, A01-A42, D5 and Ops addenda without duplicate routes', () => {
+    expect(EXPECTED_BILLING_ENDPOINTS).toHaveLength(122);
 
     const verbs: readonly HttpVerb[] = [
       'get',
@@ -721,11 +746,12 @@ describe('[FINAL VERIFICATION — PROMPT 40] API Catalog, OpenAPI Swagger, Scope
         /\b(user_db|catalog_db|matching_db|reminder_db)\s*\./i,
       );
 
-      // Cấm import axios; fetch trần chỉ được phép tồn tại duy nhất trong adapter external Tingee / Cloudinary
+      // Cấm import axios; fetch trần chỉ được phép tồn tại duy nhất trong adapter external Tingee / Cloudinary / VietQR Lookup
       expect(content).not.toMatch(/from\s+['"]axios['"]/);
       if (
         !normalizedRel.endsWith('/tingee/tingee-http.transport.ts') &&
-        !normalizedRel.endsWith('/cloudinary/cloudinary-http.transport.ts')
+        !normalizedRel.endsWith('/cloudinary/cloudinary-http.transport.ts') &&
+        !normalizedRel.endsWith('/wallet/bank-account-lookup-http.transport.ts')
       ) {
         expect(content).not.toMatch(/\bfetch\s*\(/);
       }
@@ -804,7 +830,7 @@ describe('[FINAL VERIFICATION — PROMPT 40] API Catalog, OpenAPI Swagger, Scope
     }
 
     expect(healthRoutes).toBe(1);
-    expect(routedByGatewayPrefix).toBe(114);
+    expect(routedByGatewayPrefix).toBe(119);
     expect(missingClientRoutes).toBe(0);
     expect(missingAdminRoutes).toBe(0);
     expect(internalOnlyRoutes).toBe(2); // /internal/subscriptions/renew + /internal/referrals/eligible-event
@@ -814,6 +840,6 @@ describe('[FINAL VERIFICATION — PROMPT 40] API Catalog, OpenAPI Swagger, Scope
         missingClientRoutes +
         missingAdminRoutes +
         internalOnlyRoutes,
-    ).toBe(117);
+    ).toBe(122);
   });
 });

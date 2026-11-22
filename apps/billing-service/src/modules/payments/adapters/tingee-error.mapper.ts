@@ -21,12 +21,18 @@ export function toTingeeHttpException(error: unknown): unknown {
         message: 'Cổng thanh toán Tingee chưa được cấu hình hợp lệ.',
       });
     case 'BUSINESS':
-    case 'HTTP_4XX':
+    case 'HTTP_4XX': {
+      const detail =
+        typeof error.providerMessage === 'string' &&
+        error.providerMessage.trim().length > 0
+          ? `: ${error.providerMessage.trim()}`
+          : '.';
       return new BadGatewayException({
         errorCode: 'PAYMENT_PROVIDER_REJECTED',
-        message: 'Cổng thanh toán Tingee từ chối yêu cầu.',
+        message: `Cổng thanh toán Tingee từ chối yêu cầu${detail}`,
         providerCode: error.providerCode,
       });
+    }
     case 'TIMEOUT':
       return new GatewayTimeoutException({
         errorCode: 'PAYMENT_PROVIDER_TIMEOUT',

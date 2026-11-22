@@ -42,14 +42,14 @@ const DOC_EXAMPLE_BODY = {
   merchantAddress: 'Hanoi',
 };
 /**
- * Vector tính theo công thức tài liệu: HMAC-SHA512(secret, `${ts}:${JSON.stringify(body)}`).
- * Tài liệu Tingee không công bố cặp (secret, signature) cố định ⇒ chữ ký kỳ vọng được
- * tính độc lập bằng `node -e crypto.createHmac(...)` và ghim cứng để phát hiện hồi quy.
+ * Vector tính theo công thức chuẩn `@tingee/sdk-node`:
+ * - POST/PUT/DELETE: HMAC-SHA512(secret, `${ts}:${JSON.stringify(body)}`)
+ * - GET (không body): HMAC-SHA512(secret, `${ts}:{}`)
  */
 const DOC_EXAMPLE_POST_SIGNATURE =
   '0037b2b242b205bcdf014a47c6a28adc60c1f1993cd3eb023ded450ff7d698b3091a7864b6607582a93d57f0a5ce6d7c0d6628bc33ed59744132efa4de8fe537';
 const DOC_EXAMPLE_GET_SIGNATURE =
-  '5930fb9dd515e833a3833f1e361fed2e741fc00160f3366fbf88c8a0f87c052fd777a7870a91583df1345fadf4f597d3f769fbddb74ac38e56852ff814329578';
+  'e407c799c3a4482ffb233479535793c7b0b2770b4b1d5340e5ec1f12bd06ad039e4200b4d0e3eec5726820fe1828dd931dead3c63f9d546477adf9346444fefa';
 
 type Responder = (req: TingeeHttpRequest) => TingeeHttpResponse | Error;
 
@@ -602,5 +602,87 @@ describe('TingeeClient', () => {
       client.getSubscriptionStatus({ requestId: 'q', subscriptionId: 's' }),
     ).rejects.toMatchObject({ kind: 'UNSAFE_URL' });
     expect(transport.requests).toHaveLength(0);
+  });
+
+  it('should send official OpenApiRegisterDto fields and parse string redirect URL from direct-debit/register', async () => {
+    const authUrl =
+      'https://direct-debit.tingee.vn/direct-debit?requestId=11111111-2222-4333-8444-555555555555&bankName=MBB';
+    const transport = new MockTingeeTransport().enqueue(ok(authUrl));
+    const { client } = makeClient(transport);
+
+    const result = await client.registerDirectDebit({
+      requestId: '11111111-2222-4333-8444-555555555555',
+      bankBin: '970422',
+      phone: '0912345678',
+      accountName: 'NGUYEN VAN A',
+      returnUrl: 'https://giftmatch.io.vn/thanh-toan',
+    });
+
+    expect(result.redirectUrl).toBe(authUrl);
+    expect(result.rawCode).toBe('00');
+    const sent = JSON.parse(transport.requests[0].bodyText ?? '{}') as Record<
+      string,
+      unknown
+    >;
+    expect(sent).toEqual({
+      requestId: '11111111-2222-4333-8444-555555555555',
+      bankBin: '970422',
+      phone: '0912345678',
+      accountName: 'NGUYEN VAN A',
+      returnUrl: 'https://giftmatch.io.vn/thanh-toan',
+    });
+  });
+
+  it('should normalize raw base64 PNG from generate-viet-qr and parse transaction/get-paging items', async () => {
+    const transport = new MockTingeeTransport().enqueue(
+      ok({
+        qrCode: '00020101021238560010A000000727',
+        qrCodeImage: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ',
+      }),
+      ok({
+        totalCount: 1,
+        items: [
+          {
+            transactionId: 'FT-998877',
+            code: 'TX-998877',
+            amount: 49000,
+            type: 'credit',
+            content: 'GIFTMATCH PRO GM8K4P9X2A',
+            accountNumber: '101020057777',
+            bankBin: '970422',
+            transactionDate: '20261119143000',
+          },
+        ],
+      }),
+    );
+    const { client } = makeClient(transport);
+
+    const qr = await client.generateVietQr({
+      bankName: 'MBB',
+      bankBin: '970422',
+      accountNumber: '101020057777',
+      amount: 49000,
+      content: 'GIFTMATCH PRO GM8K4P9X2A',
+    });
+    expect(qr.qrCodeImage).toBe(
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ',
+    );
+
+    const page = await client.getTransactionPaging({
+      bankBin: '970422',
+      filter: 'GM8K4P9X2A',
+      startTime: '20261118143000',
+      endTime: '20261119143000',
+    });
+    expect(page.totalCount).toBe(1);
+    expect(page.items).toHaveLength(1);
+    expect(page.items[0]).toMatchObject({
+      transactionId: 'FT-998877',
+      amount: 49000,
+      content: 'GIFTMATCH PRO GM8K4P9X2A',
+    });
+    expect(transport.requests[1].url).toBe(
+      'https://uat-open-api.tingee.vn/v1/transaction/get-paging',
+    );
   });
 });

@@ -4,6 +4,7 @@ import { BillingAuthModule } from '../../common/auth/billing-auth.module';
 import { enableExpressRawBodyCapture } from '../../common/http/raw-body.util';
 import { PaymentAdaptersModule } from '../payments/adapters/payment-adapters.module';
 import { TingeeModule } from '../tingee/tingee.module';
+import { CoinLedgerService } from '../wallet/coin-ledger.service';
 import { BillingPaymentProviderAdapter } from './payment-provider.adapter';
 import {
   AdminBankController,
@@ -33,6 +34,7 @@ import { SubscriptionService } from './subscription.service';
     SubscriptionService,
     SubscriptionRepository,
     BillingPaymentProviderAdapter,
+    CoinLedgerService,
   ],
   exports: [
     SubscriptionService,

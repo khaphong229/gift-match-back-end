@@ -155,8 +155,8 @@ describe('WalletController — Lucky Spin (FREE/PAID, Config, Replay & History)'
     );
   });
 
-  it('should charge paid spin atomically', async () => {
-    // 1. Mặc định khi chưa bật chính sách PAID spin -> fail-closed 403 PAID_SPIN_POLICY_NOT_ENABLED
+  it('should forbid paid spin with coins even when DB or env flags are tampered', async () => {
+    // 1. Mặc định từ chối quay bằng xu -> 403 PAID_SPIN_POLICY_NOT_ENABLED
     const disabledPaidRes = await request(ctx.app.getHttpServer())
       .post('/api/v1/wallet/lucky-spin')
       .set('Authorization', bearer(USER_1))
@@ -164,71 +164,40 @@ describe('WalletController — Lucky Spin (FREE/PAID, Config, Replay & History)'
       .expect(403);
     expect(disabledPaidRes.body.errorCode).toBe('PAID_SPIN_POLICY_NOT_ENABLED');
 
-    // 2. Bật chính sách PAID spin (chi phí 20 Coin, giới hạn 2 lượt/ngày) và cố định ô thưởng +50 Coin
+    // 2. Kể cả khi DB hoặc biến môi trường cố tình bật paid_spin_enabled, vẫn cấm tuyệt đối quay bằng xu
+    process.env.BILLING_PAID_LUCKY_SPIN_ENABLED = 'true';
     await ctx.dataSource.manager.query(
       'UPDATE lucky_spin_config SET paid_spin_enabled = $1, paid_spin_cost_coin = $2, daily_paid_spin_limit = $3',
       [true, 20, 2],
     );
-    await ctx.dataSource.manager.query(
-      'UPDATE lucky_spin_reward SET is_active = FALSE',
-    );
-    await ctx.dataSource.manager.query(
-      'INSERT INTO lucky_spin_reward (config_version, name, reward_type, coin_amount, extra_spins, voucher_campaign_code, probability_weight, is_active) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
-      [1, '+50 Gift Coin', 'COIN', 50, 0, null, 100, true],
-    );
 
-    // 3. User 2 chỉ có 10 Coin (< 20 Coin) -> thất bại nguyên tử 400 INSUFFICIENT_COIN_BALANCE
-    const insufficientRes = await request(ctx.app.getHttpServer())
-      .post('/api/v1/wallet/lucky-spin')
-      .set('Authorization', bearer(USER_2))
-      .send({ userId: 2, mode: 'PAID' })
-      .expect(400);
-    expect(insufficientRes.body.errorCode).toBe('INSUFFICIENT_COIN_BALANCE');
-
-    const user2WalletAfterFail = await request(ctx.app.getHttpServer())
-      .get('/api/v1/wallet')
-      .set('Authorization', bearer(USER_2))
+    const publicCfg = await request(ctx.app.getHttpServer())
+      .get('/api/v1/wallet/lucky-spin/config')
       .expect(200);
-    expect(user2WalletAfterFail.body.coinBalance).toBe(10);
+    expect(publicCfg.body.paidSpinEnabled).toBe(false);
+    expect(publicCfg.body.dailyPaidSpinLimit).toBe(0);
 
-    // 4. User 1 có 120 Coin -> trừ 20 Coin (còn 100) + cộng 50 Coin (thành 150) nguyên tử trong 1 transaction
-    const paidSpinRes = await request(ctx.app.getHttpServer())
+    const forbiddenPaidRes = await request(ctx.app.getHttpServer())
       .post('/api/v1/wallet/lucky-spin')
       .set('Authorization', bearer(USER_1))
       .send({ userId: 1, mode: 'PAID' })
-      .expect(200);
+      .expect(403);
+    expect(forbiddenPaidRes.body.errorCode).toBe(
+      'PAID_SPIN_POLICY_NOT_ENABLED',
+    );
 
-    expect(paidSpinRes.body).toMatchObject({
-      userId: 1,
-      mode: 'PAID',
-      rewardType: 'COIN',
-      paidCostCoin: 20,
-      coinsWon: 50,
-      netCoinDelta: 30,
-      coinBalance: 150,
-      availableCoin: 150,
-      idempotentReplay: false,
-    });
-    expect(paidSpinRes.body.debitLedgerId).toBeTruthy();
-    expect(paidSpinRes.body.rewardLedgerId).toBeTruthy();
+    // Ví của User 1 giữ nguyên 120 Coin và không có bất kỳ bút toán trừ xu nào
+    const walletAfter = await request(ctx.app.getHttpServer())
+      .get('/api/v1/wallet')
+      .set('Authorization', bearer(USER_1))
+      .expect(200);
+    expect(walletAfter.body.coinBalance).toBe(120);
 
     const ledgerRes = await request(ctx.app.getHttpServer())
       .get('/api/v1/wallet/ledger?userId=1')
       .set('Authorization', bearer(USER_1))
       .expect(200);
-    expect(ledgerRes.body.total).toBe(2);
-    const reasons = (
-      ledgerRes.body.items as Array<{ reasonCode: string; amount: number }>
-    ).map((item) => ({
-      reasonCode: item.reasonCode,
-      amount: item.amount,
-    }));
-    expect(reasons).toEqual(
-      expect.arrayContaining([
-        { reasonCode: 'LUCKY_SPIN_PAID_COST', amount: -20 },
-        { reasonCode: 'LUCKY_SPIN_REWARD', amount: 50 },
-      ]),
-    );
+    expect(ledgerRes.body.total).toBe(0);
   });
 
   it('should replay', async () => {
@@ -419,5 +388,43 @@ describe('WalletController — Lucky Spin (FREE/PAID, Config, Replay & History)'
       .get('/api/v1/wallet/lucky-spin/history?userId=2')
       .set('Authorization', bearer(ADMIN_1))
       .expect(403);
+  });
+
+  it('should apply edited FREE plan dailyFreeSpins to Lucky Spin quota immediately', async () => {
+    await ctx.dataSource.manager.query(
+      'UPDATE subscription_plan SET tier = $3, name = $4, description = $5, price = $6, billing_cycle_days = $7, trial_days = $8, features = $9::jsonb, is_active = $10, effective_at = $11, updated_by_admin_id = $12, audit_trail = $13::jsonb, version = version + 1, updated_at = $14 WHERE id = $1 AND version = $2',
+      [
+        1,
+        1,
+        'FREE',
+        'Gói Miễn Phí Mở Rộng',
+        'Tăng lượt quay miễn phí',
+        0,
+        30,
+        0,
+        JSON.stringify({
+          max_recipients: 5,
+          daily_free_spins: 3,
+          bonus_coins: 0,
+        }),
+        true,
+        new Date(),
+        1,
+        JSON.stringify([]),
+        new Date(),
+      ],
+    );
+
+    const spin1 = await request(ctx.app.getHttpServer())
+      .post('/api/v1/wallet/lucky-spin')
+      .set('Authorization', bearer(USER_1))
+      .send({ userId: 1, mode: 'FREE' })
+      .expect(200);
+
+    expect(spin1.body).toMatchObject({
+      dailyFreeSpinsTotal: 3,
+      usedFreeSpinsToday: 1,
+      remainingFreeSpinsToday: 2,
+    });
   });
 });

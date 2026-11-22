@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   Allow,
   IsBoolean,
@@ -108,9 +108,10 @@ export class PutAdminLuckySpinConfigDto {
   title?: unknown;
 
   @ApiPropertyOptional({
-    example: 2,
+    deprecated: true,
+    example: 1,
     description:
-      'Số lượt quay miễn phí cơ bản mỗi ngày cho người dùng FREE (số nguyên 0..100)',
+      'Đã ngừng cấu hình tại vòng quay (số lượt quay miễn phí/ngày lấy trực tiếp từ Gói đăng ký subscription_plan)',
   })
   @Allow()
   dailyFreeSpins?: unknown;
@@ -123,24 +124,26 @@ export class PutAdminLuckySpinConfigDto {
   freeSpinEnabled?: unknown;
 
   @ApiPropertyOptional({
+    deprecated: true,
     example: false,
     description:
-      'Bật/tắt chế độ quay trả phí bằng Gift Coin (Production bắt buộc có cờ phê duyệt BILLING_PAID_SPIN_POLICY_APPROVED=true)',
+      'Không hỗ trợ quay bằng xu (gửi true sẽ bị từ chối 403 PAID_SPIN_POLICY_NOT_ENABLED)',
   })
   @Allow()
   paidSpinEnabled?: unknown;
 
   @ApiPropertyOptional({
-    example: 25,
-    description: 'Chi phí Gift Coin cho mỗi lượt quay trả phí (số nguyên > 0)',
+    deprecated: true,
+    example: 20,
+    description: 'Đã ngừng sử dụng do hệ thống không cho phép quay bằng xu',
   })
   @Allow()
   paidSpinCostCoin?: unknown;
 
   @ApiPropertyOptional({
-    example: 10,
-    description:
-      'Giới hạn lượt quay trả phí tối đa mỗi ngày trên mỗi người dùng (0 = không giới hạn)',
+    deprecated: true,
+    example: 0,
+    description: 'Đã ngừng sử dụng do hệ thống không cho phép quay bằng xu',
   })
   @Allow()
   dailyPaidSpinLimit?: unknown;
@@ -232,6 +235,30 @@ export class CreateAdminLuckySpinRewardDto {
   weight?: unknown;
 
   @ApiPropertyOptional({
+    example: 25,
+    description:
+      'Tỉ lệ rơi mục tiêu (%) từ > 0 đến <= 100. Khi truyền vào, hệ thống tự động cân đối lại trọng số các ô đang bật khác để tổng tỉ lệ rơi đúng bằng 100%',
+  })
+  @Allow()
+  targetProbabilityPct?: unknown;
+
+  @ApiPropertyOptional({
+    example: 25,
+    description: 'Bí danh tương thích cho targetProbabilityPct (> 0..100)',
+  })
+  @Allow()
+  probabilityPct?: unknown;
+
+  @ApiPropertyOptional({
+    example: true,
+    default: false,
+    description:
+      'Nếu true và hiện chưa có bản nháp DRAFT đang mở, tự động khởi tạo bản nháp DRAFT mới sao chép từ phiên bản PUBLISHED hiện hành trước khi thêm ô quà',
+  })
+  @Allow()
+  autoCreateDraft?: unknown;
+
+  @ApiPropertyOptional({
     example: 30,
     description:
       'Số Gift Coin thưởng nguyên dương (> 0 nếu rewardType=COIN, bắt buộc = 0 với các loại khác)',
@@ -317,6 +344,30 @@ export class UpdateAdminLuckySpinRewardDto {
   @ApiPropertyOptional({ example: 30 })
   @Allow()
   weight?: unknown;
+
+  @ApiPropertyOptional({
+    example: 30,
+    description:
+      'Tỉ lệ rơi mục tiêu (%) từ > 0 đến <= 100. Khi truyền vào, hệ thống tự động cân đối lại trọng số các ô đang bật khác để tổng tỉ lệ rơi đúng bằng 100%',
+  })
+  @Allow()
+  targetProbabilityPct?: unknown;
+
+  @ApiPropertyOptional({
+    example: 30,
+    description: 'Bí danh tương thích cho targetProbabilityPct (> 0..100)',
+  })
+  @Allow()
+  probabilityPct?: unknown;
+
+  @ApiPropertyOptional({
+    example: true,
+    default: false,
+    description:
+      'Nếu true và ô thưởng thuộc phiên bản PUBLISHED hiện hành (chưa có DRAFT hoặc đã có DRAFT sao chép), tự động tạo/ánh xạ sang bản nháp DRAFT để cập nhật an toàn',
+  })
+  @Allow()
+  autoCreateDraft?: unknown;
 
   @ApiPropertyOptional({ example: 40 })
   @Allow()
@@ -546,6 +597,13 @@ export class AdminLuckySpinConfigVersionDto {
   @ApiProperty({ example: 100 })
   totalActiveWeight!: number;
 
+  @ApiProperty({
+    example: 100,
+    description:
+      'Tổng tỉ lệ rơi chuẩn hóa (%) của toàn bộ các ô thưởng đang kích hoạt (100 khi có ít nhất 1 ô active, 0 khi trống)',
+  })
+  totalNormalizedPct!: number;
+
   @ApiProperty({ type: () => [AdminLuckySpinRewardSlotDto] })
   slots!: AdminLuckySpinRewardSlotDto[];
 
@@ -577,6 +635,66 @@ export class AdminLuckySpinConfigOverviewResponseDto {
 
   @ApiProperty({ type: () => [AdminLuckySpinConfigVersionDto] })
   history!: AdminLuckySpinConfigVersionDto[];
+
+  @ApiProperty({
+    type: () => [AdminLuckySpinConfigVersionDto],
+    description:
+      'Toàn bộ vòng quay bản nháp DRAFT đang chuẩn bị song song (sắp xếp configVersion DESC)',
+  })
+  draftConfigs!: AdminLuckySpinConfigVersionDto[];
+
+  @ApiProperty({
+    example: 4,
+    description:
+      'Số vòng quay bản nháp DRAFT tối đa được phép tồn tại cùng lúc',
+  })
+  maxDraftWheels!: number;
+
+  @ApiProperty({
+    example: 100,
+    description:
+      'Tổng tỉ lệ rơi (%) tối đa của các ô thưởng đang bật trong 1 vòng quay',
+  })
+  maxTotalProbabilityPct!: number;
+}
+
+export class DeleteAdminLuckySpinRewardQueryDto {
+  @ApiPropertyOptional({
+    example: true,
+    default: false,
+    description:
+      'Nếu true và ô thưởng thuộc phiên bản PUBLISHED hiện hành (chưa có DRAFT hoặc đã có DRAFT sao chép), tự động tạo/ánh xạ sang bản nháp DRAFT để xóa an toàn',
+  })
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) => {
+    if (value === true || value === 'true' || value === '1') {
+      return true;
+    }
+    if (value === false || value === 'false' || value === '0') {
+      return false;
+    }
+    return value;
+  })
+  @IsBoolean()
+  autoCreateDraft?: boolean;
+}
+
+export class AdminLuckySpinRewardMutationResponseDto extends AdminLuckySpinRewardSlotDto {
+  @ApiProperty({ example: 100 })
+  totalActiveWeight!: number;
+
+  @ApiProperty({ example: 100 })
+  totalNormalizedPct!: number;
+
+  @ApiProperty({ example: false })
+  autoCreatedDraft!: boolean;
+
+  @ApiProperty({
+    type: () => [AdminLuckySpinRewardSlotDto],
+    description:
+      'Danh sách đầy đủ tất cả ô phần thưởng sau khi thêm/sửa kèm tỉ lệ rơi chuẩn hóa (%) đã được tính lại đồng bộ',
+  })
+  slots!: AdminLuckySpinRewardSlotDto[];
 }
 
 export class AdminLuckySpinRewardListResponseDto {
@@ -588,6 +706,9 @@ export class AdminLuckySpinRewardListResponseDto {
 
   @ApiProperty({ example: 100 })
   totalActiveWeight!: number;
+
+  @ApiProperty({ example: 100 })
+  totalNormalizedPct!: number;
 
   @ApiProperty({ type: () => [AdminLuckySpinRewardSlotDto] })
   items!: AdminLuckySpinRewardSlotDto[];
@@ -608,6 +729,22 @@ export class DeleteAdminLuckySpinRewardResponseDto {
 
   @ApiProperty({ example: 75 })
   remainingActiveWeight!: number;
+
+  @ApiProperty({ example: 75 })
+  totalActiveWeight!: number;
+
+  @ApiProperty({ example: 100 })
+  totalNormalizedPct!: number;
+
+  @ApiProperty({ example: false })
+  autoCreatedDraft!: boolean;
+
+  @ApiProperty({
+    type: () => [AdminLuckySpinRewardSlotDto],
+    description:
+      'Danh sách đầy đủ các ô phần thưởng còn lại kèm tỉ lệ rơi chuẩn hóa (%) đã được tính lại đồng bộ',
+  })
+  slots!: AdminLuckySpinRewardSlotDto[];
 }
 
 export class PublishAdminLuckySpinResponseDto {
@@ -772,4 +909,143 @@ export class AdminLuckySpinStatisticsResponseDto {
 
   @ApiProperty({ type: () => AdminLuckySpinPaginationMetaDto })
   meta!: AdminLuckySpinPaginationMetaDto;
+}
+
+/** Số vòng quay bản nháp `DRAFT` tối đa được chuẩn bị song song (ngoài vòng quay đang `PUBLISHED`). */
+export const MAX_LUCKY_SPIN_DRAFT_WHEELS = 4;
+
+/** Tổng tỉ lệ rơi (%) tối đa của toàn bộ ô thưởng đang bật trong 1 vòng quay. */
+export const MAX_LUCKY_SPIN_TOTAL_PROBABILITY_PCT = 100;
+
+/** Số ô thưởng tối đa khi khởi tạo trọn vẹn 1 vòng quay mới. */
+export const MAX_LUCKY_SPIN_WHEEL_SLOTS = 20;
+
+export class CreateAdminLuckySpinWheelSlotDto {
+  @ApiProperty({
+    example: '+10 Gift Coin',
+    description: 'Tên hiển thị của ô thưởng (tối đa 100 ký tự)',
+  })
+  @Allow()
+  name!: unknown;
+
+  @ApiProperty({
+    enum: ADMIN_LUCKY_SPIN_REWARD_TYPES,
+    example: 'COIN',
+    description: 'Loại phần thưởng: COIN | VOUCHER | EXTRA_SPIN | NONE',
+  })
+  @Allow()
+  rewardType!: unknown;
+
+  @ApiProperty({
+    example: 45,
+    description:
+      'Tỉ lệ rơi (%) của ô thưởng: > 0 đến <= 100, tối đa 2 chữ số thập phân. Tổng tỉ lệ các ô đang bật không được vượt quá 100%',
+  })
+  @Allow()
+  probabilityPct!: unknown;
+
+  @ApiPropertyOptional({
+    example: 10,
+    description: 'Số Gift Coin (> 0 nếu rewardType=COIN, = 0 với loại khác)',
+  })
+  @Allow()
+  coinAmount?: unknown;
+
+  @ApiPropertyOptional({
+    example: 0,
+    description:
+      'Số lượt quay cộng thêm (> 0 nếu rewardType=EXTRA_SPIN, = 0 với loại khác)',
+  })
+  @Allow()
+  extraSpins?: unknown;
+
+  @ApiPropertyOptional({ nullable: true, example: null })
+  @Allow()
+  voucherId?: unknown;
+
+  @ApiPropertyOptional({ nullable: true, example: null })
+  @Allow()
+  voucherCampaignCode?: unknown;
+
+  @ApiPropertyOptional({
+    example: 0,
+    description: 'Thứ tự hiển thị (mặc định theo vị trí trong mảng)',
+  })
+  @Allow()
+  sortOrder?: unknown;
+
+  @ApiPropertyOptional({ example: true, default: true })
+  @Allow()
+  isActive?: unknown;
+}
+
+export class CreateAdminLuckySpinWheelDto {
+  @ApiProperty({
+    example: 'Vòng quay Giáng Sinh 2026',
+    description: 'Tên vòng quay (bắt buộc, tối đa 150 ký tự)',
+  })
+  @Allow()
+  name!: unknown;
+
+  @ApiPropertyOptional({
+    deprecated: true,
+    example: 1,
+    description:
+      'Đã ngừng cấu hình tại vòng quay (số lượt quay miễn phí/ngày lấy trực tiếp từ Gói đăng ký)',
+  })
+  @Allow()
+  dailyFreeSpins?: unknown;
+
+  @ApiPropertyOptional({ example: true })
+  @Allow()
+  freeSpinEnabled?: unknown;
+
+  @ApiPropertyOptional({
+    deprecated: true,
+    example: false,
+    description:
+      'Không hỗ trợ quay bằng xu (gửi true sẽ bị từ chối 403 PAID_SPIN_POLICY_NOT_ENABLED)',
+  })
+  @Allow()
+  paidSpinEnabled?: unknown;
+
+  @ApiPropertyOptional({ deprecated: true, example: 20 })
+  @Allow()
+  paidSpinCostCoin?: unknown;
+
+  @ApiPropertyOptional({ deprecated: true, example: 0 })
+  @Allow()
+  dailyPaidSpinLimit?: unknown;
+
+  @ApiPropertyOptional({ example: false })
+  @Allow()
+  exposeWeightsPublicly?: unknown;
+
+  @ApiPropertyOptional({ example: '2026-12-01T00:00:00.000Z' })
+  @Allow()
+  effectiveAt?: unknown;
+
+  @ApiProperty({
+    type: () => [CreateAdminLuckySpinWheelSlotDto],
+    description: `Toàn bộ ô thưởng của vòng quay (1..${MAX_LUCKY_SPIN_WHEEL_SLOTS} ô). Tổng probabilityPct của các ô đang bật phải <= ${MAX_LUCKY_SPIN_TOTAL_PROBABILITY_PCT}%`,
+  })
+  @Allow()
+  slots!: unknown;
+
+  @ApiPropertyOptional({ example: 'Chuẩn bị vòng quay mùa Giáng Sinh' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  changeReason?: string;
+}
+
+export class DeleteAdminLuckySpinWheelResponseDto {
+  @ApiProperty({ example: true })
+  deleted!: boolean;
+
+  @ApiProperty({ example: 3 })
+  configVersion!: number;
+
+  @ApiProperty({ example: 4 })
+  deletedSlotsCount!: number;
 }

@@ -30,6 +30,20 @@ export const DEFAULT_REWARD_VIDEO_ALLOWED_HOSTS =
 
 const IPV4_LITERAL_REGEX = /^\d{1,3}(\.\d{1,3}){3}$/;
 
+export const LOCAL_REWARD_MEDIA_PATH_REGEX =
+  /^\/api\/v1\/videos\/media\/rv_(?:vid|thumb)_[a-zA-Z0-9_-]{6,80}\.(?:mp4|webm|mov|jpg|jpeg|png|webp|svg)$/;
+
+function isLocalFallbackMediaUrlAllowed(): boolean {
+  const explicit = process.env.CLOUDINARY_LOCAL_FALLBACK?.trim().toLowerCase();
+  if (explicit === 'false') {
+    return false;
+  }
+  if (explicit === 'true') {
+    return true;
+  }
+  return process.env.NODE_ENV !== 'production';
+}
+
 export function validateSafeMediaUrl(
   rawUrl: string,
   fieldName: 'videoUrl' | 'thumbnailUrl',
@@ -44,6 +58,13 @@ export function validateSafeMediaUrl(
     });
   }
 
+  if (
+    isLocalFallbackMediaUrlAllowed() &&
+    LOCAL_REWARD_MEDIA_PATH_REGEX.test(trimmed)
+  ) {
+    return trimmed;
+  }
+
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
@@ -53,6 +74,20 @@ export function validateSafeMediaUrl(
       message: `${fieldName} không phải URL hợp lệ.`,
       fieldName,
     });
+  }
+
+  if (
+    isLocalFallbackMediaUrlAllowed() &&
+    (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+    !parsed.username &&
+    !parsed.password &&
+    !parsed.search &&
+    !parsed.hash &&
+    (parsed.hostname.toLowerCase() === 'localhost' ||
+      parsed.hostname === '127.0.0.1') &&
+    LOCAL_REWARD_MEDIA_PATH_REGEX.test(parsed.pathname)
+  ) {
+    return parsed.toString();
   }
 
   if (parsed.protocol !== 'https:') {
@@ -228,7 +263,8 @@ export class CreateRewardVideoDto {
   @ApiPropertyOptional({
     example: '9:16',
     default: '9:16',
-    description: 'Tỷ lệ khung hình dọc bắt buộc 9:16',
+    description:
+      'Tỷ lệ khung hình W:H tự nhận diện từ video gốc (chỉ video dọc/vuông, W <= H)',
   })
   @IsOptional()
   @IsString()
@@ -357,7 +393,8 @@ export class UpdateRewardVideoDto {
 
   @ApiPropertyOptional({
     example: '9:16',
-    description: 'Tỷ lệ khung hình dọc bắt buộc 9:16',
+    description:
+      'Tỷ lệ khung hình W:H tự nhận diện từ video gốc (chỉ video dọc/vuông, W <= H)',
   })
   @IsOptional()
   @IsString()
@@ -531,17 +568,60 @@ export class UploadRewardVideoResponseDto {
   @ApiProperty({ example: 'giftmatch/reward-videos/vid_01' })
   cloudinaryPublicId!: string;
 
-  @ApiProperty({ example: 30 })
+  @ApiProperty({
+    example: 30,
+    description: 'Độ dài video gốc (giây) đọc tự động từ tệp tải lên',
+  })
   durationSeconds!: number;
 
-  @ApiProperty({ example: '9:16' })
+  @ApiProperty({
+    example: '9:16',
+    description:
+      'Tỉ lệ khung hình thực tế của video gốc (tự động suy ra từ kích thước khung hình, đã xét góc xoay)',
+  })
   aspectRatio!: string;
+
+  @ApiPropertyOptional({ example: 1080, nullable: true })
+  width!: number | null;
+
+  @ApiPropertyOptional({ example: 1920, nullable: true })
+  height!: number | null;
 
   @ApiProperty({ example: 2450120 })
   bytes!: number;
 
   @ApiProperty({ example: 'mp4' })
   format!: string;
+
+  @ApiPropertyOptional({
+    enum: ['CLOUDINARY', 'LOCAL'],
+    example: 'CLOUDINARY',
+    description: 'Kho lưu trữ thực tế (Cloudinary hoặc Local fallback)',
+  })
+  storageDriver?: 'CLOUDINARY' | 'LOCAL';
+}
+
+export class UploadRewardThumbnailResponseDto {
+  @ApiProperty({
+    example:
+      'https://res.cloudinary.com/demo/image/upload/v1713600000/giftmatch/reward-videos/thumbnails/thumb_01.jpg',
+  })
+  thumbnailUrl!: string;
+
+  @ApiProperty({ example: 'giftmatch/reward-videos/thumbnails/thumb_01' })
+  cloudinaryPublicId!: string;
+
+  @ApiProperty({ example: 128450 })
+  bytes!: number;
+
+  @ApiProperty({ example: 'jpg' })
+  format!: string;
+
+  @ApiProperty({
+    enum: ['CLOUDINARY', 'LOCAL'],
+    example: 'CLOUDINARY',
+  })
+  storageDriver!: 'CLOUDINARY' | 'LOCAL';
 }
 
 export class DeleteRewardVideoResponseDto {
@@ -611,32 +691,53 @@ export class PutVideoRewardSettingsDto {
   @IsBoolean()
   enabled!: boolean;
 
-  @ApiProperty({
+  @ApiPropertyOptional({
     example: 15,
     minimum: 1,
     maximum: 10000,
-    description: 'Số Coin thưởng cho mỗi lượt xem video hợp lệ (> 0)',
+    deprecated: true,
+    description:
+      '[Ngưng sử dụng] Số xu mỗi lượt nay lấy theo rewardCoin riêng của từng video; chỉ lưu lại để tương thích ngược',
   })
+  @IsOptional()
   @Allow()
-  coinPerView!: number;
+  coinPerView?: number;
 
-  @ApiProperty({
+  @ApiPropertyOptional({
     example: 15,
     minimum: 1,
     maximum: 3600,
-    description: 'Số giây xem tối thiểu để đủ điều kiện nhận thưởng (> 0)',
+    deprecated: true,
+    description:
+      '[Ngưng sử dụng] Thời lượng bắt buộc xem nay lấy theo độ dài video gốc (durationSeconds); chỉ lưu lại để tương thích ngược',
   })
+  @IsOptional()
   @Allow()
-  minWatchSeconds!: number;
+  minWatchSeconds?: number;
 
-  @ApiProperty({
+  @ApiPropertyOptional({
     example: 60,
     minimum: 1,
     maximum: 100000,
-    description: 'Tổng số Coin thưởng tối đa mỗi ngày từ xem video',
+    deprecated: true,
+    description:
+      '[Ngưng sử dụng] Không còn trần xu/ngày; hạn mức ngày chỉ tính theo maxViewsPerDay',
   })
+  @IsOptional()
   @Allow()
-  maxCoinPerDay!: number;
+  maxCoinPerDay?: number;
+
+  @ApiPropertyOptional({
+    example: 5,
+    minimum: 1,
+    maximum: 1000,
+    nullable: true,
+    description:
+      'Số lượt xem video nhận xu miễn phí tối đa mỗi ngày của mỗi người dùng (1..1000; bỏ trống/null = giữ nguyên giá trị hiện tại, mặc định 5). Hết lượt miễn phí vẫn xem được video nhưng không cộng xu, nghiêm cấm mua lượt bằng xu',
+  })
+  @IsOptional()
+  @Allow()
+  maxViewsPerDay?: number | null;
 
   @ApiProperty({
     example: false,
@@ -686,6 +787,9 @@ export class VideoRewardSettingsVersionDto {
 
   @ApiProperty({ example: 50 })
   maxCoinPerDay!: number;
+
+  @ApiPropertyOptional({ example: 5, nullable: true })
+  maxViewsPerDay?: number | null;
 
   @ApiProperty({ example: false })
   repeatRewardAllowed!: boolean;
@@ -758,6 +862,9 @@ export class VideoFeedSettingsSnapshotDto {
 
   @ApiProperty({ example: 50 })
   maxCoinPerDay!: number;
+
+  @ApiPropertyOptional({ example: 5, nullable: true })
+  maxViewsPerDay?: number | null;
 
   @ApiProperty({ example: true })
   repeatRewardAllowed!: boolean;
@@ -902,6 +1009,9 @@ export class VideoSessionRewardSnapshotDto {
 
   @ApiProperty({ example: 50 })
   maxCoinPerDay!: number;
+
+  @ApiPropertyOptional({ example: 5, nullable: true })
+  maxViewsPerDay?: number | null;
 
   @ApiProperty({ example: true })
   repeatRewardAllowed!: boolean;
@@ -1092,10 +1202,17 @@ export class ClaimVideoViewSessionResponseDto {
   @ApiProperty({ example: 10 })
   earnedToday!: number;
 
-  @ApiProperty({ example: 50 })
+  @ApiProperty({
+    example: 5,
+    description:
+      'Số lượt nhận xu miễn phí tối đa trong ngày (= maxViewsPerDay; không còn trần xu/ngày)',
+  })
   dailyLimit!: number;
 
-  @ApiProperty({ example: 40 })
+  @ApiProperty({
+    example: 4,
+    description: 'Số lượt nhận xu miễn phí còn lại trong ngày',
+  })
   remaining!: number;
 
   @ApiProperty({ example: 130 })
@@ -1152,17 +1269,30 @@ export class VideoRewardStatusResponseDto {
   @ApiProperty({ example: 15 })
   minWatchSeconds!: number;
 
-  @ApiProperty({ example: 50 })
+  @ApiProperty({
+    example: 5,
+    description:
+      'Số lượt nhận xu miễn phí tối đa trong ngày (= maxViewsPerDay; không còn trần xu/ngày)',
+  })
   dailyLimit!: number;
 
   @ApiProperty({ example: 10 })
   earnedToday!: number;
 
-  @ApiProperty({ example: 40 })
+  @ApiProperty({
+    example: 4,
+    description: 'Số lượt nhận xu miễn phí còn lại trong ngày',
+  })
   remaining!: number;
 
   @ApiProperty({ example: 1 })
   rewardedSessionsToday!: number;
+
+  @ApiPropertyOptional({ example: 5, nullable: true })
+  maxViewsPerDay?: number | null;
+
+  @ApiPropertyOptional({ example: 4, nullable: true })
+  remainingFreeViewsToday?: number | null;
 
   @ApiProperty({ example: true })
   repeatRewardAllowed!: boolean;
