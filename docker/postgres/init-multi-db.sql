@@ -154,8 +154,8 @@ INSERT INTO "status" (id, name) VALUES (1, 'Active'), (2, 'Inactive') ON CONFLIC
 
 INSERT INTO "user" (id, email, password, provider, first_name, last_name, full_name, role_id, status_id, is_onboarded, subscription_tier, max_recipients_quota)
 VALUES
-  (1, 'tu.user@giftmatch.vn', '$2b$10$vmNoQWbw6dsML9YI5cvfUe7JhPkCsNiQmxSR2N93jWPuFsD2t4VDO', 'email', 'Tú', 'Dương Văn', 'Dương Văn Tú', 2, 1, true, 'FREE', 3),
-  (2, 'admin@giftmatch.vn', '$2b$10$vmNoQWbw6dsML9YI5cvfUe7JhPkCsNiQmxSR2N93jWPuFsD2t4VDO', 'email', 'Phong', 'Admin', 'Admin Phong', 1, 1, true, 'PRO', 100)
+  (1, 'tu.user@giftmatch.vn', '$2b$10$kfdMCXhOFh560yv2jzyr.uJf0ogMJdDMrjuQ3XyWB3B7ZEP7FuD9K', 'email', 'Tú', 'Dương Văn', 'Dương Văn Tú', 2, 1, true, 'FREE', 3),
+  (2, 'admin@giftmatch.vn', '$2b$10$kfdMCXhOFh560yv2jzyr.uJf0ogMJdDMrjuQ3XyWB3B7ZEP7FuD9K', 'email', 'Phong', 'Admin', 'Admin Phong', 1, 1, true, 'PRO', 100)
 ON CONFLICT (id) DO UPDATE SET password = EXCLUDED.password;
 SELECT setval(pg_get_serial_sequence('"user"', 'id'), GREATEST((SELECT MAX(id) FROM "user"), 2));
 
