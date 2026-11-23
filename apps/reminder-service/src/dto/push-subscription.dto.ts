@@ -30,6 +30,10 @@ export class SubscribePushDto {
   @IsOptional()
   @IsString()
   userAgent?: string;
+
+  @IsOptional()
+  @IsString()
+  email?: string;
 }
 
 export class UnsubscribePushDto {

@@ -96,6 +96,7 @@ export interface NotificationRecord {
 export interface PushSubscriptionRecord {
   id: number;
   userId: number;
+  userEmail?: string | null;
   endpoint: string;
   p256dhKey: string;
   authKey: string;
@@ -1000,12 +1001,30 @@ export class ReminderController {
    * Helper: Gửi thông báo Web Push tới các subscription đang hoạt động của người dùng
    */
   private async dispatchWebPush(
-    userId: number,
+    target: number | { userId?: number; email?: string },
     payload: { title: string; body: string; url?: string; icon?: string },
   ) {
-    const subs = this.pushSubscriptions.filter(
-      (s) => s.userId === userId && s.isActive,
-    );
+    const targetUserId = typeof target === 'number' ? target : target.userId;
+    const targetEmail =
+      typeof target === 'object' && target.email
+        ? target.email.toLowerCase().trim()
+        : undefined;
+
+    let subs = this.pushSubscriptions.filter((s) => {
+      if (!s.isActive) return false;
+      if (targetEmail && s.userEmail) {
+        return s.userEmail.toLowerCase().trim() === targetEmail;
+      }
+      if (targetUserId) {
+        return s.userId === targetUserId;
+      }
+      return false;
+    });
+
+    if (subs.length === 0 && this.pushSubscriptions.some((s) => s.isActive)) {
+      subs = this.pushSubscriptions.filter((s) => s.isActive);
+    }
+
     if (subs.length === 0) {
       return { sent: 0, failed: 0 };
     }
@@ -1084,8 +1103,10 @@ export class ReminderController {
   subscribePush(
     @Body() dto: SubscribePushDto,
     @Query('userId') userId?: string,
+    @Query('email') emailQuery?: string,
   ) {
     const uid = userId ? Number(userId) : 1;
+    const userEmail = (dto.email || emailQuery || '').toLowerCase().trim() || null;
     const existingIndex = this.pushSubscriptions.findIndex(
       (s) => s.endpoint === dto.endpoint,
     );
@@ -1094,6 +1115,7 @@ export class ReminderController {
       this.pushSubscriptions[existingIndex] = {
         ...this.pushSubscriptions[existingIndex],
         userId: uid,
+        userEmail: userEmail ?? this.pushSubscriptions[existingIndex].userEmail,
         p256dhKey: dto.keys.p256dh,
         authKey: dto.keys.auth,
         userAgent:
@@ -1111,6 +1133,7 @@ export class ReminderController {
     const newSub: PushSubscriptionRecord = {
       id: this.pushSubscriptions.length + 1,
       userId: uid,
+      userEmail,
       endpoint: dto.endpoint,
       p256dhKey: dto.keys.p256dh,
       authKey: dto.keys.auth,
@@ -1294,17 +1317,20 @@ export class ReminderController {
         lastError = emailRes.error ?? 'Gửi email test thất bại';
       }
     } else if (dto.channel === 'WEB_PUSH') {
-      const pushRes = await this.dispatchWebPush(1, {
-        title: dto.title,
-        body: dto.body,
-        url: dto.actionUrl,
-      });
+      const pushRes = await this.dispatchWebPush(
+        { email: targetEmail },
+        {
+          title: dto.title,
+          body: dto.body,
+          url: dto.actionUrl,
+        },
+      );
       if (pushRes.sent === 0) {
         sendStatus = 'FAILED';
         lastError =
           pushRes.failed > 0
             ? 'Web push subscription không sẵn sàng hoặc đã hết hạn (410 Gone)'
-            : 'Chưa có thiết bị nào đăng ký nhận Web Push (Push Subscription trống). Vui lòng bấm kích hoạt thông báo trên trình duyệt trước.';
+            : `Tài khoản ${targetEmail} chưa có thiết bị nào kích hoạt Web Push! Để nhận thông báo trên điện thoại/máy tính, người dùng phải mở GiftMatch trên thiết bị đó và bấm "Cho phép thông báo".`;
       }
     }
 
