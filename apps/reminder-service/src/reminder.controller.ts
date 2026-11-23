@@ -1235,9 +1235,12 @@ export class ReminderController {
         body: notif.body,
         url: notif.actionUrl ?? undefined,
       });
-      if (pushRes.sent === 0 && pushRes.failed > 0) {
+      if (pushRes.sent === 0) {
         sendSuccess = false;
-        errorMessage = 'Web Push subscription hết hạn hoặc không phản hồi';
+        errorMessage =
+          pushRes.failed > 0
+            ? 'Web Push subscription hết hạn hoặc không phản hồi (410 Gone)'
+            : 'Chưa có thiết bị nào đăng ký nhận Web Push';
       }
     }
 
@@ -1296,9 +1299,12 @@ export class ReminderController {
         body: dto.body,
         url: dto.actionUrl,
       });
-      if (pushRes.sent === 0 && pushRes.failed > 0) {
+      if (pushRes.sent === 0) {
         sendStatus = 'FAILED';
-        lastError = 'Web push subscription không sẵn sàng';
+        lastError =
+          pushRes.failed > 0
+            ? 'Web push subscription không sẵn sàng hoặc đã hết hạn (410 Gone)'
+            : 'Chưa có thiết bị nào đăng ký nhận Web Push (Push Subscription trống). Vui lòng bấm kích hoạt thông báo trên trình duyệt trước.';
       }
     }
 
