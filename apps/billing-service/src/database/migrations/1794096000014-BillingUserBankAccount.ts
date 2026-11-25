@@ -86,8 +86,8 @@ export class BillingUserBankAccount1794096000014 implements MigrationInterface {
   public async down(queryRunner: QueryRunner): Promise<void> {
     await assertSafeToRollback(
       queryRunner,
+      'SELECT count(*) AS count FROM user_bank_account',
       'user_bank_account',
-      'BillingUserBankAccount1794096000014',
     );
     await queryRunner.query(
       `DROP INDEX IF EXISTS idx_user_bank_account_user_status`,

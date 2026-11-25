@@ -40,9 +40,14 @@ export class BillingJobsService implements OnModuleInit, OnApplicationShutdown {
   ) {}
 
   onModuleInit(): void {
-    const workersEnabled =
-      process.env.BILLING_BACKGROUND_WORKERS_ENABLED?.trim().toLowerCase() ===
-        'true' && process.env.NODE_ENV !== 'test';
+    const rawWorkerFlag =
+      process.env.BILLING_BACKGROUND_WORKERS_ENABLED?.trim().toLowerCase();
+    const isTestRuntime =
+      process.env.NODE_ENV === 'test' ||
+      process.env.JEST_WORKER_ID !== undefined;
+    const workersEnabled = !isTestRuntime
+      ? rawWorkerFlag !== 'false' && rawWorkerFlag !== '0'
+      : rawWorkerFlag === 'true';
 
     if (!workersEnabled) {
       return;
@@ -64,6 +69,15 @@ export class BillingJobsService implements OnModuleInit, OnApplicationShutdown {
         intervalMs: Math.max(
           10_000,
           Number(process.env.BILLING_RECONCILE_POLL_INTERVAL_MS ?? 60_000),
+        ),
+      },
+      {
+        jobName: 'PAYOUT_RECONCILIATION',
+        intervalMs: Math.max(
+          10_000,
+          Number(
+            process.env.BILLING_PAYOUT_RECONCILE_POLL_INTERVAL_MS ?? 60_000,
+          ),
         ),
       },
       {
@@ -420,6 +434,24 @@ export class BillingJobsService implements OnModuleInit, OnApplicationShutdown {
           allowExpirePastDeadline: false,
           sourceJob: 'PAYMENT_RECONCILIATION_JOB',
         });
+      }
+
+      case 'PAYOUT_RECONCILIATION': {
+        const res = await this.walletService.reconcilePendingTingeePayouts({
+          workerId: params.workerId,
+          batchSize: params.limit,
+          leaseDurationSeconds: params.leaseDurationSeconds,
+        });
+        return {
+          evaluatedAt: res.evaluatedAt,
+          configured: res.configured,
+          inquiredCount: res.inquiredCount,
+          settledPaidCount: res.settledPaidCount,
+          revertedApprovedCount: res.revertedApprovedCount,
+          stillProcessingCount: res.stillProcessingCount,
+          dispatchedApprovedCount: res.dispatchedApprovedCount,
+          errorCount: res.errorCount,
+        };
       }
 
       case 'STUCK_PENDING': {

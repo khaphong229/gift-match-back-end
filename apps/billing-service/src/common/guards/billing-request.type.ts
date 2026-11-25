@@ -1,4 +1,5 @@
 import type { Request } from 'express';
+import type { TingeeUrlValidationResponse } from '../../modules/tingee/tingee.types';
 
 /** Vai trò suy ra từ claim `role.id` trong JWT do user-service ký (RoleEnum: admin=1, user=2). */
 export type BillingRole = 'ADMIN' | 'USER';
@@ -28,7 +29,7 @@ export interface BillingServicePrincipal {
 
 export type BillingPrincipal = BillingUserPrincipal | BillingServicePrincipal;
 
-export type WebhookProvider = 'SEPAY' | 'PAYOS' | 'TINGEE' | 'LEGACY_MOCK';
+export type WebhookProvider = 'TINGEE' | 'LEGACY_MOCK';
 
 export interface VerifiedWebhookContext {
   provider: WebhookProvider;
@@ -51,4 +52,6 @@ export type BillingRequest = Request & {
   /** userId hiệu lực sau khi kiểm tra ownership (mặc định = principal.userId). */
   billingEffectiveUserId?: number;
   billingWebhook?: VerifiedWebhookContext;
+  /** Kết quả challenge xác thực URL webhook Tingee (`plainToken` + `encryptedToken` HMAC-SHA256). */
+  billingWebhookUrlValidation?: TingeeUrlValidationResponse;
 };

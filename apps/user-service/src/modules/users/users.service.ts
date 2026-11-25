@@ -106,9 +106,17 @@ export class UsersService {
       status = { id: Number(createUserDto.status.id) } as StatusEntity;
     }
 
+    const fullName =
+      createUserDto.fullName ??
+      ([createUserDto.firstName, createUserDto.lastName]
+        .filter(Boolean)
+        .join(' ') ||
+        null);
+
     const entity = this.usersRepository.create({
       firstName: createUserDto.firstName,
       lastName: createUserDto.lastName,
+      fullName,
       email,
       password,
       photo,
@@ -276,6 +284,22 @@ export class UsersService {
     }
     if (updateUserDto.lastName !== undefined) {
       entity.lastName = updateUserDto.lastName;
+    }
+    if (updateUserDto.fullName !== undefined) {
+      entity.fullName = updateUserDto.fullName;
+    } else if (
+      updateUserDto.firstName !== undefined ||
+      updateUserDto.lastName !== undefined
+    ) {
+      const first =
+        updateUserDto.firstName !== undefined
+          ? updateUserDto.firstName
+          : entity.firstName;
+      const last =
+        updateUserDto.lastName !== undefined
+          ? updateUserDto.lastName
+          : entity.lastName;
+      entity.fullName = [first, last].filter(Boolean).join(' ') || null;
     }
     if (updateUserDto.provider !== undefined) {
       entity.provider = updateUserDto.provider;

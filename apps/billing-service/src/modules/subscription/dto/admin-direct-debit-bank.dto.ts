@@ -2,6 +2,8 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
   Allow,
+  ArrayMaxSize,
+  ArrayMinSize,
   IsArray,
   IsBoolean,
   IsIn,
@@ -636,9 +638,22 @@ export class AdminSyncDirectDebitBanksDto {
 export class AdminDirectDebitBankAuditEntryDto {
   @ApiProperty({
     example: 'UPDATE',
-    enum: ['CREATE', 'UPDATE', 'SYNC_IMPORT', 'SYNC_UPDATE'],
+    enum: [
+      'CREATE',
+      'UPDATE',
+      'SYNC_IMPORT',
+      'SYNC_UPDATE',
+      'BULK_UPSERT',
+      'SOFT_DELETE',
+    ],
   })
-  action!: 'CREATE' | 'UPDATE' | 'SYNC_IMPORT' | 'SYNC_UPDATE';
+  action!:
+    | 'CREATE'
+    | 'UPDATE'
+    | 'SYNC_IMPORT'
+    | 'SYNC_UPDATE'
+    | 'BULK_UPSERT'
+    | 'SOFT_DELETE';
 
   @ApiPropertyOptional({ example: 1, nullable: true })
   fromVersion!: number | null;
@@ -725,6 +740,19 @@ export class AdminDirectDebitBankItemDto {
 
   @ApiProperty({ example: false })
   enabled!: boolean;
+
+  @ApiPropertyOptional({
+    example: true,
+    description:
+      'Cờ cho phép người dùng liên kết tài khoản rút xu về ngân hàng này',
+  })
+  supportsWithdrawal?: boolean;
+
+  @ApiPropertyOptional({
+    example: true,
+    description: 'Cờ cho phép liên kết uỷ quyền tự động gia hạn Direct Debit',
+  })
+  supportsAutoRenew?: boolean;
 
   @ApiProperty({ example: 10 })
   displayOrder!: number;
@@ -853,4 +881,404 @@ export class AdminSyncDirectDebitBanksResponseDto {
 
   @ApiProperty({ type: () => [AdminDirectDebitBankItemDto] })
   items!: AdminDirectDebitBankItemDto[];
+}
+
+// =============================================================================
+// UNIFIED ADMIN BANKS (`/api/v1/admin/banks` — Rút tiền + Tự động gia hạn)
+// =============================================================================
+
+export class AdminListBanksQueryDto {
+  @ApiPropertyOptional({
+    example: true,
+    description: 'Lọc theo trạng thái bật/tắt ngân hàng (enabled)',
+  })
+  @IsOptional()
+  @Transform(({ value }) => parseOptionalBoolean(value))
+  @IsBoolean()
+  enabled?: boolean;
+
+  @ApiPropertyOptional({
+    example: true,
+    description: 'Lọc theo cờ hỗ trợ rút tiền (supportsWithdrawal)',
+  })
+  @IsOptional()
+  @Transform(({ value }) => parseOptionalBoolean(value))
+  @IsBoolean()
+  supportsWithdrawal?: boolean;
+
+  @ApiPropertyOptional({
+    example: false,
+    description:
+      'Lọc theo cờ hỗ trợ tự động gia hạn Direct Debit (supportsAutoRenew)',
+  })
+  @IsOptional()
+  @Transform(({ value }) => parseOptionalBoolean(value))
+  @IsBoolean()
+  supportsAutoRenew?: boolean;
+
+  @ApiPropertyOptional({
+    example: false,
+    description: 'Bao gồm các ngân hàng đã soft-delete (mặc định false)',
+  })
+  @IsOptional()
+  @Transform(({ value }) => parseOptionalBoolean(value))
+  @IsBoolean()
+  includeDeleted?: boolean;
+
+  @ApiPropertyOptional({
+    example: 'VCB',
+    description:
+      'Tìm kiếm theo bankBin, bankCode, bankName, shortName hoặc note',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  search?: string;
+}
+
+export class AdminCreateBankDto {
+  @ApiProperty({
+    example: '970436',
+    type: String,
+    description:
+      'Mã BIN ngân hàng dạng chuỗi 6..12 chữ số (giữ nguyên chữ số 0 ở đầu, không chấp nhận kiểu number)',
+  })
+  @Allow()
+  bankBin!: unknown;
+
+  @ApiProperty({
+    example: 'VCB',
+    description: 'Mã viết tắt ngân hàng (1..40 ký tự)',
+  })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(40)
+  bankCode!: string;
+
+  @ApiProperty({
+    example: 'Ngân hàng TMCP Ngoại thương Việt Nam',
+    description: 'Tên đầy đủ của ngân hàng',
+  })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(150)
+  bankName!: string;
+
+  @ApiPropertyOptional({
+    example: 'Vietcombank',
+    nullable: true,
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  shortName?: string | null;
+
+  @ApiPropertyOptional({
+    example: 'https://cdn.tingee.vn/banks/vcb.png',
+    nullable: true,
+    description: 'URL logo ngân hàng qua HTTPS hợp lệ',
+  })
+  @IsOptional()
+  @Allow()
+  logoUrl?: string | null;
+
+  @ApiPropertyOptional({
+    example: true,
+    description:
+      'Cho phép người dùng rút tiền về ngân hàng này (mặc định true)',
+  })
+  @IsOptional()
+  @IsBoolean()
+  supportsWithdrawal?: boolean;
+
+  @ApiPropertyOptional({
+    example: false,
+    description:
+      'Cho phép liên kết Direct Debit tự động gia hạn (mặc định false; nếu bật kèm enabled=true thì bắt buộc có chứng nhận Direct Debit)',
+  })
+  @IsOptional()
+  @IsBoolean()
+  supportsAutoRenew?: boolean;
+
+  @ApiPropertyOptional({
+    example: true,
+    description:
+      'Bật/tắt ngân hàng (mặc định true cho ngân hàng chỉ rút tiền, false nếu supportsAutoRenew=true)',
+  })
+  @IsOptional()
+  @IsBoolean()
+  enabled?: boolean;
+
+  @ApiPropertyOptional({
+    example: 'TINGEE',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(30)
+  provider?: string;
+
+  @ApiPropertyOptional({
+    example: false,
+    description:
+      'Bằng chứng đối tác hỗ trợ Direct Debit (chỉ bắt buộc khi enabled=true & supportsAutoRenew=true)',
+  })
+  @IsOptional()
+  @IsBoolean()
+  providerSupported?: boolean;
+
+  @ApiPropertyOptional({
+    example: '2026-11-10T08:00:00.000Z',
+    nullable: true,
+  })
+  @IsOptional()
+  @Allow()
+  verifiedAt?: string | null;
+
+  @ApiPropertyOptional({
+    example: 'tingee-merchant-onboarding',
+    nullable: true,
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  verifiedBy?: string | null;
+
+  @ApiPropertyOptional({
+    example: 'MANUAL_DRAFT',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  source?: string;
+
+  @ApiPropertyOptional({
+    example: 10,
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(10000)
+  displayOrder?: number;
+
+  @ApiPropertyOptional({
+    example: 'Ngân hàng hỗ trợ rút tiền chi hộ VietQR/Napas247',
+    nullable: true,
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  note?: string | null;
+
+  @ApiPropertyOptional({
+    enum: DIRECT_DEBIT_EXISTING_MANDATE_POLICIES,
+    example: 'PAUSE_RENEWAL_NOTIFY_USER',
+  })
+  @IsOptional()
+  @IsString()
+  @IsIn(DIRECT_DEBIT_EXISTING_MANDATE_POLICIES)
+  existingMandatePolicy?: DirectDebitExistingMandatePolicy;
+}
+
+export class AdminUpdateBankDto {
+  @ApiPropertyOptional({
+    example: 1,
+    description:
+      'Phiên bản hiện tại của bản ghi để kiểm tra khoá lạc quan (tuỳ chọn; nếu truyền lệch sẽ trả 409 SUPPORTED_BANK_VERSION_CONFLICT)',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  expectedVersion?: number;
+
+  @ApiPropertyOptional({
+    example: 1,
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  version?: number;
+
+  @ApiPropertyOptional({
+    description: 'Không được phép đổi bankBin của ngân hàng đã tạo',
+  })
+  @IsOptional()
+  @Allow()
+  bankBin?: unknown;
+
+  @ApiPropertyOptional({ example: 'VCB' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  bankCode?: string;
+
+  @ApiPropertyOptional({ example: 'Ngân hàng TMCP Ngoại thương Việt Nam' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(150)
+  bankName?: string;
+
+  @ApiPropertyOptional({ example: 'Vietcombank', nullable: true })
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  shortName?: string | null;
+
+  @ApiPropertyOptional({
+    example: 'https://cdn.tingee.vn/banks/vcb.png',
+    nullable: true,
+  })
+  @IsOptional()
+  @Allow()
+  logoUrl?: string | null;
+
+  @ApiPropertyOptional({ example: true })
+  @IsOptional()
+  @IsBoolean()
+  supportsWithdrawal?: boolean;
+
+  @ApiPropertyOptional({ example: false })
+  @IsOptional()
+  @IsBoolean()
+  supportsAutoRenew?: boolean;
+
+  @ApiPropertyOptional({ example: true })
+  @IsOptional()
+  @IsBoolean()
+  enabled?: boolean;
+
+  @ApiPropertyOptional({ example: false })
+  @IsOptional()
+  @IsBoolean()
+  providerSupported?: boolean;
+
+  @ApiPropertyOptional({ example: '2026-11-10T08:00:00.000Z', nullable: true })
+  @IsOptional()
+  @Allow()
+  verifiedAt?: string | null;
+
+  @ApiPropertyOptional({ example: 'tingee-cert-2026', nullable: true })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  verifiedBy?: string | null;
+
+  @ApiPropertyOptional({ example: 'MANUAL_DRAFT' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  source?: string;
+
+  @ApiPropertyOptional({ example: 10 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(10000)
+  displayOrder?: number;
+
+  @ApiPropertyOptional({
+    example: 'Cập nhật cấu hình ngân hàng',
+    nullable: true,
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  note?: string | null;
+
+  @ApiPropertyOptional({
+    enum: DIRECT_DEBIT_EXISTING_MANDATE_POLICIES,
+    example: 'PAUSE_RENEWAL_NOTIFY_USER',
+  })
+  @IsOptional()
+  @IsString()
+  @IsIn(DIRECT_DEBIT_EXISTING_MANDATE_POLICIES)
+  existingMandatePolicy?: DirectDebitExistingMandatePolicy;
+}
+
+export class AdminBulkUpsertBanksDto {
+  @ApiProperty({
+    type: () => [AdminCreateBankDto],
+    description:
+      'Danh sách ngân hàng cần thêm mới hoặc cập nhật hàng loạt theo bankBin (1..200 mục)',
+  })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => AdminCreateBankDto)
+  banks!: AdminCreateBankDto[];
+}
+
+export class AdminBankItemDto extends AdminDirectDebitBankItemDto {
+  @ApiProperty({ example: true })
+  declare supportsWithdrawal: boolean;
+
+  @ApiProperty({ example: false })
+  declare supportsAutoRenew: boolean;
+
+  @ApiPropertyOptional({ example: null, nullable: true })
+  deletedAt!: string | null;
+}
+
+export class AdminBankListResponseDto {
+  @ApiProperty({ type: () => [AdminBankItemDto] })
+  items!: AdminBankItemDto[];
+
+  @ApiProperty({ example: 2 })
+  total!: number;
+
+  @ApiProperty({ example: 2 })
+  enabledCount!: number;
+
+  @ApiProperty({ example: 2 })
+  withdrawalEnabledCount!: number;
+
+  @ApiProperty({ example: 1 })
+  autoRenewEnabledCount!: number;
+}
+
+export class AdminBulkUpsertBanksResponseDto {
+  @ApiProperty({ example: 2 })
+  totalProcessed!: number;
+
+  @ApiProperty({ example: 1 })
+  createdCount!: number;
+
+  @ApiProperty({ example: 1 })
+  updatedCount!: number;
+
+  @ApiProperty({ type: () => [AdminBankItemDto] })
+  items!: AdminBankItemDto[];
+}
+
+export class AdminDeleteBankResponseDto {
+  @ApiProperty({ example: 1 })
+  id!: number;
+
+  @ApiProperty({ example: '970436' })
+  bankBin!: string;
+
+  @ApiProperty({ example: 'VCB' })
+  bankCode!: string;
+
+  @ApiProperty({
+    enum: ['HARD_DELETED', 'SOFT_DELETED'],
+    example: 'SOFT_DELETED',
+  })
+  deletionMode!: 'HARD_DELETED' | 'SOFT_DELETED';
+
+  @ApiProperty({ example: 1 })
+  linkedMandateCount!: number;
+
+  @ApiProperty({ example: 2 })
+  linkedUserBankAccountCount!: number;
+
+  @ApiProperty({ example: 0 })
+  linkedWithdrawalCount!: number;
+
+  @ApiPropertyOptional({ example: '2026-11-14T10:00:00.000Z', nullable: true })
+  deletedAt!: string | null;
 }

@@ -16,7 +16,7 @@ import {
 } from './billing-test-app';
 
 // Full suite chạy song song/cold ts-jest có thể vượt mặc định 5s.
-jest.setTimeout(30000);
+jest.setTimeout(120000);
 
 const EXPECTED_ROUTES = [
   'GET /health',
@@ -43,16 +43,23 @@ const EXPECTED_ROUTES = [
   'GET /api/v1/admin/payments/:paymentId',
   'GET /api/v1/admin/subscriptions',
   'GET /api/v1/admin/referrals',
+  'GET /api/v1/admin/wallets',
   'GET /api/v1/admin/wallet/ledger',
   'GET /api/v1/admin/subscription-plans',
   'POST /api/v1/admin/subscription-plans',
   'PATCH /api/v1/admin/subscription-plans/:id',
+  'GET /api/v1/admin/banks',
+  'POST /api/v1/admin/banks',
+  'POST /api/v1/admin/banks/bulk',
+  'PATCH /api/v1/admin/banks/:id',
+  'DELETE /api/v1/admin/banks/:id',
   'GET /api/v1/admin/direct-debit/banks',
   'POST /api/v1/admin/direct-debit/banks',
   'PATCH /api/v1/admin/direct-debit/banks/:id',
   'POST /api/v1/admin/direct-debit/banks/sync',
   'POST /api/v1/payments/tingee/gateway-webhook',
   'POST /api/v1/payments/tingee/direct-debit-webhook',
+  'POST /api/v1/payments/tingee/payout-webhook',
   'POST /api/v1/payments/webhook',
   'GET /api/v1/wallet',
   'GET /api/v1/wallet/ledger',
@@ -65,8 +72,10 @@ const EXPECTED_ROUTES = [
   'POST /api/v1/wallet/product-views/start',
   'POST /api/v1/wallet/product-views/:sessionId/complete',
   'GET /api/v1/admin/reward-videos',
+  'POST /api/v1/admin/reward-videos/upload',
   'POST /api/v1/admin/reward-videos',
   'PATCH /api/v1/admin/reward-videos/:videoId',
+  'DELETE /api/v1/admin/reward-videos/:videoId',
   'GET /api/v1/admin/video-reward-settings',
   'PUT /api/v1/admin/video-reward-settings',
   'GET /api/v1/admin/coin-settings',
@@ -90,6 +99,7 @@ const EXPECTED_ROUTES = [
   'GET /api/v1/wallet/video-rewards/status',
   'GET /api/v1/wallet/conversion-rate',
   'POST /api/v1/wallet/conversion/quote',
+  'GET /api/v1/wallet/bank-accounts/supported-banks',
   'GET /api/v1/wallet/bank-accounts',
   'POST /api/v1/wallet/bank-accounts',
   'DELETE /api/v1/wallet/bank-accounts/:id',
@@ -104,8 +114,10 @@ const EXPECTED_ROUTES = [
   'POST /api/v1/admin/withdrawals/:id/start-payout',
   'POST /api/v1/admin/withdrawals/:id/mark-paid',
   'GET /api/v1/admin/vouchers',
+  'GET /api/v1/admin/vouchers/:id',
   'POST /api/v1/admin/vouchers',
   'PATCH /api/v1/admin/vouchers/:id',
+  'DELETE /api/v1/admin/vouchers/:id',
   'POST /api/v1/admin/vouchers/:id/codes/import',
   'GET /api/v1/admin/voucher-redemptions',
   'GET /api/v1/vouchers',
@@ -237,10 +249,10 @@ describe('Billing contract regression (modular controllers)', () => {
         userId: 7,
         planCode: 'PLUS_MONTHLY',
         amount: 49000,
-        provider: 'SEPAY',
+        provider: 'TINGEE',
         status: 'PENDING',
         qrCodeUrl:
-          'https://img.vietqr.io/image/MB-0987654321-compact2.png?amount=49000&addInfo=<orderCode>',
+          'https://uat-qr.tingee.vn/vietqr/<orderCode>.png?amount=49000&content=GIFTMATCH%20PLUS%20MONTHLY%20<orderCode>',
         createdAt: '<iso-timestamp>',
       });
       expect(byName['checkout invalid plan'].body).toMatchObject({
@@ -249,15 +261,23 @@ describe('Billing contract regression (modular controllers)', () => {
       expect(byName['checkout PLUS again'].body).toMatchObject({
         errorCode: 'PLAN_ALREADY_ACTIVE',
       });
-      expect(byName['webhook paid'].body).toEqual({
+      expect(byName['webhook paid'].body).toMatchObject({
+        code: '00',
+        status: 'PROCESSED',
         orderCode: '<orderCode>',
         userId: 7,
+        providerTxId: 'FT-1',
         subscriptionStatus: 'PAID',
         expiresAt: '<iso-timestamp>',
+        idempotentReplay: false,
       });
-      expect(byName['webhook replay'].body).toEqual({
+      expect(byName['webhook replay'].body).toMatchObject({
+        code: '02',
         status: 'ALREADY_PROCESSED_IDEMPOTENT',
+        orderCode: '<orderCode>',
         providerTxId: 'FT-1',
+        subscriptionStatus: 'PAID',
+        idempotentReplay: true,
       });
       expect(byName['webhook unknown order'].body).toMatchObject({
         errorCode: 'ORDER_CODE_NOT_FOUND',

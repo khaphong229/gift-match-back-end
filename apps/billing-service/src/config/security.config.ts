@@ -11,6 +11,8 @@ import {
   resolveNodeEnv,
 } from '../common/utils/env.util';
 import { SecurityConfig, ServiceTokenConfig } from './security-config.type';
+import { TingeeSecret } from './tingee-config.type';
+import { TINGEE_SECRET_MIN_LENGTH } from './tingee.config';
 
 export const JWT_SECRET_MIN_LENGTH = 32;
 export const SERVICE_TOKEN_MIN_LENGTH = 32;
@@ -22,15 +24,15 @@ export const KNOWN_CALLER_SERVICES: readonly string[] = [
   'catalog-service',
   'matching-service',
   'reminder-service',
+  'billing-service',
 ];
 
 /**
- * [ĐỀ XUẤT] Cửa sổ 24h: timestamp của SePay/PayOS là thời điểm GIAO DỊCH (không phải lúc gửi),
- * provider có thể gửi trễ/retry => cửa sổ quá ngắn sẽ từ chối callback hợp lệ. Cấu hình được qua env.
+ * Cửa sổ thời gian mặc định cho webhook Tingee (cấu hình được qua env).
  */
 export const WEBHOOK_DEFAULTS = {
   maxBodyBytes: 64 * 1024,
-  maxAgeSeconds: 86400,
+  maxAgeSeconds: 300,
   maxFutureSkewSeconds: 300,
 } as const;
 
@@ -60,23 +62,40 @@ export function sha256Digest(value: string): Buffer {
 
 /**
  * BILLING_INTERNAL_SERVICE_TOKENS="matching-service:<token>,user-service:<token>"
+ * Ngoài production (local/dev/test), nếu khai báo 1 token đơn không có tiền tố "<service>:"
+ * thì hệ thống ghi cảnh báo và ánh xạ dùng chung cho các caller nội bộ hợp lệ;
+ * ở production bắt buộc tách riêng định dạng <service>:<token>.
  */
 function parseServiceTokens(
   env: EnvSource,
   isProduction: boolean,
   issues: string[],
+  logger: Logger,
 ): ServiceTokenConfig[] {
   const raw = readEnvSecret(env, 'BILLING_INTERNAL_SERVICE_TOKENS');
   if (raw === undefined) {
     return [];
   }
+  const entries = raw
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== '');
+  if (entries.length === 0) {
+    return [];
+  }
+  if (!isProduction && entries.length === 1 && !entries[0].includes(':')) {
+    const sharedDigest = sha256Digest(entries[0]);
+    logger.warn(
+      'BILLING_INTERNAL_SERVICE_TOKENS đang khai báo dạng token đơn không có tiền tố <service>:<token> — chỉ chấp nhận cho local/dev; production bắt buộc tách riêng từng service.',
+    );
+    return KNOWN_CALLER_SERVICES.map((serviceName) => ({
+      serviceName,
+      tokenDigest: sharedDigest,
+    }));
+  }
   const result: ServiceTokenConfig[] = [];
   const seen = new Set<string>();
-  for (const entry of raw.split(',')) {
-    const trimmed = entry.trim();
-    if (trimmed === '') {
-      continue;
-    }
+  for (const trimmed of entries) {
     const separator = trimmed.indexOf(':');
     const serviceName = separator > 0 ? trimmed.slice(0, separator) : '';
     const token = separator > 0 ? trimmed.slice(separator + 1) : '';
@@ -163,7 +182,7 @@ export function buildSecurityConfig(env: EnvSource): SecurityConfig {
     }
   }
 
-  const serviceTokens = parseServiceTokens(env, isProduction, issues);
+  const serviceTokens = parseServiceTokens(env, isProduction, issues, logger);
 
   const allowLegacyUnauthenticatedServiceCalls =
     parseEnvBoolean(
@@ -177,28 +196,45 @@ export function buildSecurityConfig(env: EnvSource): SecurityConfig {
     );
   }
 
-  const sepayApiKey = readEnvSecret(env, 'SEPAY_WEBHOOK_API_KEY');
-  const payosChecksumKey = readEnvSecret(env, 'PAYOS_CHECKSUM_KEY') ?? null;
-  for (const [key, value] of [
-    ['SEPAY_WEBHOOK_API_KEY', sepayApiKey],
-    ['PAYOS_CHECKSUM_KEY', payosChecksumKey ?? undefined],
-  ] as const) {
-    if (
-      value !== undefined &&
-      isProduction &&
-      isWeakSecret(value, WEBHOOK_SECRET_MIN_LENGTH)
-    ) {
-      issues.push(
-        `${key} quá yếu cho production (tối thiểu ${WEBHOOK_SECRET_MIN_LENGTH} ký tự)`,
-      );
-    }
-  }
-
   const allowLegacyMockWebhook =
     parseEnvBoolean(env, 'BILLING_ALLOW_LEGACY_MOCK_WEBHOOK', issues) ?? false;
   if (isProduction && allowLegacyMockWebhook) {
     issues.push('BILLING_ALLOW_LEGACY_MOCK_WEBHOOK=true bị cấm ở production');
   }
+
+  const tingeeWebhookClientId =
+    readEnvString(env, 'TINGEE_WEBHOOK_CLIENT_ID') ??
+    readEnvString(env, 'TINGEE_CLIENT_ID') ??
+    null;
+  const rawTingeeWebhookSecret =
+    readEnvSecret(env, 'TINGEE_WEBHOOK_SECRET_TOKEN') ??
+    readEnvSecret(env, 'TINGEE_SECRET_TOKEN') ??
+    null;
+  if (
+    rawTingeeWebhookSecret !== null &&
+    rawTingeeWebhookSecret.length < TINGEE_SECRET_MIN_LENGTH
+  ) {
+    issues.push(
+      `TINGEE_WEBHOOK_SECRET_TOKEN quá ngắn (tối thiểu ${TINGEE_SECRET_MIN_LENGTH} ký tự)`,
+    );
+  }
+
+  const tingeeWebhookVerifyClientId =
+    readEnvString(env, 'TINGEE_WEBHOOK_VERIFY_CLIENT_ID') ?? null;
+  const explicitTingeeWebhookVerifySecret =
+    readEnvSecret(env, 'TINGEE_WEBHOOK_VERIFY_SECRET_TOKEN') ??
+    readEnvSecret(env, 'TINGEE_WEBHOOK_VERIFY_SECRET') ??
+    null;
+  if (
+    explicitTingeeWebhookVerifySecret !== null &&
+    explicitTingeeWebhookVerifySecret.length < TINGEE_SECRET_MIN_LENGTH
+  ) {
+    issues.push(
+      `TINGEE_WEBHOOK_VERIFY_SECRET_TOKEN quá ngắn (tối thiểu ${TINGEE_SECRET_MIN_LENGTH} ký tự)`,
+    );
+  }
+  const rawTingeeWebhookVerifySecret =
+    explicitTingeeWebhookVerifySecret ?? rawTingeeWebhookSecret;
 
   const maxBodyBytes =
     parseEnvInteger(env, 'BILLING_WEBHOOK_MAX_BODY_BYTES', issues) ??
@@ -252,12 +288,19 @@ export function buildSecurityConfig(env: EnvSource): SecurityConfig {
     serviceTokens,
     allowLegacyUnauthenticatedServiceCalls,
     webhook: {
-      sepayApiKeyDigest:
-        sepayApiKey === undefined ? null : sha256Digest(sepayApiKey),
-      payosChecksumKey,
       maxBodyBytes,
       maxAgeSeconds,
       maxFutureSkewSeconds,
+      tingeeWebhookClientId,
+      tingeeWebhookSecretToken:
+        rawTingeeWebhookSecret === null
+          ? null
+          : new TingeeSecret(rawTingeeWebhookSecret),
+      tingeeWebhookVerifyClientId,
+      tingeeWebhookVerifySecretToken:
+        rawTingeeWebhookVerifySecret === null
+          ? null
+          : new TingeeSecret(rawTingeeWebhookVerifySecret),
       allowLegacyMockWebhook,
     },
     returnUrlAllowedHosts,

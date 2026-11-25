@@ -21,6 +21,8 @@ import {
   resolveAuthJwtSecret,
 } from '@app/common';
 
+type GatewayRequest = Request & { rawBody?: Buffer | string };
+
 interface RouteTarget {
   prefix: string;
   rewritePrefix?: string;
@@ -51,10 +53,10 @@ const SAFE_PASSTHROUGH_HEADERS = [
 ] as const;
 
 const WEBHOOK_PASSTHROUGH_HEADERS = [
+  'webhook-type',
   'x-signature',
   'x-request-timestamp',
   'x-client-id',
-  'x-legacy-mock-webhook',
 ] as const;
 
 function parseCanonicalGatewayUrl(originalUrl: string): {
@@ -146,7 +148,7 @@ export class GatewayController {
   >();
 
   private readonly routeTable: RouteTarget[] = [
-    // Admin routes (Yêu cầu JWT Admin — Đặt trước các tiền tố ngắn hơn)
+    // Tiền tố quản trị cụ thể đặt trước fallback /api/v1/admin
     {
       prefix: '/api/v1/admin/products',
       serviceName: 'catalog-service',
@@ -237,134 +239,14 @@ export class GatewayController {
       requiresAdmin: true,
     },
     {
-      prefix: '/api/v1/admin/billing',
+      prefix: '/api/v1/admin',
       serviceName: 'billing-service',
       baseUrlEnv: 'BILLING_SERVICE_URL',
       defaultBaseUrl: 'http://localhost:3005',
       requiresJwt: true,
       requiresAdmin: true,
     },
-    {
-      prefix: '/api/v1/admin/payments',
-      serviceName: 'billing-service',
-      baseUrlEnv: 'BILLING_SERVICE_URL',
-      defaultBaseUrl: 'http://localhost:3005',
-      requiresJwt: true,
-      requiresAdmin: true,
-    },
-    {
-      prefix: '/api/v1/admin/subscriptions',
-      serviceName: 'billing-service',
-      baseUrlEnv: 'BILLING_SERVICE_URL',
-      defaultBaseUrl: 'http://localhost:3005',
-      requiresJwt: true,
-      requiresAdmin: true,
-    },
-    {
-      prefix: '/api/v1/admin/subscription-plans',
-      serviceName: 'billing-service',
-      baseUrlEnv: 'BILLING_SERVICE_URL',
-      defaultBaseUrl: 'http://localhost:3005',
-      requiresJwt: true,
-      requiresAdmin: true,
-    },
-    {
-      prefix: '/api/v1/admin/direct-debit',
-      serviceName: 'billing-service',
-      baseUrlEnv: 'BILLING_SERVICE_URL',
-      defaultBaseUrl: 'http://localhost:3005',
-      requiresJwt: true,
-      requiresAdmin: true,
-    },
-    {
-      prefix: '/api/v1/admin/referrals',
-      serviceName: 'billing-service',
-      baseUrlEnv: 'BILLING_SERVICE_URL',
-      defaultBaseUrl: 'http://localhost:3005',
-      requiresJwt: true,
-      requiresAdmin: true,
-    },
-    {
-      prefix: '/api/v1/admin/wallet',
-      serviceName: 'billing-service',
-      baseUrlEnv: 'BILLING_SERVICE_URL',
-      defaultBaseUrl: 'http://localhost:3005',
-      requiresJwt: true,
-      requiresAdmin: true,
-    },
-    {
-      prefix: '/api/v1/admin/lucky-spin',
-      serviceName: 'billing-service',
-      baseUrlEnv: 'BILLING_SERVICE_URL',
-      defaultBaseUrl: 'http://localhost:3005',
-      requiresJwt: true,
-      requiresAdmin: true,
-    },
-    {
-      prefix: '/api/v1/admin/coin-settings',
-      serviceName: 'billing-service',
-      baseUrlEnv: 'BILLING_SERVICE_URL',
-      defaultBaseUrl: 'http://localhost:3005',
-      requiresJwt: true,
-      requiresAdmin: true,
-    },
-    {
-      prefix: '/api/v1/admin/coin-conversion-rules',
-      serviceName: 'billing-service',
-      baseUrlEnv: 'BILLING_SERVICE_URL',
-      defaultBaseUrl: 'http://localhost:3005',
-      requiresJwt: true,
-      requiresAdmin: true,
-    },
-    {
-      prefix: '/api/v1/admin/withdrawal-settings',
-      serviceName: 'billing-service',
-      baseUrlEnv: 'BILLING_SERVICE_URL',
-      defaultBaseUrl: 'http://localhost:3005',
-      requiresJwt: true,
-      requiresAdmin: true,
-    },
-    {
-      prefix: '/api/v1/admin/withdrawals',
-      serviceName: 'billing-service',
-      baseUrlEnv: 'BILLING_SERVICE_URL',
-      defaultBaseUrl: 'http://localhost:3005',
-      requiresJwt: true,
-      requiresAdmin: true,
-    },
-    {
-      prefix: '/api/v1/admin/reward-videos',
-      serviceName: 'billing-service',
-      baseUrlEnv: 'BILLING_SERVICE_URL',
-      defaultBaseUrl: 'http://localhost:3005',
-      requiresJwt: true,
-      requiresAdmin: true,
-    },
-    {
-      prefix: '/api/v1/admin/video-reward-settings',
-      serviceName: 'billing-service',
-      baseUrlEnv: 'BILLING_SERVICE_URL',
-      defaultBaseUrl: 'http://localhost:3005',
-      requiresJwt: true,
-      requiresAdmin: true,
-    },
-    {
-      prefix: '/api/v1/admin/voucher-redemptions',
-      serviceName: 'billing-service',
-      baseUrlEnv: 'BILLING_SERVICE_URL',
-      defaultBaseUrl: 'http://localhost:3005',
-      requiresJwt: true,
-      requiresAdmin: true,
-    },
-    {
-      prefix: '/api/v1/admin/vouchers',
-      serviceName: 'billing-service',
-      baseUrlEnv: 'BILLING_SERVICE_URL',
-      defaultBaseUrl: 'http://localhost:3005',
-      requiresJwt: true,
-      requiresAdmin: true,
-    },
-    // Public / User routes
+    // Route người dùng & công khai
     {
       prefix: '/api/v1/auth',
       serviceName: 'user-service',
@@ -458,14 +340,14 @@ export class GatewayController {
       requiresJwt: false,
     },
     {
-      prefix: '/api/v1/referrals',
+      prefix: '/api/v1/videos',
       serviceName: 'billing-service',
       baseUrlEnv: 'BILLING_SERVICE_URL',
       defaultBaseUrl: 'http://localhost:3005',
       requiresJwt: false,
     },
     {
-      prefix: '/api/v1/videos',
+      prefix: '/api/v1/referrals',
       serviceName: 'billing-service',
       baseUrlEnv: 'BILLING_SERVICE_URL',
       defaultBaseUrl: 'http://localhost:3005',
@@ -566,8 +448,7 @@ export class GatewayController {
     summary:
       'Reverse Proxy chuyển tiếp mọi request /api/v1/* tới đúng Microservice đích',
   })
-  async proxyRequest(@Req() req: Request, @Res() res: Response) {
-    // 1. Chính sách Rate Limit & chuẩn hóa đường dẫn chống Path Traversal (%2e%2e / ..)
+  async proxyRequest(@Req() req: GatewayRequest, @Res() res: Response) {
     this.enforceRateLimitPolicy(req.ip ?? 'unknown');
 
     const { fullPath, search } = parseCanonicalGatewayUrl(req.originalUrl);
@@ -614,7 +495,7 @@ export class GatewayController {
       requiresAdmin ||
       process.env.GATEWAY_ENFORCE_JWT === 'true';
 
-    // 2. Chính sách xác thực JWT, phân quyền Admin & chuyển tiếp header an toàn
+    // Luôn dựng mới forwardHeaders từ whitelist, loại bỏ mọi header danh tính giả mạo từ client
     const forwardHeaders: Record<string, string> = {};
     const userAgent = resolveClientHeader(req.headers['user-agent']);
     if (userAgent) {
@@ -632,15 +513,17 @@ export class GatewayController {
       }
     }
 
-    const isPaymentRoute =
-      fullPath === '/api/v1/payments' ||
-      fullPath.startsWith('/api/v1/payments/');
-    const isPaymentWebhookRoute =
+    const isWebhookRoute =
       fullPath === '/api/v1/payments/webhook' ||
       fullPath.startsWith('/api/v1/payments/webhook/') ||
-      fullPath === '/api/v1/payments/tingee/gateway-webhook' ||
-      fullPath.startsWith('/api/v1/payments/tingee/gateway-webhook/');
-    if (isPaymentRoute) {
+      fullPath.startsWith('/api/v1/payments/tingee/') ||
+      fullPath.startsWith('/api/v1/wallet/tingee/');
+    const allowWebhookHeaders =
+      isWebhookRoute ||
+      fullPath === '/api/v1/payments' ||
+      fullPath.startsWith('/api/v1/payments/');
+
+    if (allowWebhookHeaders) {
       for (const headerName of WEBHOOK_PASSTHROUGH_HEADERS) {
         const value = resolveClientHeader(req.headers[headerName]);
         if (value) {
@@ -654,7 +537,7 @@ export class GatewayController {
     const authHeader = resolveClientHeader(req.headers.authorization);
     let verifiedPayload: Record<string, unknown> | null = null;
 
-    if (isAuthRefreshRoute || isPaymentWebhookRoute) {
+    if (isAuthRefreshRoute || isWebhookRoute) {
       if (authHeader) {
         forwardHeaders['authorization'] = authHeader;
       }
@@ -722,7 +605,6 @@ export class GatewayController {
       return;
     }
 
-    // 3. Định tuyến sang Microservice đích thông qua ResilientHttpService
     const targetBaseUrl =
       process.env[matched.baseUrlEnv] ?? matched.defaultBaseUrl;
     const downstreamPath = matched.rewritePrefix
@@ -732,21 +614,24 @@ export class GatewayController {
 
     try {
       const hasBody = ['POST', 'PUT', 'PATCH'].includes(method);
-      const rawWebhookBuffer = isPaymentWebhookRoute
-        ? (req as Request & { rawBody?: Buffer }).rawBody
-        : undefined;
+      const rawWebhookBody =
+        hasBody &&
+        isWebhookRoute &&
+        (Buffer.isBuffer(req.rawBody) || typeof req.rawBody === 'string') &&
+        req.rawBody.length > 0
+          ? req.rawBody
+          : undefined;
 
       const result = await this.resilientHttp.request({
         serviceName: matched.serviceName,
         url: targetUrl,
         method,
-        body: hasBody && !rawWebhookBuffer ? req.body : undefined,
-        rawBody:
-          hasBody && rawWebhookBuffer && rawWebhookBuffer.length > 0
-            ? rawWebhookBuffer
-            : undefined,
+        body: hasBody && rawWebhookBody === undefined ? req.body : undefined,
+        rawBody: rawWebhookBody,
         headers: forwardHeaders,
-        timeoutMs: Number(process.env.HTTP_TIMEOUT_MS ?? 3000),
+        timeoutMs: targetUrl.includes('/ai/')
+          ? 10000
+          : Number(process.env.HTTP_TIMEOUT_MS ?? 3000),
         maxRetries: method === 'GET' ? 2 : 0,
       });
 

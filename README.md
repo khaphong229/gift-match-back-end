@@ -75,6 +75,11 @@ cd gift-match-back-end
 cp env-example-relational .env
 ```
 
+Các service dùng cổng riêng trong file mẫu (`GATEWAY_PORT`, `USER_SERVICE_PORT`,
+`CATALOG_SERVICE_PORT`, `MATCHING_SERVICE_PORT`, `REMINDER_SERVICE_PORT`,
+`BILLING_SERVICE_PORT`); không dùng chung `APP_PORT` để tránh nhiều service cùng
+chiếm cổng 3001.
+
 ### Bước 3: Chọn 1 trong 2 cách chạy dưới đây
 
 #### Cách A — Chạy toàn bộ hệ thống bằng 1 lệnh Docker (Dùng khi Demo bảo vệ hoặc test ghép nối cả nhóm)

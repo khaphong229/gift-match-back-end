@@ -1,4 +1,4 @@
-import { Controller, Get, Query } from '@nestjs/common';
+import { Controller, Get, Headers, Query } from '@nestjs/common';
 import {
   ApiOkResponse,
   ApiOperation,
@@ -20,10 +20,12 @@ import {
   AdminListReferralsQueryDto,
   AdminListSubscriptionsQueryDto,
   AdminListWalletLedgerQueryDto,
+  AdminListWalletsQueryDto,
   AdminPaymentListResponseDto,
   AdminReferralListResponseDto,
   AdminSubscriptionListResponseDto,
   AdminWalletLedgerListResponseDto,
+  AdminWalletListResponseDto,
 } from './dto/admin-billing-reporting.dto';
 
 @ApiTags(SWAGGER_TAG_SUBSCRIPTION)
@@ -135,7 +137,7 @@ export class AdminReferralsReportController {
   @Get()
   @ApiOperation({
     summary:
-      'M10: Danh sách bản ghi giới thiệu & thưởng Referral có phân trang, bộ lọc, tổng hợp số liệu và sắp xếp whitelist dành cho Admin',
+      'M10: Danh sách bản ghi giới thiệu & thưởng Referral có phân trang, bộ lọc, tổng hợp số liệu và làm giàu email/họ tên qua HTTP SVC-1 dành cho Admin',
   })
   @ApiOkResponse({ type: AdminReferralListResponseDto })
   @ApiResponse({
@@ -146,8 +148,32 @@ export class AdminReferralsReportController {
   @ApiResponse({ status: 403, description: 'FORBIDDEN_ROLE' })
   listReferrals(
     @Query() query: AdminListReferralsQueryDto,
+    @Headers('authorization') authorizationHeader?: string,
   ): Promise<AdminReferralListResponseDto> {
-    return this.reportingService.listAdminReferrals(query);
+    return this.reportingService.listAdminReferrals(query, authorizationHeader);
+  }
+}
+
+@ApiTags(SWAGGER_TAG_WALLET)
+@Controller({ path: 'admin/wallets', version: '1' })
+@AdminAuth()
+export class AdminWalletsReportController {
+  constructor(
+    private readonly reportingService: AdminBillingReportingService,
+  ) {}
+
+  @Get()
+  @ApiOperation({
+    summary:
+      'M10: Danh sách ví Gift Coin của người dùng kèm tổng xu hiện có, xu khả dụng, xu đang khóa, tổng xu đã kiếm và tổng xu đã tiêu dùng dành cho Admin (chỉ đọc Read-Only từ billing_db)',
+  })
+  @ApiOkResponse({ type: AdminWalletListResponseDto })
+  @ApiResponse({ status: 400, description: 'INVALID_SORT_OPTION' })
+  @ApiResponse({ status: 403, description: 'FORBIDDEN_ROLE' })
+  listWallets(
+    @Query() query: AdminListWalletsQueryDto,
+  ): Promise<AdminWalletListResponseDto> {
+    return this.reportingService.listAdminWallets(query);
   }
 }
 

@@ -12,6 +12,7 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateIf,
 } from 'class-validator';
 
 export const REWARD_VIDEO_STATUSES = [
@@ -257,6 +258,33 @@ export class CreateRewardVideoDto {
   @IsOptional()
   @IsIn(['DRAFT', 'PUBLISHED', 'PAUSED', 'UNPUBLISHED'])
   status?: 'DRAFT' | 'PUBLISHED' | 'PAUSED' | 'UNPUBLISHED';
+
+  @ApiPropertyOptional({
+    example: 15,
+    minimum: 1,
+    maximum: 100000,
+    nullable: true,
+    description:
+      'Số Gift Coin nhận được riêng cho video này khi xem hết 100% thời lượng (nếu bỏ trống sẽ fallback về coinPerView)',
+  })
+  @ValidateIf((_, value: unknown) => value !== undefined && value !== null)
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100000)
+  rewardCoin?: number | null;
+
+  @ApiPropertyOptional({
+    example: 'giftmatch/reward-videos/vid_01',
+    maxLength: 255,
+    nullable: true,
+    description:
+      'Cloudinary public_id của video đã tải lên để hỗ trợ xóa tài nguyên khi chưa phát sinh phiên xem',
+  })
+  @ValidateIf((_, value: unknown) => value !== undefined && value !== null)
+  @IsString()
+  @MaxLength(255)
+  cloudinaryPublicId?: string | null;
 }
 
 export class UpdateRewardVideoDto {
@@ -360,6 +388,32 @@ export class UpdateRewardVideoDto {
   status?: RewardVideoStatus;
 
   @ApiPropertyOptional({
+    example: 20,
+    minimum: 1,
+    maximum: 100000,
+    nullable: true,
+    description:
+      'Số Gift Coin nhận được riêng cho video này khi xem hết 100% thời lượng (truyền null để quay về mặc định coinPerView)',
+  })
+  @ValidateIf((_, value: unknown) => value !== undefined && value !== null)
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100000)
+  rewardCoin?: number | null;
+
+  @ApiPropertyOptional({
+    example: 'giftmatch/reward-videos/vid_01_v2',
+    maxLength: 255,
+    nullable: true,
+    description: 'Cloudinary public_id mới của video',
+  })
+  @ValidateIf((_, value: unknown) => value !== undefined && value !== null)
+  @IsString()
+  @MaxLength(255)
+  cloudinaryPublicId?: string | null;
+
+  @ApiPropertyOptional({
     example: 'Tạm dừng chiến dịch video để cập nhật nội dung',
     maxLength: 255,
     description: 'Lý do thay đổi phục vụ kiểm toán',
@@ -402,6 +456,20 @@ export class RewardVideoItemDto {
   @ApiProperty({ example: 0 })
   displayOrder!: number;
 
+  @ApiPropertyOptional({
+    example: 15,
+    nullable: true,
+    description:
+      'Số xu riêng cho video này (null nếu dùng cấu hình mặc định coinPerView)',
+  })
+  rewardCoin?: number | null;
+
+  @ApiPropertyOptional({
+    example: 'giftmatch/reward-videos/vid_01',
+    nullable: true,
+  })
+  cloudinaryPublicId?: string | null;
+
   @ApiProperty({ enum: REWARD_VIDEO_STATUSES, example: 'PUBLISHED' })
   status!: RewardVideoStatus;
 
@@ -423,6 +491,9 @@ export class RewardVideoItemDto {
   @ApiPropertyOptional({ example: null, nullable: true })
   unpublishedAt!: string | null;
 
+  @ApiPropertyOptional({ example: null, nullable: true })
+  deletedAt?: string | null;
+
   @ApiPropertyOptional({
     example: true,
     description:
@@ -442,6 +513,55 @@ export class RewardVideoItemDto {
 
   @ApiProperty({ example: '2026-04-20T09:00:00.000Z' })
   updatedAt!: string;
+}
+
+export class UploadRewardVideoResponseDto {
+  @ApiProperty({
+    example:
+      'https://res.cloudinary.com/demo/video/upload/v1713600000/giftmatch/reward-videos/vid_01.mp4',
+  })
+  videoUrl!: string;
+
+  @ApiProperty({
+    example:
+      'https://res.cloudinary.com/demo/video/upload/so_0/v1713600000/giftmatch/reward-videos/vid_01.jpg',
+  })
+  thumbnailUrl!: string;
+
+  @ApiProperty({ example: 'giftmatch/reward-videos/vid_01' })
+  cloudinaryPublicId!: string;
+
+  @ApiProperty({ example: 30 })
+  durationSeconds!: number;
+
+  @ApiProperty({ example: '9:16' })
+  aspectRatio!: string;
+
+  @ApiProperty({ example: 2450120 })
+  bytes!: number;
+
+  @ApiProperty({ example: 'mp4' })
+  format!: string;
+}
+
+export class DeleteRewardVideoResponseDto {
+  @ApiProperty({ example: '8b79f8ea-4b4e-4b32-89a3-6fb6f710b111' })
+  videoId!: string;
+
+  @ApiProperty({
+    enum: ['HARD_DELETED', 'SOFT_DELETED'],
+    example: 'SOFT_DELETED',
+  })
+  deletionMode!: 'HARD_DELETED' | 'SOFT_DELETED';
+
+  @ApiProperty({ example: 3 })
+  sessionCount!: number;
+
+  @ApiProperty({ example: false })
+  cloudinaryDestroyed!: boolean;
+
+  @ApiPropertyOptional({ example: '2026-04-20T11:00:00.000Z', nullable: true })
+  deletedAt!: string | null;
 }
 
 export class RewardVideoPaginationMetaDto {
@@ -681,8 +801,15 @@ export class VideoFeedItemDto {
   @ApiProperty({ example: 10 })
   coinReward!: number;
 
-  @ApiProperty({ example: 15 })
+  @ApiProperty({ example: 30 })
   minWatchSeconds!: number;
+
+  @ApiProperty({
+    example: false,
+    description:
+      'Người dùng đã nhận thưởng trọn đời cho video này hay chưa (1 video chỉ nhận xu 1 lần duy nhất trọn đời)',
+  })
+  alreadyRewarded!: boolean;
 
   @ApiPropertyOptional({ example: '2026-04-20T09:00:00.000Z', nullable: true })
   publishedAt!: string | null;

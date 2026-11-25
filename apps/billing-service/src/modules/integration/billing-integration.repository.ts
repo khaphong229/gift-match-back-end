@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 import { redactAdminSensitiveData } from '../../common/utils/admin-redaction.util';
 import { getCurrentAuditRequestId } from '../../common/utils/audit-request-context.util';
+import { unwrapReturningRows } from '../../common/utils/typeorm-query.util';
 import {
   DurableInboxStatus,
   DurableOutboxStatus,
@@ -326,7 +327,7 @@ export class BillingIntegrationRepository {
     const lockedUntil = new Date(
       params.now.getTime() + Math.max(5_000, params.leaseDurationMs),
     );
-    const rows: DurableOutboxRow[] = await manager.query(
+    const rawResult: unknown = await manager.query(
       `/* BILLING_OPS_OUTBOX_CLAIM_DUE */
        WITH due AS (
          SELECT id
@@ -353,7 +354,7 @@ export class BillingIntegrationRepository {
                  oe.published_at, oe.created_at, oe.updated_at`,
       [params.now, params.batchSize, params.workerId, lockedUntil],
     );
-    return rows;
+    return unwrapReturningRows<DurableOutboxRow>(rawResult);
   }
 
   async markOutboxPublished(

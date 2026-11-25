@@ -10,12 +10,20 @@ import {
   TingeeCreateLinkResult,
   TingeeDeleteSubscriptionRequest,
   TingeeDeleteSubscriptionResult,
+  TingeeDirectLinkCreateTransferRequest,
+  TingeeDirectLinkInquiryRequest,
+  TingeeDirectLinkTransferResult,
   TingeeEndpointName,
   TingeeEnvelope,
+  TingeeGatewayLinkStatusRequest,
+  TingeeGenerateVietQrRequest,
+  TingeeGenerateVietQrResult,
   TingeePaymentBillRequest,
+  TingeePayoutStatus,
   TingeeRegisterRequest,
   TingeeRegisterResult,
   TingeeSafeChargeResult,
+  TingeeSafePayoutResult,
   TingeeSubscriptionStatus,
   TingeeSubscriptionStatusQuery,
   TingeeSubscriptionStatusResult,
@@ -75,12 +83,24 @@ function isHttpsUrl(value: string | null): value is string {
   }
 }
 
+const DATA_IMAGE_BASE64_PATTERN =
+  /^data:image\/(?:png|jpeg|jpg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/i;
+
+function isSafeQrImageSource(value: string | null): value is string {
+  if (value === null) {
+    return false;
+  }
+  const trimmed = value.trim();
+  return isHttpsUrl(trimmed) || DATA_IMAGE_BASE64_PATTERN.test(trimmed);
+}
+
 const SUCCESS_TX = new Set([
   'SUCCESS',
   'SUCCEEDED',
   'SUCCESSFUL',
   'COMPLETED',
   'PAID',
+  'POSTED',
 ]);
 const FAILED_TX = new Set([
   'FAILED',
@@ -102,10 +122,37 @@ const PENDING_TX = new Set([
   'CREATED',
 ]);
 
+const SUCCEEDED_PAYOUT = new Set([
+  'POSTED',
+  'SUCCESS',
+  'SUCCEEDED',
+  'COMPLETED',
+  'SETTLED',
+]);
+const PROCESSING_PAYOUT = new Set([
+  'INIT',
+  'INITIATED',
+  'PENDING',
+  'PENDING_APPROVAL',
+  'REQUEST_APPROVAL',
+  'APPROVED',
+  'PROCESSING',
+  'IN_PROGRESS',
+  'WAITING',
+]);
+const FAILED_PAYOUT = new Set([
+  'REJECTED',
+  'FAILED',
+  'FAIL',
+  'FAILURE',
+  'CANCELLED',
+  'CANCELED',
+  'ERROR',
+]);
+
 /**
  * Chuẩn hóa trạng thái giao dịch. CHỈ trạng thái thành công tường minh mới là `SUCCESS`;
  * giá trị lạ ⇒ `UNKNOWN` (không bao giờ suy ra thành công).
- * [CẦN XÁC MINH UAT] Bảng enum chính xác của Tingee cho direct-debit.
  */
 export function mapTingeeTransactionStatus(
   raw: string | null,
@@ -117,6 +164,20 @@ export function mapTingeeTransactionStatus(
   if (SUCCESS_TX.has(normalized)) return 'SUCCESS';
   if (FAILED_TX.has(normalized)) return 'FAILED';
   if (PENDING_TX.has(normalized)) return 'PENDING';
+  return 'UNKNOWN';
+}
+
+/**
+ * Chuẩn hóa trạng thái giao dịch Chi hộ Direct Link của Tingee.
+ */
+export function mapTingeePayoutStatus(raw: string | null): TingeePayoutStatus {
+  if (raw === null) {
+    return 'UNKNOWN';
+  }
+  const normalized = raw.trim().toUpperCase();
+  if (SUCCEEDED_PAYOUT.has(normalized)) return 'SUCCEEDED';
+  if (PROCESSING_PAYOUT.has(normalized)) return 'PROCESSING';
+  if (FAILED_PAYOUT.has(normalized)) return 'FAILED';
   return 'UNKNOWN';
 }
 
@@ -165,11 +226,11 @@ function assertPositiveAmount(amount: number): void {
 
 /**
  * Client Tingee Open API v1.
- * - Ký riêng từng kênh (Gateway / Direct Debit), timestamp mới mỗi lần gửi.
+ * - Ký HMAC-SHA512 riêng từng kênh, timestamp mới mỗi lần gửi.
  * - HTTP 200 chỉ là thành công khi `code === "00"`.
- * - Retry bounded (mũ lũy thừa) chỉ cho lỗi mạng/timeout/5xx trên endpoint an toàn.
- * - `payment-bill` KHÔNG BAO GIỜ retry mù: kết quả mơ hồ ⇒ đối soát `get-transaction-status`.
- * - Không log header/secret/chữ ký/tokenRef/URL có query.
+ * - Retry bounded (mũ lũy thừa) chỉ cho lỗi mạng/timeout/5xx trên endpoint an toàn (`safeToRetry: true`).
+ * - `payment-bill` và `direct-link/create-transfer` KHÔNG BAO GIỜ retry mù: kết quả mơ hồ ⇒ đối soát trước.
+ * - Không log header/secret/chữ ký/tokenRef/số tài khoản nguồn/URL có query.
  */
 export class TingeeClient {
   private readonly now: () => Date;
@@ -208,7 +269,76 @@ export class TingeeClient {
     return this.config?.environment ?? null;
   }
 
-  // ------------------------------------------------------------------ Gateway
+  // ------------------------------------------------ Dynamic VietQR & Gateway
+
+  /**
+   * Sinh mã Dynamic VietQR trực tiếp qua `POST /v1/generate-viet-qr` để hiển thị quét QR ngay trên App.
+   */
+  async generateVietQr(
+    req: TingeeGenerateVietQrRequest,
+  ): Promise<TingeeGenerateVietQrResult> {
+    assertNonEmpty(req.accountNumber, 'accountNumber');
+    assertNonEmpty(req.content, 'content');
+    if (
+      (typeof req.bankName !== 'string' || req.bankName.trim() === '') &&
+      (typeof req.bankBin !== 'string' || req.bankBin.trim() === '')
+    ) {
+      throw new Error('Tingee generateVietQr thiếu bankName hoặc bankBin');
+    }
+    assertPositiveAmount(req.amount);
+
+    const payload: Record<string, unknown> = {
+      accountNumber: req.accountNumber.trim(),
+      amount: req.amount,
+      content: req.content.trim(),
+    };
+    if (typeof req.bankName === 'string' && req.bankName.trim() !== '') {
+      payload.bankName = req.bankName.trim();
+    }
+    if (typeof req.bankBin === 'string' && req.bankBin.trim() !== '') {
+      payload.bankBin = req.bankBin.trim();
+    }
+
+    const envelope = await this.call('generateVietQr', payload);
+    const data = isObject(envelope.data) ? envelope.data : {};
+    const qrCode = readString(data, 'qrCode', 'emvQr', 'qrData');
+    const rawQrImage = readString(
+      data,
+      'qrCodeImage',
+      'qrImage',
+      'qrCodeUrl',
+      'qrUrl',
+    );
+    const qrCodeImage = isSafeQrImageSource(rawQrImage) ? rawQrImage : null;
+    const qrAccount = readString(
+      data,
+      'qrAccount',
+      'vaAccountNumber',
+      'accountNumber',
+    );
+    const referenceLabelCode = readString(
+      data,
+      'referenceLabelCode',
+      'referenceCode',
+    );
+
+    if (qrCode === null && qrCodeImage === null) {
+      throw new TingeeError({
+        kind: 'INVALID_RESPONSE',
+        endpoint: 'generateVietQr',
+        httpStatus: 200,
+        providerCode: envelope.code,
+      });
+    }
+
+    return {
+      qrCode,
+      qrCodeImage,
+      qrAccount,
+      referenceLabelCode,
+      rawCode: envelope.code,
+    };
+  }
 
   async createPaymentLink(
     req: TingeeCreateLinkRequest,
@@ -250,6 +380,18 @@ export class TingeeClient {
       });
     }
     return { checkoutUrl, qrCodeUrl, providerRef, rawCode: envelope.code };
+  }
+
+  async getGatewayLinkStatus(
+    req: TingeeGatewayLinkStatusRequest,
+  ): Promise<TingeeTransactionResult> {
+    assertNonEmpty(req.requestId, 'requestId');
+    assertNonEmpty(req.orderId, 'orderId');
+    const envelope = await this.call('gatewayGetLinkStatus', {
+      requestId: req.requestId,
+      orderId: req.orderId,
+    });
+    return this.toTransaction(envelope, req.requestId);
   }
 
   // ------------------------------------------------------------- Direct Debit
@@ -402,13 +544,145 @@ export class TingeeClient {
     }
   }
 
+  // ------------------------------------------------ Direct Link (Chi hộ Payout)
+
+  /**
+   * Gửi đúng MỘT lệnh chi hộ Direct Link (`POST /v1/direct-link/create-transfer`, `safeToRetry = false`).
+   * Luồng nghiệp vụ nên gọi `transferSafely` để tự động đối soát khi lỗi mạng/timeout.
+   */
+  async directLinkCreateTransfer(
+    req: TingeeDirectLinkCreateTransferRequest,
+  ): Promise<TingeeDirectLinkTransferResult> {
+    assertNonEmpty(req.requestId, 'requestId');
+    assertNonEmpty(req.bankBin, 'bankBin');
+    assertNonEmpty(req.debitAccountNumber, 'debitAccountNumber');
+    assertNonEmpty(req.beneficiaryBankBin, 'beneficiaryBankBin');
+    assertNonEmpty(req.beneficiaryAccountNumber, 'beneficiaryAccountNumber');
+    assertNonEmpty(req.beneficiaryAccountName, 'beneficiaryAccountName');
+    assertNonEmpty(req.content, 'content');
+    assertPositiveAmount(req.amount);
+
+    const envelope = await this.call('directLinkCreateTransfer', {
+      requestId: req.requestId.trim(),
+      bankBin: req.bankBin.trim(),
+      debitAccountNumber: req.debitAccountNumber.trim(),
+      beneficiaryBankBin: req.beneficiaryBankBin.trim(),
+      accountNumber: req.beneficiaryAccountNumber.trim(),
+      accountName: req.beneficiaryAccountName.trim(),
+      amount: req.amount,
+      content: req.content.trim(),
+      transferList: [
+        {
+          requestId: req.requestId.trim(),
+          bankBin: req.beneficiaryBankBin.trim(),
+          accountNumber: req.beneficiaryAccountNumber.trim(),
+          accountName: req.beneficiaryAccountName.trim(),
+          amount: req.amount,
+          content: req.content.trim(),
+        },
+      ],
+    });
+    return this.toDirectLinkTransfer(envelope, req.requestId);
+  }
+
+  /**
+   * Truy vấn trạng thái giao dịch chi hộ Direct Link (`POST /v1/direct-link/transaction-inquiry`, `safeToRetry = true`).
+   */
+  async directLinkTransactionInquiry(
+    req: TingeeDirectLinkInquiryRequest,
+  ): Promise<TingeeDirectLinkTransferResult> {
+    assertNonEmpty(req.requestId, 'requestId');
+    assertNonEmpty(req.originalRequestId, 'originalRequestId');
+    assertNonEmpty(req.bankBin, 'bankBin');
+    assertNonEmpty(req.debitAccountNumber, 'debitAccountNumber');
+
+    const payload: Record<string, unknown> = {
+      requestId: req.requestId.trim(),
+      originalRequestId: req.originalRequestId.trim(),
+      referenceRequestId: req.originalRequestId.trim(),
+      bankBin: req.bankBin.trim(),
+      debitAccountNumber: req.debitAccountNumber.trim(),
+    };
+    if (
+      typeof req.transactionId === 'string' &&
+      req.transactionId.trim() !== ''
+    ) {
+      payload.transactionId = req.transactionId.trim();
+    }
+
+    const envelope = await this.call('directLinkTransactionInquiry', payload);
+    return this.toDirectLinkTransfer(envelope, req.originalRequestId);
+  }
+
+  /**
+   * Chi hộ an toàn:
+   * 1. Gửi `create-transfer` đúng 1 lần duy nhất.
+   * 2. Lỗi xác định (`BUSINESS` / `HTTP_4XX`) ⇒ ném lỗi (chưa trích nợ tài khoản nguồn).
+   * 3. Lỗi mơ hồ (`TIMEOUT` / `NETWORK` / `HTTP_5XX` / `INVALID_RESPONSE`) ⇒ TUYỆT ĐỐI KHÔNG gửi lại `create-transfer`,
+   *    chuyển sang truy vấn `transaction-inquiry` ngay để xác minh kết quả.
+   */
+  async transferSafely(
+    req: TingeeDirectLinkCreateTransferRequest,
+  ): Promise<TingeeSafePayoutResult> {
+    try {
+      const transfer = this.guardPayoutAmount(
+        await this.directLinkCreateTransfer(req),
+        req.amount,
+      );
+      return {
+        outcome: 'ACCEPTED',
+        transfer,
+        requiresReconciliation:
+          transfer.status === 'PROCESSING' || transfer.status === 'UNKNOWN',
+        reconcileAttempted: false,
+      };
+    } catch (error: unknown) {
+      if (!(error instanceof TingeeError) || !error.outcomeUnknown) {
+        throw error;
+      }
+      this.logger.warn(
+        `Tingee create-transfer requestId=${req.requestId} kết quả mơ hồ (${error.kind}); chuyển sang transaction-inquiry (không gọi lại create-transfer).`,
+      );
+    }
+
+    try {
+      const reconciled = this.guardPayoutAmount(
+        await this.directLinkTransactionInquiry({
+          requestId: `${req.requestId}_inq`,
+          originalRequestId: req.requestId,
+          bankBin: req.bankBin,
+          debitAccountNumber: req.debitAccountNumber,
+        }),
+        req.amount,
+      );
+      return {
+        outcome: 'RECONCILED',
+        transfer: reconciled,
+        requiresReconciliation:
+          reconciled.status === 'PROCESSING' || reconciled.status === 'UNKNOWN',
+        reconcileAttempted: true,
+      };
+    } catch (error: unknown) {
+      this.logger.error(
+        `Tingee đối soát chi hộ requestId=${req.requestId} thất bại (${error instanceof TingeeError ? error.kind : 'UNEXPECTED'}); giữ trạng thái chờ đối soát nền.`,
+      );
+      return {
+        outcome: 'UNKNOWN',
+        transfer: null,
+        requiresReconciliation: true,
+        reconcileAttempted: true,
+      };
+    }
+  }
+
   // ---------------------------------------------------------------- internals
 
-  /** Xóa secret/client id nếu provider vô tình echo lại trong message. */
+  /** Xóa secret/client id/tài khoản nguồn nếu provider vô tình echo lại trong message. */
   private scrub(text: string): string {
     let result = text;
     const secret = this.config?.secretToken?.reveal() ?? null;
-    for (const sensitive of [secret, this.config?.clientId ?? null]) {
+    const debitAcc = this.config?.payout?.debitAccountNumber?.reveal() ?? null;
+    for (const sensitive of [secret, debitAcc, this.config?.clientId ?? null]) {
       if (sensitive !== null && sensitive.length > 0) {
         result = result.split(sensitive).join('[REDACTED]');
       }
@@ -429,18 +703,69 @@ export class TingeeClient {
     return tx;
   }
 
+  private guardPayoutAmount(
+    tx: TingeeDirectLinkTransferResult,
+    expectedAmount: number,
+  ): TingeeDirectLinkTransferResult {
+    if (tx.amount !== null && tx.amount !== expectedAmount) {
+      this.logger.error(
+        `Tingee chi hộ requestId=${tx.requestId} lệch số tiền; giữ trạng thái UNKNOWN để kiểm tra đối soát.`,
+      );
+      return { ...tx, status: 'UNKNOWN' };
+    }
+    return tx;
+  }
+
   private toTransaction(
     envelope: TingeeEnvelope<unknown>,
     requestId: string,
   ): TingeeTransactionResult {
     const data = isObject(envelope.data) ? envelope.data : {};
-    const providerStatus = readString(data, 'status', 'transactionStatus');
+    const providerStatus = readString(
+      data,
+      'status',
+      'transactionStatus',
+      'paymentStatus',
+    );
     return {
-      transactionId: readString(data, 'transactionId', 'id'),
-      requestId: readString(data, 'requestId') ?? requestId,
+      transactionId: readString(data, 'transactionId', 'transactionCode', 'id'),
+      requestId: readString(data, 'requestId', 'orderId') ?? requestId,
       status: mapTingeeTransactionStatus(providerStatus),
       providerStatus,
-      amount: readNumber(data, 'amount'),
+      amount: readNumber(data, 'amount', 'paidAmount'),
+      rawCode: envelope.code,
+    };
+  }
+
+  private toDirectLinkTransfer(
+    envelope: TingeeEnvelope<unknown>,
+    fallbackRequestId: string,
+  ): TingeeDirectLinkTransferResult {
+    const rawData = isObject(envelope.data) ? envelope.data : {};
+    const listCandidate = Array.isArray(rawData.transferList)
+      ? rawData.transferList[0]
+      : Array.isArray(rawData.records)
+        ? rawData.records[0]
+        : null;
+    const item = isObject(listCandidate) ? listCandidate : rawData;
+    const providerStatus =
+      readString(item, 'status', 'transferStatus', 'transactionStatus') ??
+      readString(rawData, 'status', 'transferStatus', 'transactionStatus');
+    const transactionId =
+      readString(item, 'transactionId', 'transactionCode', 'ftCode', 'id') ??
+      readString(rawData, 'transactionId', 'transactionCode', 'ftCode', 'id');
+    const requestId =
+      readString(item, 'requestId', 'originalRequestId') ??
+      readString(rawData, 'requestId', 'originalRequestId') ??
+      fallbackRequestId;
+    const amount = readNumber(item, 'amount') ?? readNumber(rawData, 'amount');
+
+    return {
+      requestId,
+      transactionId,
+      status: mapTingeePayoutStatus(providerStatus),
+      providerStatus,
+      amount,
       rawCode: envelope.code,
     };
   }
@@ -476,7 +801,9 @@ export class TingeeClient {
   ): Promise<TingeeEnvelope<unknown>> {
     const spec = TINGEE_ENDPOINTS[name];
     const signer =
-      spec.channel === 'GATEWAY' ? this.gatewaySigner : this.directDebitSigner;
+      spec.channel === 'DIRECT_DEBIT'
+        ? this.directDebitSigner
+        : this.gatewaySigner;
     if (!this.config || signer === null) {
       throw new TingeeError({ kind: 'NOT_CONFIGURED', endpoint: name });
     }

@@ -182,13 +182,13 @@ export class BillingCoinConversionRuleAndQuote1794096000013 implements Migration
   public async down(queryRunner: QueryRunner): Promise<void> {
     await assertSafeToRollback(
       queryRunner,
+      'SELECT count(*) AS count FROM coin_conversion_quote',
       'coin_conversion_quote',
-      'BillingCoinConversionRuleAndQuote1794096000013',
     );
     await assertSafeToRollback(
       queryRunner,
+      'SELECT count(*) AS count FROM coin_conversion_rule WHERE version > 1 OR updated_by_admin_id IS NOT NULL',
       'coin_conversion_rule',
-      'BillingCoinConversionRuleAndQuote1794096000013',
     );
     await queryRunner.query(
       `DROP INDEX IF EXISTS idx_coin_conversion_quote_status_expires`,

@@ -1,6 +1,7 @@
 import {
   HttpStatus,
   Injectable,
+  Logger,
   NotFoundException,
   UnauthorizedException,
   UnprocessableEntityException,
@@ -46,6 +47,8 @@ export interface SocialPayload {
  */
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
+
   constructor(
     private readonly jwtService: JwtService,
     private readonly usersService: UsersService,
@@ -62,17 +65,19 @@ export class AuthService {
   async validateLogin(loginDto: AuthEmailLoginDto): Promise<LoginResponseDto> {
     const user = await this.usersService.findByEmail(loginDto.email);
     if (!user) {
-      throw this.invalidLoginException({ email: 'notFound' });
+      throw this.invalidLoginException({ email: 'Tài khoản không tồn tại' });
     }
 
     if (user.provider !== AuthProvidersEnum.email) {
       throw this.invalidLoginException({
-        email: `needLoginViaProvider:${user.provider}`,
+        email: `Tài khoản này được đăng ký bằng ${user.provider}. Vui lòng đăng nhập bằng ${user.provider}.`,
       });
     }
 
     if (!user.password) {
-      throw this.invalidLoginException({ password: 'incorrectPassword' });
+      throw this.invalidLoginException({
+        password: 'Mật khẩu không chính xác',
+      });
     }
 
     const isPasswordValid = await bcrypt.compare(
@@ -80,7 +85,9 @@ export class AuthService {
       user.password,
     );
     if (!isPasswordValid) {
-      throw this.invalidLoginException({ password: 'incorrectPassword' });
+      throw this.invalidLoginException({
+        password: 'Mật khẩu không chính xác',
+      });
     }
 
     const sessionHash = this.generateSessionHash();
@@ -198,8 +205,23 @@ export class AuthService {
     const otp = crypto.randomInt(100000, 999999).toString();
     const otpExpiresAt = new Date(Date.now() + 5 * 60 * 1000); // Có hiệu lực 5 phút
 
+    let firstName: string | null = null;
+    let lastName: string | null = null;
+    if (dto.fullName) {
+      const parts = dto.fullName.trim().split(/\s+/);
+      if (parts.length === 1) {
+        firstName = parts[0];
+      } else if (parts.length > 1) {
+        firstName = parts[parts.length - 1];
+        lastName = parts.slice(0, -1).join(' ');
+      }
+    }
+
     await this.usersService.create({
       ...dto,
+      fullName: dto.fullName,
+      firstName,
+      lastName,
       email: dto.email,
       role: { id: RoleEnum.user },
       status: { id: StatusEnum.inactive },
@@ -207,10 +229,18 @@ export class AuthService {
       otpExpiresAt,
     });
 
-    await this.mailService.sendSignUpOtp({
-      to: dto.email,
-      data: { otp, minutes: 5 },
-    });
+    // Gửi email OTP bất đồng bộ ở background, không chặn luồng phản hồi HTTP
+    void this.mailService
+      .sendSignUpOtp({
+        to: dto.email,
+        data: { otp, minutes: 5 },
+      })
+      .catch((error: unknown) => {
+        const errorMsg = error instanceof Error ? error.stack : String(error);
+        this.logger.error(
+          `[Background Email Error] Không thể gửi OTP tới ${dto.email}: ${errorMsg}`,
+        );
+      });
   }
 
   /**
@@ -222,7 +252,8 @@ export class AuthService {
     if (!user) {
       throw new NotFoundException({
         status: HttpStatus.NOT_FOUND,
-        error: 'userNotFound',
+        error: 'Tài khoản không tồn tại',
+        message: 'Tài khoản không tồn tại',
       });
     }
 
@@ -233,14 +264,14 @@ export class AuthService {
     if (!user.otpCode || user.otpCode !== dto.otp) {
       throw new UnprocessableEntityException({
         status: HttpStatus.UNPROCESSABLE_ENTITY,
-        errors: { otp: 'invalidOtp' },
+        errors: { otp: 'Mã OTP không chính xác' },
       });
     }
 
     if (!user.otpExpiresAt || new Date() > new Date(user.otpExpiresAt)) {
       throw new UnprocessableEntityException({
         status: HttpStatus.UNPROCESSABLE_ENTITY,
-        errors: { otp: 'otpExpired' },
+        errors: { otp: 'Mã OTP đã hết hạn, vui lòng yêu cầu gửi lại mã mới' },
       });
     }
 
@@ -260,14 +291,15 @@ export class AuthService {
     if (!user) {
       throw new NotFoundException({
         status: HttpStatus.NOT_FOUND,
-        error: 'userNotFound',
+        error: 'Tài khoản không tồn tại',
+        message: 'Tài khoản không tồn tại',
       });
     }
 
     if (user.status?.id?.toString() === StatusEnum.active.toString()) {
       throw new UnprocessableEntityException({
         status: HttpStatus.UNPROCESSABLE_ENTITY,
-        errors: { email: 'alreadyActive' },
+        errors: { email: 'Tài khoản này đã được kích hoạt từ trước' },
       });
     }
 
@@ -278,10 +310,18 @@ export class AuthService {
     user.otpExpiresAt = otpExpiresAt;
     await this.usersService.update(user.id, user);
 
-    await this.mailService.sendSignUpOtp({
-      to: dto.email,
-      data: { otp, minutes: 5 },
-    });
+    // Gửi email OTP bất đồng bộ ở background, không chặn luồng phản hồi HTTP
+    void this.mailService
+      .sendSignUpOtp({
+        to: dto.email,
+        data: { otp, minutes: 5 },
+      })
+      .catch((error: unknown) => {
+        const errorMsg = error instanceof Error ? error.stack : String(error);
+        this.logger.error(
+          `[Background Email Error] Không thể gửi OTP tới ${dto.email}: ${errorMsg}`,
+        );
+      });
   }
 
   /**
@@ -585,8 +625,8 @@ export class AuthService {
       status: HttpStatus.UNPROCESSABLE_ENTITY,
       errors: uniformErrors
         ? {
-            email: 'incorrectEmailOrPassword',
-            password: 'incorrectEmailOrPassword',
+            email: 'Email hoặc mật khẩu không chính xác',
+            password: 'Email hoặc mật khẩu không chính xác',
           }
         : errors,
     });

@@ -13,12 +13,12 @@ import {
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
-  ApiNoContentResponse,
   ApiOkResponse,
   ApiOperation,
   ApiTags,
 } from '@nestjs/swagger';
 import { AuthGuard } from '@nestjs/passport';
+import { ResponseMessage } from '@app/common';
 
 import { AuthService } from './auth.service';
 import { AuthEmailLoginDto } from './dto/auth-email-login.dto';
@@ -58,6 +58,7 @@ export class AuthController {
     groups: ['me'],
   })
   @Post('email/login')
+  @ResponseMessage('Đăng nhập thành công')
   @ApiOperation({ summary: 'Đăng nhập bằng Email & Mật khẩu (M01)' })
   @ApiOkResponse({
     type: LoginResponseDto,
@@ -72,18 +73,20 @@ export class AuthController {
    * Đăng ký tài khoản mới bằng Email
    */
   @Post('/email/register')
+  @ResponseMessage(
+    'Đăng ký thành công. Vui lòng kiểm tra email để nhập mã OTP xác thực.',
+  )
   @ApiOperation({
     summary: 'Đăng ký tài khoản mới bằng email & mật khẩu',
   })
-  @ApiNoContentResponse({
-    description: 'Đăng ký thành công, đã gửi email kích hoạt',
+  @ApiOkResponse({
+    description: 'Đăng ký thành công, đã gửi mã OTP kích hoạt qua email',
   })
   @HttpCode(HttpStatus.OK)
   async register(@Body() createUserDto: AuthRegisterLoginDto) {
     await this.service.register(createUserDto);
     return {
-      message:
-        'Đăng ký thành công. Vui lòng kiểm tra email để nhập mã OTP xác thực.',
+      email: createUserDto.email,
     };
   }
 

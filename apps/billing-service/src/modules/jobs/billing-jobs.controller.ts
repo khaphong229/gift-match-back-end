@@ -101,7 +101,7 @@ export class BillingJobsController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary:
-      'M09/M10: Kích hoạt an toàn một tác vụ nền Billing (RENEWAL, WITHDRAWAL_AUTO_REJECT, PAYMENT_RECONCILIATION, STUCK_PENDING, OUTBOX_RETRY_SYNC) có khóa phân tán lease lock',
+      'M09/M10: Kích hoạt an toàn một tác vụ nền Billing (RENEWAL, WITHDRAWAL_AUTO_REJECT, PAYMENT_RECONCILIATION, PAYOUT_RECONCILIATION, STUCK_PENDING, OUTBOX_RETRY_SYNC) có khóa phân tán lease lock',
   })
   @ApiOkResponse({ type: BillingJobRunResponseDto })
   runBackgroundJob(

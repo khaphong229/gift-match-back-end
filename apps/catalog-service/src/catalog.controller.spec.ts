@@ -6,13 +6,23 @@ import {
   ValidationPipe,
   VersioningType,
 } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import {
-  CatalogController,
-  CatalogHealthController,
-} from './catalog.controller';
-import { CatalogService } from './catalog.service';
+  GlobalHttpExceptionFilter,
+  TransformResponseInterceptor,
+} from '@app/common';
+import { CatalogHealthController } from './catalog-health.controller';
+import { AdminDiscoveryController } from './modules/discovery/admin-discovery.controller';
+import { DiscoveryController } from './modules/discovery/discovery.controller';
+import { DiscoveryService } from './modules/discovery/discovery.service';
+import { AdminProductsController } from './modules/products/admin-products.controller';
+import { ProductsController } from './modules/products/products.controller';
+import { ProductsService } from './modules/products/products.service';
+import { AdminTaxonomyController } from './modules/taxonomy/admin-taxonomy.controller';
+import { TaxonomyController } from './modules/taxonomy/taxonomy.controller';
+import { TaxonomyService } from './modules/taxonomy/taxonomy.service';
 
 function signJwt(payload: Record<string, unknown>, secret: string): string {
   const header = Buffer.from(
@@ -25,13 +35,11 @@ function signJwt(payload: Record<string, unknown>, secret: string): string {
   return `${header}.${body}.${sig}`;
 }
 
-describe('CatalogController & CatalogHealthController (HTTP Routing, ValidationPipe & Admin Guard)', () => {
+describe('Catalog Modular Controllers (HTTP Routing, ValidationPipe, Response Standard & Admin Guard)', () => {
   let app: INestApplication;
   let httpServer: http.Server;
-  let catalogService: {
+  let productsService: {
     listProducts: jest.Mock;
-    listTags: jest.Mock;
-    listMeanings: jest.Mock;
     getProductById: jest.Mock;
     createProduct: jest.Mock;
     importProductsFromCsv: jest.Mock;
@@ -39,6 +47,12 @@ describe('CatalogController & CatalogHealthController (HTTP Routing, ValidationP
     updateProduct: jest.Mock;
     updateProductStatus: jest.Mock;
     softDeleteProduct: jest.Mock;
+    recordAffiliateClick: jest.Mock;
+    getCandidateProducts: jest.Mock;
+  };
+  let taxonomyService: {
+    listTags: jest.Mock;
+    listMeanings: jest.Mock;
     listAdminTags: jest.Mock;
     createTag: jest.Mock;
     updateTag: jest.Mock;
@@ -47,14 +61,14 @@ describe('CatalogController & CatalogHealthController (HTTP Routing, ValidationP
     createMeaning: jest.Mock;
     updateMeaning: jest.Mock;
     deleteMeaning: jest.Mock;
-    recordAffiliateClick: jest.Mock;
+  };
+  let discoveryService: {
     getDiscoveryHome: jest.Mock;
     listAdminDiscoveryCollections: jest.Mock;
     createDiscoveryCollection: jest.Mock;
     updateDiscoveryCollection: jest.Mock;
     deleteDiscoveryCollection: jest.Mock;
     getAffiliateStats: jest.Mock;
-    getCandidateProducts: jest.Mock;
   };
   let prevSecret: string | undefined;
   let prevDbName: string | undefined;
@@ -66,18 +80,8 @@ describe('CatalogController & CatalogHealthController (HTTP Routing, ValidationP
     process.env.AUTH_JWT_SECRET = secret;
     process.env.CATALOG_DATABASE_NAME = 'catalog_db';
 
-    catalogService = {
+    productsService = {
       listProducts: jest.fn().mockResolvedValue([]),
-      listTags: jest
-        .fn()
-        .mockResolvedValue([
-          { id: 1, name: 'Trà thảo mộc', slug: 'tra-thao-moc' },
-        ]),
-      listMeanings: jest
-        .fn()
-        .mockResolvedValue([
-          { id: 2, name: 'Biết ơn & Trân quý', slug: 'biet-on' },
-        ]),
       getProductById: jest
         .fn()
         .mockResolvedValue({ id: 101, sku: 'GM-TEA-101', price: 650000 }),
@@ -95,6 +99,31 @@ describe('CatalogController & CatalogHealthController (HTTP Routing, ValidationP
       softDeleteProduct: jest
         .fn()
         .mockResolvedValue({ deleted: true, id: 101, status: 'HIDDEN' }),
+      recordAffiliateClick: jest.fn().mockResolvedValue({
+        productId: 101,
+        sku: 'GM-TEA-101',
+        clickCount: 143,
+        redirectUrl: 'https://shopee.vn/giftmatch-tea-101',
+        sourceScreen: 'PRODUCT_DETAIL',
+        clickedAt: '2026-11-18T00:00:00.000Z',
+      }),
+      getCandidateProducts: jest.fn().mockResolvedValue({
+        totalCandidates: 1,
+        items: [{ id: 105, sku: 'GM-SACHET-105', price: 89000 }],
+      }),
+    };
+
+    taxonomyService = {
+      listTags: jest
+        .fn()
+        .mockResolvedValue([
+          { id: 1, name: 'Trà thảo mộc', slug: 'tra-thao-moc' },
+        ]),
+      listMeanings: jest
+        .fn()
+        .mockResolvedValue([
+          { id: 2, name: 'Biết ơn & Trân quý', slug: 'biet-on' },
+        ]),
       listAdminTags: jest.fn().mockResolvedValue([]),
       createTag: jest
         .fn()
@@ -109,14 +138,9 @@ describe('CatalogController & CatalogHealthController (HTTP Routing, ValidationP
         .fn()
         .mockResolvedValue({ id: 6, name: 'Tri ân sâu sắc' }),
       deleteMeaning: jest.fn().mockResolvedValue({ deleted: true, id: 6 }),
-      recordAffiliateClick: jest.fn().mockResolvedValue({
-        productId: 101,
-        sku: 'GM-TEA-101',
-        clickCount: 143,
-        redirectUrl: 'https://shopee.vn/giftmatch-tea-101',
-        sourceScreen: 'PRODUCT_DETAIL',
-        clickedAt: '2026-11-18T00:00:00.000Z',
-      }),
+    };
+
+    discoveryService = {
       getDiscoveryHome: jest.fn().mockResolvedValue({
         todaysMeaning: { slug: 'biet-on', title: 'Biết ơn & Trân quý' },
         featuredDeals: [],
@@ -148,15 +172,23 @@ describe('CatalogController & CatalogHealthController (HTTP Routing, ValidationP
         bySourceScreen: [],
         topTrendingProducts: [],
       }),
-      getCandidateProducts: jest.fn().mockResolvedValue({
-        totalCandidates: 1,
-        items: [{ id: 105, sku: 'GM-SACHET-105', price: 89000 }],
-      }),
     };
 
     const moduleRef = await Test.createTestingModule({
-      controllers: [CatalogHealthController, CatalogController],
-      providers: [{ provide: CatalogService, useValue: catalogService }],
+      controllers: [
+        CatalogHealthController,
+        TaxonomyController,
+        AdminTaxonomyController,
+        ProductsController,
+        AdminProductsController,
+        DiscoveryController,
+        AdminDiscoveryController,
+      ],
+      providers: [
+        { provide: ProductsService, useValue: productsService },
+        { provide: TaxonomyService, useValue: taxonomyService },
+        { provide: DiscoveryService, useValue: discoveryService },
+      ],
     }).compile();
 
     app = moduleRef.createNestApplication();
@@ -169,6 +201,9 @@ describe('CatalogController & CatalogHealthController (HTTP Routing, ValidationP
         forbidNonWhitelisted: false,
       }),
     );
+    const reflector = app.get(Reflector);
+    app.useGlobalInterceptors(new TransformResponseInterceptor(reflector));
+    app.useGlobalFilters(new GlobalHttpExceptionFilter());
     await app.init();
     httpServer = app.getHttpServer() as http.Server;
   });
@@ -191,7 +226,7 @@ describe('CatalogController & CatalogHealthController (HTTP Routing, ValidationP
     jest.clearAllMocks();
   });
 
-  it('should serve GET /health outside /api prefix with SVC-2 and catalog_db metadata', async () => {
+  it('should serve GET /health outside /api prefix without response wrapping', async () => {
     const res = await request(httpServer).get('/health');
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({
@@ -200,37 +235,64 @@ describe('CatalogController & CatalogHealthController (HTTP Routing, ValidationP
       owner: 'Phong',
       database: 'catalog_db',
     });
+    expect(res.body.success).toBeUndefined();
   });
 
-  it('should route /products/tags and /products/meanings ahead of /products/:id and parse empty ?maxPrice= safely', async () => {
+  it('should route /products/tags and /products/meanings ahead of /products/:id and wrap standard ApiSuccessResponse', async () => {
     const tagsRes = await request(httpServer).get('/api/v1/products/tags');
     expect(tagsRes.status).toBe(200);
-    expect(catalogService.listTags).toHaveBeenCalledTimes(1);
+    expect(tagsRes.body).toMatchObject({
+      success: true,
+      statusCode: 200,
+      message: 'Lấy danh sách Tag thành công',
+      data: [{ id: 1, slug: 'tra-thao-moc' }],
+    });
+    expect(taxonomyService.listTags).toHaveBeenCalledTimes(1);
 
     const meaningsRes = await request(httpServer).get(
       '/api/v1/products/meanings',
     );
     expect(meaningsRes.status).toBe(200);
-    expect(catalogService.listMeanings).toHaveBeenCalledTimes(1);
+    expect(meaningsRes.body).toMatchObject({
+      success: true,
+      statusCode: 200,
+      message: 'Lấy danh sách Ý nghĩa món quà thành công',
+    });
+    expect(taxonomyService.listMeanings).toHaveBeenCalledTimes(1);
 
     const listRes = await request(httpServer).get(
       '/api/v1/products?maxPrice=&limit=20',
     );
     expect(listRes.status).toBe(200);
-    expect(catalogService.listProducts).toHaveBeenCalledWith(
+    expect(listRes.body).toMatchObject({
+      success: true,
+      statusCode: 200,
+      message: 'Lấy danh sách sản phẩm thành công',
+      data: [],
+    });
+    expect(productsService.listProducts).toHaveBeenCalledWith(
       expect.objectContaining({ maxPrice: undefined, limit: 20 }),
     );
 
     const detailRes = await request(httpServer).get('/api/v1/products/101');
     expect(detailRes.status).toBe(200);
-    expect(catalogService.getProductById).toHaveBeenCalledWith(101);
+    expect(detailRes.body).toMatchObject({
+      success: true,
+      statusCode: 200,
+      data: { id: 101, sku: 'GM-TEA-101', price: 650000 },
+    });
+    expect(productsService.getProductById).toHaveBeenCalledWith(101);
   });
 
   it('should serve public GET /api/v1/discovery/home and forward verified headers on affiliate-click', async () => {
     const homeRes = await request(httpServer).get('/api/v1/discovery/home');
     expect(homeRes.status).toBe(200);
     expect(homeRes.body).toMatchObject({
-      todaysMeaning: { slug: 'biet-on' },
+      success: true,
+      statusCode: 200,
+      data: {
+        todaysMeaning: { slug: 'biet-on' },
+      },
     });
 
     const clickRes = await request(httpServer)
@@ -240,7 +302,15 @@ describe('CatalogController & CatalogHealthController (HTTP Routing, ValidationP
       .set('user-agent', 'GiftMatchWeb/2.0')
       .send({ userId: 999, recipientId: 2, sourceScreen: 'DISCOVERY' });
     expect(clickRes.status).toBe(200);
-    expect(catalogService.recordAffiliateClick).toHaveBeenCalledWith(
+    expect(clickRes.body).toMatchObject({
+      success: true,
+      statusCode: 200,
+      data: {
+        productId: 101,
+        clickCount: 143,
+      },
+    });
+    expect(productsService.recordAffiliateClick).toHaveBeenCalledWith(
       101,
       { recipientId: 2, sourceScreen: 'DISCOVERY' },
       {
@@ -251,15 +321,28 @@ describe('CatalogController & CatalogHealthController (HTTP Routing, ValidationP
     );
   });
 
-  it('should allow internal POST /api/v1/internal/products/candidates without JWT, validate DTO, and propagate 503 outage', async () => {
+  it('should bypass response transform on internal POST /api/v1/internal/products/candidates for SVC-3 & SVC-4 compatibility', async () => {
     const okRes = await request(httpServer)
       .post('/api/v1/internal/products/candidates')
-      .send({ budgetMin: 100000, budgetMax: 200000, avoidSlugs: ['muoi'] });
+      .send({
+        budgetMin: 100000,
+        budgetMax: 200000,
+        avoidSlugs: ['muoi'],
+        gender: 'FEMALE',
+        targetGender: 'FEMALE',
+      });
     expect(okRes.status).toBe(200);
-    expect(catalogService.getCandidateProducts).toHaveBeenCalledWith({
+    expect(okRes.body).toEqual({
+      totalCandidates: 1,
+      items: [{ id: 105, sku: 'GM-SACHET-105', price: 89000 }],
+    });
+    expect(okRes.body.success).toBeUndefined();
+    expect(productsService.getCandidateProducts).toHaveBeenCalledWith({
       budgetMin: 100000,
       budgetMax: 200000,
       avoidSlugs: ['muoi'],
+      gender: 'FEMALE',
+      targetGender: 'FEMALE',
     });
 
     const badDelayRes = await request(httpServer)
@@ -267,7 +350,7 @@ describe('CatalogController & CatalogHealthController (HTTP Routing, ValidationP
       .send({ simulateDelayMs: 999999 });
     expect(badDelayRes.status).toBe(400);
 
-    catalogService.getCandidateProducts.mockRejectedValueOnce(
+    productsService.getCandidateProducts.mockRejectedValueOnce(
       new ServiceUnavailableException({
         errorCode: 'SIMULATED_CATALOG_OUTAGE',
       }),
@@ -276,9 +359,14 @@ describe('CatalogController & CatalogHealthController (HTTP Routing, ValidationP
       .post('/api/v1/internal/products/candidates')
       .send({ simulateFail: true });
     expect(failRes.status).toBe(503);
+    expect(failRes.body).toMatchObject({
+      success: false,
+      statusCode: 503,
+      error: { errorCode: 'SIMULATED_CATALOG_OUTAGE' },
+    });
   });
 
-  it('should enforce CatalogAdminGuard (401/403) across GET/POST/PATCH/DELETE admin routes, reject invalid null/boolean DTOs (400), and serve Collection CRUD & ADM04 Stats (200/201)', async () => {
+  it('should enforce CatalogAdminGuard (401/403) across admin controllers, reject invalid null/boolean DTOs (400), and serve Collection CRUD & ADM04 Stats', async () => {
     const noJwtStatsRes = await request(httpServer).get(
       '/api/v1/admin/catalog/affiliate-stats',
     );
@@ -328,17 +416,20 @@ describe('CatalogController & CatalogHealthController (HTTP Routing, ValidationP
       .get('/api/v1/admin/catalog/affiliate-stats')
       .set('Authorization', `Bearer ${adminToken}`);
     expect(statsRes.status).toBe(200);
-    expect(statsRes.body).toMatchObject({ totalClicks: 595 });
+    expect(statsRes.body).toMatchObject({
+      success: true,
+      statusCode: 200,
+      data: { totalClicks: 595 },
+    });
 
     const listColsRes = await request(httpServer)
       .get('/api/v1/admin/discovery/collections')
       .set('Authorization', `Bearer ${adminToken}`);
     expect(listColsRes.status).toBe(200);
-    expect(catalogService.listAdminDiscoveryCollections).toHaveBeenCalledTimes(
-      1,
-    );
+    expect(
+      discoveryService.listAdminDiscoveryCollections,
+    ).toHaveBeenCalledTimes(1);
 
-    // Chặn null và boolean trong productIds / sectionType / title ngay tại ValidationPipe (400)
     const nullPostIdsRes = await request(httpServer)
       .post('/api/v1/admin/discovery/collections')
       .set('Authorization', `Bearer ${adminToken}`)
@@ -365,7 +456,7 @@ describe('CatalogController & CatalogHealthController (HTTP Routing, ValidationP
         productIds: [105],
       });
     expect(createColRes.status).toBe(201);
-    expect(catalogService.createDiscoveryCollection).toHaveBeenCalledWith(
+    expect(discoveryService.createDiscoveryCollection).toHaveBeenCalledWith(
       expect.objectContaining({
         sectionType: 'UNDER_300K',
         title: 'Quà Dưới 300k',
@@ -415,7 +506,7 @@ describe('CatalogController & CatalogHealthController (HTTP Routing, ValidationP
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ meaningId: null, sortOrder: 1 });
     expect(updateColRes.status).toBe(200);
-    expect(catalogService.updateDiscoveryCollection).toHaveBeenCalledWith(6, {
+    expect(discoveryService.updateDiscoveryCollection).toHaveBeenCalledWith(6, {
       meaningId: null,
       sortOrder: 1,
     });
@@ -424,6 +515,6 @@ describe('CatalogController & CatalogHealthController (HTTP Routing, ValidationP
       .delete('/api/v1/admin/discovery/collections/6')
       .set('Authorization', `Bearer ${adminToken}`);
     expect(delColRes.status).toBe(200);
-    expect(catalogService.deleteDiscoveryCollection).toHaveBeenCalledWith(6);
+    expect(discoveryService.deleteDiscoveryCollection).toHaveBeenCalledWith(6);
   });
 });

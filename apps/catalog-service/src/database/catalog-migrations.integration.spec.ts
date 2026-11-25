@@ -374,7 +374,7 @@ describeDb(
         expect(clickRes.productId).toBe(101);
         expect(clickRes.clickCount).toBe(143);
 
-        // Kiểm chứng Phase 5 trên PostgreSQL 17: Daily Discovery, Collection CRUD & ADM04 Affiliate Stats
+        // Kiểm chứng Daily Discovery, Collection CRUD và thống kê Affiliate trên PostgreSQL 17
         const discoveryHome = await catalogService.getDiscoveryHome();
         expect(discoveryHome.todaysMeaning.slug).toBe('biet-on');
         expect(discoveryHome.collections).toHaveLength(5);

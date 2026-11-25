@@ -129,6 +129,11 @@ const EXPECTED_BILLING_ENDPOINTS: ReadonlyArray<{
   },
   { reqId: 'WH03', method: 'POST', openApiPath: '/api/v1/payments/webhook' },
   {
+    reqId: 'WH04',
+    method: 'POST',
+    openApiPath: '/api/v1/payments/tingee/payout-webhook',
+  },
+  {
     reqId: 'D5-RENEW',
     method: 'POST',
     openApiPath: '/api/v1/internal/subscriptions/renew',
@@ -219,7 +224,12 @@ const EXPECTED_BILLING_ENDPOINTS: ReadonlyArray<{
     openApiPath: '/api/v1/wallet/conversion/quote',
   },
 
-  // B01–B03: User Bank Accounts
+  // B01–B04: User Bank Accounts & Allowed Banks
+  {
+    reqId: 'B04',
+    method: 'GET',
+    openApiPath: '/api/v1/wallet/bank-accounts/supported-banks',
+  },
   { reqId: 'B01', method: 'GET', openApiPath: '/api/v1/wallet/bank-accounts' },
   {
     reqId: 'B02',
@@ -296,6 +306,11 @@ const EXPECTED_BILLING_ENDPOINTS: ReadonlyArray<{
     method: 'PATCH',
     openApiPath: '/api/v1/admin/direct-debit/banks/{id}',
   },
+  { reqId: 'A04B', method: 'GET', openApiPath: '/api/v1/admin/banks' },
+  { reqId: 'A05B', method: 'POST', openApiPath: '/api/v1/admin/banks' },
+  { reqId: 'A06B', method: 'POST', openApiPath: '/api/v1/admin/banks/bulk' },
+  { reqId: 'A07B', method: 'PATCH', openApiPath: '/api/v1/admin/banks/{id}' },
+  { reqId: 'A07C', method: 'DELETE', openApiPath: '/api/v1/admin/banks/{id}' },
   { reqId: 'A08', method: 'GET', openApiPath: '/api/v1/admin/coin-settings' },
   { reqId: 'A09', method: 'PUT', openApiPath: '/api/v1/admin/coin-settings' },
   {
@@ -359,10 +374,20 @@ const EXPECTED_BILLING_ENDPOINTS: ReadonlyArray<{
     openApiPath: '/api/v1/admin/lucky-spin/statistics',
   },
   { reqId: 'A22', method: 'GET', openApiPath: '/api/v1/admin/reward-videos' },
+  {
+    reqId: 'A23U',
+    method: 'POST',
+    openApiPath: '/api/v1/admin/reward-videos/upload',
+  },
   { reqId: 'A23', method: 'POST', openApiPath: '/api/v1/admin/reward-videos' },
   {
     reqId: 'A24',
     method: 'PATCH',
+    openApiPath: '/api/v1/admin/reward-videos/{videoId}',
+  },
+  {
+    reqId: 'A24D',
+    method: 'DELETE',
     openApiPath: '/api/v1/admin/reward-videos/{videoId}',
   },
   {
@@ -407,10 +432,20 @@ const EXPECTED_BILLING_ENDPOINTS: ReadonlyArray<{
     openApiPath: '/api/v1/admin/withdrawals/auto-reject-expired',
   },
   { reqId: 'A34', method: 'GET', openApiPath: '/api/v1/admin/vouchers' },
+  {
+    reqId: 'A34D',
+    method: 'GET',
+    openApiPath: '/api/v1/admin/vouchers/{id}',
+  },
   { reqId: 'A35', method: 'POST', openApiPath: '/api/v1/admin/vouchers' },
   {
     reqId: 'A36',
     method: 'PATCH',
+    openApiPath: '/api/v1/admin/vouchers/{id}',
+  },
+  {
+    reqId: 'A36X',
+    method: 'DELETE',
     openApiPath: '/api/v1/admin/vouchers/{id}',
   },
   {
@@ -445,6 +480,7 @@ const EXPECTED_BILLING_ENDPOINTS: ReadonlyArray<{
     openApiPath: '/api/v1/admin/subscriptions',
   },
   { reqId: 'OPS02', method: 'GET', openApiPath: '/api/v1/admin/referrals' },
+  { reqId: 'OPS03W', method: 'GET', openApiPath: '/api/v1/admin/wallets' },
   {
     reqId: 'OPS03',
     method: 'GET',
@@ -524,8 +560,8 @@ describe('[FINAL VERIFICATION — PROMPT 40] API Catalog, OpenAPI Swagger, Scope
     }
   });
 
-  it('should register all 105 expected REST endpoints across S01-S16, W01-W07, V01-V05, R01-R03, C01-C02, B01-B03, X01-X03, Q01-Q04, A01-A42, D5 and Ops addenda without duplicate routes', () => {
-    expect(EXPECTED_BILLING_ENDPOINTS).toHaveLength(105);
+  it('should register all 117 expected REST endpoints across S01-S16, W01-W07, V01-V05, R01-R03, C01-C02, B01-B04, X01-X03, Q01-Q04, A01-A42, D5 and Ops addenda without duplicate routes', () => {
+    expect(EXPECTED_BILLING_ENDPOINTS).toHaveLength(117);
 
     const verbs: readonly HttpVerb[] = [
       'get',
@@ -551,7 +587,7 @@ describe('[FINAL VERIFICATION — PROMPT 40] API Catalog, OpenAPI Swagger, Scope
     // 1. Không trùng lặp trong danh mục chuẩn
     expect(new Set(expectedKeys).size).toBe(expectedKeys.length);
 
-    // 2. Khớp chính xác 105/105 endpoints (không thiếu route yêu cầu, không dư route mồ côi)
+    // 2. Khớp chính xác 117/117 endpoints (không thiếu route yêu cầu, không dư route mồ côi)
     expect([...actualKeys].sort()).toEqual([...expectedKeys].sort());
 
     // 3. Kiểm tra không có hai handler trùng (method, path) trong Express router stack
@@ -590,7 +626,7 @@ describe('[FINAL VERIFICATION — PROMPT 40] API Catalog, OpenAPI Swagger, Scope
     expect(duplicateExpressRoutes).toEqual([]);
   });
 
-  it('should serve GET /health outside /api/v1 and OpenAPI /docs + /docs/json with @ApiTags and Vietnamese @ApiOperation summaries on all 105 endpoints', async () => {
+  it('should serve GET /health outside /api/v1 and OpenAPI /docs + /docs/json with @ApiTags and Vietnamese @ApiOperation summaries on all 117 endpoints', async () => {
     const server = app.getHttpServer() as Parameters<typeof request>[0];
 
     const healthRes = await request(server).get('/health').expect(200);
@@ -685,9 +721,12 @@ describe('[FINAL VERIFICATION — PROMPT 40] API Catalog, OpenAPI Swagger, Scope
         /\b(user_db|catalog_db|matching_db|reminder_db)\s*\./i,
       );
 
-      // Cấm import axios; fetch trần chỉ được phép tồn tại duy nhất trong adapter external Tingee
+      // Cấm import axios; fetch trần chỉ được phép tồn tại duy nhất trong adapter external Tingee / Cloudinary
       expect(content).not.toMatch(/from\s+['"]axios['"]/);
-      if (!normalizedRel.endsWith('/tingee/tingee-http.transport.ts')) {
+      if (
+        !normalizedRel.endsWith('/tingee/tingee-http.transport.ts') &&
+        !normalizedRel.endsWith('/cloudinary/cloudinary-http.transport.ts')
+      ) {
         expect(content).not.toMatch(/\bfetch\s*\(/);
       }
 
@@ -733,22 +772,7 @@ describe('[FINAL VERIFICATION — PROMPT 40] API Catalog, OpenAPI Swagger, Scope
       billingPrefixes.push(match[1]);
     }
     expect(billingPrefixes.sort()).toEqual([
-      '/api/v1/admin/billing',
-      '/api/v1/admin/coin-conversion-rules',
-      '/api/v1/admin/coin-settings',
-      '/api/v1/admin/direct-debit',
-      '/api/v1/admin/lucky-spin',
-      '/api/v1/admin/payments',
-      '/api/v1/admin/referrals',
-      '/api/v1/admin/reward-videos',
-      '/api/v1/admin/subscription-plans',
-      '/api/v1/admin/subscriptions',
-      '/api/v1/admin/video-reward-settings',
-      '/api/v1/admin/voucher-redemptions',
-      '/api/v1/admin/vouchers',
-      '/api/v1/admin/wallet',
-      '/api/v1/admin/withdrawal-settings',
-      '/api/v1/admin/withdrawals',
+      '/api/v1/admin',
       '/api/v1/payments',
       '/api/v1/referrals',
       '/api/v1/subscriptions',
@@ -780,7 +804,7 @@ describe('[FINAL VERIFICATION — PROMPT 40] API Catalog, OpenAPI Swagger, Scope
     }
 
     expect(healthRoutes).toBe(1);
-    expect(routedByGatewayPrefix).toBe(102);
+    expect(routedByGatewayPrefix).toBe(114);
     expect(missingClientRoutes).toBe(0);
     expect(missingAdminRoutes).toBe(0);
     expect(internalOnlyRoutes).toBe(2); // /internal/subscriptions/renew + /internal/referrals/eligible-event
@@ -790,6 +814,6 @@ describe('[FINAL VERIFICATION — PROMPT 40] API Catalog, OpenAPI Swagger, Scope
         missingClientRoutes +
         missingAdminRoutes +
         internalOnlyRoutes,
-    ).toBe(105);
+    ).toBe(117);
   });
 });

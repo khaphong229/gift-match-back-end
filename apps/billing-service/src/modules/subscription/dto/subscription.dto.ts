@@ -92,7 +92,7 @@ export class SubscriptionPeriodDto {
 }
 
 export class MaskedPaymentMethodDto {
-  @ApiProperty({ example: 'SEPAY' })
+  @ApiProperty({ example: 'TINGEE' })
   provider: string;
 
   @ApiProperty({ example: 'BANK_TRANSFER_VIETQR' })
@@ -112,7 +112,7 @@ export class MaskedMandateDto {
   @ApiProperty({ example: '********7654' })
   mandateIdMasked: string;
 
-  @ApiProperty({ example: 'SEPAY' })
+  @ApiProperty({ example: 'TINGEE' })
   provider: string;
 
   @ApiProperty({ example: 'ACTIVE' })
@@ -170,7 +170,7 @@ export class PendingPaymentSummaryDto {
   @ApiProperty({ example: 49000 })
   amount: number;
 
-  @ApiProperty({ example: 'SEPAY' })
+  @ApiProperty({ example: 'TINGEE' })
   provider: string;
 
   @ApiProperty({ enum: ['PENDING'], example: 'PENDING' })
@@ -274,7 +274,7 @@ export class SubscriptionMeResponseDto {
   @ApiProperty({ example: true })
   autoRenew: boolean;
 
-  @ApiProperty({ example: 'SEPAY', nullable: true })
+  @ApiProperty({ example: 'TINGEE', nullable: true })
   preferredProvider: string | null;
 
   @ApiProperty({ type: MaskedPaymentMethodDto, nullable: true })

@@ -1200,6 +1200,97 @@ export class UserRedeemVoucherResponseDto extends UserOwnedVoucherItemDto {
   remainingUserQuota!: number;
 }
 
+export class AdminVoucherCodeStockStatsDto {
+  @ApiProperty({
+    example: 50,
+    description: 'Tổng số mã voucher đã import vào kho voucher_code',
+  })
+  totalPoolCodes!: number;
+
+  @ApiProperty({
+    example: 48,
+    description: 'Số mã đang ở trạng thái AVAILABLE sẵn sàng cấp phát',
+  })
+  availablePoolCodes!: number;
+
+  @ApiProperty({
+    example: 2,
+    description: 'Số mã đã cấp phát cho người dùng (ISSUED / REDEEMED)',
+  })
+  assignedPoolCodes!: number;
+
+  @ApiProperty({
+    example: 1,
+    description: 'Số mã đã sử dụng hoàn tất (REDEEMED)',
+  })
+  redeemedPoolCodes!: number;
+
+  @ApiProperty({
+    example: 0,
+    description: 'Số mã đã hết hạn hoặc bị hủy kho (EXPIRED / VOIDED)',
+  })
+  voidedOrExpiredPoolCodes!: number;
+
+  @ApiProperty({
+    example: 48,
+    description: 'Số lượng mã còn có thể đổi thực tế',
+  })
+  remainingQuota!: number;
+}
+
+export class AdminVoucherDetailDto extends AdminVoucherItemDto {
+  @ApiProperty({
+    type: AdminVoucherCodeStockStatsDto,
+    description:
+      'Thống kê tồn kho mã chi tiết theo từng trạng thái trong voucher_code',
+  })
+  codeStockStats!: AdminVoucherCodeStockStatsDto;
+}
+
+export class AdminDeleteVoucherDto {
+  @ApiPropertyOptional({
+    example: 'Ngưng chương trình khuyến mãi hết đợt và thu hồi mã chưa cấp',
+    maxLength: 500,
+    description:
+      'Lý do xóa hoặc vô hiệu hóa chương trình voucher phục vụ kiểm toán',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+}
+
+export class AdminDeleteVoucherResponseDto {
+  @ApiProperty({ example: '99999999-9999-4999-8999-999999999991' })
+  voucherId!: string;
+
+  @ApiProperty({
+    enum: ['HARD_DELETED', 'SOFT_DISABLED'],
+    example: 'SOFT_DISABLED',
+    description:
+      'HARD_DELETED nếu chưa phát hành cho user nào; SOFT_DISABLED nếu đã có lượt cấp phát/đổi cần giữ lịch sử cam kết',
+  })
+  deletionMode!: 'HARD_DELETED' | 'SOFT_DISABLED';
+
+  @ApiProperty({ example: 'DISABLED' })
+  status!: VoucherStatus | 'DELETED';
+
+  @ApiProperty({ example: 2 })
+  issuedCount!: number;
+
+  @ApiProperty({ example: 1 })
+  redeemedCount!: number;
+
+  @ApiProperty({
+    example: 48,
+    description: 'Số mã AVAILABLE chưa cấp đã được dọn hoặc chuyển sang VOIDED',
+  })
+  archivedUnusedCodeCount!: number;
+
+  @ApiProperty({ example: '2026-04-20T10:30:00.000Z' })
+  processedAt!: string;
+}
+
 export class UserMyVoucherListResponseDto {
   @ApiProperty({ example: 7 })
   userId!: number;

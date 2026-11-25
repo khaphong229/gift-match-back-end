@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -9,8 +10,13 @@ import {
   Post,
   Put,
   Query,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import {
+  ApiBody,
+  ApiConsumes,
   ApiCreatedResponse,
   ApiOkResponse,
   ApiOperation,
@@ -21,13 +27,16 @@ import {
 import { AdminAuth } from '../../common/decorators/auth.decorators';
 import { EffectiveUserId } from '../../common/decorators/principal.decorator';
 import { SWAGGER_TAG_WALLET } from '../../common/swagger-tags';
+import type { UploadedMultipartVideoFile } from './cloudinary/cloudinary-video.service';
 import {
   AdminListRewardVideosQueryDto,
   AdminRewardVideoListResponseDto,
   CreateRewardVideoDto,
+  DeleteRewardVideoResponseDto,
   PutVideoRewardSettingsDto,
   RewardVideoItemDto,
   UpdateRewardVideoDto,
+  UploadRewardVideoResponseDto,
   VideoRewardSettingsResponseDto,
 } from './dto/reward-video.dto';
 import { WalletService } from './wallet.service';
@@ -36,6 +45,51 @@ import { WalletService } from './wallet.service';
 @Controller({ path: 'admin', version: '1' })
 export class AdminRewardVideoController {
   constructor(private readonly walletService: WalletService) {}
+
+  @Post('reward-videos/upload')
+  @HttpCode(HttpStatus.CREATED)
+  @AdminAuth()
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: {
+        fileSize: 105 * 1024 * 1024,
+      },
+    }),
+  )
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['file'],
+      properties: {
+        file: {
+          type: 'string',
+          format: 'binary',
+          description: 'Tệp video ngắn 9:16 (MP4, WebM, MOV)',
+        },
+      },
+    },
+  })
+  @ApiOperation({
+    summary:
+      'M10: Tải tệp video nhận thưởng lên Cloudinary dành cho Admin (RBAC ADMIN, kiểm tra MIME video & dung lượng tối đa, trả về videoUrl, thumbnailUrl, cloudinaryPublicId, durationSeconds)',
+  })
+  @ApiCreatedResponse({ type: UploadRewardVideoResponseDto })
+  @ApiResponse({
+    status: 400,
+    description:
+      'REWARD_VIDEO_FILE_REQUIRED, INVALID_REWARD_VIDEO_MIME_TYPE hoặc REWARD_VIDEO_FILE_TOO_LARGE',
+  })
+  @ApiResponse({
+    status: 503,
+    description: 'CLOUDINARY_NOT_CONFIGURED',
+  })
+  uploadRewardVideo(
+    @EffectiveUserId() adminUserId: number,
+    @UploadedFile() file?: UploadedMultipartVideoFile,
+  ): Promise<UploadRewardVideoResponseDto> {
+    return this.walletService.uploadAdminRewardVideo(adminUserId, file);
+  }
 
   @Get('reward-videos')
   @AdminAuth()
@@ -119,6 +173,33 @@ export class AdminRewardVideoController {
     @Body() dto: UpdateRewardVideoDto,
   ): Promise<RewardVideoItemDto> {
     return this.walletService.updateAdminRewardVideo(adminUserId, videoId, dto);
+  }
+
+  @Delete('reward-videos/:videoId')
+  @HttpCode(HttpStatus.OK)
+  @AdminAuth()
+  @ApiParam({
+    name: 'videoId',
+    description: 'UUID của bản ghi reward_video cần xóa',
+  })
+  @ApiOperation({
+    summary:
+      'M10: Xóa video nhận thưởng dành cho Admin (RBAC ADMIN, soft-delete deleted_at nếu đã phát sinh phiên xem; xóa cứng kèm Cloudinary nếu chưa có phiên nào)',
+  })
+  @ApiOkResponse({ type: DeleteRewardVideoResponseDto })
+  @ApiResponse({
+    status: 400,
+    description: 'INVALID_REWARD_VIDEO_ID',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'REWARD_VIDEO_NOT_FOUND',
+  })
+  deleteRewardVideo(
+    @EffectiveUserId() adminUserId: number,
+    @Param('videoId') videoId: string,
+  ): Promise<DeleteRewardVideoResponseDto> {
+    return this.walletService.deleteAdminRewardVideo(adminUserId, videoId);
   }
 
   @Get('video-reward-settings')

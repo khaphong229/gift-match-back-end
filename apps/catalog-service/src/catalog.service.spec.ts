@@ -10,13 +10,13 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { DataSource, QueryFailedError, Repository } from 'typeorm';
-import { CatalogController } from './catalog.controller';
 import {
   buildUniqueProductSlug,
   CatalogService,
   escapeLikePattern,
 } from './catalog.service';
 import { CatalogAdminGuard } from './common/catalog-admin.guard';
+import { CatalogSeedService } from './database/seeds/catalog-seed.service';
 import {
   CATALOG_MAX_PRICE_VND,
   PG_INT4_MAX,
@@ -32,6 +32,10 @@ import {
   ProductTagEntity,
   TagEntity,
 } from './entities';
+import { DiscoveryService } from './modules/discovery/discovery.service';
+import { ProductsController } from './modules/products/products.controller';
+import { ProductsService } from './modules/products/products.service';
+import { TaxonomyService } from './modules/taxonomy/taxonomy.service';
 
 interface MockQueryBuilder {
   leftJoinAndSelect: jest.Mock<MockQueryBuilder, unknown[]>;
@@ -161,6 +165,7 @@ function buildMockProductEntity(
 }
 
 describe('CatalogService (M03 Public Catalog, Idempotent Seed & Affiliate Click)', () => {
+  let productsService: ProductsService;
   let service: CatalogService;
   let productRepo: jest.Mocked<Repository<ProductEntity>>;
   let tagRepo: jest.Mocked<Repository<TagEntity>>;
@@ -238,16 +243,41 @@ describe('CatalogService (M03 Public Catalog, Idempotent Seed & Affiliate Click)
       query: jest.fn().mockResolvedValue([]),
     };
 
-    service = new CatalogService(
+    const ds = dataSource as unknown as DataSource;
+    productsService = new ProductsService(
       productRepo,
       tagRepo,
       meaningRepo,
       productTagRepo,
       productMeaningRepo,
       affiliateClickRepo,
+      ds,
+    );
+    const taxonomyService = new TaxonomyService(tagRepo, meaningRepo);
+    const discoveryService = new DiscoveryService(
       discoveryCollectionRepo,
       discoveryCollectionItemRepo,
-      dataSource as unknown as DataSource,
+      meaningRepo,
+      productRepo,
+      affiliateClickRepo,
+      productsService,
+      ds,
+    );
+    const seedService = new CatalogSeedService(
+      productRepo,
+      tagRepo,
+      meaningRepo,
+      productTagRepo,
+      productMeaningRepo,
+      discoveryCollectionRepo,
+      discoveryCollectionItemRepo,
+      ds,
+    );
+    service = new CatalogService(
+      productsService,
+      taxonomyService,
+      discoveryService,
+      seedService,
     );
   });
 
@@ -568,16 +598,18 @@ describe('CatalogService (M03 Public Catalog, Idempotent Seed & Affiliate Click)
     ).rejects.toThrow(NotFoundException);
   });
 
-  it('should ignore spoofed body userId and extract verified x-user-id, x-forwarded-for, and user-agent in CatalogController', async () => {
-    const controller = new CatalogController(service);
-    const spy = jest.spyOn(service, 'recordAffiliateClick').mockResolvedValue({
-      productId: 101,
-      sku: 'GM-TEA-101',
-      clickCount: 143,
-      redirectUrl: 'https://shopee.vn/giftmatch-tea-101',
-      sourceScreen: 'PRODUCT_DETAIL',
-      clickedAt: '2026-11-16T12:00:00.000Z',
-    });
+  it('should ignore spoofed body userId and extract verified x-user-id, x-forwarded-for, and user-agent in ProductsController', async () => {
+    const controller = new ProductsController(productsService);
+    const spy = jest
+      .spyOn(productsService, 'recordAffiliateClick')
+      .mockResolvedValue({
+        productId: 101,
+        sku: 'GM-TEA-101',
+        clickCount: 143,
+        redirectUrl: 'https://shopee.vn/giftmatch-tea-101',
+        sourceScreen: 'PRODUCT_DETAIL',
+        clickedAt: '2026-11-16T12:00:00.000Z',
+      });
 
     const spoofedBody = {
       userId: 9999,

@@ -32,7 +32,7 @@ Tài liệu này mô tả hợp đồng xác thực của Billing. Những mục
 | `GET /api/v1/admin/billing/monitoring/metrics` | ADMIN | Bearer JWT (`@AdminAuth()`). Xuất bộ đếm và gauges vận hành thời gian thực của Billing |
 | `GET /api/v1/admin/billing/reconciliation/report` | ADMIN | Bearer JWT (`@AdminAuth()`). Báo cáo đối soát chỉ đọc (`mutatedDatabase: false`, không JOIN SQL chéo DB) cho 4 nhóm sai lệch dữ liệu |
 | `GET /api/v1/admin/billing/failed-events` | ADMIN | Bearer JWT (`@AdminAuth()`). Tra cứu phân trang hàng đợi sự kiện lỗi bền vững `billing_failed_event_queue` (đã che bí mật/PII) |
-| `POST /api/v1/admin/billing/jobs/run` | ADMIN | Bearer JWT (`@AdminAuth()`). Kích hoạt có khóa phân tán `billing_job_lock` cho 5 tác vụ nền (`RENEWAL`, `WITHDRAWAL_AUTO_REJECT`, `PAYMENT_RECONCILIATION`, `STUCK_PENDING`, `OUTBOX_RETRY_SYNC`) |
+| `POST /api/v1/admin/billing/jobs/run` | ADMIN | Bearer JWT (`@AdminAuth()`). Kích hoạt có khóa phân tán `billing_job_lock` cho 6 tác vụ nền (`RENEWAL`, `WITHDRAWAL_AUTO_REJECT`, `PAYMENT_RECONCILIATION`, `PAYOUT_RECONCILIATION`, `STUCK_PENDING`, `OUTBOX_RETRY_SYNC`) |
 | `GET /api/v1/admin/subscription-plans` | ADMIN | Bearer JWT (`@AdminAuth()`). RBAC chỉ cho phép `ADMIN`; danh sách toàn bộ gói Subscription kèm `version`, `effectiveAt`, `trialDays`, `auditTrail` và ánh xạ `SVC-1` |
 | `POST /api/v1/admin/subscription-plans` | ADMIN | Bearer JWT (`@AdminAuth()`). RBAC chỉ cho phép `ADMIN`; tạo gói Subscription mới, kiểm tra `priceVnd` số nguyên, `tier`, `period`, `benefits`, `trialDays`, chống trùng danh tính gói active (`409 DUPLICATE_ACTIVE_PLAN_IDENTITY`) |
 | `PATCH /api/v1/admin/subscription-plans/:id` | ADMIN | Bearer JWT (`@AdminAuth()`). RBAC chỉ cho phép `ADMIN`; khóa lạc quan `expectedVersion` (`409 SUBSCRIPTION_PLAN_VERSION_CONFLICT`), không sửa snapshot lịch sử đơn/thuê bao đã trả tiền, chặn auto-renew thu giá mới khi chưa có consent, hỗ trợ `rollbackToVersion` |
@@ -75,18 +75,19 @@ Tài liệu này mô tả hợp đồng xác thực của Billing. Những mục
 | `GET /api/v1/wallet/video-rewards/status` | USER | Bearer JWT (`@UserAuth({ ownership: [{ in: 'query', field: 'userId' }], allowAdmin: false })`). Chỉ chủ ví được xem hạn mức thưởng xem video trong ngày (`earnedToday`, `dailyLimit`, `remaining`, `balance` theo `Asia/Ho_Chi_Minh`) |
 | `GET /api/v1/wallet/conversion-rate` | USER / ADMIN | Bearer JWT (`@UserAuth({ ownership: [{ in: 'query', field: 'userId' }], allowAdmin: true })`). Trả quy tắc tỷ giá Coin->VNĐ hiện hành (`version`, `effectiveAt`, `coinUnit`, `vndUnit`, `roundingMode`, `minCoinAmount`, `maxCoinAmount`, biểu phí) và trạng thái chính sách rút tiền (`withdrawablePolicyEnabled = false` fail-closed mặc định) |
 | `POST /api/v1/wallet/conversion/quote` | USER | Bearer JWT (`@UserAuth({ ownership: [{ in: 'body', field: 'userId' }], allowAdmin: false })`). Số học số nguyên `BigInt` (`floor(coinAmount * vndUnit / coinUnit) - fee`), chụp `ruleSnapshot` bất biến, cô lập chủ sở hữu (`403 FORBIDDEN_CONVERSION_QUOTE_OWNER`), từ chối báo giá hết hạn (`409 CONVERSION_QUOTE_OUTDATED`), tuyệt đối không khóa Coin (`coinLocked = false`) |
+| `GET /api/v1/wallet/bank-accounts/supported-banks` | USER | Bearer JWT (`@UserAuth({ allowAdmin: false })`). Trả danh sách ngân hàng đã được Admin bật (`supported_bank.enabled = true`) để khách hàng chọn khi thêm tài khoản rút tiền |
 | `GET /api/v1/wallet/bank-accounts` | USER | Bearer JWT (`@UserAuth({ ownership: [{ in: 'query', field: 'userId' }], allowAdmin: false })`). Chỉ chủ sở hữu được xem; chỉ trả `maskedAccount` (`****1234`) và `last4`; fail-closed `503 BANK_ENCRYPTION_KEY_NOT_CONFIGURED` nếu thiếu khóa mã hóa |
-| `POST /api/v1/wallet/bank-accounts` | USER | Bearer JWT (`@UserAuth({ ownership: [{ in: 'body', field: 'userId' }], allowAdmin: false })`). Mã hóa `accountNumber` bằng `AES-256-GCM` (`enc:v1:...`), băm `HMAC-SHA256` chống trùng (`409 DUPLICATE_BANK_ACCOUNT`), giới hạn số lượng/user (`403 BANK_ACCOUNT_LIMIT_EXCEEDED`), không tự gán `isVerified = true` (`400 CLIENT_BANK_ACCOUNT_OVERRIDE_FORBIDDEN`) |
+| `POST /api/v1/wallet/bank-accounts` | USER | Bearer JWT (`@UserAuth({ ownership: [{ in: 'body', field: 'userId' }], allowAdmin: false })`). Kiểm tra `bankBin` nằm trong cấu hình ngân hàng được Admin bật (`supported_bank.enabled = true`, từ chối `422 UNSUPPORTED_USER_BANK_BIN`), mã hóa `accountNumber` bằng `AES-256-GCM` (`enc:v1:...`), băm `HMAC-SHA256` chống trùng (`409 DUPLICATE_BANK_ACCOUNT`), giới hạn số lượng/user (`403 BANK_ACCOUNT_LIMIT_EXCEEDED`), không tự gán `isVerified = true` (`400 CLIENT_BANK_ACCOUNT_OVERRIDE_FORBIDDEN`) |
 | `DELETE /api/v1/wallet/bank-accounts/:id` | USER | Bearer JWT (`@UserAuth({ ownership: [{ in: 'body', field: 'userId' }], allowAdmin: false })`). Kiểm tra chính chủ (`403 FORBIDDEN_BANK_ACCOUNT_OWNER`), chỉ vô hiệu hóa mềm (`disabledAt`, `status = 'DISABLED'`), bảo toàn toàn bộ snapshot rút tiền lịch sử |
 | `POST /api/v1/wallet/withdrawals` | USER | Bearer JWT (`@UserAuth({ ownership: [{ in: 'body', field: 'userId' }], allowAdmin: false })`). Kiểm tra chính chủ báo giá (`403 FORBIDDEN_CONVERSION_QUOTE_OWNER`) & tài khoản ngân hàng (`403 FORBIDDEN_BANK_ACCOUNT_OWNER`), báo giá còn hạn (`409 CONVERSION_QUOTE_OUTDATED`), fail-closed `403 WITHDRAWAL_NOT_ALLOWED` khi policy chưa mở, kiểm tra nguồn Coin được rút (`400 INSUFFICIENT_WITHDRAWABLE_COIN`), khóa nguyên tử `available_coin -> locked_coin` + `coin_reservation` (`ACTIVE`), không tự chuyển tiền thật |
 | `GET /api/v1/wallet/withdrawals` | USER | Bearer JWT (`@UserAuth({ ownership: [{ in: 'query', field: 'userId' }], allowAdmin: false })`). Chỉ chủ ví được xem lịch sử yêu cầu rút tiền có phân trang và lọc `status`; chỉ trả `maskedAccount` (`****1234`) |
 | `GET /api/v1/wallet/withdrawals/:id` | USER | Bearer JWT (`@UserAuth({ ownership: [{ in: 'query', field: 'userId' }], allowAdmin: false })`). Kiểm tra chính chủ (`403 FORBIDDEN_WITHDRAWAL_OWNER`); chỉ trả snapshot ngân hàng đã che (`maskedAccount`), timeline và `rejectReason` |
 | `GET /api/v1/admin/withdrawals` | ADMIN | Bearer JWT (`@AdminAuth()`). RBAC chỉ cho phép `ADMIN`; lọc `status`, `userId`, `search`, phân trang danh sách yêu cầu rút tiền |
 | `GET /api/v1/admin/withdrawals/:id` | ADMIN | Bearer JWT (`@AdminAuth()`). RBAC chỉ cho phép `ADMIN`; xem chi tiết yêu cầu rút tiền, lịch sử chuyển trạng thái và giao dịch chi trả (đã che `maskedAccount`) |
-| `POST /api/v1/admin/withdrawals/:id/approve` | ADMIN | Bearer JWT (`@AdminAuth()`). RBAC chỉ cho phép `ADMIN`; khóa `FOR UPDATE`, kiểm tra trạng thái `PENDING` + `expectedVersion`, chuyển sang `APPROVED` và ghi audit |
+| `POST /api/v1/admin/withdrawals/:id/approve` | ADMIN | Bearer JWT (`@AdminAuth()`). RBAC chỉ cho phép `ADMIN`; khóa `FOR UPDATE`, kiểm tra trạng thái `PENDING` + `expectedVersion`, chuyển sang `APPROVED`, ghi audit và tự động phát lệnh chi hộ qua Tingee Direct Link (`POST /v1/direct-link/create-transfer`, `safeToRetry: false`) khi bật `TINGEE_PAYOUT_ENABLED` + `TINGEE_PAYOUT_AUTO_ON_APPROVE` |
 | `POST /api/v1/admin/withdrawals/:id/reject` | ADMIN | Bearer JWT (`@AdminAuth()`). RBAC chỉ cho phép `ADMIN`; chỉ cho phép từ `PENDING`, giải phóng nguyên tử `locked_coin -> available_coin` và `coin_reservation -> RELEASED` đúng 1 lần |
-| `POST /api/v1/admin/withdrawals/:id/start-payout` | ADMIN | Bearer JWT (`@AdminAuth()`). RBAC chỉ cho phép `ADMIN`; chuyển `APPROVED -> PROCESSING_PAYOUT` và khởi tạo snapshot giao dịch chi trả thủ công |
-| `POST /api/v1/admin/withdrawals/:id/mark-paid` | ADMIN | Bearer JWT (`@AdminAuth()`). RBAC chỉ cho phép `ADMIN`; bắt buộc bằng chứng chuyển khoản thực (`bankTransferReference`, `payoutEvidence`), quyết toán `locked_coin` + `coin_balance` nguyên tử |
+| `POST /api/v1/admin/withdrawals/:id/start-payout` | ADMIN | Bearer JWT (`@AdminAuth()`). RBAC chỉ cho phép `ADMIN`; chuyển `APPROVED -> PROCESSING_PAYOUT` và gọi tự động Tingee Direct Link (hoặc khởi tạo giao dịch chi trả có kiểm soát khi chưa bật chi hộ tự động) |
+| `POST /api/v1/admin/withdrawals/:id/mark-paid` | ADMIN | Bearer JWT (`@AdminAuth()`). RBAC chỉ cho phép `ADMIN`; ngoại lệ đối soát thủ công có kiểm toán, bắt buộc bằng chứng chuyển khoản thực (`bankTransferReference`, `payoutEvidence`), quyết toán `locked_coin` + `coin_balance` nguyên tử |
 | `POST /api/v1/admin/withdrawals/auto-reject-expired` | ADMIN | Bearer JWT (`@AdminAuth()`). Distributed job lease (`withdrawal_auto_reject_job_lease`), tự động từ chối đơn `PENDING` quá hạn (`AUTO_REJECTED`) và hoàn trả `locked_coin -> available_coin` đúng 1 lần |
 | `GET /api/v1/admin/vouchers` | ADMIN | Bearer JWT (`@AdminAuth()`). RBAC chỉ cho phép `ADMIN`; danh sách chương trình voucher kèm số liệu tồn kho |
 | `POST /api/v1/admin/vouchers` | ADMIN | Bearer JWT (`@AdminAuth()`). RBAC chỉ cho phép `ADMIN`; tạo chương trình voucher mới, kiểm tra license cho `THIRD_PARTY`, ghi `audit_trail` |
@@ -106,7 +107,8 @@ Tài liệu này mô tả hợp đồng xác thực của Billing. Những mục
 | `POST /api/v1/internal/subscriptions/renew` | SERVICE | Chỉ `billing-service`, `user-service`, `reminder-service` (`@ServiceAuth(['billing-service', 'user-service', 'reminder-service'])`). Cấm `BILLING_TEST_RENEWAL_HOURS` trên Production (`PRODUCTION_TEST_RENEWAL_HOURS_FORBIDDEN`) |
 | `POST /api/v1/payments/tingee/gateway-webhook` | WEBHOOK | `@SignedWebhook('TINGEE')`: HMAC-SHA512 trên `rawBody` (`${x-request-timestamp}:${rawBody}`). **Không dùng JWT** |
 | `POST /api/v1/payments/tingee/direct-debit-webhook` | WEBHOOK | `@SignedWebhook('TINGEE')`: HMAC-SHA512 trên `rawBody` (`${x-request-timestamp}:${rawBody}`), phân luồng `type=register\|transaction` qua `TingeeWebhookRouter` đơn nhất. **Không dùng JWT** |
-| `POST /api/v1/payments/webhook` | WEBHOOK | `@SignedWebhook('ANY')`: chữ ký hoặc khoá của provider (SePay / PayOS / Tingee). **Không dùng JWT** |
+| `POST /api/v1/payments/tingee/payout-webhook` | WEBHOOK | `@SignedWebhook('TINGEE')`: HMAC-SHA512 trên `rawBody` (`${x-request-timestamp}:${rawBody}`), quyết toán kết quả chi hộ rút tiền Tingee Direct Link (`WD...`). **Không dùng JWT** |
+| `POST /api/v1/payments/webhook` | WEBHOOK | `@SignedWebhook('AUTO')`: chữ ký `HMAC-SHA512` của Tingee trên `rawBody` (hoặc `LEGACY_MOCK` chỉ trong môi trường local/test; đã gỡ bỏ `SePay`/`PayOS`). **Không dùng JWT** |
 
 ## 2. JWT (USER/ADMIN)
 
@@ -145,17 +147,16 @@ Cấu hình bên Billing: `BILLING_INTERNAL_SERVICE_TOKENS="matching-service:<to
 
 Mỗi lần dùng cờ đều ghi cảnh báo vào log. Không được dùng cờ này trên môi trường chia sẻ.
 
-## 4. Webhook provider
+## 4. Webhook provider (`Tingee` độc quyền)
 
-- **SePay:** header `Authorization: Apikey <SEPAY_WEBHOOK_API_KEY>`, so sánh hằng thời gian. API key **không ký nội dung body**, nên chống replay dựa vào cửa sổ thời gian và dedupe theo `id` giao dịch (inbox, làm ở prompt thanh toán).
-- **PayOS:** `signature` = HMAC-SHA256(`PAYOS_CHECKSUM_KEY`, chuỗi `key=value&...` của `data` với các khoá sắp xếp theo alphabet).
-- Cả hai loại webhook đều được kiểm tra:
+- **Tingee (`TINGEE`)**: `x-signature` = `HMAC-SHA512(TINGEE_WEBHOOK_SECRET_TOKEN || TINGEE_SECRET_TOKEN, "${x-request-timestamp}:${rawBody}")`, so sánh hằng thời gian (`crypto.timingSafeEqual`). Nếu có cấu hình `TINGEE_WEBHOOK_CLIENT_ID` (hoặc `TINGEE_CLIENT_ID`), header `x-client-id` (nếu gửi) phải khớp chính xác (`WEBHOOK_MERCHANT_MISMATCH`).
+- Đã gỡ bỏ hoàn toàn `SePay` và `PayOS` khỏi runtime guard/verifier; mọi biến/payload legacy bị từ chối fail-closed.
+- Mọi endpoint webhook đều được kiểm tra:
   - Giới hạn body `BILLING_WEBHOOK_MAX_BODY_BYTES` (mặc định 64KB).
-  - Cửa sổ thời gian `BILLING_WEBHOOK_MAX_AGE_SECONDS`, mặc định 86400 **[ĐỀ XUẤT]**.
-  - Độ lệch thời gian tương lai tối đa 300 giây.
+  - Cửa sổ thời gian `BILLING_WEBHOOK_MAX_AGE_SECONDS` (mặc định 86400 giây).
+  - Độ lệch thời gian tương lai tối đa `BILLING_WEBHOOK_MAX_FUTURE_SKEW_SECONDS` (mặc định 300 giây).
 - Chưa cấu hình khoá thì từ chối (`WEBHOOK_PROVIDER_NOT_CONFIGURED`).
-- **BLOCKED (UAT):** định dạng chữ ký đang theo tài liệu công khai của provider, chưa được kiểm chứng bằng sandbox vì chưa có credential.
-- Webhook phải gọi **trực tiếp** vào Billing. Gateway hiện không forward header `Authorization: Apikey` (chỉ forward Bearer JWT hợp lệ), nên webhook SePay đi qua Gateway sẽ thất bại.
+- Webhook nên trỏ trực tiếp vào Billing hoặc đi qua proxy bảo toàn nguyên vẹn `rawBody` cùng các header `x-signature`, `x-request-timestamp`, `x-client-id` (xem chi tiết tại [TINGEE_FULL_MIGRATION_HANDOFF.md](./TINGEE_FULL_MIGRATION_HANDOFF.md)).
 
 ## 5. Log và URL
 
@@ -167,6 +168,6 @@ Mỗi lần dùng cờ đều ghi cảnh báo vào log. Không được dùng c�
 
 ## 6. Vận hành Tác vụ nền & Hàng đợi Sự kiện lỗi
 
-- Mọi tác vụ nền (`RENEWAL`, `WITHDRAWAL_AUTO_REJECT`, `PAYMENT_RECONCILIATION`, `STUCK_PENDING`, `OUTBOX_RETRY_SYNC`) đều bắt buộc đi qua khóa phân tán `billing_job_lock` (`fence_token`) kết hợp khóa trong tiến trình và cơ chế chờ thoát an toàn (`OnApplicationShutdown`).
+- Mọi tác vụ nền (`RENEWAL`, `WITHDRAWAL_AUTO_REJECT`, `PAYMENT_RECONCILIATION`, `PAYOUT_RECONCILIATION`, `STUCK_PENDING`, `OUTBOX_RETRY_SYNC`) đều bắt buộc đi qua khóa phân tán `billing_job_lock` (`fence_token`) kết hợp khóa trong tiến trình và cơ chế chờ thoát an toàn (`OnApplicationShutdown`).
 - Đối soát dữ liệu liên dịch vụ (`GET /api/v1/admin/billing/reconciliation/report`) hoàn toàn chỉ đọc (`mutatedDatabase: false`), không tự động sửa dữ liệu lệch seed và không JOIN SQL chéo sang DB khác. Xem chi tiết tại [OPERATIONS_RESILIENCE.md](./OPERATIONS_RESILIENCE.md).
 

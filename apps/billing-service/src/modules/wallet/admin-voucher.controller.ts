@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Headers,
   HttpCode,
@@ -22,11 +23,14 @@ import { EffectiveUserId } from '../../common/decorators/principal.decorator';
 import { SWAGGER_TAG_WALLET } from '../../common/swagger-tags';
 import {
   AdminCreateVoucherDto,
+  AdminDeleteVoucherDto,
+  AdminDeleteVoucherResponseDto,
   AdminImportVoucherCodesDto,
   AdminListVoucherRedemptionsQueryDto,
   AdminListVouchersQueryDto,
   AdminUpdateVoucherDto,
   AdminVoucherCodeImportResponseDto,
+  AdminVoucherDetailDto,
   AdminVoucherItemDto,
   AdminVoucherListResponseDto,
   AdminVoucherRedemptionListResponseDto,
@@ -52,6 +56,55 @@ export class AdminVoucherController {
     @Query() query: AdminListVouchersQueryDto,
   ): Promise<AdminVoucherListResponseDto> {
     return this.walletService.listAdminVouchers(query);
+  }
+
+  @Get('vouchers/:id')
+  @ApiOperation({
+    summary:
+      'M10: [ADMIN] Xem chi tiết chương trình voucher kèm thống kê tồn kho mã',
+    description:
+      'Chỉ dành cho ADMIN. Trả về cấu hình chương trình voucher, thống kê tồn kho mã chi tiết theo trạng thái (AVAILABLE, ISSUED, REDEEMED, EXPIRED/VOIDED) và nhật ký auditTrail.',
+  })
+  @ApiParam({
+    name: 'id',
+    description: 'UUID của chương trình voucher',
+    example: '99999999-9999-4999-8999-999999999991',
+  })
+  @ApiResponse({ status: 200, type: AdminVoucherDetailDto })
+  @ApiResponse({ status: 403, description: 'FORBIDDEN_ROLE' })
+  @ApiResponse({ status: 404, description: 'VOUCHER_NOT_FOUND' })
+  getAdminVoucherDetail(
+    @Param('id') voucherId: string,
+  ): Promise<AdminVoucherDetailDto> {
+    return this.walletService.getAdminVoucherDetail(voucherId);
+  }
+
+  @Delete('vouchers/:id')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'M10: [ADMIN] Xóa chương trình voucher chưa phát hành hoặc vô hiệu hóa/thu hồi mã tồn kho an toàn nếu đã có lượt đổi',
+    description:
+      'Chỉ dành cho ADMIN. Nếu chương trình voucher chưa phát hành mã nào cho user và không gắn ô vòng quay, thực hiện xóa cứng kho mã chưa cấp + bản ghi voucher; nếu đã có lượt cấp phát/đổi thì chuyển trạng thái DISABLED và hủy (VOIDED) các mã chưa cấp để bảo toàn lịch sử cam kết.',
+  })
+  @ApiParam({
+    name: 'id',
+    description: 'UUID của chương trình voucher',
+    example: '99999999-9999-4999-8999-999999999991',
+  })
+  @ApiResponse({ status: 200, type: AdminDeleteVoucherResponseDto })
+  @ApiResponse({ status: 403, description: 'FORBIDDEN_ROLE' })
+  @ApiResponse({ status: 404, description: 'VOUCHER_NOT_FOUND' })
+  deleteAdminVoucher(
+    @EffectiveUserId() adminUserId: number,
+    @Param('id') voucherId: string,
+    @Body() dto?: AdminDeleteVoucherDto,
+  ): Promise<AdminDeleteVoucherResponseDto> {
+    return this.walletService.deleteAdminVoucher(
+      Number(adminUserId),
+      voucherId,
+      dto,
+    );
   }
 
   @Post('vouchers')
