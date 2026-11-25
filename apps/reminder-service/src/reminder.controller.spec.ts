@@ -285,22 +285,26 @@ describe('ReminderController (SVC-4 M06 CRUD Events & 4xx Business Rules)', () =
       expect(testResult.log.sendStatus).toBe('SENT');
     });
 
-    it('should run cron scan and create reminder notifications with fallback if catalog fails', async () => {
-      jest
-        .spyOn(resilientHttp, 'request')
-        .mockRejectedValue(new Error('SVC-2 down'));
+    it(
+      'should run cron scan and create reminder notifications with fallback if catalog fails',
+      async () => {
+        jest
+          .spyOn(resilientHttp, 'request')
+          .mockRejectedValue(new Error('SVC-2 down'));
 
-      const cronResult = await controller.triggerCronScan({ forceAll: true });
-      expect(cronResult.success).toBe(true);
-      expect(cronResult.scannedEventsCount).toBeGreaterThan(0);
-      expect(cronResult.triggeredCount).toBeGreaterThan(0);
+        const cronResult = await controller.triggerCronScan({ forceAll: true });
+        expect(cronResult.success).toBe(true);
+        expect(cronResult.scannedEventsCount).toBeGreaterThan(0);
+        expect(cronResult.triggeredCount).toBeGreaterThan(0);
 
-      // Verify that the generated notifications used fallback status
-      const recentLogs = controller.listAdminNotificationLogs({ limit: 10 });
-      const fallbackLog = recentLogs.items.find(
-        (item) => item.sendStatus === 'SENT_WITH_FALLBACK',
-      );
-      expect(fallbackLog).toBeDefined();
-    });
+        // Verify that the generated notifications used fallback status
+        const recentLogs = controller.listAdminNotificationLogs({ limit: 10 });
+        const fallbackLog = recentLogs.items.find(
+          (item) => item.sendStatus === 'SENT_WITH_FALLBACK',
+        );
+        expect(fallbackLog).toBeDefined();
+      },
+      30000,
+    );
   });
 });

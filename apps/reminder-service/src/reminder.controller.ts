@@ -6,6 +6,7 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Logger,
   NotFoundException,
   Param,
   Patch,
@@ -43,6 +44,7 @@ import { generateReminderEmailHtml } from './utils/email-template.util';
 export interface ReminderEventRecord {
   id: number;
   userId: number;
+  userEmail?: string | null;
   recipientId: number;
   recipientNameSnapshot: string;
   recipientRelationship?: string | null;
@@ -127,6 +129,7 @@ export class ReminderHealthController {
 @ApiTags('Events & Reminders (M06)')
 @Controller({ version: '1' })
 export class ReminderController {
+  private readonly logger = new Logger(ReminderController.name);
   private readonly events: ReminderEventRecord[] = [
     {
       id: 1,
@@ -215,6 +218,54 @@ export class ReminderController {
       createdAt: '2026-09-01T08:00:00.000Z',
       updatedAt: '2026-09-01T08:00:00.000Z',
     },
+    {
+      id: 5,
+      userId: 5,
+      userEmail: 'tranghz2003@gmail.com',
+      recipientId: 10,
+      recipientNameSnapshot: 'Mẹ',
+      recipientRelationship: 'Gia đình',
+      title: 'Sinh nhật Mẹ',
+      eventType: 'BIRTHDAY',
+      calendarType: 'SOLAR',
+      eventDay: 28,
+      eventMonth: 11,
+      eventYear: 1968,
+      isLeapLunarMonth: false,
+      repeatYearly: true,
+      nextOccurrenceSolar: '2026-11-28',
+      remindDaysBefore: [7, 3, 1],
+      remindTime: '08:00',
+      notifyChannels: ['WEB_PUSH', 'EMAIL'],
+      isActive: true,
+      notes: 'Mẹ thích khăn lụa hoặc máy đo huyết áp',
+      createdAt: '2026-11-01T08:00:00.000Z',
+      updatedAt: '2026-11-01T08:00:00.000Z',
+    },
+    {
+      id: 6,
+      userId: 5,
+      userEmail: 'tranghz2003@gmail.com',
+      recipientId: 11,
+      recipientNameSnapshot: 'Bạn gái Linh',
+      recipientRelationship: 'Người yêu',
+      title: 'Kỷ niệm yêu nhau',
+      eventType: 'ANNIVERSARY',
+      calendarType: 'SOLAR',
+      eventDay: 15,
+      eventMonth: 12,
+      eventYear: 2023,
+      isLeapLunarMonth: false,
+      repeatYearly: true,
+      nextOccurrenceSolar: '2026-12-15',
+      remindDaysBefore: [7, 3, 1],
+      remindTime: '09:00',
+      notifyChannels: ['WEB_PUSH', 'EMAIL'],
+      isActive: true,
+      notes: 'Quà trang sức hoặc son dưỡng môi',
+      createdAt: '2026-11-01T08:00:00.000Z',
+      updatedAt: '2026-11-01T08:00:00.000Z',
+    },
   ];
 
   private readonly notificationLogs: NotificationRecord[] = [
@@ -222,7 +273,7 @@ export class ReminderController {
       id: 1,
       userId: 1,
       eventId: 1,
-      targetEmail: 'tranghz@giftmatch.vn',
+      targetEmail: 'tu.user@giftmatch.vn',
       title: 'Còn 3 ngày: sinh nhật chị Lan',
       body: 'GiGi đã chọn sẵn 5 món hợp gu chị ấy.',
       category: 'REMINDER',
@@ -244,7 +295,7 @@ export class ReminderController {
       id: 2,
       userId: 1,
       eventId: 2,
-      targetEmail: 'tranghz@giftmatch.vn',
+      targetEmail: 'tu.user@giftmatch.vn',
       title: 'Flash sale hợp gu Mẹ: khăn lụa -20%',
       body: 'Còn 2 giờ · dựa trên hồ sơ "Mẹ yêu".',
       category: 'REMINDER',
@@ -261,7 +312,7 @@ export class ReminderController {
     {
       id: 3,
       userId: 1,
-      targetEmail: 'tranghz@giftmatch.vn',
+      targetEmail: 'tu.user@giftmatch.vn',
       title: '+15 Gift Coin',
       body: 'Bạn đã hoàn thiện hồ sơ Hà đạt 90%.',
       category: 'COIN',
@@ -279,7 +330,7 @@ export class ReminderController {
     {
       id: 4,
       userId: 1,
-      targetEmail: 'tranghz@giftmatch.vn',
+      targetEmail: 'tu.user@giftmatch.vn',
       title: 'Chuỗi điểm danh sắp mất!',
       body: 'Điểm danh trước 23:59 để giữ chuỗi 4 ngày.',
       category: 'COIN',
@@ -297,7 +348,7 @@ export class ReminderController {
     {
       id: 5,
       userId: 1,
-      targetEmail: 'tranghz@giftmatch.vn',
+      targetEmail: 'tu.user@giftmatch.vn',
       title: 'Cảnh báo bảo mật: Đăng nhập mới',
       body: 'Tài khoản của bạn vừa đăng nhập từ thiết bị Windows Chrome tại Hà Nội.',
       category: 'SYSTEM',
@@ -316,7 +367,7 @@ export class ReminderController {
       id: 6,
       userId: 1,
       eventId: 1,
-      targetEmail: 'tranghz@giftmatch.vn',
+      targetEmail: 'tu.user@giftmatch.vn',
       title: 'Còn 7 ngày: sinh nhật chị Lan',
       body: 'GiGi nhắc bạn chuẩn bị quà cho Chị Lan trước 7 ngày.',
       category: 'REMINDER',
@@ -331,6 +382,82 @@ export class ReminderController {
       fallbackReason: null,
       isRead: false,
       createdAt: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString(),
+    },
+    // User 5 (tranghz2003@gmail.com) notifications:
+    {
+      id: 101,
+      userId: 5,
+      eventId: 5,
+      targetEmail: 'tranghz2003@gmail.com',
+      title: 'Còn 3 ngày: Sinh nhật Mẹ',
+      body: 'GiGi đã chọn sẵn gợi ý quà tặng dành riêng cho Mẹ.',
+      category: 'REMINDER',
+      iconType: 'GIGI_REMINDER',
+      actionUrl: '/trang-chu?recipientId=10',
+      actionLabel: 'Xem gợi ý',
+      isMandatory: false,
+      suggestedProducts: [
+        { id: 101, name: 'Bộ quà Trà Thảo Mộc Thượng Hạng', price: 650000 },
+        { id: 102, name: 'Khăn Lụa Tơ Tằm Bảo Lộc', price: 890000 },
+      ],
+      sendStatus: 'SENT',
+      channel: 'WEB_PUSH',
+      retryCount: 0,
+      isRead: false,
+      createdAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+    },
+    {
+      id: 102,
+      userId: 5,
+      targetEmail: 'tranghz2003@gmail.com',
+      title: '+20 Gift Coin',
+      body: 'Bạn đã đăng nhập điểm danh ngày mới thành công.',
+      category: 'COIN',
+      iconType: 'GIGI_COIN',
+      actionUrl: '/vi-xu',
+      actionLabel: 'Xem ví',
+      isMandatory: false,
+      sendStatus: 'SENT',
+      channel: 'IN_APP',
+      retryCount: 0,
+      isRead: false,
+      createdAt: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+    },
+    {
+      id: 103,
+      userId: 5,
+      targetEmail: 'tranghz2003@gmail.com',
+      title: 'Bảo mật tài khoản: Đăng nhập mới',
+      body: 'Tài khoản của bạn vừa đăng nhập từ thiết bị Windows Chrome tại Hà Nội.',
+      category: 'SYSTEM',
+      iconType: 'GIGI_THINKING',
+      actionUrl: '/dashboard/user-profile',
+      actionLabel: 'Kiểm tra',
+      isMandatory: true,
+      sendStatus: 'SENT',
+      channel: 'EMAIL',
+      retryCount: 0,
+      isRead: true,
+      readAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+      createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+    },
+    {
+      id: 104,
+      userId: 5,
+      eventId: 6,
+      targetEmail: 'tranghz2003@gmail.com',
+      title: 'Đang chờ gửi: Kỷ niệm yêu nhau với Bạn gái Linh',
+      body: 'Lịch nhắc đã lên lịch và sẽ tự động gửi qua Web Push & Email vào lúc 09:00 ngày 08/12/2026 (trước 7 ngày).',
+      category: 'REMINDER',
+      iconType: 'GIGI_REMINDER',
+      actionUrl: '/trang-chu?recipientId=11',
+      actionLabel: 'Xem chi tiết',
+      isMandatory: false,
+      sendStatus: 'PENDING',
+      channel: 'EMAIL',
+      retryCount: 0,
+      isRead: false,
+      createdAt: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
     },
   ];
 
@@ -367,6 +494,25 @@ export class ReminderController {
   >([
     [
       1,
+      {
+        accountSecurity: true,
+        criticalTransactions: true,
+        remindEvent7Days: true,
+        remindEvent3Days: true,
+        remindEvent1Day: true,
+        remindEventSameDay: true,
+        giftRecommendations: true,
+        priceDropAlerts: true,
+        promotionsAndVouchers: false,
+        dailyCheckinReminder: true,
+        luckySpinReminder: true,
+        channelWebPush: true,
+        channelEmail: true,
+        channelInApp: true,
+      },
+    ],
+    [
+      5,
       {
         accountSecurity: true,
         criticalTransactions: true,
@@ -444,6 +590,22 @@ export class ReminderController {
   }
 
   /**
+   * Helper: Tìm email người dùng dựa trên subscriptions, events, hoặc tài khoản đã biết
+   */
+  private resolveUserEmail(userId: number, fallback?: string): string {
+    const sub = this.pushSubscriptions.find(
+      (s) => s.userId === userId && s.userEmail,
+    );
+    if (sub?.userEmail) return sub.userEmail;
+    const event = this.events.find((e) => e.userId === userId && e.userEmail);
+    if (event?.userEmail) return event.userEmail;
+    if (userId === 5) return 'tranghz2003@gmail.com';
+    if (userId === 1) return 'tu.user@giftmatch.vn';
+    if (userId === 2) return 'admin@giftmatch.vn';
+    return fallback || 'tranghz2003@gmail.com';
+  }
+
+  /**
    * Validate ngày Âm / Dương lịch (Rule 4xx bắt buộc)
    */
   private validateCalendarDate(
@@ -482,7 +644,7 @@ export class ReminderController {
     @Query('month') month?: string,
     @Query('recipientId') recipientId?: string,
   ) {
-    const uid = userId ? Number(userId) : 1;
+    const uid = userId ? Number(userId) : 5;
     let result = this.events.filter((e) => e.userId === uid);
 
     if (recipientId) {
@@ -506,7 +668,7 @@ export class ReminderController {
       'M06: Danh sách sự kiện sắp tới của người dùng (tính đếm ngược ngày, sắp xếp tăng dần)',
   })
   listUpcomingEvents(@Query('userId') userId?: string) {
-    const uid = userId ? Number(userId) : 1;
+    const uid = userId ? Number(userId) : 5;
     const activeEvents = this.events.filter(
       (e) => e.userId === uid && e.isActive,
     );
@@ -743,16 +905,16 @@ export class ReminderController {
       });
     }
 
+    const targetEmail = event.userEmail ?? this.resolveUserEmail(event.userId);
     const catalogServiceUrl =
       process.env.CATALOG_SERVICE_URL ?? 'http://localhost:3002';
     let suggestedProducts: Array<{ id: number; name: string; price: number }> =
       [];
-    let sendStatus: 'SENT' | 'SENT_WITH_FALLBACK' = 'SENT';
+    let sendStatus: 'SENT' | 'SENT_WITH_FALLBACK' | 'FAILED' = 'SENT';
+    let fallbackReason: string | null = null;
 
     try {
-      const res = await this.resilientHttp.request<{
-        items: Array<{ id: number; name: string; price: number }>;
-      }>({
+      const res = await this.resilientHttp.request<any>({
         serviceName: 'catalog-service',
         url: `${catalogServiceUrl}/api/v1/internal/products/candidates`,
         method: 'POST',
@@ -764,7 +926,9 @@ export class ReminderController {
         timeoutMs: 1500,
         maxRetries: 1,
       });
-      suggestedProducts = res.data.items.slice(0, 3).map((item) => ({
+      const rawData = res.data as any;
+      const rawItems = rawData?.data?.items ?? rawData?.items ?? [];
+      suggestedProducts = rawItems.slice(0, 3).map((item: any) => ({
         id: item.id,
         name: item.name,
         price: item.price,
@@ -773,30 +937,80 @@ export class ReminderController {
       // Graceful Degradation: Nếu SVC-2 bị tắt hoặc quá tải, vẫn gửi thông báo nhắc bình thường
       sendStatus = 'SENT_WITH_FALLBACK';
       suggestedProducts = [];
+      fallbackReason =
+        'Catalog-service không phản hồi hoặc timeout (vẫn gửi nhắc nhưng không kèm gợi ý)';
     }
 
-    const logRecord = {
-      id: this.notificationLogs.length + 1,
-      userId: event.userId,
-      eventId: event.id,
-      title: `Sắp đến ${event.title} (${event.recipientNameSnapshot})`,
-      body:
-        suggestedProducts.length > 0
-          ? `Đừng quên chuẩn bị món quà ý nghĩa cho ${event.recipientNameSnapshot}. GiGi đã chọn sẵn ${suggestedProducts.length} gợi ý phù hợp!`
-          : `Đừng quên chuẩn bị món quà ý nghĩa cho ${event.recipientNameSnapshot} vào ngày ${event.nextOccurrenceSolar}.`,
-      suggestedProducts,
-      sendStatus,
-      channel: event.notifyChannels[0] ?? 'WEB_PUSH',
-      category: 'REMINDER' as const,
-      iconType: 'GIGI_REMINDER' as const,
-      actionUrl: `/trang-chu?recipientId=${event.recipientId}`,
-      actionLabel: 'Xem gợi ý',
-      isMandatory: false,
-      isRead: false,
-      createdAt: new Date().toISOString(),
-    };
-    this.notificationLogs.unshift(logRecord);
-    return logRecord;
+    const title = `Sắp đến ${event.title} (${event.recipientNameSnapshot})`;
+    const notifBody =
+      suggestedProducts.length > 0
+        ? `Đừng quên chuẩn bị món quà ý nghĩa cho ${event.recipientNameSnapshot}. GiGi đã chọn sẵn ${suggestedProducts.length} gợi ý phù hợp!`
+        : `Đừng quên chuẩn bị món quà ý nghĩa cho ${event.recipientNameSnapshot} vào ngày ${event.nextOccurrenceSolar}.`;
+    const actionUrl = `/trang-chu?recipientId=${event.recipientId}`;
+
+    const createdRecords: NotificationRecord[] = [];
+    const channels =
+      event.notifyChannels && event.notifyChannels.length > 0
+        ? event.notifyChannels
+        : ['WEB_PUSH', 'EMAIL'];
+
+    for (const channel of channels) {
+      let channelStatus: 'SENT' | 'SENT_WITH_FALLBACK' | 'FAILED' = sendStatus;
+      let lastError: string | null = null;
+
+      if (channel === 'EMAIL') {
+        const emailRes = await this.dispatchEmail({
+          to: targetEmail,
+          subject: `[GiftMatch Nhắc hẹn] ${title}`,
+          html: generateReminderEmailHtml({
+            recipientName: event.recipientNameSnapshot,
+            eventTitle: event.title,
+            daysLeft: event.daysLeft ?? 3,
+            eventDate: event.nextOccurrenceSolar,
+            suggestedProducts,
+            actionUrl,
+          }),
+        });
+        if (!emailRes.success) {
+          channelStatus = 'FAILED';
+          lastError = emailRes.error ?? 'Gửi email qua SMTP thất bại';
+        }
+      } else if (channel === 'WEB_PUSH') {
+        const pushRes = await this.dispatchWebPush(
+          { userId: event.userId, email: targetEmail },
+          { title, body: notifBody, url: actionUrl },
+        );
+        if (pushRes.sent === 0 && pushRes.failed > 0) {
+          channelStatus = 'FAILED';
+          lastError = 'Web push subscription đã hết hạn (410 Gone)';
+        }
+      }
+
+      const logRecord: NotificationRecord = {
+        id: this.notificationLogs.length + 1,
+        userId: event.userId,
+        eventId: event.id,
+        targetEmail,
+        title,
+        body: notifBody,
+        suggestedProducts,
+        sendStatus: channelStatus,
+        fallbackReason,
+        channel,
+        category: 'REMINDER',
+        iconType: 'GIGI_REMINDER',
+        actionUrl,
+        actionLabel: 'Xem gợi ý',
+        isMandatory: false,
+        isRead: false,
+        lastError,
+        createdAt: new Date().toISOString(),
+      };
+      this.notificationLogs.unshift(logRecord);
+      createdRecords.push(logRecord);
+    }
+
+    return createdRecords[0] ?? { success: true };
   }
 
   @Get('notifications')
@@ -805,7 +1019,7 @@ export class ReminderController {
       'M06: Danh sách thông báo theo bộ lọc danh mục (Tất cả, Nhắc quà, Coin, Hệ thống) và trạng thái đọc',
   })
   listNotifications(@Query() query: QueryNotificationDto) {
-    const uid = query.userId ? Number(query.userId) : 1;
+    const uid = query.userId ? Number(query.userId) : 5;
     let list = this.notificationLogs.filter((n) => n.userId === uid);
 
     if (query.category && query.category !== NotificationCategoryFilter.ALL) {
@@ -826,10 +1040,22 @@ export class ReminderController {
     const startIndex = (page - 1) * limit;
     const items = list.slice(startIndex, startIndex + limit);
 
+    const userNotifications = this.notificationLogs.filter(
+      (n) => n.userId === uid,
+    );
+    const categoryCounts = {
+      ALL: userNotifications.length,
+      REMINDER: userNotifications.filter((n) => n.category === 'REMINDER')
+        .length,
+      COIN: userNotifications.filter((n) => n.category === 'COIN').length,
+      SYSTEM: userNotifications.filter((n) => n.category === 'SYSTEM').length,
+    };
+
     return {
       items,
       total: list.length,
       unreadCount,
+      categoryCounts,
       page,
       limit,
     };
@@ -841,15 +1067,16 @@ export class ReminderController {
     @Param('id') id: string,
     @Query('userId') userId?: string,
   ) {
-    const uid = userId ? Number(userId) : 1;
-    const notif = this.notificationLogs.find(
-      (n) => n.id === Number(id) && n.userId === uid,
-    );
+    const notif = this.notificationLogs.find((n) => n.id === Number(id));
     if (!notif) {
       throw new NotFoundException({
         errorCode: 'NOTIFICATION_NOT_FOUND',
         message: `Không tìm thấy thông báo #${id}`,
       });
+    }
+
+    if (userId) {
+      this.logger.log(`Marked notification #${id} as read for user ${userId}`);
     }
 
     notif.isRead = true;
@@ -862,10 +1089,13 @@ export class ReminderController {
     summary: 'M06: Đánh dấu toàn bộ thông báo của người dùng là đã đọc',
   })
   markAllNotificationsAsRead(@Query('userId') userId?: string) {
-    const uid = userId ? Number(userId) : 1;
+    const uid = userId ? Number(userId) : 5;
     let updatedCount = 0;
     for (const notif of this.notificationLogs) {
-      if (notif.userId === uid && !notif.isRead) {
+      if (
+        (notif.userId === uid || (!userId && notif.userId === 5)) &&
+        !notif.isRead
+      ) {
         notif.isRead = true;
         notif.readAt = new Date().toISOString();
         updatedCount += 1;
@@ -919,7 +1149,7 @@ export class ReminderController {
       'M06: Lấy cấu hình bật/tắt nhận thông báo của người dùng (Bắt buộc vs Tùy chọn)',
   })
   getNotificationSettings(@Query('userId') userId?: string) {
-    const uid = userId ? Number(userId) : 1;
+    const uid = userId ? Number(userId) : 5;
     const settings = this.userSettings.get(uid) ?? {
       accountSecurity: true,
       criticalTransactions: true,
@@ -955,7 +1185,7 @@ export class ReminderController {
     @Body() dto: UpdateNotificationSettingDto,
     @Query('userId') userId?: string,
   ) {
-    const uid = userId ? Number(userId) : 1;
+    const uid = userId ? Number(userId) : 5;
 
     // Rule 4xx: Nghiêm cấm tắt các thông báo bảo mật và giao dịch bắt buộc
     if (dto.accountSecurity === false || dto.criticalTransactions === false) {
@@ -1105,8 +1335,9 @@ export class ReminderController {
     @Query('userId') userId?: string,
     @Query('email') emailQuery?: string,
   ) {
-    const uid = userId ? Number(userId) : 1;
-    const userEmail = (dto.email || emailQuery || '').toLowerCase().trim() || null;
+    const uid = userId ? Number(userId) : 5;
+    const userEmail =
+      (dto.email || emailQuery || '').toLowerCase().trim() || null;
     const existingIndex = this.pushSubscriptions.findIndex(
       (s) => s.endpoint === dto.endpoint,
     );
@@ -1228,7 +1459,7 @@ export class ReminderController {
     }
 
     const targetEmail =
-      body?.customTargetEmail || notif.targetEmail || 'tranghz@giftmatch.vn';
+      body?.customTargetEmail || notif.targetEmail || 'tranghz2003@gmail.com';
     notif.targetEmail = targetEmail;
     notif.retryCount = (notif.retryCount || 0) + 1;
 
@@ -1253,11 +1484,14 @@ export class ReminderController {
         errorMessage = emailResult.error ?? 'Lỗi gửi email';
       }
     } else if (notif.channel === 'WEB_PUSH') {
-      const pushRes = await this.dispatchWebPush(notif.userId, {
-        title: notif.title,
-        body: notif.body,
-        url: notif.actionUrl ?? undefined,
-      });
+      const pushRes = await this.dispatchWebPush(
+        { userId: notif.userId, email: targetEmail },
+        {
+          title: notif.title,
+          body: notif.body,
+          url: notif.actionUrl ?? undefined,
+        },
+      );
       if (pushRes.sent === 0) {
         sendSuccess = false;
         errorMessage =
@@ -1291,7 +1525,7 @@ export class ReminderController {
       'M06 (Admin): Gửi thông báo thử nghiệm (Test Dispatch) tới email hoặc Web Push',
   })
   async testDispatchNotification(@Body() dto: TestDispatchNotificationDto) {
-    const targetEmail = dto.targetEmail || 'tranghz@giftmatch.vn';
+    const targetEmail = dto.targetEmail || 'tranghz2003@gmail.com';
     let sendStatus: 'SENT' | 'FAILED' = 'SENT';
     let lastError: string | null = null;
 
@@ -1387,18 +1621,20 @@ export class ReminderController {
 
       if (!isDue) continue;
 
+      const targetEmail =
+        event.userEmail ?? this.resolveUserEmail(event.userId);
+
       // Lấy 3-5 gợi ý quà từ SVC-2
       let suggestedProducts: Array<{
         id: number;
         name: string;
         price: number;
       }> = [];
-      let sendStatus: 'SENT' | 'SENT_WITH_FALLBACK' = 'SENT';
+      let sendStatus: 'SENT' | 'SENT_WITH_FALLBACK' | 'FAILED' = 'SENT';
+      let fallbackReason: string | null = null;
 
       try {
-        const res = await this.resilientHttp.request<{
-          items: Array<{ id: number; name: string; price: number }>;
-        }>({
+        const res = await this.resilientHttp.request<any>({
           serviceName: 'catalog-service',
           url: `${catalogServiceUrl}/api/v1/internal/products/candidates`,
           method: 'POST',
@@ -1409,7 +1645,9 @@ export class ReminderController {
           timeoutMs: 1500,
           maxRetries: 1,
         });
-        suggestedProducts = res.data.items.slice(0, 3).map((item) => ({
+        const rawData = res.data as any;
+        const rawItems = rawData?.data?.items ?? rawData?.items ?? [];
+        suggestedProducts = rawItems.slice(0, 3).map((item: any) => ({
           id: item.id,
           name: item.name,
           price: item.price,
@@ -1417,30 +1655,75 @@ export class ReminderController {
       } catch {
         sendStatus = 'SENT_WITH_FALLBACK';
         suggestedProducts = [];
+        fallbackReason =
+          'Catalog-service không phản hồi hoặc timeout (vẫn gửi nhắc nhưng không kèm gợi ý)';
       }
 
-      // Tạo bản ghi thông báo đa kênh theo event.notifyChannels
-      for (const channel of event.notifyChannels) {
+      const notifTitle = `Còn ${daysLeft > 0 ? daysLeft : 0} ngày: ${event.title}`;
+      const notifBody =
+        suggestedProducts.length > 0
+          ? `Đừng quên chuẩn bị món quà ý nghĩa cho ${event.recipientNameSnapshot}. GiGi đã chọn sẵn ${suggestedProducts.length} gợi ý phù hợp!`
+          : `Đừng quên chuẩn bị món quà ý nghĩa cho ${event.recipientNameSnapshot} vào ngày ${event.nextOccurrenceSolar}.`;
+      const actionUrl = `/trang-chu?recipientId=${event.recipientId}`;
+
+      // Tạo bản ghi và gửi thông báo đa kênh theo event.notifyChannels
+      const channels =
+        event.notifyChannels && event.notifyChannels.length > 0
+          ? event.notifyChannels
+          : ['WEB_PUSH', 'EMAIL'];
+
+      for (const channel of channels) {
+        let channelStatus: 'SENT' | 'SENT_WITH_FALLBACK' | 'FAILED' =
+          sendStatus;
+        let lastError: string | null = null;
+
+        if (channel === 'EMAIL') {
+          const emailRes = await this.dispatchEmail({
+            to: targetEmail,
+            subject: `[GiftMatch Nhắc hẹn] ${notifTitle}`,
+            html: generateReminderEmailHtml({
+              recipientName: event.recipientNameSnapshot,
+              eventTitle: event.title,
+              daysLeft: daysLeft > 0 ? daysLeft : 0,
+              eventDate: event.nextOccurrenceSolar,
+              suggestedProducts,
+              actionUrl,
+            }),
+          });
+          if (!emailRes.success) {
+            channelStatus = 'FAILED';
+            lastError = emailRes.error ?? 'Gửi email qua SMTP thất bại';
+          }
+        } else if (channel === 'WEB_PUSH') {
+          const pushRes = await this.dispatchWebPush(
+            { userId: event.userId, email: targetEmail },
+            { title: notifTitle, body: notifBody, url: actionUrl },
+          );
+          if (pushRes.sent === 0 && pushRes.failed > 0) {
+            channelStatus = 'FAILED';
+            lastError = 'Web push subscription đã hết hạn (410 Gone)';
+          }
+        }
+
         const logRecord: NotificationRecord = {
           id: this.notificationLogs.length + 1,
           userId: event.userId,
           eventId: event.id,
-          targetEmail: 'tranghz@giftmatch.vn',
-          title: `Còn ${daysLeft > 0 ? daysLeft : 0} ngày: ${event.title}`,
-          body:
-            suggestedProducts.length > 0
-              ? `Đừng quên chuẩn bị món quà ý nghĩa cho ${event.recipientNameSnapshot}. GiGi đã chọn sẵn ${suggestedProducts.length} gợi ý phù hợp!`
-              : `Đừng quên chuẩn bị món quà ý nghĩa cho ${event.recipientNameSnapshot} vào ngày ${event.nextOccurrenceSolar}.`,
+          targetEmail,
+          title: notifTitle,
+          body: notifBody,
           suggestedProducts,
-          sendStatus,
+          sendStatus: channelStatus,
+          fallbackReason,
           channel,
           category: 'REMINDER',
           iconType: 'GIGI_REMINDER',
-          actionUrl: `/trang-chu?recipientId=${event.recipientId}`,
+          actionUrl,
           actionLabel: 'Xem gợi ý',
           isMandatory: false,
           isRead: false,
           retryCount: 0,
+          lastError,
           createdAt: new Date().toISOString(),
         };
 
