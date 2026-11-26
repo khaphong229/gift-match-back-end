@@ -1,0 +1,29 @@
+import { registerAs } from '@nestjs/config';
+import { AppConfig } from './app-config.type';
+
+export function buildAppConfig(
+  env: Record<string, string | undefined> = process.env,
+): AppConfig {
+  const nodeEnv = env.NODE_ENV ?? 'development';
+  return {
+    nodeEnv,
+    isProduction: nodeEnv === 'production',
+    serviceName: 'matching-service',
+    port: env.MATCHING_SERVICE_PORT
+      ? parseInt(env.MATCHING_SERVICE_PORT, 10)
+      : 3003,
+    userServiceUrl: env.USER_SERVICE_URL ?? 'http://localhost:3001',
+    catalogServiceUrl: env.CATALOG_SERVICE_URL ?? 'http://localhost:3002',
+    billingServiceUrl: env.BILLING_SERVICE_URL ?? 'http://localhost:3005',
+    httpTimeoutMs: env.HTTP_TIMEOUT_MS
+      ? parseInt(env.HTTP_TIMEOUT_MS, 10)
+      : 2000,
+    httpMaxRetries: env.HTTP_MAX_RETRIES
+      ? parseInt(env.HTTP_MAX_RETRIES, 10)
+      : 2,
+    geminiApiKey: env.GEMINI_API_KEY,
+    geminiModel: env.GEMINI_MODEL ?? 'gemini-3-flash-preview',
+  };
+}
+
+export default registerAs<AppConfig>('app', () => buildAppConfig(process.env));

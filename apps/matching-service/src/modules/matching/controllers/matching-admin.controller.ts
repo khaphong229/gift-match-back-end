@@ -1,0 +1,63 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Patch,
+  Query,
+} from '@nestjs/common';
+import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { AdminMatchingQueryDto } from '../dto/admin-matching-query.dto';
+import { MatchingAdminService } from '../services/matching-admin.service';
+
+@ApiTags('Gift Matching Admin (ADM05)')
+@Controller({ path: 'matching/admin', version: '1' })
+export class MatchingAdminController {
+  constructor(private readonly matchingAdminService: MatchingAdminService) {}
+
+  @Get('stats')
+  @ApiOperation({
+    summary:
+      'ADM05: Thống kê số lượng phiên gợi ý, tỷ lệ thành công và xu hướng',
+  })
+  async getStats() {
+    return this.matchingAdminService.getStats();
+  }
+
+  @Get('rules')
+  @ApiOperation({
+    summary: 'ADM05: Quản trị viên xem cấu hình trọng số thuật toán matching',
+  })
+  async getRules() {
+    return this.matchingAdminService.getRules();
+  }
+
+  @Patch('rules/:id')
+  @ApiOperation({
+    summary: 'ADM05: Quản trị viên cập nhật trọng số tính điểm matching',
+  })
+  async updateRule(
+    @Param('id') id: string,
+    @Body() body: { scoreDelta?: number; isActive?: boolean },
+  ) {
+    return this.matchingAdminService.updateRule(Number(id), body);
+  }
+
+  @Get('sessions')
+  @ApiOperation({
+    summary:
+      'ADM05: Quản trị viên xem danh sách các phiên gợi ý (hỗ trợ lọc và phân trang)',
+  })
+  async listAdminSessions(@Query() query: AdminMatchingQueryDto) {
+    return this.matchingAdminService.listAdminSessions(query);
+  }
+
+  @Delete('sessions/:id')
+  @ApiOperation({
+    summary: 'ADM05: Quản trị viên xóa phiên gợi ý quà',
+  })
+  async deleteAdminSession(@Param('id') id: string) {
+    return this.matchingAdminService.deleteAdminSession(id);
+  }
+}

@@ -413,7 +413,11 @@ export class GatewayController {
         body: hasBody && !isMultipart ? req.body : undefined,
         rawBody,
         headers: forwardHeaders,
-        timeoutMs: isMultipart ? uploadTimeoutMs : defaultTimeoutMs,
+        timeoutMs: isMultipart
+          ? uploadTimeoutMs
+          : targetUrl.includes('/ai/')
+            ? 10000
+            : defaultTimeoutMs,
         maxRetries: isMultipart ? 0 : method === 'GET' ? 2 : 1,
       });
 
