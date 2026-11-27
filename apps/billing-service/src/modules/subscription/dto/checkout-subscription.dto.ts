@@ -169,10 +169,11 @@ export class CheckoutPaymentLinkDto {
   @ApiProperty({ example: 'tingee-uat-link-GM8K4P9X2A' })
   providerOrderRef: string;
 
-  @ApiProperty({
+  @ApiPropertyOptional({
     example: 'https://uat-checkout.tingee.vn/pay/GM8K4P9X2A',
+    nullable: true,
   })
-  checkoutUrl: string;
+  checkoutUrl: string | null;
 
   @ApiProperty({
     example: 'https://uat-qr.tingee.vn/vietqr/GM8K4P9X2A.png',
@@ -469,6 +470,30 @@ export class CheckoutOrderDetailResponseDto {
     example: 'https://uat-qr.tingee.vn/vietqr/GM8K4P9X2A.png',
   })
   qrCodeUrl: string;
+
+  @ApiPropertyOptional({
+    example: '00020101021238570010A000000727...',
+    nullable: true,
+  })
+  qrCode?: string | null;
+
+  @ApiPropertyOptional({
+    example: 'data:image/png;base64,iVBORw0KGgo...',
+    nullable: true,
+  })
+  qrCodeImage?: string | null;
+
+  @ApiPropertyOptional({
+    example: '101020057777',
+    nullable: true,
+  })
+  qrAccount?: string | null;
+
+  @ApiPropertyOptional({
+    example: 'MBB',
+    nullable: true,
+  })
+  bankName?: string | null;
 
   @ApiPropertyOptional({
     example: 'GIFTMATCH PLUS GM8K4P9X2A',

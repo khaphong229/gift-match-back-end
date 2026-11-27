@@ -36,6 +36,8 @@ describe('Daily Check-in & Status/Streak (M10 — unit + HTTP e2e)', () => {
       userId: 7,
       coinsEarned: 10,
       currentStreak: 3,
+      nextStreakDay: 4,
+      wasReset: false,
       coinBalance: 110,
     });
 
@@ -51,75 +53,154 @@ describe('Daily Check-in & Status/Streak (M10 — unit + HTTP e2e)', () => {
     });
   });
 
-  it('should reset streak to 1 when user misses at least one day and grant 30 Coin at 7-day consecutive milestone', async () => {
+  it('should reset streak and coins to 10 when missing a day, advance schedule to day 8 after day 7, and step +10 coins every 10 consecutive days', async () => {
     const dataSource = createInMemoryWalletDataSource([
       {
         user_id: 7,
         coin_balance: 200,
-        current_streak: 6,
-        last_checkin_date: '2026-11-05', // Bỏ lỡ ngày 2026-11-06 và 2026-11-07
+        current_streak: 14, // Đang ở bậc 2 (+20 xu) nhưng bỏ lỡ 1 ngày
+        last_checkin_date: '2026-11-06', // Bỏ lỡ ngày 2026-11-07
       },
       {
         user_id: 8,
         coin_balance: 200,
         current_streak: 6,
-        last_checkin_date: '2026-11-07', // Điểm danh liên tục tới hôm qua
+        last_checkin_date: '2026-11-07', // Liên tục tới hôm qua (sắp lên ngày 7)
+      },
+      {
+        user_id: 9,
+        coin_balance: 0,
+        current_streak: 0,
+        last_checkin_date: null,
       },
     ]);
     const service = new WalletService(dataSource, coinLedger, walletRepo);
-    const todayVn = new Date('2026-11-08T03:00:00.000Z'); // 2026-11-08 10:00 giờ VN
+    const day8NovVn = new Date('2026-11-08T03:00:00.000Z'); // 2026-11-08 10:00 giờ VN
+    const day9NovVn = new Date('2026-11-09T03:00:00.000Z'); // 2026-11-09 10:00 giờ VN
 
-    // Trước khi điểm danh: user 7 thấy currentStreak = 0, streakBroken = true, nextStreakDay = 1, todayRewardCoins = 10
+    // 1. User 7 bỏ lỡ 1 ngày (2026-11-07): trước khi điểm danh hiển thị currentStreak = 0, streakBroken = true, todayRewardCoins = 10, khung Ngày 1..7
     const statusBefore = await service.getCheckinStatus(
       7,
       { month: '2026-11' },
-      todayVn,
+      day8NovVn,
     );
     expect(statusBefore).toMatchObject({
       userId: 7,
       today: '2026-11-08',
       todayCheckedIn: false,
-      lastCheckinDate: '2026-11-05',
-      storedStreak: 6,
+      lastCheckinDate: '2026-11-06',
+      storedStreak: 14,
       currentStreak: 0,
       nextStreakDay: 1,
       streakBroken: true,
       todayRewardCoins: 10,
+      rewardPolicy: {
+        windowStartDay: 1,
+        windowEndDay: 7,
+      },
     });
 
-    // User 7 điểm danh sau khi bỏ lỡ ngày -> reset về chuỗi 1, chỉ nhận 10 Coin (không phải 30 Coin)
-    const afterMissed = await service.dailyCheckin(7, todayVn);
+    // User 7 điểm danh lại -> reset chuỗi về 1 và reset xu thưởng về 10 xu (không còn nhận 20 xu)
+    const afterMissed = await service.dailyCheckin(7, day8NovVn);
     expect(afterMissed).toMatchObject({
       userId: 7,
       coinsEarned: 10,
       currentStreak: 1,
+      nextStreakDay: 2,
+      wasReset: true,
+      windowStartDay: 1,
+      windowEndDay: 7,
       coinBalance: 210,
     });
 
-    const statusAfter = await service.getCheckinStatus(
-      7,
+    // 2. User 8 điểm danh ngày thứ 7 -> nhận 10 xu (thuộc 10 ngày đầu) VÀ lịch hiển thị tự động chuyển sang Ngày 8..14!
+    const day7Checkin = await service.dailyCheckin(8, day8NovVn);
+    expect(day7Checkin).toMatchObject({
+      userId: 8,
+      coinsEarned: 10,
+      currentStreak: 7,
+      nextStreakDay: 8,
+      nextRewardCoins: 10,
+      wasReset: false,
+      windowStartDay: 8,
+      windowEndDay: 14,
+      coinBalance: 210,
+    });
+    expect(day7Checkin.schedule.map((s) => [s.streakDay, s.coins])).toEqual([
+      [8, 10],
+      [9, 10],
+      [10, 10],
+      [11, 20],
+      [12, 20],
+      [13, 20],
+      [14, 20],
+    ]);
+
+    const statusDay7 = await service.getCheckinStatus(
+      8,
       { month: '2026-11' },
-      todayVn,
+      day8NovVn,
     );
-    expect(statusAfter).toMatchObject({
-      userId: 7,
-      todayCheckedIn: true,
-      lastCheckinDate: '2026-11-08',
-      storedStreak: 1,
-      currentStreak: 1,
-      nextStreakDay: 2,
-      streakBroken: false,
-      todayRewardCoins: 10,
-      checkedInDates: ['2026-11-08'],
+    expect(statusDay7.rewardPolicy.windowStartDay).toBe(8);
+    expect(statusDay7.rewardPolicy.schedule[0]).toMatchObject({
+      streakDay: 8,
+      coins: 10,
+      checkedIn: false,
+      isNext: true,
     });
 
-    // User 8 duy trì chuỗi 6 ngày liên tiếp hôm qua -> hôm nay đạt mốc 7 ngày và nhận 30 Coin
-    const milestone7 = await service.dailyCheckin(8, todayVn);
-    expect(milestone7).toMatchObject({
-      userId: 8,
-      coinsEarned: 30,
-      currentStreak: 7,
-      coinBalance: 230,
+    // Sang hôm sau User 8 điểm danh Ngày 8 -> Ngày 8 được tick checkedIn=true, Ngày 9 isNext=true
+    const day8Checkin = await service.dailyCheckin(8, day9NovVn);
+    expect(day8Checkin).toMatchObject({
+      currentStreak: 8,
+      nextStreakDay: 9,
+      coinsEarned: 10,
+      windowStartDay: 8,
+      windowEndDay: 14,
+    });
+    expect(day8Checkin.schedule[0]).toMatchObject({
+      streakDay: 8,
+      coins: 10,
+      checkedIn: true,
+      isCurrent: true,
+      isNext: false,
+    });
+    expect(day8Checkin.schedule[1]).toMatchObject({
+      streakDay: 9,
+      coins: 10,
+      checkedIn: false,
+      isNext: true,
+    });
+
+    // 3. User 9 điểm danh liên tiếp 25 ngày:
+    // - Ngày 1..10: +10 xu/ngày
+    // - Ngày 11..20: +20 xu/ngày
+    // - Ngày 21..25: +30 xu/ngày
+    const baseMs = new Date('2026-10-01T03:00:00.000Z').getTime();
+    const earnedByDay: number[] = [];
+    for (let i = 0; i < 25; i += 1) {
+      const res = await service.dailyCheckin(
+        9,
+        new Date(baseMs + i * 86_400_000),
+      );
+      earnedByDay.push(res.coinsEarned);
+      expect(res.currentStreak).toBe(i + 1);
+    }
+    expect(earnedByDay.slice(0, 10)).toEqual(Array(10).fill(10));
+    expect(earnedByDay.slice(10, 20)).toEqual(Array(10).fill(20));
+    expect(earnedByDay.slice(20, 25)).toEqual(Array(5).fill(30));
+
+    // Bỏ lỡ ngày thứ 26 (i = 25), điểm danh lại ngày thứ 27 (i = 26) -> reset về Ngày 1 nhận 10 xu!
+    const resetAfter25 = await service.dailyCheckin(
+      9,
+      new Date(baseMs + 26 * 86_400_000),
+    );
+    expect(resetAfter25).toMatchObject({
+      currentStreak: 1,
+      coinsEarned: 10,
+      wasReset: true,
+      windowStartDay: 1,
+      windowEndDay: 7,
     });
   });
 
@@ -234,10 +315,14 @@ describe('Daily Check-in & Status/Streak (M10 — unit + HTTP e2e)', () => {
         month: '2026-11',
         checkedInDates: ['2026-11-06', '2026-11-07'],
         rewardPolicy: {
-          version: 'legacy-v1',
+          version: 'tiered-10d-v2',
           baseCoins: 10,
-          milestoneStreakDays: 7,
-          milestoneCoins: 30,
+          tierDays: 10,
+          tierStepCoins: 10,
+          milestoneStreakDays: 10,
+          milestoneCoins: 20,
+          windowStartDay: 1,
+          windowEndDay: 7,
         },
       });
       expect(statusRes.body.calendar).toHaveLength(30);

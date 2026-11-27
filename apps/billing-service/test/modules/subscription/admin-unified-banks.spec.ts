@@ -18,11 +18,13 @@ interface AdminBankItemBody {
   bankCode: string;
   bankName: string;
   shortName: string | null;
+  source: string;
   enabled: boolean;
   supportsWithdrawal: boolean;
   supportsAutoRenew: boolean;
   deletedAt: string | null;
   version: number;
+  auditMetadata: Record<string, unknown>;
 }
 
 interface AdminBankListBody {
@@ -367,5 +369,128 @@ describe('Unified Admin Banks CRUD, Bulk Upsert, Soft-Delete & User Sync (/api/v
     expect(revivedBody.updatedCount).toBe(1);
     expect(revivedBody.items[0].deletedAt).toBeNull();
     expect(revivedBody.items[0].enabled).toBe(true);
+  });
+
+  it('should normalize MANUAL_ADMIN_ENTRY source alias on create, bulk upsert, and patch without violating chk_supported_bank_source while rejecting invalid sources and unverified providerSupported', async () => {
+    const appCtx = await setupApp();
+    const server = appCtx.app.getHttpServer();
+
+    // Exact Admin UI bulk payload sending source = 'MANUAL_ADMIN_ENTRY'
+    const bulkRes = await request(server)
+      .post('/api/v1/admin/banks/bulk')
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        banks: [
+          {
+            bankBin: '970436',
+            bankCode: 'VCB',
+            bankName: 'Vietcombank',
+            source: 'MANUAL_ADMIN_ENTRY',
+            enabled: true,
+            supportsWithdrawal: true,
+            supportsAutoRenew: false,
+            displayOrder: 1,
+          },
+        ],
+      })
+      .expect(200);
+
+    const bulkBody = bulkRes.body as AdminBulkUpsertBody;
+    expect(bulkBody.createdCount).toBe(1);
+    expect(bulkBody.items[0]).toMatchObject({
+      bankBin: '970436',
+      bankCode: 'VCB',
+      source: 'MANUAL_DRAFT',
+      enabled: true,
+      supportsWithdrawal: true,
+      supportsAutoRenew: false,
+    });
+    expect(bulkBody.items[0].auditMetadata.rawSourceAlias).toBe(
+      'MANUAL_ADMIN_ENTRY',
+    );
+
+    // Single create with MANUAL_ADMIN_ENTRY also normalizes cleanly
+    const singleRes = await request(server)
+      .post('/api/v1/admin/banks')
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        bankBin: '970407',
+        bankCode: 'TCB',
+        bankName: 'Techcombank',
+        source: 'MANUAL_ADMIN_ENTRY',
+        enabled: true,
+        supportsWithdrawal: true,
+        supportsAutoRenew: false,
+      })
+      .expect(201);
+    const singleBody = singleRes.body as AdminBankItemBody;
+    expect(singleBody.source).toBe('MANUAL_DRAFT');
+    expect(singleBody.auditMetadata.rawSourceAlias).toBe('MANUAL_ADMIN_ENTRY');
+
+    // Patching with MANUAL_ADMIN_ENTRY keeps valid DB source
+    const patchRes = await request(server)
+      .patch(`/api/v1/admin/banks/${singleBody.id}`)
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        expectedVersion: singleBody.version,
+        source: 'MANUAL_ADMIN_ENTRY',
+        note: 'Cập nhật thủ công từ Admin Portal',
+      })
+      .expect(200);
+    expect((patchRes.body as AdminBankItemBody).source).toBe('MANUAL_DRAFT');
+
+    // MANUAL_ADMIN_ENTRY with supportsAutoRenew=true & enabled=true must still fail closed (422)
+    const uncertifiedAutoRenew = await request(server)
+      .post('/api/v1/admin/banks')
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        bankBin: '970422',
+        bankCode: 'MB',
+        bankName: 'MBBank',
+        source: 'MANUAL_ADMIN_ENTRY',
+        enabled: true,
+        supportsWithdrawal: true,
+        supportsAutoRenew: true,
+      })
+      .expect(422);
+    expect(uncertifiedAutoRenew.body.errorCode).toBe(
+      'UNSUPPORTED_BANK_CANNOT_BE_ENABLED',
+    );
+
+    // Arbitrary unknown source returns 400 INVALID_SUPPORTED_BANK_SOURCE instead of 500 PG check constraint
+    const unknownSourceRes = await request(server)
+      .post('/api/v1/admin/banks')
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        bankBin: '970432',
+        bankCode: 'VPB',
+        bankName: 'VPBank',
+        source: 'UNRECOGNIZED_RANDOM_SOURCE',
+        enabled: true,
+        supportsWithdrawal: true,
+        supportsAutoRenew: false,
+      })
+      .expect(400);
+    expect(unknownSourceRes.body.errorCode).toBe(
+      'INVALID_SUPPORTED_BANK_SOURCE',
+    );
+
+    // providerSupported=true without verifiedAt returns 422 DIRECT_DEBIT_SUPPORT_PROOF_REQUIRED instead of 500 PG check constraint
+    const missingVerifiedAtRes = await request(server)
+      .post('/api/v1/admin/banks')
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        bankBin: '970416',
+        bankCode: 'ACB',
+        bankName: 'ACB',
+        providerSupported: true,
+        enabled: true,
+        supportsWithdrawal: true,
+        supportsAutoRenew: false,
+      })
+      .expect(422);
+    expect(missingVerifiedAtRes.body.errorCode).toBe(
+      'DIRECT_DEBIT_SUPPORT_PROOF_REQUIRED',
+    );
   });
 });

@@ -1,0 +1,261 @@
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { CreateMatchingSessionDto } from '../dto/create-matching-session.dto';
+import {
+  FilterRecommendationsDto,
+  RecommendationSortBy,
+} from '../dto/filter-recommendations.dto';
+import { QueryMatchingSessionsDto } from '../dto/query-matching-sessions.dto';
+import { SaveRecommendationDto } from '../dto/save-recommendation.dto';
+import { MatchingRecommendationEntity } from '../entities/matching-recommendation.entity';
+import { MatchingRuleConfigEntity } from '../entities/matching-rule-config.entity';
+import { MatchingSessionEntity } from '../entities/matching-session.entity';
+import { RecipientSavedProductEntity } from '../entities/recipient-saved-product.entity';
+import { MatchingSagaOrchestrator } from './matching-saga.orchestrator';
+
+@Injectable()
+export class MatchingService {
+  constructor(
+    @InjectRepository(MatchingSessionEntity)
+    private readonly sessionRepo: Repository<MatchingSessionEntity>,
+    @InjectRepository(MatchingRecommendationEntity)
+    private readonly recommendationRepo: Repository<MatchingRecommendationEntity>,
+    @InjectRepository(MatchingRuleConfigEntity)
+    private readonly ruleConfigRepo: Repository<MatchingRuleConfigEntity>,
+    @InjectRepository(RecipientSavedProductEntity)
+    private readonly savedProductRepo: Repository<RecipientSavedProductEntity>,
+    private readonly sagaOrchestrator: MatchingSagaOrchestrator,
+  ) {}
+
+  /**
+   * M04: Tạo phiên gợi ý quà 2 tầng (Luồng Saga nhiều bước qua 4 service)
+   */
+  async createSession(
+    dto: CreateMatchingSessionDto,
+  ): Promise<MatchingSessionEntity> {
+    // 1. Kiểm tra quy tắc nghiệp vụ 4xx (M04.3)
+    if (
+      dto.budgetMax < 50000 ||
+      dto.budgetMin < 0 ||
+      dto.budgetMin > dto.budgetMax
+    ) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_BUDGET_RANGE',
+        message:
+          'Ngân sách tìm quà tối đa phải từ 50.000đ trở lên và ngân sách tối thiểu không được lớn hơn ngân sách tối đa.',
+        budgetMin: dto.budgetMin,
+        budgetMax: dto.budgetMax,
+      });
+    }
+
+    // 2. Khởi tạo phiên ở trạng thái PENDING lưu vào matching_db
+    const session = this.sessionRepo.create({
+      userId: dto.userId,
+      recipientId: dto.recipientId,
+      relationship: dto.relationship,
+      occasionSlug: dto.occasionSlug ?? 'sinh-nhat',
+      meaningSlugs: dto.meaningSlugs ?? [],
+      budgetMin: dto.budgetMin,
+      budgetMax: dto.budgetMax,
+      status: 'PENDING',
+    });
+    const savedSession = await this.sessionRepo.save(session);
+
+    // Lấy cấu hình trọng số tính điểm từ matching_db nếu có
+    const rules = await this.ruleConfigRepo.find({ where: { isActive: true } });
+
+    try {
+      // 3. Thực thi Saga phân tán qua MatchingSagaOrchestrator
+      const sagaResult = await this.sagaOrchestrator.execute(
+        dto,
+        savedSession.id,
+        rules,
+      );
+
+      // 4. Lưu danh sách món quà gợi ý vào matching_recommendation
+      const recommendationEntities = sagaResult.recommendations.map((rec) =>
+        this.recommendationRepo.create({
+          sessionId: savedSession.id,
+          productId: rec.productId,
+          productName: rec.productName,
+          price: rec.price,
+          thumbnailUrl: rec.thumbnailUrl,
+          affiliateUrl: rec.affiliateUrl,
+          matchScore: rec.matchScore,
+          tierMatched: rec.tierMatched,
+          scoreBreakdown: rec.scoreBreakdown,
+          matchReasons: rec.matchReasons,
+          meaningStatement: rec.meaningStatement,
+          rankOrder: rec.rankOrder,
+        }),
+      );
+      await this.recommendationRepo.save(recommendationEntities);
+
+      // 5. Cập nhật phiên thành COMPLETED
+      savedSession.status = 'COMPLETED';
+      savedSession.walletTxRef = sagaResult.walletTxRef ?? null;
+      await this.sessionRepo.save(savedSession);
+
+      savedSession.recommendations = recommendationEntities;
+      return savedSession;
+    } catch (error: unknown) {
+      // Khi Saga thất bại, cập nhật trạng thái FAILED_COMPENSATED
+      savedSession.status = 'FAILED_COMPENSATED';
+      savedSession.errorReason =
+        error instanceof Error ? error.message : 'DOWNSTREAM_FAILURE';
+      await this.sessionRepo.save(savedSession);
+
+      throw error;
+    }
+  }
+
+  /**
+   * M04: Xem lịch sử phiên gợi ý của người dùng
+   */
+  async listSessions(query: QueryMatchingSessionsDto): Promise<{
+    items: MatchingSessionEntity[];
+    total: number;
+    page: number;
+    limit: number;
+  }> {
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 20;
+    const skip = (page - 1) * limit;
+
+    const qb = this.sessionRepo
+      .createQueryBuilder('session')
+      .leftJoinAndSelect('session.recommendations', 'recommendations')
+      .orderBy('session.createdAt', 'DESC')
+      .addOrderBy('recommendations.rankOrder', 'ASC')
+      .skip(skip)
+      .take(limit);
+
+    if (query.userId) {
+      qb.andWhere('session.userId = :userId', { userId: query.userId });
+    }
+    if (query.status) {
+      qb.andWhere('session.status = :status', { status: query.status });
+    }
+
+    const [items, total] = await qb.getManyAndCount();
+    return { items, total, page, limit };
+  }
+
+  /**
+   * M04: Xem chi tiết 1 phiên gợi ý
+   */
+  async getSession(id: string): Promise<MatchingSessionEntity> {
+    const session = await this.sessionRepo.findOne({
+      where: { id },
+      relations: { recommendations: true },
+      order: {
+        recommendations: {
+          rankOrder: 'ASC',
+        },
+      },
+    });
+
+    if (!session) {
+      throw new NotFoundException({
+        errorCode: 'MATCHING_SESSION_NOT_FOUND',
+        message: `Không tìm thấy phiên gợi ý '${id}'`,
+      });
+    }
+
+    return session;
+  }
+
+  /**
+   * M04: Lọc và sắp xếp lại kết quả gợi ý (theo giá, mức độ phù hợp)
+   */
+  async filterRecommendations(
+    sessionId: string,
+    filterDto: FilterRecommendationsDto,
+  ): Promise<MatchingRecommendationEntity[]> {
+    // Đảm bảo phiên tồn tại
+    await this.getSession(sessionId);
+
+    const qb = this.recommendationRepo
+      .createQueryBuilder('rec')
+      .where('rec.sessionId = :sessionId', { sessionId });
+
+    if (filterDto.minPrice !== undefined) {
+      qb.andWhere('rec.price >= :minPrice', { minPrice: filterDto.minPrice });
+    }
+    if (filterDto.maxPrice !== undefined) {
+      qb.andWhere('rec.price <= :maxPrice', { maxPrice: filterDto.maxPrice });
+    }
+    if (filterDto.tier !== undefined) {
+      qb.andWhere('rec.tierMatched = :tier', { tier: filterDto.tier });
+    }
+
+    switch (filterDto.sortBy) {
+      case RecommendationSortBy.PRICE_ASC:
+        qb.orderBy('rec.price', 'ASC');
+        break;
+      case RecommendationSortBy.PRICE_DESC:
+        qb.orderBy('rec.price', 'DESC');
+        break;
+      case RecommendationSortBy.SCORE_DESC:
+      default:
+        qb.orderBy('rec.matchScore', 'DESC').addOrderBy('rec.rankOrder', 'ASC');
+        break;
+    }
+
+    return qb.getMany();
+  }
+
+  /**
+   * M04: Lưu món quà được gợi ý vào hồ sơ người nhận
+   */
+  async saveRecommendation(
+    dto: SaveRecommendationDto,
+  ): Promise<RecipientSavedProductEntity> {
+    const saved = this.savedProductRepo.create({
+      userId: dto.userId,
+      recipientId: dto.recipientId,
+      sessionId: dto.sessionId ?? null,
+      productId: dto.productId,
+      productName: dto.productName,
+      price: dto.price,
+      matchScore: dto.matchScore ?? null,
+    });
+    const result = await this.savedProductRepo.save(saved);
+
+    // Cập nhật cờ isSavedToProfile = true trên recommendation nếu có
+    if (dto.recommendationId) {
+      await this.recommendationRepo.update(
+        { id: dto.recommendationId },
+        { isSavedToProfile: true },
+      );
+    } else if (dto.sessionId && dto.productId) {
+      await this.recommendationRepo.update(
+        { sessionId: dto.sessionId, productId: dto.productId },
+        { isSavedToProfile: true },
+      );
+    }
+
+    return result;
+  }
+
+  /**
+   * M04: Xóa phiên gợi ý quà
+   */
+  async deleteSession(id: string): Promise<{ deleted: boolean; id: string }> {
+    const session = await this.sessionRepo.findOne({ where: { id } });
+    if (!session) {
+      throw new NotFoundException({
+        errorCode: 'MATCHING_SESSION_NOT_FOUND',
+        message: `Không tìm thấy phiên gợi ý '${id}'`,
+      });
+    }
+
+    await this.sessionRepo.remove(session);
+    return { deleted: true, id };
+  }
+}

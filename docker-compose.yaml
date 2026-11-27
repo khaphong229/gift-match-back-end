@@ -17,6 +17,7 @@ services:
     volumes:
       - giftmatch-postgres-data:/var/lib/postgresql/data
       - ./docker/postgres/init-multi-db.sql:/docker-entrypoint-initdb.d/init-multi-db.sql:ro
+      - ./docker/postgres/seed-catalog-450.sql:/docker-entrypoint-initdb.d/seed-catalog-450.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${DATABASE_USERNAME:-postgres}"]
       interval: 5s
@@ -129,6 +130,8 @@ services:
       BILLING_SERVICE_URL: http://billing-service:3005
       HTTP_TIMEOUT_MS: 2000
       HTTP_MAX_RETRIES: 2
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3-flash-preview}
     depends_on:
       - user-service
       - catalog-service
@@ -179,10 +182,21 @@ services:
       SERVICE_ENTRY: billing-service
       BILLING_SERVICE_PORT: 3005
       BILLING_DATABASE_NAME: billing_db
+      BILLING_DATABASE_MIGRATIONS_RUN: ${BILLING_DATABASE_MIGRATIONS_RUN:-true}
       DATABASE_HOST: postgres
       DATABASE_PORT: 5432
       USER_SERVICE_URL: http://user-service:3001
       RABBITMQ_URL: amqp://rabbitmq:5672
+      CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-}
+      CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY:-}
+      CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET:-}
+      CLOUDINARY_REWARD_VIDEO_FOLDER: ${CLOUDINARY_REWARD_VIDEO_FOLDER:-giftmatch/reward-videos}
+      CLOUDINARY_MAX_VIDEO_BYTES: ${CLOUDINARY_MAX_VIDEO_BYTES:-104857600}
+      CLOUDINARY_TIMEOUT_MS: ${CLOUDINARY_TIMEOUT_MS:-60000}
+      BANK_ACCOUNT_VERIFICATION_PROVIDER: ${BANK_ACCOUNT_VERIFICATION_PROVIDER:-AUTO}
+      VIETQR_LOOKUP_CLIENT_ID: ${VIETQR_LOOKUP_CLIENT_ID:-}
+      VIETQR_LOOKUP_API_KEY: ${VIETQR_LOOKUP_API_KEY:-}
+      VIETQR_LOOKUP_TIMEOUT_MS: ${VIETQR_LOOKUP_TIMEOUT_MS:-10000}
     depends_on:
       postgres:
         condition: service_healthy

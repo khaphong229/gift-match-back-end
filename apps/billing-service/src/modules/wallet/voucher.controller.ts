@@ -73,7 +73,7 @@ export class VoucherController {
   })
   @ApiOperation({
     summary:
-      'M10: Lấy danh sách voucher đã đổi/nhận của chính chủ (mặc định chỉ hiển thị maskedCode; chỉ giải mã mã gốc khi chính chủ truyền revealCode=true)',
+      'M10: Lấy kho voucher của chính chủ gồm tất cả voucher đã đổi bằng xu (WALLET_EXCHANGE) và voucher trúng thưởng (LUCKY_SPIN), hỗ trợ lọc channel/status/search và thống kê tổng hợp (mặc định chỉ hiển thị maskedCode)',
   })
   @ApiOkResponse({ type: UserMyVoucherListResponseDto })
   @ApiResponse({

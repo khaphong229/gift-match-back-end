@@ -561,6 +561,16 @@ export class TingeeDirectDebitWebhookDto {
     | Array<{ name?: string; value?: string }>
     | Record<string, unknown>;
 
+  @ApiPropertyOptional({ example: 'one-pay' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  partnerCode?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  payload?: Record<string, unknown>;
+
   @ApiPropertyOptional()
   @IsOptional()
   data?: Record<string, unknown>;

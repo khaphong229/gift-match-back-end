@@ -51,12 +51,19 @@ export class TingeeWebhookRouter {
     payload: Record<string, unknown>,
     defaultType: TingeeWebhookEventType,
   ): TingeeWebhookEventType {
-    const nested =
+    const nestedData =
       typeof payload.data === 'object' &&
       payload.data !== null &&
       !Array.isArray(payload.data)
         ? (payload.data as Record<string, unknown>)
         : undefined;
+    const nestedPayload =
+      typeof payload.payload === 'object' &&
+      payload.payload !== null &&
+      !Array.isArray(payload.payload)
+        ? (payload.payload as Record<string, unknown>)
+        : undefined;
+    const nested = nestedPayload ?? nestedData;
 
     const rawTypeCandidate =
       payload.type ??

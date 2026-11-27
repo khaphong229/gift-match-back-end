@@ -17,12 +17,14 @@ import {
   USER_SERVICE_HEADERS,
 } from '../../billing-test-app';
 import { SubscriptionModule } from '../../../src/modules/subscription/subscription.module';
+import { WalletModule } from '../../../src/modules/wallet/wallet.module';
 
 const USER_2 = { id: 2, role: { id: 2 }, sessionId: 12 };
 
 describe('Admin Subscription Plans CRUD, Pricing/Version/EffectiveAt & Snapshot Protection (M09 Prompt 33)', () => {
   let app: INestApplication;
   let dataSource: DataSource;
+  let httpSpy: jest.SpyInstance;
 
   async function setupApp(options?: {
     plans?: SimPlanRow[];
@@ -65,12 +67,12 @@ describe('Admin Subscription Plans CRUD, Pricing/Version/EffectiveAt & Snapshot 
     );
 
     const testApp = await createBillingTestApp({
-      imports: [BillingAuthModule, SubscriptionModule],
+      imports: [BillingAuthModule, SubscriptionModule, WalletModule],
       dataSource,
     });
     app = testApp.app;
 
-    jest.spyOn(testApp.http, 'request').mockResolvedValue({
+    httpSpy = jest.spyOn(testApp.http, 'request').mockResolvedValue({
       data: { ok: true },
       telemetry: {
         serviceName: 'user-service',
@@ -629,5 +631,164 @@ describe('Admin Subscription Plans CRUD, Pricing/Version/EffectiveAt & Snapshot 
       reasonCode:
         'PLAN_PRICE_INCREASED_FROM_399000_TO_599000_WITHOUT_RECONSENT',
     });
+  });
+
+  it('should allow editing FREE plan name, description, billingCycleDays and benefits and sync quota to SVC-1', async () => {
+    const server = app.getHttpServer();
+    httpSpy.mockClear();
+
+    const patchFree = await request(server)
+      .patch('/api/v1/admin/subscription-plans/1')
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        expectedVersion: 1,
+        tier: 'FREE',
+        name: 'Gói Miễn Phí Khởi Đầu',
+        description: 'Tối đa 5 hồ sơ người nhận & 2 lượt quay miễn phí/ngày',
+        priceVnd: 0,
+        billingCycle: 'MONTHLY',
+        billingCycleDays: 45,
+        trialDays: 0,
+        isActive: true,
+        benefits: {
+          maxRecipients: 5,
+          dailyFreeSpins: 2,
+          bonusCoins: 50,
+        },
+        reason: 'Mở rộng quyền lợi gói FREE mặc định',
+      })
+      .expect(200);
+
+    expect(patchFree.body).toMatchObject({
+      id: 1,
+      code: 'FREE',
+      tier: 'FREE',
+      name: 'Gói Miễn Phí Khởi Đầu',
+      description: 'Tối đa 5 hồ sơ người nhận & 2 lượt quay miễn phí/ngày',
+      priceVnd: 0,
+      billingCycle: null,
+      billingCycleDays: 45,
+      periodDays: 45,
+      trialDays: 0,
+      isActive: true,
+      version: 2,
+      benefits: {
+        maxRecipients: 5,
+        dailyFreeSpins: 2,
+        bonusCoins: 50,
+      },
+      svc1TierMapping: {
+        planCode: 'FREE',
+        svc1Tier: 'FREE',
+        maxRecipientsQuota: 5,
+      },
+    });
+
+    expect(httpSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        serviceName: 'user-service',
+        method: 'PATCH',
+        body: {
+          tier: 'FREE',
+          maxRecipientsQuota: 5,
+          isDefaultFreePlan: true,
+        },
+      }),
+    );
+
+    const meRes = await request(server)
+      .get('/api/v1/subscriptions/me')
+      .set('Authorization', bearer(USER_7))
+      .expect(200);
+
+    expect(meRes.body).toMatchObject({
+      planCode: 'FREE',
+      planName: 'Gói Miễn Phí Khởi Đầu',
+      tier: 'FREE',
+      period: {
+        billingCycleDays: 45,
+      },
+      entitlement: {
+        tier: 'FREE',
+        planCode: 'FREE',
+        planName: 'Gói Miễn Phí Khởi Đầu',
+        maxRecipients: 5,
+        dailyFreeSpins: 2,
+        bonusCoins: 50,
+      },
+    });
+
+    // User 7 mới hoàn toàn mở ví lần đầu -> tự động nhận 50 Coin WELCOME_FREE_BONUS (1 lần duy nhất)
+    const u7Wallet = await request(server)
+      .get('/api/v1/wallet')
+      .set('Authorization', bearer(USER_7))
+      .expect(200);
+    expect(u7Wallet.body).toMatchObject({
+      userId: USER_7.id,
+      coinBalance: 50,
+      availableCoin: 50,
+    });
+    expect(u7Wallet.body.ledgers).toEqual([
+      expect.objectContaining({
+        reasonCode: 'WELCOME_FREE_BONUS',
+        amount: 50,
+        balanceAfter: 50,
+      }),
+    ]);
+
+    // User 2 mua gói PRO_YEARLY (bonusCoins = 1000) qua VietQR -> tự động cộng 1000 Coin SUBSCRIPTION_BONUS ngay khi thanh toán thành công (idempotent khi replay webhook)
+    const checkoutPro = await request(server)
+      .post('/api/v1/subscriptions/checkout')
+      .set('Authorization', bearer(USER_2))
+      .send({
+        planCode: 'PRO_YEARLY',
+        paymentMethod: 'BANK_TRANSFER',
+        provider: 'TINGEE',
+      })
+      .expect(201);
+
+    const signedProPaid = signTingeeWebhookRequest(
+      {
+        orderCode: String(checkoutPro.body.orderCode),
+        amountPaid: 399000,
+        currency: 'VND',
+        providerTxId: 'FT-PRO-BONUS-1000',
+        paymentStatus: 'SUCCESS',
+        code: '00',
+      },
+      { eventId: 'evt-pro-bonus-1' },
+    );
+
+    await request(server)
+      .post('/api/v1/payments/webhook')
+      .set(signedProPaid.headers)
+      .send(signedProPaid.rawBody)
+      .expect(200);
+
+    // Replay cùng webhook không được cộng trùng xu lần 2
+    await request(server)
+      .post('/api/v1/payments/webhook')
+      .set(signedProPaid.headers)
+      .send(signedProPaid.rawBody)
+      .expect(200);
+
+    const u2Wallet = await request(server)
+      .get('/api/v1/wallet')
+      .set('Authorization', bearer(USER_2))
+      .expect(200);
+    // USER_2 có sẵn 300 Coin seed mặc định + 1000 Coin SUBSCRIPTION_BONUS = 1300 Coin
+    expect(u2Wallet.body).toMatchObject({
+      userId: USER_2.id,
+      coinBalance: 1300,
+      availableCoin: 1300,
+    });
+    expect(u2Wallet.body.ledgers).toEqual([
+      expect.objectContaining({
+        reasonCode: 'SUBSCRIPTION_BONUS',
+        amount: 1000,
+        balanceAfter: 1300,
+        idempotencyKey: `sub-bonus:${String(checkoutPro.body.orderCode)}`,
+      }),
+    ]);
   });
 });

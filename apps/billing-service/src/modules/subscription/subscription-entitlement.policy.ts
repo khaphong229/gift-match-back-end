@@ -230,6 +230,34 @@ export function mapPlanFeaturesToCamelCase(
 }
 
 /**
+ * Chuyển đổi object quyền lợi chuẩn (`SubscriptionPlanFeatures`) về định dạng JSONB `snake_case`
+ * nhất quán với DDL `subscription_plan.features` (`max_recipients`, `daily_free_spins`, `bonus_coins`),
+ * đồng thời giữ lại mọi khoá mở rộng khác.
+ */
+export function mapPlanFeaturesToSnakeCaseDb(
+  features: SubscriptionPlanFeatures,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(features)) {
+    if (
+      key === 'maxRecipients' ||
+      key === 'max_recipients' ||
+      key === 'dailyFreeSpins' ||
+      key === 'daily_free_spins' ||
+      key === 'bonusCoins' ||
+      key === 'bonus_coins'
+    ) {
+      continue;
+    }
+    out[key] = val;
+  }
+  out.max_recipients = features.maxRecipients;
+  out.daily_free_spins = features.dailyFreeSpins;
+  out.bonus_coins = features.bonusCoins;
+  return out;
+}
+
+/**
  * Đóng gói snapshot quyền lợi (entitlement snapshot) tại thời điểm mua/kích hoạt gói
  * để lưu vào `payment_transaction.plan_snapshot` hoặc trả ra ở `GET /api/v1/subscriptions/me`.
  */

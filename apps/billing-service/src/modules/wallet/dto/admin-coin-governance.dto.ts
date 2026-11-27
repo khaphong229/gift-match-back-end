@@ -62,25 +62,42 @@ export class AdminCheckinSettingsSectionDto {
     example: 10,
     minimum: 1,
     maximum: 10000,
-    description: 'Số Coin cơ bản mỗi ngày trước mốc chuỗi (1..10000)',
+    description: 'Số Coin cơ bản mỗi ngày cho bậc đầu tiên (1..10000)',
   })
   baseCoins!: number;
 
   @ApiProperty({
-    example: 7,
+    example: 10,
+    minimum: 2,
+    maximum: 365,
+    description: 'Số ngày liên tiếp mỗi bậc tăng thưởng (mặc định 10 ngày)',
+  })
+  tierDays!: number;
+
+  @ApiProperty({
+    example: 10,
+    minimum: 0,
+    maximum: 50000,
+    description:
+      'Số Coin cộng thêm sau mỗi bậc chuỗi ngày liên tiếp (mặc định +10 xu)',
+  })
+  tierStepCoins!: number;
+
+  @ApiProperty({
+    example: 10,
     minimum: 2,
     maximum: 365,
     description:
-      'Mốc số ngày chuỗi điểm danh liên tiếp nhận thưởng lớn (2..365)',
+      'Tương thích ngược cho tierDays — số ngày chuỗi mỗi bậc (2..365)',
   })
   milestoneStreakDays!: number;
 
   @ApiProperty({
-    example: 30,
+    example: 20,
     minimum: 1,
     maximum: 50000,
     description:
-      'Số Coin thưởng tại và sau mốc chuỗi (>= baseCoins, tối đa 50000)',
+      'Tương thích ngược cho mức xu ở bậc thứ 2 (= baseCoins + tierStepCoins)',
   })
   milestoneCoins!: number;
 
@@ -203,7 +220,17 @@ export class PutAdminCoinSettingsDto {
   @Allow()
   checkinBaseCoins?: unknown;
 
-  @ApiPropertyOptional({ example: 7 })
+  @ApiPropertyOptional({ example: 10 })
+  @IsOptional()
+  @Allow()
+  checkinTierDays?: unknown;
+
+  @ApiPropertyOptional({ example: 10 })
+  @IsOptional()
+  @Allow()
+  checkinTierStepCoins?: unknown;
+
+  @ApiPropertyOptional({ example: 10 })
   @IsOptional()
   @Allow()
   checkinMilestoneStreakDays?: unknown;
@@ -460,9 +487,9 @@ export class CreateAdminCoinConversionRuleDto {
 
   @ApiPropertyOptional({
     type: [String],
-    example: [],
+    example: [...APPROVED_ELIGIBLE_WITHDRAWABLE_SOURCES],
     description:
-      'Danh sách mã nguồn Coin được phép rút tiền (nghiêm cấm wildcard ALL/* hoặc tự mở nguồn khuyến mãi)',
+      'Danh sách mã nguồn Coin được phép rút tiền (nếu bỏ trống khi withdrawablePolicyEnabled=true sẽ kế thừa danh sách đã duyệt hoặc mặc định dùng APPROVED_ELIGIBLE_WITHDRAWABLE_SOURCES; truyền mảng rỗng [] hoặc wildcard ALL/* hay nguồn khuyến mãi sẽ bị chặn fail-closed)',
   })
   @IsOptional()
   @Allow()
@@ -691,9 +718,9 @@ export class PutAdminWithdrawalSettingsDto {
 
   @ApiPropertyOptional({
     type: [String],
-    example: [],
+    example: [...APPROVED_ELIGIBLE_WITHDRAWABLE_SOURCES],
     description:
-      'Danh sách mã nguồn Coin được phép rút tiền (nghiêm cấm mở toàn bộ ALL/* hoặc nguồn khuyến mãi khi chưa phê duyệt)',
+      'Danh sách mã nguồn Coin được phép rút tiền (nếu bỏ trống khi withdrawablePolicyEnabled=true sẽ kế thừa danh sách đã duyệt hoặc mặc định dùng APPROVED_ELIGIBLE_WITHDRAWABLE_SOURCES; truyền mảng rỗng [] hoặc mở toàn bộ ALL/* hay nguồn khuyến mãi sẽ bị chặn fail-closed)',
   })
   @IsOptional()
   @Allow()
