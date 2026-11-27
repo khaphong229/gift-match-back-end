@@ -506,7 +506,7 @@ export class ReminderController {
         promotionsAndVouchers: false,
         dailyCheckinReminder: true,
         luckySpinReminder: true,
-        channelWebPush: true,
+        channelWebPush: false,
         channelEmail: true,
         channelInApp: true,
       },
@@ -525,7 +525,7 @@ export class ReminderController {
         promotionsAndVouchers: false,
         dailyCheckinReminder: true,
         luckySpinReminder: true,
-        channelWebPush: true,
+        channelWebPush: false,
         channelEmail: true,
         channelInApp: true,
       },
@@ -1150,6 +1150,9 @@ export class ReminderController {
   })
   getNotificationSettings(@Query('userId') userId?: string) {
     const uid = userId ? Number(userId) : 5;
+    const hasActivePush = this.pushSubscriptions.some(
+      (s) => s.userId === uid && s.isActive,
+    );
     const settings = this.userSettings.get(uid) ?? {
       accountSecurity: true,
       criticalTransactions: true,
@@ -1162,7 +1165,7 @@ export class ReminderController {
       promotionsAndVouchers: false,
       dailyCheckinReminder: true,
       luckySpinReminder: true,
-      channelWebPush: true,
+      channelWebPush: hasActivePush,
       channelEmail: true,
       channelInApp: true,
     };
@@ -1170,6 +1173,7 @@ export class ReminderController {
     return {
       userId: uid,
       ...settings,
+      channelWebPush: hasActivePush,
       // Đảm bảo các cài đặt bảo mật bắt buộc luôn luôn là true
       accountSecurity: true,
       criticalTransactions: true,
@@ -1354,6 +1358,10 @@ export class ReminderController {
         isActive: true,
         updatedAt: new Date().toISOString(),
       };
+      const userSetting = this.userSettings.get(uid);
+      if (userSetting) {
+        userSetting.channelWebPush = true;
+      }
       return {
         success: true,
         message: 'Cập nhật đăng ký Web Push thành công',
@@ -1374,6 +1382,10 @@ export class ReminderController {
       updatedAt: new Date().toISOString(),
     };
     this.pushSubscriptions.push(newSub);
+    const userSetting = this.userSettings.get(uid);
+    if (userSetting) {
+      userSetting.channelWebPush = true;
+    }
 
     return {
       success: true,
@@ -1390,6 +1402,10 @@ export class ReminderController {
     if (sub) {
       sub.isActive = false;
       sub.updatedAt = new Date().toISOString();
+      const userSetting = this.userSettings.get(sub.userId);
+      if (userSetting) {
+        userSetting.channelWebPush = false;
+      }
     }
     return {
       success: true,
