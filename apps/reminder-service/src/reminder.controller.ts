@@ -8,6 +8,8 @@ import {
   HttpStatus,
   Logger,
   NotFoundException,
+  OnModuleDestroy,
+  OnModuleInit,
   Param,
   Patch,
   Post,
@@ -128,8 +130,9 @@ export class ReminderHealthController {
 
 @ApiTags('Events & Reminders (M06)')
 @Controller({ version: '1' })
-export class ReminderController {
+export class ReminderController implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(ReminderController.name);
+  private cronIntervalTimer: NodeJS.Timeout | null = null;
   private readonly events: ReminderEventRecord[] = [
     {
       id: 1,
@@ -225,7 +228,7 @@ export class ReminderController {
       recipientId: 10,
       recipientNameSnapshot: 'Mẹ',
       recipientRelationship: 'Gia đình',
-      title: 'Sinh nhật Mẹ',
+      title: 'Sinh nhật Mẹ (Test Web Push 13:00)',
       eventType: 'BIRTHDAY',
       calendarType: 'SOLAR',
       eventDay: 28,
@@ -234,8 +237,8 @@ export class ReminderController {
       isLeapLunarMonth: false,
       repeatYearly: true,
       nextOccurrenceSolar: '2026-11-28',
-      remindDaysBefore: [7, 3, 1],
-      remindTime: '08:00',
+      remindDaysBefore: [7, 3, 1, 0],
+      remindTime: '13:00',
       notifyChannels: ['WEB_PUSH', 'EMAIL'],
       isActive: true,
       notes: 'Mẹ thích khăn lụa hoặc máy đo huyết áp',
@@ -265,6 +268,30 @@ export class ReminderController {
       notes: 'Quà trang sức hoặc son dưỡng môi',
       createdAt: '2026-11-01T08:00:00.000Z',
       updatedAt: '2026-11-01T08:00:00.000Z',
+    },
+    {
+      id: 7,
+      userId: 5,
+      userEmail: 'tranghz2003@gmail.com',
+      recipientId: 10,
+      recipientNameSnapshot: 'Mẹ yêu',
+      recipientRelationship: 'Gia đình',
+      title: 'Nhắc hẹn kiểm tra Web Push 13:00',
+      eventType: 'OTHER',
+      calendarType: 'SOLAR',
+      eventDay: 28,
+      eventMonth: 11,
+      eventYear: 2026,
+      isLeapLunarMonth: false,
+      repeatYearly: true,
+      nextOccurrenceSolar: '2026-11-28',
+      remindDaysBefore: [7, 3, 1, 0],
+      remindTime: '13:00',
+      notifyChannels: ['WEB_PUSH', 'EMAIL'],
+      isActive: true,
+      notes: 'Test gửi thông báo Web Push và Email lúc 13:00',
+      createdAt: '2026-11-28T05:00:00.000Z',
+      updatedAt: '2026-11-28T05:00:00.000Z',
     },
   ];
 
@@ -459,6 +486,50 @@ export class ReminderController {
       isRead: false,
       createdAt: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
     },
+    {
+      id: 105,
+      userId: 5,
+      eventId: 7,
+      targetEmail: 'tranghz2003@gmail.com',
+      title: 'Đúng ngày 13:00: Test Web Push 13:00 (Mẹ yêu)',
+      body: 'Lịch nhắc đã lên lịch và sẽ tự động gửi qua Web Push lúc 13:00 hôm nay.',
+      category: 'REMINDER',
+      iconType: 'GIGI_REMINDER',
+      actionUrl: '/trang-chu?recipientId=10',
+      actionLabel: 'Xem gợi ý',
+      isMandatory: false,
+      suggestedProducts: [
+        { id: 101, name: 'Khăn lụa tơ tằm Bảo Lộc', price: 890000 },
+        { id: 102, name: 'Máy ngâm chân massage thảo dược', price: 1250000 },
+      ],
+      sendStatus: 'PENDING',
+      channel: 'WEB_PUSH',
+      retryCount: 0,
+      isRead: false,
+      createdAt: new Date().toISOString(),
+    },
+    {
+      id: 106,
+      userId: 5,
+      eventId: 7,
+      targetEmail: 'tranghz2003@gmail.com',
+      title: 'Đúng ngày 13:00: Test Web Push 13:00 (Mẹ yêu)',
+      body: 'Lịch nhắc đã lên lịch và sẽ tự động gửi qua Email lúc 13:00 hôm nay.',
+      category: 'REMINDER',
+      iconType: 'GIGI_REMINDER',
+      actionUrl: '/trang-chu?recipientId=10',
+      actionLabel: 'Xem gợi ý',
+      isMandatory: false,
+      suggestedProducts: [
+        { id: 101, name: 'Khăn lụa tơ tằm Bảo Lộc', price: 890000 },
+        { id: 102, name: 'Máy ngâm chân massage thảo dược', price: 1250000 },
+      ],
+      sendStatus: 'PENDING',
+      channel: 'EMAIL',
+      retryCount: 0,
+      isRead: false,
+      createdAt: new Date().toISOString(),
+    },
   ];
 
   private readonly pushSubscriptions: PushSubscriptionRecord[] = [];
@@ -568,6 +639,214 @@ export class ReminderController {
         event.isLeapLunarMonth ?? false,
         event.repeatYearly,
       );
+    }
+  }
+
+  onModuleInit() {
+    this.logger.log(
+      'ReminderService: Khởi động cron scheduler quét nhắc hẹn định kỳ (M06 Background Worker)',
+    );
+    void this.runScheduledReminderScan();
+
+    const intervalMs = Number(process.env.REMINDER_CRON_INTERVAL_MS) || 15000;
+    this.cronIntervalTimer = setInterval(() => {
+      void this.runScheduledReminderScan();
+    }, intervalMs);
+  }
+
+  onModuleDestroy() {
+    if (this.cronIntervalTimer) {
+      clearInterval(this.cronIntervalTimer);
+      this.cronIntervalTimer = null;
+    }
+  }
+
+  /**
+   * Bộ quét định kỳ tự động (Cron Scheduler) chạy ngầm mỗi 15 giây:
+   * - Quét các sự kiện đến mốc ngày (7, 3, 1, 0 ngày)
+   * - Nếu chưa đến giờ hẹn (currentTime < remindTime): Đảm bảo bản ghi trạng thái PENDING hiển thị trên Admin Logs
+   * - Nếu đã đến giờ hẹn (currentTime >= remindTime): Tự động chuyển PENDING -> SENT, bắn Web Push, gửi Email, và tạo thông báo IN-APP cho người dùng
+   */
+  public async runScheduledReminderScan() {
+    const now = new Date();
+    // Tính giờ Việt Nam (UTC+7)
+    const vnTimeMs = now.getTime() + (7 * 60 + now.getTimezoneOffset()) * 60000;
+    const vnDate = new Date(vnTimeMs);
+    const currentHours = vnDate.getHours();
+    const currentMinutes = vnDate.getMinutes();
+    const currentTimeStr = `${String(currentHours).padStart(2, '0')}:${String(currentMinutes).padStart(2, '0')}`;
+    const todaySolarStr = `${vnDate.getFullYear()}-${String(vnDate.getMonth() + 1).padStart(2, '0')}-${String(vnDate.getDate()).padStart(2, '0')}`;
+
+    for (const event of this.events) {
+      if (!event.isActive) continue;
+
+      const daysLeft = this.computeDaysRemaining(event.nextOccurrenceSolar);
+      const isDueDay =
+        event.remindDaysBefore && event.remindDaysBefore.includes(daysLeft);
+      if (!isDueDay) continue;
+
+      const targetEmail =
+        event.userEmail ?? this.resolveUserEmail(event.userId);
+      const notifTitle =
+        daysLeft === 0
+          ? `Đúng ngày hôm nay: ${event.title} (${event.recipientNameSnapshot})`
+          : `Còn ${daysLeft} ngày: ${event.title} (${event.recipientNameSnapshot})`;
+
+      const channels =
+        event.notifyChannels && event.notifyChannels.length > 0
+          ? event.notifyChannels
+          : ['WEB_PUSH', 'EMAIL'];
+
+      const actionUrl = `/trang-chu?recipientId=${event.recipientId}`;
+      const defaultProducts = [
+        { id: 101, name: 'Khăn lụa tơ tằm Bảo Lộc', price: 890000 },
+        { id: 102, name: 'Bộ quà Trà Thảo Mộc Thượng Hạng', price: 650000 },
+      ];
+
+      // 1. Nếu chưa đến giờ hẹn (currentTimeStr < event.remindTime): tạo bản ghi PENDING nếu chưa có
+      if (currentTimeStr < event.remindTime) {
+        for (const ch of channels) {
+          const hasRecord = this.notificationLogs.some(
+            (l) =>
+              l.eventId === event.id &&
+              l.channel === ch &&
+              l.createdAt.startsWith(todaySolarStr),
+          );
+          if (!hasRecord) {
+            const pendingLog: NotificationRecord = {
+              id: this.notificationLogs.length + 1,
+              userId: event.userId,
+              eventId: event.id,
+              targetEmail,
+              title: notifTitle,
+              body: `Lịch nhắc đã lên lịch và sẽ tự động gửi qua ${ch === 'WEB_PUSH' ? 'Web Push' : 'Email'} lúc ${event.remindTime}.`,
+              category: 'REMINDER',
+              iconType: 'GIGI_REMINDER',
+              actionUrl,
+              actionLabel: 'Xem gợi ý',
+              isMandatory: false,
+              suggestedProducts: defaultProducts,
+              sendStatus: 'PENDING',
+              channel: ch,
+              retryCount: 0,
+              isRead: false,
+              createdAt: `${todaySolarStr}T00:00:00.000Z`,
+            };
+            this.notificationLogs.unshift(pendingLog);
+          }
+        }
+        continue;
+      }
+
+      // 2. Nếu đã ĐẾN hoặc QUA giờ hẹn (currentTimeStr >= event.remindTime)
+      for (const ch of channels) {
+        const pendingRecord = this.notificationLogs.find(
+          (l) =>
+            l.eventId === event.id &&
+            l.channel === ch &&
+            l.sendStatus === 'PENDING' &&
+            l.createdAt.startsWith(todaySolarStr),
+        );
+        const sentRecord = this.notificationLogs.find(
+          (l) =>
+            l.eventId === event.id &&
+            l.channel === ch &&
+            (l.sendStatus === 'SENT' || l.sendStatus === 'SENT_WITH_FALLBACK'),
+        );
+
+        if (sentRecord) continue;
+
+        let channelStatus: 'SENT' | 'SENT_WITH_FALLBACK' | 'FAILED' = 'SENT';
+        let lastError: string | null = null;
+        const notifBody = `Đến giờ hẹn ${event.remindTime}! GiGi nhắc bạn chuẩn bị quà tặng và gửi lời chúc ý nghĩa cho ${event.recipientNameSnapshot}.`;
+
+        if (ch === 'EMAIL') {
+          const emailRes = await this.dispatchEmail({
+            to: targetEmail,
+            subject: `[GiftMatch Nhắc hẹn] ${notifTitle}`,
+            html: generateReminderEmailHtml({
+              recipientName: event.recipientNameSnapshot,
+              eventTitle: event.title,
+              daysLeft,
+              eventDate: event.nextOccurrenceSolar,
+              suggestedProducts: defaultProducts,
+              actionUrl,
+            }),
+          });
+          if (!emailRes.success) {
+            channelStatus = 'FAILED';
+            lastError = emailRes.error ?? 'Gửi email qua SMTP thất bại';
+          }
+        } else if (ch === 'WEB_PUSH') {
+          const pushRes = await this.dispatchWebPush(
+            { userId: event.userId, email: targetEmail },
+            { title: notifTitle, body: notifBody, url: actionUrl },
+          );
+          if (pushRes.sent === 0 && pushRes.failed > 0) {
+            channelStatus = 'FAILED';
+            lastError = 'Web push subscription đã hết hạn (410 Gone)';
+          }
+        }
+
+        if (pendingRecord) {
+          pendingRecord.sendStatus = channelStatus;
+          pendingRecord.lastError = lastError;
+          pendingRecord.body = notifBody;
+          pendingRecord.createdAt = new Date().toISOString();
+        } else {
+          const newRecord: NotificationRecord = {
+            id: this.notificationLogs.length + 1,
+            userId: event.userId,
+            eventId: event.id,
+            targetEmail,
+            title: notifTitle,
+            body: notifBody,
+            category: 'REMINDER',
+            iconType: 'GIGI_REMINDER',
+            actionUrl,
+            actionLabel: 'Xem gợi ý',
+            isMandatory: false,
+            suggestedProducts: defaultProducts,
+            sendStatus: channelStatus,
+            channel: ch,
+            retryCount: 0,
+            lastError,
+            isRead: false,
+            createdAt: new Date().toISOString(),
+          };
+          this.notificationLogs.unshift(newRecord);
+        }
+
+        // TẠO THÔNG BÁO IN-APP CHO NGƯỜI DÙNG (KÈM UNREAD BADGE)
+        const existingInApp = this.notificationLogs.find(
+          (l) =>
+            l.eventId === event.id &&
+            l.channel === 'IN_APP' &&
+            l.createdAt.startsWith(todaySolarStr),
+        );
+        if (!existingInApp) {
+          const inAppLog: NotificationRecord = {
+            id: this.notificationLogs.length + 1,
+            userId: event.userId,
+            eventId: event.id,
+            targetEmail,
+            title: notifTitle,
+            body: notifBody,
+            category: 'REMINDER',
+            iconType: 'GIGI_REMINDER',
+            actionUrl,
+            actionLabel: 'Xem gợi ý',
+            isMandatory: false,
+            suggestedProducts: defaultProducts,
+            sendStatus: 'SENT',
+            channel: 'IN_APP',
+            retryCount: 0,
+            isRead: false,
+            createdAt: new Date().toISOString(),
+          };
+          this.notificationLogs.unshift(inAppLog);
+        }
+      }
     }
   }
 
@@ -1358,9 +1637,27 @@ export class ReminderController {
         isActive: true,
         updatedAt: new Date().toISOString(),
       };
-      const userSetting = this.userSettings.get(uid);
+      let userSetting = this.userSettings.get(uid);
       if (userSetting) {
         userSetting.channelWebPush = true;
+      } else {
+        userSetting = {
+          accountSecurity: true,
+          criticalTransactions: true,
+          remindEvent7Days: true,
+          remindEvent3Days: true,
+          remindEvent1Day: true,
+          remindEventSameDay: true,
+          giftRecommendations: true,
+          priceDropAlerts: true,
+          promotionsAndVouchers: false,
+          dailyCheckinReminder: true,
+          luckySpinReminder: true,
+          channelWebPush: true,
+          channelEmail: true,
+          channelInApp: true,
+        };
+        this.userSettings.set(uid, userSetting);
       }
       return {
         success: true,
@@ -1382,9 +1679,27 @@ export class ReminderController {
       updatedAt: new Date().toISOString(),
     };
     this.pushSubscriptions.push(newSub);
-    const userSetting = this.userSettings.get(uid);
+    let userSetting = this.userSettings.get(uid);
     if (userSetting) {
       userSetting.channelWebPush = true;
+    } else {
+      userSetting = {
+        accountSecurity: true,
+        criticalTransactions: true,
+        remindEvent7Days: true,
+        remindEvent3Days: true,
+        remindEvent1Day: true,
+        remindEventSameDay: true,
+        giftRecommendations: true,
+        priceDropAlerts: true,
+        promotionsAndVouchers: false,
+        dailyCheckinReminder: true,
+        luckySpinReminder: true,
+        channelWebPush: true,
+        channelEmail: true,
+        channelInApp: true,
+      };
+      this.userSettings.set(uid, userSetting);
     }
 
     return {
