@@ -94,6 +94,7 @@ export interface NotificationRecord {
   fallbackReason?: string | null;
   isRead: boolean;
   readAt?: string | null;
+  scheduledAt?: string | null;
   createdAt: string;
 }
 
@@ -313,7 +314,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
         { id: 102, name: 'Khăn Lụa Tơ Tằm Bảo Lộc', price: 890000 },
       ],
       sendStatus: 'SENT',
-      channel: 'WEB_PUSH',
+      channel: 'IN_APP',
       retryCount: 0,
       isRead: false,
       createdAt: new Date(Date.now() - 2 * 60 * 1000).toISOString(),
@@ -331,7 +332,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       actionLabel: 'Xem ngay',
       isMandatory: false,
       sendStatus: 'SENT',
-      channel: 'WEB_PUSH',
+      channel: 'IN_APP',
       retryCount: 0,
       isRead: false,
       createdAt: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
@@ -366,7 +367,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       actionLabel: 'Điểm danh',
       isMandatory: false,
       sendStatus: 'SENT',
-      channel: 'WEB_PUSH',
+      channel: 'IN_APP',
       retryCount: 0,
       isRead: true,
       readAt: new Date(Date.now() - 26 * 60 * 60 * 1000).toISOString(),
@@ -376,18 +377,17 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       id: 5,
       userId: 1,
       targetEmail: 'tu.user@giftmatch.vn',
-      title: 'Cảnh báo bảo mật: Đăng nhập mới',
-      body: 'Tài khoản của bạn vừa đăng nhập từ thiết bị Windows Chrome tại Hà Nội.',
+      title: 'Bảo mật tài khoản: Cập nhật thông tin',
+      body: 'Thông tin bảo mật và tài khoản của bạn đã được cập nhật thành công.',
       category: 'SYSTEM',
       iconType: 'GIGI_THINKING',
       actionUrl: '/dashboard/user-profile',
       actionLabel: 'Kiểm tra',
       isMandatory: true,
       sendStatus: 'SENT',
-      channel: 'EMAIL',
+      channel: 'IN_APP',
       retryCount: 0,
-      isRead: true,
-      readAt: new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString(),
+      isRead: false,
       createdAt: new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString(),
     },
     {
@@ -428,7 +428,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
         { id: 102, name: 'Khăn Lụa Tơ Tằm Bảo Lộc', price: 890000 },
       ],
       sendStatus: 'SENT',
-      channel: 'WEB_PUSH',
+      channel: 'IN_APP',
       retryCount: 0,
       isRead: false,
       createdAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
@@ -451,24 +451,6 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       createdAt: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
     },
     {
-      id: 103,
-      userId: 5,
-      targetEmail: 'tranghz2003@gmail.com',
-      title: 'Bảo mật tài khoản: Đăng nhập mới',
-      body: 'Tài khoản của bạn vừa đăng nhập từ thiết bị Windows Chrome tại Hà Nội.',
-      category: 'SYSTEM',
-      iconType: 'GIGI_THINKING',
-      actionUrl: '/dashboard/user-profile',
-      actionLabel: 'Kiểm tra',
-      isMandatory: true,
-      sendStatus: 'SENT',
-      channel: 'EMAIL',
-      retryCount: 0,
-      isRead: true,
-      readAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
-      createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
-    },
-    {
       id: 104,
       userId: 5,
       eventId: 6,
@@ -484,6 +466,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       channel: 'EMAIL',
       retryCount: 0,
       isRead: false,
+      scheduledAt: '2026-12-08T02:00:00.000Z',
       createdAt: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
     },
     {
@@ -506,6 +489,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       channel: 'WEB_PUSH',
       retryCount: 0,
       isRead: false,
+      scheduledAt: '2026-11-28T06:00:00.000Z',
       createdAt: new Date().toISOString(),
     },
     {
@@ -528,6 +512,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       channel: 'EMAIL',
       retryCount: 0,
       isRead: false,
+      scheduledAt: '2026-11-28T06:00:00.000Z',
       createdAt: new Date().toISOString(),
     },
   ];
@@ -685,6 +670,15 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
         event.remindDaysBefore && event.remindDaysBefore.includes(daysLeft);
       if (!isDueDay) continue;
 
+      // 1. Kiểm tra cấu hình thông báo cá nhân hóa của người dùng (userSettings)
+      const userSetting = this.userSettings.get(event.userId);
+
+      // Nếu người dùng đã tắt thông báo cho mốc ngày tương ứng -> bỏ qua
+      if (daysLeft === 7 && userSetting?.remindEvent7Days === false) continue;
+      if (daysLeft === 3 && userSetting?.remindEvent3Days === false) continue;
+      if (daysLeft === 1 && userSetting?.remindEvent1Day === false) continue;
+      if (daysLeft === 0 && userSetting?.remindEventSameDay === false) continue;
+
       const targetEmail =
         event.userEmail ?? this.resolveUserEmail(event.userId);
       const notifTitle =
@@ -697,15 +691,36 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
           ? event.notifyChannels
           : ['WEB_PUSH', 'EMAIL'];
 
+      // Lọc kênh theo cấu hình bật/tắt của user
+      const enabledChannels = channels.filter((ch) => {
+        if (ch === 'EMAIL') return userSetting?.channelEmail !== false;
+        if (ch === 'WEB_PUSH') return userSetting?.channelWebPush !== false;
+        return true;
+      });
+
       const actionUrl = `/trang-chu?recipientId=${event.recipientId}`;
       const defaultProducts = [
         { id: 101, name: 'Khăn lụa tơ tằm Bảo Lộc', price: 890000 },
         { id: 102, name: 'Bộ quà Trà Thảo Mộc Thượng Hạng', price: 650000 },
       ];
 
-      // 1. Nếu chưa đến giờ hẹn (currentTimeStr < event.remindTime): tạo bản ghi PENDING nếu chưa có
+      // Tôn trọng cấu hình gợi ý quà tặng: nếu user tắt thì không kèm quà
+      const includeGifts = userSetting?.giftRecommendations ?? true;
+      const suggestedProducts = includeGifts ? defaultProducts : [];
+
+      // Tính thời điểm gửi dự kiến ISO
+      const targetDateStr =
+        daysLeft === 0 ? todaySolarStr : event.nextOccurrenceSolar;
+      const scheduledDate = new Date(
+        `${targetDateStr}T${event.remindTime}:00+07:00`,
+      );
+      const scheduledAt = !Number.isNaN(scheduledDate.getTime())
+        ? scheduledDate.toISOString()
+        : `${targetDateStr}T${event.remindTime}:00.000Z`;
+
+      // 2. Nếu chưa đến giờ hẹn (currentTimeStr < event.remindTime): tạo bản ghi PENDING nếu chưa có
       if (currentTimeStr < event.remindTime) {
-        for (const ch of channels) {
+        for (const ch of enabledChannels) {
           const hasRecord = this.notificationLogs.some(
             (l) =>
               l.eventId === event.id &&
@@ -719,17 +734,18 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
               eventId: event.id,
               targetEmail,
               title: notifTitle,
-              body: `Lịch nhắc đã lên lịch và sẽ tự động gửi qua ${ch === 'WEB_PUSH' ? 'Web Push' : 'Email'} lúc ${event.remindTime}.`,
+              body: `Lịch nhắc đã lên lịch và sẽ tự động gửi qua ${ch === 'WEB_PUSH' ? 'Web Push' : 'Email'} lúc ${event.remindTime} hôm nay.`,
               category: 'REMINDER',
               iconType: 'GIGI_REMINDER',
               actionUrl,
               actionLabel: 'Xem gợi ý',
               isMandatory: false,
-              suggestedProducts: defaultProducts,
+              suggestedProducts,
               sendStatus: 'PENDING',
               channel: ch,
               retryCount: 0,
               isRead: false,
+              scheduledAt,
               createdAt: `${todaySolarStr}T00:00:00.000Z`,
             };
             this.notificationLogs.unshift(pendingLog);
@@ -738,23 +754,25 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
         continue;
       }
 
-      // 2. Nếu đã ĐẾN hoặc QUA giờ hẹn (currentTimeStr >= event.remindTime)
-      for (const ch of channels) {
-        const pendingRecord = this.notificationLogs.find(
+      // 3. Nếu đã ĐẾN hoặc QUA giờ hẹn (currentTimeStr >= event.remindTime):
+      // Chỉ gửi và tạo duy nhất 1 lần mỗi ngày cho từng kênh (chống trùng lặp tuyệt đối)
+      for (const ch of enabledChannels) {
+        const existingRecord = this.notificationLogs.find(
           (l) =>
             l.eventId === event.id &&
             l.channel === ch &&
-            l.sendStatus === 'PENDING' &&
             l.createdAt.startsWith(todaySolarStr),
         );
-        const sentRecord = this.notificationLogs.find(
-          (l) =>
-            l.eventId === event.id &&
-            l.channel === ch &&
-            (l.sendStatus === 'SENT' || l.sendStatus === 'SENT_WITH_FALLBACK'),
-        );
 
-        if (sentRecord) continue;
+        // Nếu đã có bản ghi SENT, SENT_WITH_FALLBACK hoặc FAILED trong ngày -> ĐÃ XỬ LÝ XONG, KHÔNG GỬI LẠI!
+        if (
+          existingRecord &&
+          (existingRecord.sendStatus === 'SENT' ||
+            existingRecord.sendStatus === 'SENT_WITH_FALLBACK' ||
+            existingRecord.sendStatus === 'FAILED')
+        ) {
+          continue;
+        }
 
         let channelStatus: 'SENT' | 'SENT_WITH_FALLBACK' | 'FAILED' = 'SENT';
         let lastError: string | null = null;
@@ -769,7 +787,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
               eventTitle: event.title,
               daysLeft,
               eventDate: event.nextOccurrenceSolar,
-              suggestedProducts: defaultProducts,
+              suggestedProducts,
               actionUrl,
             }),
           });
@@ -782,17 +800,22 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
             { userId: event.userId, email: targetEmail },
             { title: notifTitle, body: notifBody, url: actionUrl },
           );
-          if (pushRes.sent === 0 && pushRes.failed > 0) {
+          if (pushRes.sent === 0) {
             channelStatus = 'FAILED';
-            lastError = 'Web push subscription đã hết hạn (410 Gone)';
+            lastError =
+              pushRes.failed > 0
+                ? 'Web push subscription đã hết hạn (410 Gone)'
+                : 'Chưa có thiết bị nào đăng ký nhận Web Push';
           }
         }
 
-        if (pendingRecord) {
-          pendingRecord.sendStatus = channelStatus;
-          pendingRecord.lastError = lastError;
-          pendingRecord.body = notifBody;
-          pendingRecord.createdAt = new Date().toISOString();
+        if (existingRecord && existingRecord.sendStatus === 'PENDING') {
+          existingRecord.sendStatus = channelStatus;
+          existingRecord.lastError = lastError;
+          existingRecord.body = notifBody;
+          existingRecord.suggestedProducts = suggestedProducts;
+          existingRecord.scheduledAt = scheduledAt;
+          existingRecord.createdAt = new Date().toISOString();
         } else {
           const newRecord: NotificationRecord = {
             id: this.notificationLogs.length + 1,
@@ -806,18 +829,25 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
             actionUrl,
             actionLabel: 'Xem gợi ý',
             isMandatory: false,
-            suggestedProducts: defaultProducts,
+            suggestedProducts,
             sendStatus: channelStatus,
             channel: ch,
             retryCount: 0,
             lastError,
             isRead: false,
+            scheduledAt,
             createdAt: new Date().toISOString(),
           };
           this.notificationLogs.unshift(newRecord);
         }
+      }
 
-        // TẠO THÔNG BÁO IN-APP CHO NGƯỜI DÙNG (KÈM UNREAD BADGE)
+      // 4. TẠO THÔNG BÁO IN-APP CHO NGƯỜI DÙNG ĐÚNG VÀO GIỜ HẸN (VÀ DUY NHẤT 1 LẦN)
+      // Chỉ tạo khi currentTimeStr >= event.remindTime VÀ userSetting?.channelInApp !== false
+      if (
+        currentTimeStr >= event.remindTime &&
+        userSetting?.channelInApp !== false
+      ) {
         const existingInApp = this.notificationLogs.find(
           (l) =>
             l.eventId === event.id &&
@@ -831,13 +861,13 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
             eventId: event.id,
             targetEmail,
             title: notifTitle,
-            body: notifBody,
+            body: `Đến giờ hẹn ${event.remindTime}! GiGi nhắc bạn chuẩn bị quà tặng và gửi lời chúc ý nghĩa cho ${event.recipientNameSnapshot}.`,
             category: 'REMINDER',
             iconType: 'GIGI_REMINDER',
             actionUrl,
             actionLabel: 'Xem gợi ý',
             isMandatory: false,
-            suggestedProducts: defaultProducts,
+            suggestedProducts,
             sendStatus: 'SENT',
             channel: 'IN_APP',
             retryCount: 0,
@@ -1299,7 +1329,12 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
   })
   listNotifications(@Query() query: QueryNotificationDto) {
     const uid = query.userId ? Number(query.userId) : 5;
-    let list = this.notificationLogs.filter((n) => n.userId === uid);
+    // Chỉ lấy thông báo hiển thị cho người dùng (IN_APP) đã gửi thành công (SENT), không trả về PENDING hoặc log lỗi kỹ thuật Email/Web Push
+    const userInAppNotifications = this.notificationLogs.filter(
+      (n) =>
+        n.userId === uid && n.channel === 'IN_APP' && n.sendStatus === 'SENT',
+    );
+    let list = userInAppNotifications;
 
     if (query.category && query.category !== NotificationCategoryFilter.ALL) {
       list = list.filter((n) => n.category === query.category);
@@ -1310,24 +1345,20 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       list = list.filter((n) => n.isRead === readBool);
     }
 
-    const unreadCount = this.notificationLogs.filter(
-      (n) => n.userId === uid && !n.isRead,
-    ).length;
+    const unreadCount = userInAppNotifications.filter((n) => !n.isRead).length;
 
     const page = query.page ? Number(query.page) : 1;
     const limit = query.limit ? Number(query.limit) : 20;
     const startIndex = (page - 1) * limit;
     const items = list.slice(startIndex, startIndex + limit);
 
-    const userNotifications = this.notificationLogs.filter(
-      (n) => n.userId === uid,
-    );
     const categoryCounts = {
-      ALL: userNotifications.length,
-      REMINDER: userNotifications.filter((n) => n.category === 'REMINDER')
+      ALL: userInAppNotifications.length,
+      REMINDER: userInAppNotifications.filter((n) => n.category === 'REMINDER')
         .length,
-      COIN: userNotifications.filter((n) => n.category === 'COIN').length,
-      SYSTEM: userNotifications.filter((n) => n.category === 'SYSTEM').length,
+      COIN: userInAppNotifications.filter((n) => n.category === 'COIN').length,
+      SYSTEM: userInAppNotifications.filter((n) => n.category === 'SYSTEM')
+        .length,
     };
 
     return {
@@ -1597,6 +1628,22 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
   // -------------------------------------------------------------
   // Web Push Endpoints (M06)
   // -------------------------------------------------------------
+
+  @Get('notifications/push/subscriptions')
+  @ApiOperation({
+    summary:
+      'M06: Lấy danh sách các đăng ký Web Push đang hoạt động của người dùng',
+  })
+  getPushSubscriptions(@Query('userId') userId?: string) {
+    const uid = userId ? Number(userId) : 5;
+    const subs = this.pushSubscriptions.filter(
+      (s) => s.userId === uid && s.isActive,
+    );
+    return {
+      success: true,
+      subscriptions: subs,
+    };
+  }
 
   @Get('notifications/push/public-key')
   @ApiOperation({
