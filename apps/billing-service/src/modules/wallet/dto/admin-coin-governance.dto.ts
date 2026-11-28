@@ -486,10 +486,20 @@ export class CreateAdminCoinConversionRuleDto {
   withdrawablePolicyEnabled?: unknown;
 
   @ApiPropertyOptional({
+    example: false,
+    default: false,
+    description:
+      'Cho phép rút xu khuyến mãi/gamification (Điểm danh, Vòng quay may mắn, Xem video, Xem sản phẩm) thành tiền mặt',
+  })
+  @IsOptional()
+  @Allow()
+  allowPromoCashout?: unknown;
+
+  @ApiPropertyOptional({
     type: [String],
     example: [...APPROVED_ELIGIBLE_WITHDRAWABLE_SOURCES],
     description:
-      'Danh sách mã nguồn Coin được phép rút tiền (nếu bỏ trống khi withdrawablePolicyEnabled=true sẽ kế thừa danh sách đã duyệt hoặc mặc định dùng APPROVED_ELIGIBLE_WITHDRAWABLE_SOURCES; truyền mảng rỗng [] hoặc wildcard ALL/* hay nguồn khuyến mãi sẽ bị chặn fail-closed)',
+      'Danh sách mã nguồn Coin được phép rút tiền (nếu bỏ trống khi withdrawablePolicyEnabled=true sẽ kế thừa danh sách đã duyệt hoặc mặc định dùng APPROVED_ELIGIBLE_WITHDRAWABLE_SOURCES; bật allowPromoCashout=true sẽ tự động gộp thêm nhóm nguồn khuyến mãi)',
   })
   @IsOptional()
   @Allow()
@@ -585,6 +595,9 @@ export class AdminCoinConversionRuleItemDto {
 
   @ApiProperty({ example: false })
   withdrawablePolicyEnabled!: boolean;
+
+  @ApiProperty({ example: false })
+  allowPromoCashout!: boolean;
 
   @ApiProperty({ type: [String], example: [] })
   allowedWithdrawableSources!: string[];
@@ -717,10 +730,20 @@ export class PutAdminWithdrawalSettingsDto {
   withdrawablePolicyEnabled?: unknown;
 
   @ApiPropertyOptional({
+    example: false,
+    default: false,
+    description:
+      'Cho phép rút xu khuyến mãi/gamification (Điểm danh, Vòng quay may mắn, Xem video, Xem sản phẩm) thành tiền mặt',
+  })
+  @IsOptional()
+  @Allow()
+  allowPromoCashout?: unknown;
+
+  @ApiPropertyOptional({
     type: [String],
     example: [...APPROVED_ELIGIBLE_WITHDRAWABLE_SOURCES],
     description:
-      'Danh sách mã nguồn Coin được phép rút tiền (nếu bỏ trống khi withdrawablePolicyEnabled=true sẽ kế thừa danh sách đã duyệt hoặc mặc định dùng APPROVED_ELIGIBLE_WITHDRAWABLE_SOURCES; truyền mảng rỗng [] hoặc mở toàn bộ ALL/* hay nguồn khuyến mãi sẽ bị chặn fail-closed)',
+      'Danh sách mã nguồn Coin được phép rút tiền (nếu bỏ trống khi withdrawablePolicyEnabled=true sẽ kế thừa danh sách đã duyệt hoặc mặc định dùng APPROVED_ELIGIBLE_WITHDRAWABLE_SOURCES; bật allowPromoCashout=true sẽ tự động gộp thêm nhóm nguồn khuyến mãi)',
   })
   @IsOptional()
   @Allow()
@@ -759,6 +782,9 @@ export class AdminWithdrawalSettingsVersionDto {
 
   @ApiProperty({ example: false })
   withdrawablePolicyEnabled!: boolean;
+
+  @ApiProperty({ example: false })
+  allowPromoCashout!: boolean;
 
   @ApiProperty({ type: [String], example: [] })
   allowedWithdrawableSources!: string[];

@@ -38,8 +38,8 @@ describe('buildSecurityConfig', () => {
       allowLegacyUnauthenticatedServiceCalls: false,
       returnUrlAllowedHosts: [],
     });
-    expect(config.webhook.tingeeWebhookClientId).toBeNull();
-    expect(config.webhook.tingeeWebhookSecretToken).toBeNull();
+    expect(config.webhook.payosChecksumKey).toBeNull();
+    expect(config.webhook.payosPayoutChecksumKey).toBeNull();
     expect(config.webhook.allowLegacyMockWebhook).toBe(false);
   });
 

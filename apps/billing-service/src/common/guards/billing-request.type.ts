@@ -1,5 +1,4 @@
 import type { Request } from 'express';
-import type { TingeeUrlValidationResponse } from '../../modules/tingee/tingee.types';
 
 /** Vai trò suy ra từ claim `role.id` trong JWT do user-service ký (RoleEnum: admin=1, user=2). */
 export type BillingRole = 'ADMIN' | 'USER';
@@ -29,11 +28,11 @@ export interface BillingServicePrincipal {
 
 export type BillingPrincipal = BillingUserPrincipal | BillingServicePrincipal;
 
-export type WebhookProvider = 'TINGEE' | 'LEGACY_MOCK';
+export type WebhookProvider = 'PAYOS' | 'PAYOS_PAYOUT' | 'LEGACY_MOCK';
 
 export interface VerifiedWebhookContext {
   provider: WebhookProvider;
-  /** Định danh sự kiện của provider (dùng cho dedupe/inbox ở bước xử lý thanh toán). */
+  /** Định danh sự kiện của provider (dùng cho dedupe/inbox ở bước xử lý thanh toán/chi hộ). */
   eventId: string | null;
   providerTimestamp: Date;
   verifiedAt: Date;
@@ -41,17 +40,13 @@ export interface VerifiedWebhookContext {
   rawBodyText?: string;
   /** SHA-256 hex (64 ký tự) của rawBodyText. */
   payloadHash?: string;
-  /** Merchant / clientId đã xác minh (nếu có). */
-  merchantId?: string | null;
 }
 
 export type BillingRequest = Request & {
-  /** Raw bytes của HTTP body trước khi JSON.parse (dùng để verify HMAC trên raw body). */
+  /** Raw bytes của HTTP body trước khi JSON.parse (dùng để băm inbox & đối chiếu body). */
   rawBody?: Buffer | string;
   billingPrincipal?: BillingPrincipal;
   /** userId hiệu lực sau khi kiểm tra ownership (mặc định = principal.userId). */
   billingEffectiveUserId?: number;
   billingWebhook?: VerifiedWebhookContext;
-  /** Kết quả challenge xác thực URL webhook Tingee (`plainToken` + `encryptedToken` HMAC-SHA256). */
-  billingWebhookUrlValidation?: TingeeUrlValidationResponse;
 };

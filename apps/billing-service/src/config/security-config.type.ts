@@ -1,4 +1,4 @@
-import { TingeeSecret } from './tingee-config.type';
+import { PayosSecret } from './payos-config.type';
 
 export interface ServiceTokenConfig {
   /** Tên service gọi vào Billing (vd. `matching-service`). */
@@ -10,25 +10,14 @@ export interface ServiceTokenConfig {
 export interface WebhookSecurityConfig {
   /** Giới hạn kích thước body webhook (byte). */
   maxBodyBytes: number;
-  /** Cửa sổ thời gian chấp nhận webhook theo timestamp provider Tingee (giây). */
+  /** Cửa sổ thời gian tối đa của giao dịch webhook (giây, phục vụ kiểm tra chống replay nếu có). */
   maxAgeSeconds: number;
   /** Độ lệch đồng hồ tối đa cho timestamp tương lai (giây). */
   maxFutureSkewSeconds: number;
-  /** Client ID kỳ vọng cho chữ ký webhook Tingee (ưu tiên `TINGEE_WEBHOOK_CLIENT_ID`, fallback `TINGEE_CLIENT_ID`). */
-  tingeeWebhookClientId: string | null;
-  /** Secret xác minh chữ ký HMAC-SHA512 cho webhook Tingee (ưu tiên `TINGEE_WEBHOOK_SECRET_TOKEN`, fallback `TINGEE_SECRET_TOKEN`). */
-  tingeeWebhookSecretToken: TingeeSecret | null;
-  /**
-   * Client ID của credentials "Xác thực webhook" trên Tingee (tùy chọn: `TINGEE_WEBHOOK_VERIFY_CLIENT_ID`).
-   * Nếu khai báo, `clientId` trong challenge `url-validation` (khi có) bắt buộc khớp constant-time.
-   */
-  tingeeWebhookVerifyClientId?: string | null;
-  /**
-   * Secret Token tính `encryptedToken = HMAC-SHA256(secretToken, plainToken)` cho challenge `url-validation`.
-   * Ưu tiên `TINGEE_WEBHOOK_VERIFY_SECRET_TOKEN` / `TINGEE_WEBHOOK_VERIFY_SECRET`,
-   * mặc định kế thừa `TINGEE_WEBHOOK_SECRET_TOKEN` -> `TINGEE_SECRET_TOKEN`.
-   */
-  tingeeWebhookVerifySecretToken?: TingeeSecret | null;
+  /** Checksum Key xác minh chữ ký HMAC-SHA256 cho Webhook thanh toán payOS (`PAYOS_CHECKSUM_KEY`). */
+  payosChecksumKey: PayosSecret | null;
+  /** Checksum Key xác minh chữ ký HMAC-SHA256 cho Webhook chi hộ payOS (`PAYOS_PAYOUT_CHECKSUM_KEY`, fallback `PAYOS_CHECKSUM_KEY`). */
+  payosPayoutChecksumKey: PayosSecret | null;
   /**
    * Cờ cô lập mock webhook local/test (CHỈ ngoài production, CHỈ loopback).
    * Production bật cờ -> không khởi động (fail closed).

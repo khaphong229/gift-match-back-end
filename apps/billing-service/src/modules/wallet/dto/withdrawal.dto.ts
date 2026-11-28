@@ -416,7 +416,7 @@ export class AdminApproveWithdrawalDto {
   @ApiPropertyOptional({
     example: false,
     description:
-      'Nếu đặt true, chỉ chuyển PENDING -> APPROVED mà không tự động kích hoạt chi hộ Tingee Direct Link ngay lập tức (chỉ dùng cho ngoại lệ kiểm toán).',
+      'Nếu đặt true, chỉ chuyển PENDING -> APPROVED mà không tự động kích hoạt chi hộ payOS Payout ngay lập tức (chỉ dùng cho ngoại lệ kiểm toán).',
   })
   @IsOptional()
   @IsBoolean()
@@ -488,9 +488,9 @@ export class AdminStartPayoutWithdrawalDto {
   note?: string;
 
   @ApiPropertyOptional({
-    example: 'TINGEE',
+    example: 'PAYOS',
     description:
-      'Kênh chi trả (ưu tiên TINGEE chi hộ tự động Direct Link khi đã cấu hình; hỗ trợ MANUAL_BANK_TRANSFER cho ngoại lệ kiểm toán)',
+      'Kênh chi trả (ưu tiên PAYOS chi hộ tự động khi đã cấu hình; hỗ trợ MANUAL_BANK_TRANSFER cho ngoại lệ kiểm toán)',
   })
   @IsOptional()
   @IsString()
@@ -500,7 +500,7 @@ export class AdminStartPayoutWithdrawalDto {
   @ApiPropertyOptional({
     example: false,
     description:
-      'Nếu đặt true, buộc chuyển sang phiên chi trả thủ công có kiểm toán thay vì gọi chi hộ tự động Tingee Direct Link.',
+      'Nếu đặt true, buộc chuyển sang phiên chi trả thủ công có kiểm toán thay vì gọi chi hộ tự động payOS Payout.',
   })
   @IsOptional()
   @IsBoolean()
@@ -901,24 +901,50 @@ export class WithdrawalAutoRejectJobResponseDto {
   alerts!: WithdrawalAutoRejectAlertDto[];
 }
 
-export class TingeePayoutWebhookDto {
+export class PayosPayoutWebhookDto {
   @ApiPropertyOptional({
-    example: 'wd_payout_99999999999949998999999999999991',
-    description: 'Mã requestId của giao dịch chi hộ Direct Link.',
+    example: '00',
+    description: 'Mã kết quả payOS ("00" = thành công).',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(32)
+  code?: string;
+
+  @ApiPropertyOptional({
+    example: 'success',
+    description: 'Mô tả kết quả từ payOS.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  desc?: string;
+
+  @ApiPropertyOptional({
+    example: true,
+    description: 'Cờ thành công từ payOS.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  success?: boolean;
+
+  @ApiPropertyOptional({
+    example: 'po_123456789',
+    description: 'ID giao dịch chi hộ trên payOS.',
   })
   @IsOptional()
   @IsString()
   @MaxLength(128)
-  requestId?: string;
+  id?: string;
 
   @ApiPropertyOptional({
     example: 'wd_payout_99999999999949998999999999999991',
-    description: 'Mã originalRequestId đối chiếu giao dịch gốc.',
+    description: 'Mã referenceId đối chiếu lệnh rút tiền nội bộ.',
   })
   @IsOptional()
   @IsString()
   @MaxLength(128)
-  originalRequestId?: string;
+  referenceId?: string;
 
   @ApiPropertyOptional({
     example: '99999999-9999-4999-8999-999999999991',
@@ -930,27 +956,9 @@ export class TingeePayoutWebhookDto {
   withdrawalId?: string;
 
   @ApiPropertyOptional({
-    example: 'TG-DL-202611120001',
-    description: 'Mã giao dịch chi hộ trên hệ thống Tingee.',
-  })
-  @IsOptional()
-  @IsString()
-  @MaxLength(128)
-  transactionId?: string;
-
-  @ApiPropertyOptional({
-    example: 'FT26111299887766',
-    description: 'Mã giao dịch tham chiếu ngân hàng NAPAS 247.',
-  })
-  @IsOptional()
-  @IsString()
-  @MaxLength(128)
-  refTransactionId?: string;
-
-  @ApiPropertyOptional({
     example: 'SUCCEEDED',
     description:
-      'Trạng thái chi hộ từ Tingee Direct Link (SUCCEEDED / SUCCESS / PROCESSING / FAILED).',
+      'Trạng thái chi hộ từ payOS Payout (SUCCEEDED / COMPLETED / PROCESSING / FAILED / CANCELLED).',
   })
   @IsOptional()
   @IsString()
@@ -958,21 +966,13 @@ export class TingeePayoutWebhookDto {
   status?: string;
 
   @ApiPropertyOptional({
-    example: '00',
-    description: 'Mã kết quả phản hồi của Tingee ("00" = thành công).',
+    example: 'SUCCEEDED',
+    description: 'Trạng thái giao dịch (state) từ payOS Payout.',
   })
   @IsOptional()
   @IsString()
-  @MaxLength(32)
-  code?: string;
-
-  @ApiPropertyOptional({
-    example: 'Thành công',
-  })
-  @IsOptional()
-  @IsString()
-  @MaxLength(255)
-  message?: string;
+  @MaxLength(64)
+  state?: string;
 
   @ApiPropertyOptional({
     example: 100000,
@@ -985,60 +985,54 @@ export class TingeePayoutWebhookDto {
   amount?: number;
 
   @ApiPropertyOptional({
-    example: 'VND',
-  })
-  @IsOptional()
-  @IsString()
-  @MaxLength(16)
-  currency?: string;
-
-  @ApiPropertyOptional({
-    example: 'GIFTMATCH RUTCOIN WD8K4P9X2A',
+    example: 'RUTCOIN WD8K4P9X2A',
     description: 'Nội dung chuyển khoản chứa mã đối soát WD<8 ký tự>.',
   })
   @IsOptional()
   @IsString()
   @MaxLength(255)
-  content?: string;
+  description?: string;
 
   @ApiPropertyOptional({
-    example: '970422',
+    example: 'FT26111299887766',
+    description: 'Mã tham chiếu ngân hàng từ payOS.',
   })
   @IsOptional()
   @IsString()
-  @MaxLength(32)
-  bankBin?: string;
+  @MaxLength(128)
+  reference?: string;
 
   @ApiPropertyOptional({
-    example: '970436',
-  })
-  @IsOptional()
-  @IsString()
-  @MaxLength(32)
-  beneficiaryBankBin?: string;
-
-  @ApiPropertyOptional({
-    example: '2026-11-12T10:15:00+07:00',
+    example: '2026-11-27T10:15:00+07:00',
   })
   @IsOptional()
   @IsString()
   @MaxLength(64)
-  transactionDate?: string;
+  transactionDatetime?: string;
 
   @ApiPropertyOptional({
-    description: 'Payload lồng trong trường data của Tingee webhook nếu có.',
+    example: 'a1b2c3d4...',
+    description: 'Chữ ký HMAC-SHA256 từ payOS.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(256)
+  signature?: string;
+
+  @ApiPropertyOptional({
+    description: 'Payload lồng trong trường data của payOS webhook.',
   })
   @IsOptional()
   @IsObject()
   data?: Record<string, unknown>;
 }
 
-export class TingeePayoutWebhookResponseDto {
+export class PayosPayoutWebhookResponseDto {
   @ApiProperty({ example: '00' })
   code!: string;
 
   @ApiProperty({
-    example: 'Đã đối soát hoàn tất giao dịch chi hộ Tingee Direct Link.',
+    example: 'Đã đối soát hoàn tất giao dịch chi hộ payOS.',
   })
   message!: string;
 
@@ -1047,7 +1041,7 @@ export class TingeePayoutWebhookResponseDto {
       'PROCESSED',
       'IGNORED',
       'HELD_FOR_RECONCILIATION',
-      'REVERTED_TO_APPROVED',
+      'FAILED_COIN_REFUNDED',
     ],
     example: 'PROCESSED',
   })
@@ -1055,7 +1049,7 @@ export class TingeePayoutWebhookResponseDto {
     | 'PROCESSED'
     | 'IGNORED'
     | 'HELD_FOR_RECONCILIATION'
-    | 'REVERTED_TO_APPROVED';
+    | 'FAILED_COIN_REFUNDED';
 
   @ApiPropertyOptional({
     example: '99999999-9999-4999-8999-999999999991',
@@ -1071,7 +1065,7 @@ export class TingeePayoutWebhookResponseDto {
   withdrawalStatus!: WithdrawalStatus | null;
 
   @ApiPropertyOptional({
-    example: 'TG-DL-202611120001',
+    example: 'po_123456789',
     nullable: true,
   })
   providerTxId!: string | null;
@@ -1081,6 +1075,9 @@ export class TingeePayoutWebhookResponseDto {
 
   @ApiProperty({ example: false })
   reconciliationRequired!: boolean;
+
+  @ApiProperty({ example: false })
+  coinRefunded!: boolean;
 }
 
 export interface PayoutReconciliationRunResult {
@@ -1088,7 +1085,7 @@ export interface PayoutReconciliationRunResult {
   configured: boolean;
   inquiredCount: number;
   settledPaidCount: number;
-  revertedApprovedCount: number;
+  failedRefundedCount: number;
   stillProcessingCount: number;
   dispatchedApprovedCount: number;
   errorCount: number;

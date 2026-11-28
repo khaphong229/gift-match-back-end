@@ -41,10 +41,131 @@ export interface SubscriptionPlanCatalogItem {
   name: string;
   description: string | null;
   price: number;
+  vatRate?: number;
   currency: 'VND';
   billingCycleDays: number;
   features: SubscriptionPlanFeatures;
   version?: number;
+}
+
+/**
+ * Tỷ lệ thuế GTGT (VAT) mặc định khi mua mới / thanh toán gói dịch vụ (10% = 0.1).
+ * Có thể cấu hình qua biến môi trường `BILLING_SUBSCRIPTION_VAT_RATE` (giá trị trong [0, 1]).
+ */
+export const DEFAULT_SUBSCRIPTION_VAT_RATE = 0.1;
+
+export interface SubscriptionCheckoutPricingBreakdown {
+  originalAmount: number;
+  discountAmount: number;
+  subtotalAmount: number;
+  vatRate: number;
+  vatAmount: number;
+  finalAmount: number;
+}
+
+/**
+ * Chuẩn hóa tỷ lệ thuế VAT từ biến môi trường (0..1); mặc định 10% (`0.1`).
+ */
+export function resolveSubscriptionVatRate(
+  rawValue?: string | number | null,
+): number {
+  if (rawValue === undefined || rawValue === null) {
+    return DEFAULT_SUBSCRIPTION_VAT_RATE;
+  }
+  const normalized =
+    typeof rawValue === 'number' ? String(rawValue) : rawValue.trim();
+  if (normalized.length === 0) {
+    return DEFAULT_SUBSCRIPTION_VAT_RATE;
+  }
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) {
+    return DEFAULT_SUBSCRIPTION_VAT_RATE;
+  }
+  return parsed;
+}
+
+/**
+ * Tính bảng kê giá mua gói gồm giá gốc, giảm giá voucher, tạm tính trước thuế,
+ * thuế VAT (mặc định 10% trên giá sau giảm) và tổng tiền cần thanh toán (`finalAmount`).
+ */
+export function calculateSubscriptionCheckoutPricing(params: {
+  originalAmount: number;
+  discountAmount?: number;
+  vatRate?: number;
+}): SubscriptionCheckoutPricingBreakdown {
+  const originalAmount = Math.max(0, Math.round(params.originalAmount));
+  const discountAmount = Math.min(
+    originalAmount,
+    Math.max(0, Math.round(params.discountAmount ?? 0)),
+  );
+  const subtotalAmount = Math.max(0, originalAmount - discountAmount);
+  const vatRate =
+    typeof params.vatRate === 'number' &&
+    Number.isFinite(params.vatRate) &&
+    params.vatRate >= 0 &&
+    params.vatRate <= 1
+      ? params.vatRate
+      : DEFAULT_SUBSCRIPTION_VAT_RATE;
+  const vatAmount = Math.round(subtotalAmount * vatRate);
+  const finalAmount = subtotalAmount + vatAmount;
+  return {
+    originalAmount,
+    discountAmount,
+    subtotalAmount,
+    vatRate,
+    vatAmount,
+    finalAmount,
+  };
+}
+
+/**
+ * Trích xuất bảng kê giá & thuế VAT từ `payment_transaction.payment_data`.
+ * Với bản ghi lịch sử chưa lưu `vatAmount`/`vatRate`, giữ nguyên `vatRate = 0, vatAmount = 0`
+ * để bảo toàn chính xác số liệu quá khứ.
+ */
+export function extractCheckoutPricingFromPaymentData(params: {
+  paymentData: Record<string, unknown>;
+  amount: number;
+  fallbackOriginalAmount: number;
+}): SubscriptionCheckoutPricingBreakdown {
+  const { paymentData, amount, fallbackOriginalAmount } = params;
+  const normalizedAmount = Math.max(0, Math.round(amount));
+  const originalAmount =
+    typeof paymentData.originalAmount === 'number' &&
+    Number.isFinite(paymentData.originalAmount)
+      ? Math.max(0, Math.round(paymentData.originalAmount))
+      : Math.max(0, Math.round(fallbackOriginalAmount));
+  const hasStoredVatAmount =
+    typeof paymentData.vatAmount === 'number' &&
+    Number.isFinite(paymentData.vatAmount);
+  const vatAmount = hasStoredVatAmount
+    ? Math.max(0, Math.round(paymentData.vatAmount as number))
+    : 0;
+  const vatRate =
+    typeof paymentData.vatRate === 'number' &&
+    Number.isFinite(paymentData.vatRate) &&
+    paymentData.vatRate >= 0 &&
+    paymentData.vatRate <= 1
+      ? paymentData.vatRate
+      : 0;
+  const discountAmount =
+    typeof paymentData.discountAmount === 'number' &&
+    Number.isFinite(paymentData.discountAmount)
+      ? Math.max(0, Math.round(paymentData.discountAmount))
+      : Math.max(0, originalAmount - Math.max(0, normalizedAmount - vatAmount));
+  const subtotalAmount =
+    typeof paymentData.subtotalAmount === 'number' &&
+    Number.isFinite(paymentData.subtotalAmount)
+      ? Math.max(0, Math.round(paymentData.subtotalAmount))
+      : Math.max(0, originalAmount - discountAmount);
+  return {
+    originalAmount,
+    discountAmount,
+    subtotalAmount,
+    vatRate,
+    vatAmount,
+    finalAmount: normalizedAmount,
+  };
 }
 
 export interface SubscriptionSnapshotPeriod {
@@ -305,20 +426,26 @@ export function computeCheckoutFingerprint(params: {
   planCode: string;
   paymentMethod: CheckoutPaymentMethod;
   provider: SupportedPaymentProvider;
-  mandateId: string | null;
-  autoRenewConsent: boolean;
   returnUrl: string | null;
   cancelUrl: string | null;
+  voucherCode?: string | null;
+  isRenewal?: boolean;
 }): string {
+  const normalizedVoucherCode =
+    typeof params.voucherCode === 'string' &&
+    params.voucherCode.trim().length > 0
+      ? params.voucherCode.trim().toUpperCase()
+      : null;
+
   const canonical = JSON.stringify({
     userId: params.userId,
     planCode: params.planCode.trim().toUpperCase(),
     paymentMethod: params.paymentMethod,
     provider: params.provider,
-    mandateId: params.mandateId ? params.mandateId.trim() : null,
-    autoRenewConsent: Boolean(params.autoRenewConsent),
     returnUrl: params.returnUrl ?? null,
     cancelUrl: params.cancelUrl ?? null,
+    ...(params.isRenewal ? { isRenewal: true } : {}),
+    ...(normalizedVoucherCode ? { voucherCode: normalizedVoucherCode } : {}),
   });
   return createHash('sha256').update(canonical, 'utf8').digest('hex');
 }
@@ -408,7 +535,7 @@ export function extractMaskedPaymentMethod(
   ]);
   const methodType =
     readStringField(rawPaymentMethod, ['type', 'methodType', 'method_type']) ??
-    'BANK_TRANSFER_VIETQR';
+    'BANK_TRANSFER_QR';
 
   return {
     provider,

@@ -112,6 +112,7 @@ describe('Billing migrations (static safety checks)', () => {
       'BillingLuckySpinWheelSoftDelete1794096000030',
       'BillingProductViewMultiTurnPerDay1794096000031',
       'BillingRewardVideoOncePerDayPerUser1794096000032',
+      'BillingPayosVietqrAndRenewalReminder1794096000033',
     ]);
   });
 

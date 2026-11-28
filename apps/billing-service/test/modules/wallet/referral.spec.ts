@@ -436,4 +436,89 @@ describe('Referral (Prompt 25 — M10 Referral Code, Apply, Eligible Event & Rew
     expect(historyRes.body.items.length).toBeGreaterThanOrEqual(2);
     expect(historyRes.body.meta.total).toBeGreaterThanOrEqual(2);
   });
+
+  it('should preserve signup referral attribution on REGISTERED when policy requires FIRST_QUALIFIED_ACTION', async () => {
+    const referrerId = 5501;
+    const refereeId = 5502;
+
+    const meRes = await request(ctx.app.getHttpServer())
+      .get(`/api/v1/referrals/me?userId=${referrerId}`)
+      .set(userAuthHeaders(referrerId))
+      .expect(200);
+    const referralCode = meRes.body.referralCode as string;
+
+    // 1. User đăng ký qua ?ref=<code/> -> user-service gửi REGISTERED khi policy đang là FIRST_QUALIFIED_ACTION
+    const regEventRes = await request(ctx.app.getHttpServer())
+      .post('/api/v1/internal/referrals/eligible-event')
+      .set(USER_SERVICE_HEADERS)
+      .send({
+        eventId: 'evt-user-registered-5502',
+        referredUserId: refereeId,
+        referralCode,
+        stage: 'REGISTERED',
+      })
+      .expect(200);
+
+    expect(regEventRes.body).toMatchObject({
+      status: 'STAGE_NOT_ELIGIBLE_FOR_REWARD',
+      referrerUserId: referrerId,
+      referredUserId: refereeId,
+      referralCode,
+      referrerCoinsGranted: 0,
+      refereeCoinsGranted: 0,
+    });
+
+    // 2. Sau đó user hoàn thành hành động hợp lệ đầu tiên (không cần gửi lại referralCode) -> tự khớp attribution đã lưu và cộng xu
+    const qualifiedRes = await request(ctx.app.getHttpServer())
+      .post('/api/v1/internal/referrals/eligible-event')
+      .set(USER_SERVICE_HEADERS)
+      .send({
+        eventId: 'evt-qualified-5502',
+        referredUserId: refereeId,
+        stage: 'FIRST_QUALIFIED_ACTION',
+      })
+      .expect(200);
+
+    expect(qualifiedRes.body).toMatchObject({
+      status: 'REWARDED',
+      referrerUserId: referrerId,
+      referredUserId: refereeId,
+      referrerCoinsGranted: 50,
+      refereeCoinsGranted: 20,
+    });
+  });
+
+  it('should reward immediately on REGISTERED event when policy eligibleStage is REGISTERED', async () => {
+    process.env.BILLING_REFERRAL_ELIGIBLE_STAGE = 'REGISTERED';
+    process.env.BILLING_REFERRAL_REFERRER_COIN = '5000';
+    process.env.BILLING_REFERRAL_REFEREE_COIN = '5000';
+
+    const referrerId = 5601;
+    const refereeId = 5602;
+
+    const meRes = await request(ctx.app.getHttpServer())
+      .get(`/api/v1/referrals/me?userId=${referrerId}`)
+      .set(userAuthHeaders(referrerId))
+      .expect(200);
+    const referralCode = meRes.body.referralCode as string;
+
+    const regEventRes = await request(ctx.app.getHttpServer())
+      .post('/api/v1/internal/referrals/eligible-event')
+      .set(USER_SERVICE_HEADERS)
+      .send({
+        eventId: 'evt-user-registered-5602',
+        referredUserId: refereeId,
+        referralCode,
+        stage: 'REGISTERED',
+      })
+      .expect(200);
+
+    expect(regEventRes.body).toMatchObject({
+      status: 'REWARDED',
+      referrerUserId: referrerId,
+      referredUserId: refereeId,
+      referrerCoinsGranted: 5000,
+      refereeCoinsGranted: 5000,
+    });
+  });
 });

@@ -1,14 +1,14 @@
 import { maskSensitiveText } from '../../common/utils/log-mask.util';
-import { TingeeEndpointName } from './tingee.types';
+import { PayosEndpointName } from './payos.types';
 
 /**
- * Phân loại lỗi provider:
- * - NETWORK / TIMEOUT / HTTP_5XX: có thể retry (bounded) với endpoint an toàn.
- * - HTTP_4XX / BUSINESS (HTTP 200 nhưng code != "00"): KHÔNG retry.
- * - INVALID_RESPONSE: body không đúng schema ⇒ không retry, coi kết quả là chưa rõ.
- * - NOT_CONFIGURED / UNSAFE_URL: lỗi cấu hình, fail closed.
+ * Phân loại lỗi gọi payOS API:
+ * - NETWORK / TIMEOUT / HTTP_5XX: có thể retry có giới hạn cho request đọc/đối soát an toàn.
+ * - HTTP_4XX / BUSINESS (HTTP 200 nhưng code !== "00"): KHÔNG retry.
+ * - INVALID_RESPONSE: payload không đúng schema -> coi kết quả chưa rõ.
+ * - NOT_CONFIGURED / UNSAFE_URL: fail closed.
  */
-export type TingeeErrorKind =
+export type PayosErrorKind =
   | 'NETWORK'
   | 'TIMEOUT'
   | 'HTTP_5XX'
@@ -18,14 +18,14 @@ export type TingeeErrorKind =
   | 'NOT_CONFIGURED'
   | 'UNSAFE_URL';
 
-const RETRYABLE_KINDS: ReadonlySet<TingeeErrorKind> = new Set([
+const RETRYABLE_KINDS: ReadonlySet<PayosErrorKind> = new Set([
   'NETWORK',
   'TIMEOUT',
   'HTTP_5XX',
 ]);
 
-/** Các lỗi mà provider CÓ THỂ đã xử lý request (không biết đã trừ tiền hay chưa). */
-const OUTCOME_UNKNOWN_KINDS: ReadonlySet<TingeeErrorKind> = new Set([
+/** Các loại lỗi mà payOS có thể đã tiếp nhận/xử lý lệnh (không được tự ý hoàn tiền khi chưa đối soát). */
+const OUTCOME_UNKNOWN_KINDS: ReadonlySet<PayosErrorKind> = new Set([
   'NETWORK',
   'TIMEOUT',
   'HTTP_5XX',
@@ -34,41 +34,38 @@ const OUTCOME_UNKNOWN_KINDS: ReadonlySet<TingeeErrorKind> = new Set([
 
 const MAX_PROVIDER_MESSAGE_LENGTH = 200;
 
-export function sanitizeProviderMessage(raw: unknown): string | null {
+export function sanitizePayosMessage(raw: unknown): string | null {
   if (typeof raw !== 'string' || raw.trim() === '') {
     return null;
   }
   return maskSensitiveText(raw.trim()).slice(0, MAX_PROVIDER_MESSAGE_LENGTH);
 }
 
-export interface TingeeErrorDetails {
-  kind: TingeeErrorKind;
-  endpoint: TingeeEndpointName | null;
+export interface PayosErrorDetails {
+  kind: PayosErrorKind;
+  endpoint: PayosEndpointName | null;
   httpStatus?: number | null;
   providerCode?: string | null;
   providerMessage?: string | null;
   attempts?: number;
 }
 
-/**
- * Lỗi Tingee: message/metadata KHÔNG chứa secret, chữ ký, client id, tokenRef hay header.
- */
-export class TingeeError extends Error {
-  readonly kind: TingeeErrorKind;
-  readonly endpoint: TingeeEndpointName | null;
+export class PayosError extends Error {
+  readonly kind: PayosErrorKind;
+  readonly endpoint: PayosEndpointName | null;
   readonly httpStatus: number | null;
   readonly providerCode: string | null;
   readonly providerMessage: string | null;
   readonly attempts: number;
 
-  constructor(details: TingeeErrorDetails) {
-    const providerMessage = sanitizeProviderMessage(details.providerMessage);
+  constructor(details: PayosErrorDetails) {
+    const providerMessage = sanitizePayosMessage(details.providerMessage);
     super(
-      `Tingee ${details.endpoint ?? 'client'} lỗi ${details.kind}` +
+      `payOS ${details.endpoint ?? 'client'} lỗi ${details.kind}` +
         (details.httpStatus ? ` (HTTP ${details.httpStatus})` : '') +
         (details.providerCode ? ` code=${details.providerCode}` : ''),
     );
-    this.name = 'TingeeError';
+    this.name = 'PayosError';
     this.kind = details.kind;
     this.endpoint = details.endpoint;
     this.httpStatus = details.httpStatus ?? null;
@@ -85,8 +82,8 @@ export class TingeeError extends Error {
     return OUTCOME_UNKNOWN_KINDS.has(this.kind);
   }
 
-  withAttempts(attempts: number): TingeeError {
-    return new TingeeError({
+  withAttempts(attempts: number): PayosError {
+    return new PayosError({
       kind: this.kind,
       endpoint: this.endpoint,
       httpStatus: this.httpStatus,
@@ -111,10 +108,9 @@ export class TingeeError extends Error {
   }
 }
 
-/** Lỗi tầng transport (trước khi có HTTP response). */
-export class TingeeTransportError extends Error {
+export class PayosTransportError extends Error {
   constructor(readonly kind: 'NETWORK' | 'TIMEOUT') {
-    super(`Tingee transport ${kind}`);
-    this.name = 'TingeeTransportError';
+    super(`payOS transport ${kind}`);
+    this.name = 'PayosTransportError';
   }
 }

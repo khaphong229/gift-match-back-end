@@ -17,8 +17,8 @@ interface ExpressInstanceLike {
 
 /**
  * Cài đặt bộ thu thập `req.rawBody` (Buffer) trực tiếp từ luồng HTTP trước khi `jsonParser`
- * của Express phân tích cú pháp JSON. Đảm bảo việc xác minh HMAC-SHA512 của Tingee
- * luôn thực hiện trên đúng từng byte nguyên bản được gửi qua mạng.
+ * của Express phân tích cú pháp JSON. Đảm bảo việc xác minh chữ ký webhook HMAC-SHA256 của payOS
+ * luôn thực hiện trên đúng dữ liệu nguyên bản được gửi qua mạng.
  */
 export function enableExpressRawBodyCapture(httpAdapter: unknown): void {
   if (!httpAdapter || typeof httpAdapter !== 'object') {

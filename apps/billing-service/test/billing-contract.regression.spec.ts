@@ -21,19 +21,16 @@ jest.setTimeout(120000);
 const EXPECTED_ROUTES = [
   'GET /health',
   'GET /api/v1/subscriptions/plans',
-  'GET /api/v1/subscriptions/direct-debit/banks',
-  'POST /api/v1/subscriptions/direct-debit/authorize',
-  'GET /api/v1/subscriptions/direct-debit/status',
-  'POST /api/v1/subscriptions/direct-debit/unlink',
   'GET /api/v1/subscriptions/me',
+  'POST /api/v1/subscriptions/checkout/voucher-preview',
   'POST /api/v1/subscriptions/checkout',
   'GET /api/v1/subscriptions/checkout/:orderId',
   'POST /api/v1/subscriptions/trial',
   'POST /api/v1/subscriptions/change-plan',
   'POST /api/v1/subscriptions/cancel',
-  'PATCH /api/v1/subscriptions/auto-renew',
-  'PATCH /api/v1/subscriptions/payment-method',
-  'POST /api/v1/internal/subscriptions/renew',
+  'POST /api/v1/internal/subscriptions/renewal-reminders',
+  'POST /api/v1/internal/subscriptions/expire-downgrade',
+  'POST /api/v1/internal/subscriptions/process-lifecycle',
   'GET /api/v1/payments/history',
   'GET /api/v1/payments/:paymentId/receipt',
   'GET /api/v1/payments/:paymentId/status',
@@ -53,13 +50,8 @@ const EXPECTED_ROUTES = [
   'POST /api/v1/admin/banks/bulk',
   'PATCH /api/v1/admin/banks/:id',
   'DELETE /api/v1/admin/banks/:id',
-  'GET /api/v1/admin/direct-debit/banks',
-  'POST /api/v1/admin/direct-debit/banks',
-  'PATCH /api/v1/admin/direct-debit/banks/:id',
-  'POST /api/v1/admin/direct-debit/banks/sync',
-  'POST /api/v1/payments/tingee/gateway-webhook',
-  'POST /api/v1/payments/tingee/direct-debit-webhook',
-  'POST /api/v1/payments/tingee/payout-webhook',
+  'POST /api/v1/payments/payos/webhook',
+  'POST /api/v1/payments/payos/payout-webhook',
   'POST /api/v1/payments/webhook',
   'GET /api/v1/wallet',
   'GET /api/v1/wallet/ledger',
@@ -104,6 +96,7 @@ const EXPECTED_ROUTES = [
   'GET /api/v1/wallet/conversion-rate',
   'POST /api/v1/wallet/conversion/quote',
   'GET /api/v1/wallet/bank-accounts/supported-banks',
+  'POST /api/v1/wallet/bank-accounts/lookup',
   'GET /api/v1/wallet/bank-accounts',
   'POST /api/v1/wallet/bank-accounts',
   'POST /api/v1/wallet/bank-accounts/:id/verify',
@@ -249,15 +242,14 @@ describe('Billing contract regression (modular controllers)', () => {
         'wallet no jwt': 401,
       });
 
-      expect(byName['checkout PLUS'].body).toEqual({
+      expect(byName['checkout PLUS'].body).toMatchObject({
         orderCode: '<orderCode>',
         userId: 7,
         planCode: 'PLUS_MONTHLY',
-        amount: 49000,
-        provider: 'TINGEE',
+        amount: 53900,
+        provider: 'PAYOS',
         status: 'PENDING',
-        qrCodeUrl:
-          'https://uat-qr.tingee.vn/vietqr/<orderCode>.png?amount=49000&content=GIFTMATCH%20PLUS%20MONTHLY%20<orderCode>',
+        qrCodeUrl: expect.stringContaining('amount=53900'),
         createdAt: '<iso-timestamp>',
       });
       expect(byName['checkout invalid plan'].body).toMatchObject({
@@ -279,9 +271,7 @@ describe('Billing contract regression (modular controllers)', () => {
       expect(byName['webhook replay'].body).toMatchObject({
         code: '02',
         status: 'ALREADY_PROCESSED_IDEMPOTENT',
-        orderCode: '<orderCode>',
-        providerTxId: 'FT-1',
-        subscriptionStatus: 'PAID',
+        success: true,
         idempotentReplay: true,
       });
       expect(byName['webhook unknown order'].body).toMatchObject({
