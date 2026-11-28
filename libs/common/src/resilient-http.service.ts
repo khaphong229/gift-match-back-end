@@ -6,6 +6,11 @@ import {
   Logger,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import {
+  DOWNSTREAM_ERROR_PASSTHROUGH_HEADER,
+  isPassthroughHttpException,
+  markPassthroughHttpException,
+} from './business-exception.helper';
 
 export type CircuitState = 'CLOSED' | 'OPEN' | 'HALF_OPEN';
 
@@ -168,15 +173,29 @@ export class ResilientHttpService {
           }
         }
 
-        // Lỗi nghiệp vụ 4xx: KHÔNG retry và KHÔNG tính là lỗi sập hạ tầng của Circuit Breaker
-        if (response.status >= 400 && response.status < 500) {
-          throw new HttpException(
+        const isPassthroughError =
+          response.status >= 500 &&
+          response.headers
+            ?.get?.(DOWNSTREAM_ERROR_PASSTHROUGH_HEADER)
+            ?.toLowerCase() === 'true';
+
+        // Lỗi nghiệp vụ 4xx hoặc lỗi phụ thuộc bên ngoài 5xx được service đích đánh dấu passthrough:
+        // KHÔNG retry và KHÔNG tính là lỗi sập hạ tầng của Circuit Breaker
+        if (
+          (response.status >= 400 && response.status < 500) ||
+          isPassthroughError
+        ) {
+          const httpError = new HttpException(
             (parsedBody as Record<string, unknown>) ?? {
               errorCode: 'DOWNSTREAM_BUSINESS_ERROR',
               message: `Lỗi nghiệp vụ từ ${serviceName}`,
             },
             response.status,
           );
+          if (isPassthroughError) {
+            markPassthroughHttpException(httpError);
+          }
+          throw httpError;
         }
 
         // Lỗi hạ tầng 5xx từ service đích: kích hoạt retry & tính điểm Circuit Breaker
@@ -201,10 +220,13 @@ export class ResilientHttpService {
           },
         };
       } catch (error: unknown) {
-        // Nếu là lỗi nghiệp vụ 4xx (HttpException 400..499): ném trả ngay lập tức, không retry
+        // Nếu là lỗi nghiệp vụ 4xx hoặc lỗi passthrough từ service đích: ném trả ngay lập tức, không retry
         if (error instanceof HttpException) {
           const status = error.getStatus();
-          if (status >= 400 && status < 500) {
+          if (
+            (status >= 400 && status < 500) ||
+            isPassthroughHttpException(error)
+          ) {
             throw error;
           }
         }

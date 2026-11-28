@@ -3,6 +3,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
   UnauthorizedException,
   UnprocessableEntityException,
 } from '@nestjs/common';
@@ -12,6 +13,7 @@ import { randomStringGenerator } from '@nestjs/common/utils/random-string-genera
 import { JwtService } from '@nestjs/jwt';
 import bcrypt from 'bcryptjs';
 import { ConfigService } from '@nestjs/config';
+import { ResilientHttpService } from '@app/common';
 
 import { AuthEmailLoginDto } from './dto/auth-email-login.dto';
 import { AuthUpdateDto } from './dto/auth-update.dto';
@@ -55,6 +57,7 @@ export class AuthService {
     private readonly sessionService: SessionService,
     private readonly mailService: MailService,
     private readonly configService: ConfigService<AllConfigType>,
+    @Optional() private readonly resilientHttp?: ResilientHttpService,
   ) {}
 
   // 1. Nhóm Đăng nhập (Login)
@@ -227,6 +230,7 @@ export class AuthService {
       status: { id: StatusEnum.inactive },
       otpCode: otp,
       otpExpiresAt,
+      referredByCode: dto.referralCode ?? null,
     });
 
     // Gửi email OTP bất đồng bộ ở background, không chặn luồng phản hồi HTTP
@@ -280,6 +284,58 @@ export class AuthService {
     user.otpExpiresAt = null;
 
     await this.usersService.update(user.id, user);
+    await this.notifyBillingReferralRegistered(user);
+  }
+
+  /**
+   * Gửi sự kiện xác thực đăng ký (`REGISTERED`) sang SVC-5 (`billing-service`) để ghi nhận/cộng thưởng giới thiệu.
+   */
+  private async notifyBillingReferralRegistered(
+    user: UserEntity,
+  ): Promise<void> {
+    const referralCode = user.referredByCode?.trim().toUpperCase();
+    if (!referralCode || !this.resilientHttp) {
+      return;
+    }
+
+    const serviceToken = process.env.BILLING_INTERNAL_SERVICE_TOKEN?.trim();
+    if (!serviceToken) {
+      this.logger.warn(
+        `[Referral Sync] Bỏ qua gửi sự kiện REGISTERED cho userId=${user.id} vì thiếu BILLING_INTERNAL_SERVICE_TOKEN.`,
+      );
+      return;
+    }
+
+    const billingUrl = (
+      process.env.BILLING_SERVICE_URL ?? 'http://localhost:3005'
+    ).replace(/\/+$/, '');
+
+    try {
+      await this.resilientHttp.request({
+        serviceName: 'billing-service',
+        url: `${billingUrl}/api/v1/internal/referrals/eligible-event`,
+        method: 'POST',
+        headers: {
+          'x-internal-service-name': 'user-service',
+          'x-internal-service-token': serviceToken,
+        },
+        body: {
+          eventId: `user-registered:${user.id}`,
+          referredUserId: user.id,
+          referralCode,
+          stage: 'REGISTERED',
+          occurredAt: new Date().toISOString(),
+        },
+        timeoutMs: 2500,
+        maxRetries: 1,
+      });
+    } catch (error: unknown) {
+      this.logger.warn(
+        `[Referral Sync] Không thể đồng bộ sự kiện REGISTERED cho userId=${user.id} (code=${referralCode}): ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
   }
 
   /**

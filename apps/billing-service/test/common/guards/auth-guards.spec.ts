@@ -6,8 +6,8 @@ import type { ExecutionContext } from '@nestjs/common';
 import { BillingConfig } from '../../../src/config/billing-config.type';
 import { buildAppConfig } from '../../../src/config/app.config';
 import { buildDatabaseConfig } from '../../../src/config/database.config';
+import { buildPayosConfig } from '../../../src/config/payos.config';
 import { buildSecurityConfig } from '../../../src/config/security.config';
-import { buildTingeeConfig } from '../../../src/config/tingee.config';
 import {
   OwnershipPolicy,
   RequireRoles,
@@ -26,16 +26,17 @@ import {
 import { BillingServiceAuthGuard } from '../../../src/common/guards/service-auth.guard';
 import { WebhookSignatureGuard } from '../../../src/common/guards/webhook-signature.guard';
 import {
-  computeTingeeSignature,
-  formatTingeeRequestTimestamp,
-} from '../../../src/modules/tingee/tingee-signer';
+  computePayosPayoutSignature,
+  computePayosWebhookSignature,
+} from '../../../src/modules/payos/payos-signer';
 
 const JWT_SECRET = 'unit-test-only-jwt-secret-0123456789abcdef';
 const OTHER_SECRET = 'unit-test-only-refresh-secret-0123456789ab';
 const MATCHING_TOKEN = 'unit-test-only-matching-token-0123456789ab';
 const USER_SVC_TOKEN = 'unit-test-only-user-svc-token-0123456789ab';
-const TINGEE_CLIENT_ID = 'unit-test-only-tingee-client-01';
-const TINGEE_SECRET = 'unit-test-only-tingee-secret-0123456789ab';
+const PAYOS_CHECKSUM_KEY = 'unit-test-only-payos-checksum-0123456789ab';
+const PAYOS_PAYOUT_CHECKSUM_KEY =
+  'unit-test-only-payos-payout-checksum-0123456789ab';
 
 function makeConfig(
   extra: Record<string, string> = {},
@@ -45,15 +46,15 @@ function makeConfig(
     DATABASE_PASSWORD: 'unit-test-only-db-password',
     AUTH_JWT_SECRET: JWT_SECRET,
     BILLING_INTERNAL_SERVICE_TOKENS: `matching-service:${MATCHING_TOKEN},user-service:${USER_SVC_TOKEN}`,
-    TINGEE_WEBHOOK_CLIENT_ID: TINGEE_CLIENT_ID,
-    TINGEE_WEBHOOK_SECRET_TOKEN: TINGEE_SECRET,
+    PAYOS_CHECKSUM_KEY,
+    PAYOS_PAYOUT_CHECKSUM_KEY,
     ...extra,
   };
   return new ConfigService<BillingConfig, true>({
     app: buildAppConfig(env),
     database: buildDatabaseConfig(env),
     security: buildSecurityConfig(env),
-    tingee: buildTingeeConfig(env),
+    payos: buildPayosConfig(env),
   });
 }
 
@@ -82,8 +83,11 @@ class TestHandlers {
   })
   strictService(): void {}
 
-  @WebhookProviderPolicy('AUTO')
+  @WebhookProviderPolicy('PAYOS')
   webhook(): void {}
+
+  @WebhookProviderPolicy('PAYOS_PAYOUT')
+  payoutWebhook(): void {}
 }
 
 function contextFor(
@@ -569,44 +573,103 @@ describe('BillingServiceAuthGuard', () => {
 describe('WebhookSignatureGuard', () => {
   const guard = new WebhookSignatureGuard(new Reflector(), makeConfig());
 
-  function tingeeSignedRequest(
-    body: Record<string, unknown>,
+  function payosPaymentSignedRequest(
+    data: Record<string, unknown>,
     options?: {
-      secret?: string;
-      offsetSeconds?: number;
-      eventId?: string;
+      checksumKey?: string;
       rawBodyOverride?: string;
+      headerOnly?: boolean;
     },
   ): Partial<BillingRequest> {
-    const rawBody = JSON.stringify(body);
-    const ts = formatTingeeRequestTimestamp(
-      new Date(Date.now() + (options?.offsetSeconds ?? -2) * 1000),
+    const signature = computePayosWebhookSignature(
+      options?.checksumKey ?? PAYOS_CHECKSUM_KEY,
+      data,
     );
-    const sig = computeTingeeSignature(
-      options?.secret ?? TINGEE_SECRET,
-      ts,
-      rawBody,
-    );
-    const effectiveRaw = options?.rawBodyOverride ?? rawBody;
+    const body = options?.headerOnly
+      ? {
+          code: '00',
+          desc: 'success',
+          success: true,
+          data,
+        }
+      : {
+          code: '00',
+          desc: 'success',
+          success: true,
+          data,
+          signature,
+        };
+    const rawBody = options?.rawBodyOverride ?? JSON.stringify(body);
     return {
       headers: {
-        'x-request-timestamp': ts,
-        'x-signature': sig,
-        ...(options?.eventId ? { 'x-request-id': options.eventId } : {}),
+        ...(options?.headerOnly ? { 'x-signature': signature } : {}),
       },
-      body: JSON.parse(effectiveRaw) as Record<string, unknown>,
-      rawBody: Buffer.from(effectiveRaw, 'utf8'),
+      body: JSON.parse(rawBody) as Record<string, unknown>,
+      rawBody: Buffer.from(rawBody, 'utf8'),
     };
   }
 
-  const tingeePayload = () => ({
-    clientId: TINGEE_CLIENT_ID,
-    orderCode: 'GM7123AB',
-    amountPaid: 49000,
+  function payosPayoutSignedRequest(
+    data: Record<string, unknown>,
+    options?: {
+      checksumKey?: string;
+      asHeader?: boolean;
+      rawBodyOverride?: string;
+    },
+  ): Partial<BillingRequest> {
+    const signature = computePayosPayoutSignature(
+      options?.checksumKey ?? PAYOS_PAYOUT_CHECKSUM_KEY,
+      data,
+    );
+    const body = options?.asHeader
+      ? {
+          code: '00',
+          desc: 'success',
+          success: true,
+          data,
+        }
+      : {
+          code: '00',
+          desc: 'success',
+          success: true,
+          data,
+          signature,
+        };
+    const rawBody = options?.rawBodyOverride ?? JSON.stringify(body);
+    return {
+      headers: {
+        ...(options?.asHeader ? { 'x-signature': signature } : {}),
+      },
+      body: JSON.parse(rawBody) as Record<string, unknown>,
+      rawBody: Buffer.from(rawBody, 'utf8'),
+    };
+  }
+
+  const payosPaymentData = () => ({
+    orderCode: 712345678,
+    amount: 49000,
+    description: 'GM7123AB',
+    accountNumber: '0123456789',
+    reference: 'FT2611270001',
+    transactionDateTime: '2026-11-27 12:00:00',
     currency: 'VND',
-    providerTxId: 'TG-FT123',
-    paymentStatus: 'SUCCESS',
+    paymentLinkId: 'plink-712345678',
     code: '00',
+    desc: 'success',
+  });
+
+  const payosPayoutData = () => ({
+    id: 'po_123456',
+    referenceId: 'wd_ref_123456',
+    approvalState: 'COMPLETED',
+    transactions: [
+      {
+        id: 'potx_1',
+        referenceId: 'wd_ref_123456_1',
+        amount: 50000,
+        state: 'SUCCEEDED',
+      },
+    ],
   });
 
   it('should deny unsigned webhook', () => {
@@ -614,7 +677,7 @@ describe('WebhookSignatureGuard', () => {
       () =>
         guard.canActivate(
           contextFor(
-            { body: { orderCode: 'GM1', amountPaid: 1 } },
+            { body: { code: '00', data: { orderCode: 1, amount: 1 } } },
             TestHandlers.prototype.webhook,
           ),
         ),
@@ -636,17 +699,17 @@ describe('WebhookSignatureGuard', () => {
           ),
         ),
       HttpStatus.UNAUTHORIZED,
-      'WEBHOOK_SIGNATURE_MISSING',
+      'WEBHOOK_JWT_FORBIDDEN',
     );
   });
 
-  it('should verify Tingee HMAC-SHA512 signature in constant time and reject wrong secrets', () => {
+  it('should verify payOS HMAC-SHA256 payment webhook signature and reject wrong checksum keys', () => {
     expectHttpError(
       () =>
         guard.canActivate(
           contextFor(
-            tingeeSignedRequest(tingeePayload(), {
-              secret: 'wrong-tingee-secret-0000000000000000',
+            payosPaymentSignedRequest(payosPaymentData(), {
+              checksumKey: 'wrong-payos-checksum-key-0000000000',
             }),
             TestHandlers.prototype.webhook,
           ),
@@ -655,66 +718,77 @@ describe('WebhookSignatureGuard', () => {
       'WEBHOOK_SIGNATURE_INVALID',
     );
     const ctx = contextFor(
-      tingeeSignedRequest(tingeePayload(), { eventId: 'evt-555' }),
+      payosPaymentSignedRequest(payosPaymentData()),
       TestHandlers.prototype.webhook,
     );
     expect(guard.canActivate(ctx)).toBe(true);
     expect(
       ctx.switchToHttp().getRequest<BillingRequest>().billingWebhook,
     ).toMatchObject({
-      provider: 'TINGEE',
-      eventId: 'evt-555',
-      merchantId: TINGEE_CLIENT_ID,
+      provider: 'PAYOS',
+      eventId: 'FT2611270001',
     });
   });
 
-  it('should reject tampered Tingee rawBody payloads and mismatched merchant clientId', () => {
-    const tampered = tingeeSignedRequest(tingeePayload(), {
-      rawBodyOverride: JSON.stringify({ ...tingeePayload(), amountPaid: 1 }),
-    });
-    expectHttpError(
-      () =>
-        guard.canActivate(contextFor(tampered, TestHandlers.prototype.webhook)),
-      HttpStatus.UNAUTHORIZED,
-      'WEBHOOK_SIGNATURE_INVALID',
-    );
-
-    const wrongMerchant = tingeeSignedRequest({
-      ...tingeePayload(),
-      clientId: 'other-merchant-client-99',
-    });
+  it('should reject tampered payOS webhook data payloads', () => {
+    const valid = payosPaymentSignedRequest(payosPaymentData());
+    const tamperedBody = {
+      ...(valid.body as Record<string, unknown>),
+      data: { ...payosPaymentData(), amount: 1 },
+    };
+    const tamperedRaw = JSON.stringify(tamperedBody);
     expectHttpError(
       () =>
         guard.canActivate(
-          contextFor(wrongMerchant, TestHandlers.prototype.webhook),
+          contextFor(
+            {
+              headers: valid.headers,
+              body: tamperedBody,
+              rawBody: Buffer.from(tamperedRaw, 'utf8'),
+            },
+            TestHandlers.prototype.webhook,
+          ),
         ),
-      HttpStatus.BAD_REQUEST,
-      'WEBHOOK_MERCHANT_MISMATCH',
+      HttpStatus.UNAUTHORIZED,
+      'WEBHOOK_SIGNATURE_INVALID',
     );
   });
 
-  it('should reject replayed/old and future-dated webhooks', () => {
-    const old = tingeeSignedRequest(tingeePayload(), {
-      offsetSeconds: -3 * 24 * 3600,
-    });
-    expectHttpError(
-      () => guard.canActivate(contextFor(old, TestHandlers.prototype.webhook)),
-      HttpStatus.UNAUTHORIZED,
-      'WEBHOOK_EXPIRED',
+  it('should verify payOS payout webhook signature in body and x-signature header', () => {
+    const ctxBody = contextFor(
+      payosPayoutSignedRequest(payosPayoutData()),
+      TestHandlers.prototype.payoutWebhook,
     );
-    const future = tingeeSignedRequest(tingeePayload(), {
-      offsetSeconds: 3600,
+    expect(guard.canActivate(ctxBody)).toBe(true);
+    expect(
+      ctxBody.switchToHttp().getRequest<BillingRequest>().billingWebhook,
+    ).toMatchObject({
+      provider: 'PAYOS_PAYOUT',
     });
+
+    const ctxHeader = contextFor(
+      payosPayoutSignedRequest(payosPayoutData(), { asHeader: true }),
+      TestHandlers.prototype.payoutWebhook,
+    );
+    expect(guard.canActivate(ctxHeader)).toBe(true);
+
     expectHttpError(
       () =>
-        guard.canActivate(contextFor(future, TestHandlers.prototype.webhook)),
+        guard.canActivate(
+          contextFor(
+            payosPayoutSignedRequest(payosPayoutData(), {
+              checksumKey: 'wrong-payout-checksum-key-000000000',
+            }),
+            TestHandlers.prototype.payoutWebhook,
+          ),
+        ),
       HttpStatus.UNAUTHORIZED,
-      'WEBHOOK_TIMESTAMP_IN_FUTURE',
+      'WEBHOOK_SIGNATURE_INVALID',
     );
   });
 
   it('should limit body size', () => {
-    const req = tingeeSignedRequest(tingeePayload());
+    const req = payosPaymentSignedRequest(payosPaymentData());
     expectHttpError(
       () =>
         guard.canActivate(
@@ -734,19 +808,19 @@ describe('WebhookSignatureGuard', () => {
     );
   });
 
-  it('should fail closed when provider credentials are not configured', () => {
+  it('should fail closed when payOS checksum key is not configured', () => {
     const unconfigured = new WebhookSignatureGuard(
       new Reflector(),
       makeConfig({
-        TINGEE_WEBHOOK_CLIENT_ID: '',
-        TINGEE_WEBHOOK_SECRET_TOKEN: '',
+        PAYOS_CHECKSUM_KEY: '',
+        PAYOS_PAYOUT_CHECKSUM_KEY: '',
       }),
     );
     expectHttpError(
       () =>
         unconfigured.canActivate(
           contextFor(
-            tingeeSignedRequest(tingeePayload()),
+            payosPaymentSignedRequest(payosPaymentData()),
             TestHandlers.prototype.webhook,
           ),
         ),

@@ -50,8 +50,11 @@ import {
 import {
   CreateUserBankAccountDto,
   DeleteUserBankAccountBodyDto,
+  DeleteUserBankAccountQueryDto,
   DeleteUserBankAccountResponseDto,
   ListUserBankAccountsQueryDto,
+  LookupUserBankAccountDto,
+  LookupUserBankAccountResponseDto,
   UserBankAccountItemDto,
   UserBankAccountListResponseDto,
   VerifyUserBankAccountBodyDto,
@@ -438,11 +441,41 @@ export class WalletController {
   @UserAuth({ allowAdmin: true })
   @ApiOperation({
     summary:
-      'M10: Xem danh sách ngân hàng được Admin cấu hình cho phép khách hàng liên kết tài khoản thụ hưởng',
+      'M10: Xem danh sách ngân hàng hỗ trợ rút tiền (tích hợp danh bạ VietQR /v2/banks và cấu hình ngân hàng của Admin)',
   })
   @ApiOkResponse({ type: WalletSupportedBankListResponseDto })
   listSupportedBanksForUserBankAccount(): Promise<WalletSupportedBankListResponseDto> {
     return this.walletService.listSupportedBanksForUserBankAccount();
+  }
+
+  @Post('bank-accounts/lookup')
+  @HttpCode(HttpStatus.OK)
+  @UserAuth({ allowAdmin: true })
+  @ApiOperation({
+    summary:
+      'M10: Tra cứu tên chủ tài khoản ngân hàng theo BIN và số tài khoản qua VietQR (/v2/lookup) trước khi thêm tài khoản nhận tiền',
+  })
+  @ApiOkResponse({ type: LookupUserBankAccountResponseDto })
+  @ApiResponse({
+    status: 400,
+    description:
+      'UNSUPPORTED_USER_BANK_BIN, INVALID_BANK_BIN hoặc INVALID_BANK_ACCOUNT_NUMBER',
+  })
+  @ApiResponse({
+    status: 503,
+    description:
+      'BANK_VERIFICATION_PROVIDER_NOT_CONFIGURED hoặc BANK_VERIFICATION_PROVIDER_UNAVAILABLE',
+  })
+  lookupUserBankAccount(
+    @Body() dto: LookupUserBankAccountDto,
+    @EffectiveUserId() userId: number,
+    @Req() req?: Request,
+  ): Promise<LookupUserBankAccountResponseDto> {
+    const rawBody =
+      req?.body && typeof req.body === 'object'
+        ? (req.body as Record<string, unknown>)
+        : undefined;
+    return this.walletService.lookupUserBankAccount(userId, dto, rawBody);
   }
 
   @Get('bank-accounts')
@@ -533,11 +566,12 @@ export class WalletController {
   })
   @ApiParam({
     name: 'id',
-    description: 'UUID của tài khoản ngân hàng cần vô hiệu hóa mềm',
+    description:
+      'UUID của tài khoản ngân hàng cần ngừng dùng hoặc xóa vĩnh viễn',
   })
   @ApiOperation({
     summary:
-      'M10: Vô hiệu hóa mềm (soft disable) tài khoản ngân hàng của chính chủ ví (đặt disabledAt, bảo toàn nguyên vẹn snapshot rút tiền lịch sử)',
+      'M10: Ngừng dùng (mặc định) hoặc xóa vĩnh viễn (permanent=true) tài khoản ngân hàng của chính chủ ví, bảo toàn nguyên vẹn snapshot rút tiền lịch sử',
   })
   @ApiOkResponse({ type: DeleteUserBankAccountResponseDto })
   @ApiResponse({
@@ -553,15 +587,20 @@ export class WalletController {
     description: 'BANK_ACCOUNT_NOT_FOUND',
   })
   @ApiResponse({
+    status: 409,
+    description: 'BANK_ACCOUNT_HAS_ACTIVE_WITHDRAWAL',
+  })
+  @ApiResponse({
     status: 503,
     description: 'BANK_ENCRYPTION_KEY_NOT_CONFIGURED',
   })
   deleteUserBankAccount(
     @Param('id') id: string,
+    @Query() query: DeleteUserBankAccountQueryDto,
     @Body() body: DeleteUserBankAccountBodyDto,
     @EffectiveUserId() userId: number,
   ): Promise<DeleteUserBankAccountResponseDto> {
-    return this.walletService.deleteUserBankAccount(userId, id, body);
+    return this.walletService.deleteUserBankAccount(userId, id, body, query);
   }
 
   @Post('bank-accounts/:id/verify')
@@ -577,7 +616,7 @@ export class WalletController {
   })
   @ApiOperation({
     summary:
-      'M10: Xác minh trực tiếp chủ tài khoản ngân hàng qua Provider (VietQR/NAPAS Account Inquiry hoặc Tingee Direct Link): so khớp tên chủ tài khoản; khớp -> VERIFIED, không khớp/không tồn tại -> FAILED (fail-closed 503 nếu provider chưa cấu hình hoặc tạm dừng)',
+      'M10: Xác minh trực tiếp chủ tài khoản ngân hàng qua VietQR/NAPAS Account Lookup: so khớp tên chủ tài khoản; khớp -> VERIFIED, không khớp/không tồn tại -> FAILED (fail-closed 503 nếu chưa cấu hình khóa VietQR)',
   })
   @ApiOkResponse({ type: VerifyUserBankAccountResponseDto })
   @ApiResponse({

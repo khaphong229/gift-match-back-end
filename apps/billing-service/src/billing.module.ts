@@ -8,8 +8,8 @@ import { enableExpressRawBodyCapture } from './common/http/raw-body.util';
 import appConfig from './config/app.config';
 import cloudinaryConfig from './config/cloudinary.config';
 import databaseConfig from './config/database.config';
+import payosConfig from './config/payos.config';
 import securityConfig from './config/security.config';
-import tingeeConfig from './config/tingee.config';
 import { BillingTypeOrmConfigService } from './database/typeorm-config.service';
 import { AdminReportingModule } from './modules/admin-reporting/admin-billing-reporting.module';
 import { IntegrationModule } from './modules/integration/integration.module';
@@ -21,10 +21,10 @@ import { WalletModule } from './modules/wallet/wallet.module';
 /**
  * Root module SVC-5. Route nghiệp vụ nằm trong feature module:
  * - AdminReportingModule: /api/v1/admin/billing/*, /api/v1/admin/payments, /api/v1/admin/subscriptions, /api/v1/admin/referrals, /api/v1/admin/wallet/ledger
- * - SubscriptionModule: /api/v1/subscriptions/*, /api/v1/payments/tingee/gateway-webhook, /api/v1/payments/webhook
- * - WalletModule: /api/v1/wallet/*
+ * - SubscriptionModule: /api/v1/subscriptions/*, /api/v1/payments/payos/webhook, /api/v1/payments/webhook
+ * - WalletModule: /api/v1/wallet/*, /api/v1/payments/payos/payout-webhook
  * Health (/health, ngoài /api/v1) đăng ký riêng ở root.
- * PaymentAdaptersModule (Tingee) là module nội bộ, không có controller.
+ * PaymentAdaptersModule (payOS) là module nội bộ, không có controller.
  */
 @Module({
   imports: [
@@ -35,7 +35,7 @@ import { WalletModule } from './modules/wallet/wallet.module';
         appConfig,
         databaseConfig,
         securityConfig,
-        tingeeConfig,
+        payosConfig,
         cloudinaryConfig,
       ],
     }),

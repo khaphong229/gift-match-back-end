@@ -175,16 +175,31 @@ export class PaymentHistoryItemDto {
   })
   paymentMethod!: 'BANK_TRANSFER' | 'DIRECT_DEBIT';
 
-  @ApiProperty({ example: 'TINGEE' })
+  @ApiProperty({ example: 'PAYOS' })
   provider!: string;
 
-  @ApiProperty({ example: 'TINGEE-TX-001', nullable: true })
+  @ApiProperty({ example: 'PAYOS-TX-001', nullable: true })
   providerTxId!: string | null;
 
-  @ApiProperty({ example: 49000 })
+  @ApiProperty({ example: 53900 })
   amount!: number;
 
-  @ApiProperty({ example: 49000 })
+  @ApiPropertyOptional({ example: 49000 })
+  originalAmount?: number;
+
+  @ApiPropertyOptional({ example: 0 })
+  discountAmount?: number;
+
+  @ApiPropertyOptional({ example: 49000 })
+  subtotalAmount?: number;
+
+  @ApiPropertyOptional({ example: 0.1 })
+  vatRate?: number;
+
+  @ApiPropertyOptional({ example: 4900 })
+  vatAmount?: number;
+
+  @ApiProperty({ example: 53900 })
   amountPaid!: number;
 
   @ApiProperty({ example: 'VND' })
@@ -331,10 +346,10 @@ export class PaymentReceiptResponseDto {
   })
   paymentMethod!: 'BANK_TRANSFER' | 'DIRECT_DEBIT';
 
-  @ApiProperty({ example: 'TINGEE' })
+  @ApiProperty({ example: 'PAYOS' })
   provider!: string;
 
-  @ApiProperty({ example: 'TINGEE-TX-001', nullable: true })
+  @ApiProperty({ example: 'PAYOS-TX-001', nullable: true })
   providerTxId!: string | null;
 
   @ApiProperty({ example: 'VCB', nullable: true })
@@ -346,10 +361,25 @@ export class PaymentReceiptResponseDto {
   @ApiProperty({ enum: ['PAID', 'PAID_PENDING_SYNC'], example: 'PAID' })
   status!: 'PAID' | 'PAID_PENDING_SYNC';
 
-  @ApiProperty({ example: 49000 })
+  @ApiProperty({ example: 53900 })
   amount!: number;
 
-  @ApiProperty({ example: 49000 })
+  @ApiPropertyOptional({ example: 49000 })
+  originalAmount?: number;
+
+  @ApiPropertyOptional({ example: 0 })
+  discountAmount?: number;
+
+  @ApiPropertyOptional({ example: 49000 })
+  subtotalAmount?: number;
+
+  @ApiPropertyOptional({ example: 0.1 })
+  vatRate?: number;
+
+  @ApiPropertyOptional({ example: 4900 })
+  vatAmount?: number;
+
+  @ApiProperty({ example: 53900 })
   amountPaid!: number;
 
   @ApiProperty({ example: 'VND' })
@@ -441,16 +471,31 @@ export class PaymentStatusResponseDto {
   })
   paymentMethod!: 'BANK_TRANSFER' | 'DIRECT_DEBIT';
 
-  @ApiProperty({ example: 'TINGEE' })
+  @ApiProperty({ example: 'PAYOS' })
   provider!: string;
 
-  @ApiProperty({ example: 'TINGEE-TX-001', nullable: true })
+  @ApiProperty({ example: 'PAYOS-TX-001', nullable: true })
   providerTxId!: string | null;
 
-  @ApiProperty({ example: 49000 })
+  @ApiProperty({ example: 53900 })
   amount!: number;
 
-  @ApiProperty({ example: 49000 })
+  @ApiPropertyOptional({ example: 49000 })
+  originalAmount?: number;
+
+  @ApiPropertyOptional({ example: 0 })
+  discountAmount?: number;
+
+  @ApiPropertyOptional({ example: 49000 })
+  subtotalAmount?: number;
+
+  @ApiPropertyOptional({ example: 0.1 })
+  vatRate?: number;
+
+  @ApiPropertyOptional({ example: 4900 })
+  vatAmount?: number;
+
+  @ApiProperty({ example: 53900 })
   amountPaid!: number;
 
   @ApiProperty({ example: 'VND' })
@@ -642,10 +687,10 @@ export class AdminPaymentDetailResponseDto {
   })
   paymentMethod!: 'BANK_TRANSFER' | 'DIRECT_DEBIT';
 
-  @ApiProperty({ example: 'TINGEE' })
+  @ApiProperty({ example: 'PAYOS' })
   provider!: string;
 
-  @ApiProperty({ example: 'TINGEE-TX-001', nullable: true })
+  @ApiProperty({ example: 'PAYOS-TX-001', nullable: true })
   providerTxId!: string | null;
 
   @ApiProperty({ example: 'PAID' })
@@ -654,10 +699,25 @@ export class AdminPaymentDetailResponseDto {
   @ApiProperty({ example: true })
   isVerifiedPaid!: boolean;
 
-  @ApiProperty({ example: 49000 })
+  @ApiProperty({ example: 53900 })
   amount!: number;
 
-  @ApiProperty({ example: 49000 })
+  @ApiPropertyOptional({ example: 49000 })
+  originalAmount?: number;
+
+  @ApiPropertyOptional({ example: 0 })
+  discountAmount?: number;
+
+  @ApiPropertyOptional({ example: 49000 })
+  subtotalAmount?: number;
+
+  @ApiPropertyOptional({ example: 0.1 })
+  vatRate?: number;
+
+  @ApiPropertyOptional({ example: 4900 })
+  vatAmount?: number;
+
+  @ApiProperty({ example: 53900 })
   amountPaid!: number;
 
   @ApiProperty({ example: 'VND' })

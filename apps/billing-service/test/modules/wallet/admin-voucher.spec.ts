@@ -904,4 +904,52 @@ describe('AdminVoucherController (Prompt 31: Voucher Admin Inventory, Code Impor
     expect(mirroredBody.availableQuantity).toBe(100);
     expect(mirroredBody.totalQuantity).toBe(100);
   });
+
+  it('should accept null description, partnerName, and partnerLicenseRef on PATCH /admin/vouchers/:id without throwing 500', async () => {
+    const httpServer = ctx.app.getHttpServer() as Parameters<typeof request>[0];
+
+    const createdRes = await request(httpServer)
+      .post('/api/v1/admin/vouchers')
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        codePrefix: 'GMNULL',
+        title: 'Voucher Nội Bộ Có Mô Tả',
+        description: 'Mô tả ban đầu',
+        sourceType: 'INTERNAL',
+        codeMode: 'SINGLE_CODE',
+        singleCode: 'GMNULL-2026',
+        costCoin: 100,
+        quantity: 20,
+        maxPerUser: 1,
+        validFrom: '2026-04-01T00:00:00.000Z',
+        validUntil: '2026-12-31T23:59:59.000Z',
+        status: 'ACTIVE',
+      });
+    expect(createdRes.status).toBe(200);
+    const created = createdRes.body as AdminVoucherItemResponse;
+
+    const patchNullRes = await request(httpServer)
+      .patch(`/api/v1/admin/vouchers/${created.id}`)
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        expectedVersion: created.version,
+        title: 'Voucher Nội Bộ Đã Xóa Mô Tả',
+        description: null,
+        partnerName: null,
+        partnerLicenseRef: null,
+        quantity: 30,
+        status: 'ACTIVE',
+      });
+    expect(patchNullRes.status).toBe(200);
+    const patched = patchNullRes.body as AdminVoucherItemResponse & {
+      description: string | null;
+      partnerName: string | null;
+      partnerLicenseRef: string | null;
+    };
+    expect(patched.title).toBe('Voucher Nội Bộ Đã Xóa Mô Tả');
+    expect(patched.description).toBeNull();
+    expect(patched.partnerName).toBeNull();
+    expect(patched.partnerLicenseRef).toBeNull();
+    expect(patched.totalQuantity).toBe(30);
+  });
 });

@@ -46,7 +46,7 @@ export class UserSubscriptionEntity {
   @Column({ name: 'expires_at', type: 'timestamptz', nullable: true })
   expiresAt: Date | null;
 
-  @Column({ name: 'auto_renew', type: 'boolean', default: true })
+  @Column({ name: 'auto_renew', type: 'boolean', default: false })
   autoRenew: boolean;
 
   @Column({ name: 'next_billing_at', type: 'timestamptz', nullable: true })
@@ -56,7 +56,7 @@ export class UserSubscriptionEntity {
     name: 'preferred_provider',
     type: 'varchar',
     length: 30,
-    default: 'TINGEE',
+    default: 'PAYOS',
   })
   preferredProvider: string;
 

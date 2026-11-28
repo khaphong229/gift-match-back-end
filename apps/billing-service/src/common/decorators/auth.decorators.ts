@@ -17,7 +17,6 @@ import {
   SERVICE_TOKEN_HEADER,
 } from '../guards/service-auth.guard';
 import { WebhookSignatureGuard } from '../guards/webhook-signature.guard';
-import { WebhookUrlValidationInterceptor } from '../guards/webhook-url-validation.interceptor';
 import { BillingAuditRequestContextInterceptor } from '../utils/audit-request-context.util';
 import {
   OwnershipPolicy,
@@ -88,45 +87,21 @@ export function ServiceAuth(
   );
 }
 
-/** Webhook Tingee: xác minh chữ ký HMAC-SHA512 riêng, không dùng JWT. */
-export function SignedWebhook(provider: WebhookProviderSelector = 'TINGEE') {
-  const headers = [
-    ApiHeader({
-      name: 'x-signature',
-      required: true,
-      description:
-        'Chữ ký HMAC-SHA512 (hex 128 ký tự) tính trên "${x-request-timestamp}:${rawBody}" bằng secretToken Tingee',
-    }),
-    ApiHeader({
-      name: 'x-request-timestamp',
-      required: true,
-      description:
-        'Thời gian gửi callback của Tingee theo định dạng yyyyMMddHHmmssSSS (UTC+7)',
-    }),
-    ApiHeader({
-      name: 'x-request-id',
-      required: false,
-      description:
-        'Định danh sự kiện callback của Tingee phục vụ chống phát lại (inbox idempotency)',
-    }),
-    ApiHeader({
-      name: 'x-client-id',
-      required: false,
-      description: 'Client ID đối tác Tingee (nếu truyền sẽ kiểm tra khớp)',
-    }),
-  ];
-
+/** Webhook payOS: xác minh chữ ký HMAC-SHA256 riêng bằng checksumKey, không dùng JWT. */
+export function SignedWebhook(provider: WebhookProviderSelector = 'PAYOS') {
   return applyDecorators(
     WebhookProviderPolicy(provider),
     UseGuards(WebhookSignatureGuard),
-    UseInterceptors(
-      WebhookUrlValidationInterceptor,
-      BillingAuditRequestContextInterceptor,
-    ),
-    ...headers,
+    UseInterceptors(BillingAuditRequestContextInterceptor),
+    ApiHeader({
+      name: 'x-signature',
+      required: false,
+      description:
+        'Chữ ký HMAC-SHA256 (tùy chọn trên header; webhook thanh toán payOS v2 truyền trong trường body.signature)',
+    }),
     ApiUnauthorizedResponse({
       description:
-        'Webhook chưa ký, chữ ký sai, hết hạn hoặc provider Tingee chưa cấu hình',
+        'Webhook thiếu chữ ký, chữ ký HMAC-SHA256 không hợp lệ hoặc chưa cấu hình PAYOS_CHECKSUM_KEY',
     }),
     ApiPayloadTooLargeResponse({ description: 'Payload vượt giới hạn' }),
   );

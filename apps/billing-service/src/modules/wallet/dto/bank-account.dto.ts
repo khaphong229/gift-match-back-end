@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   IsBoolean,
   IsInt,
@@ -8,6 +8,32 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
+
+const parseOptionalBooleanFlag = (value: unknown): boolean | undefined => {
+  if (value === undefined || value === null || value === '') {
+    return undefined;
+  }
+  if (typeof value === 'boolean') {
+    return value;
+  }
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === 'true' || normalized === '1') {
+      return true;
+    }
+    if (normalized === 'false' || normalized === '0') {
+      return false;
+    }
+  }
+  return Boolean(value);
+};
+
+export const BANK_ACCOUNT_DELETION_MODES = [
+  'SOFT_DISABLED',
+  'HARD_DELETED',
+] as const;
+export type BankAccountDeletionMode =
+  (typeof BANK_ACCOUNT_DELETION_MODES)[number];
 
 export const BANK_ACCOUNT_VERIFICATION_STATUSES = [
   'UNVERIFIED',
@@ -121,6 +147,18 @@ export class CreateUserBankAccountDto {
   idempotencyKey?: string;
 }
 
+export class DeleteUserBankAccountQueryDto {
+  @ApiPropertyOptional({
+    example: false,
+    description:
+      'Đặt true để xóa hẳn bản ghi tài khoản ngân hàng khỏi danh sách của user (chỉ chặn khi còn lệnh rút tiền đang chờ xử lý; các snapshot lịch sử trên đơn rút tiền vẫn được bảo toàn).',
+  })
+  @IsOptional()
+  @Transform(({ value }) => parseOptionalBooleanFlag(value))
+  @IsBoolean()
+  permanent?: boolean;
+}
+
 export class DeleteUserBankAccountBodyDto {
   @ApiPropertyOptional({
     example: 7,
@@ -135,12 +173,23 @@ export class DeleteUserBankAccountBodyDto {
 
   @ApiPropertyOptional({
     example: 'Người dùng ngừng sử dụng tài khoản ngân hàng này',
-    description: 'Lý do vô hiệu hóa mềm tài khoản ngân hàng.',
+    description:
+      'Lý do vô hiệu hóa mềm hoặc xóa vĩnh viễn tài khoản ngân hàng.',
   })
   @IsOptional()
   @IsString()
   @MaxLength(255)
   reason?: string;
+
+  @ApiPropertyOptional({
+    example: false,
+    description:
+      'Đặt true để xóa hẳn bản ghi tài khoản ngân hàng (chỉ chặn khi còn lệnh rút tiền đang chờ xử lý; snapshot lịch sử trên đơn rút tiền vẫn được bảo toàn).',
+  })
+  @IsOptional()
+  @Transform(({ value }) => parseOptionalBooleanFlag(value))
+  @IsBoolean()
+  permanent?: boolean;
 }
 
 export class VerifyUserBankAccountBodyDto {
@@ -315,9 +364,23 @@ export class DeleteUserBankAccountResponseDto {
   disabledAt!: string;
 
   @ApiProperty({
+    example: 'SOFT_DISABLED',
+    enum: BANK_ACCOUNT_DELETION_MODES,
+    description:
+      'Chế độ xóa thực tế đã áp dụng: SOFT_DISABLED (ngừng dùng) hoặc HARD_DELETED (xóa hẳn khỏi danh sách user).',
+  })
+  deletionMode!: BankAccountDeletionMode;
+
+  @ApiProperty({
+    example: false,
+    description: 'True khi bản ghi đã bị xóa vĩnh viễn khỏi user_bank_account.',
+  })
+  deleted!: boolean;
+
+  @ApiProperty({
     example: true,
     description:
-      'Xác nhận bản ghi chỉ bị vô hiệu hóa mềm (soft disable) và toàn bộ snapshot rút tiền lịch sử được bảo toàn nguyên vẹn.',
+      'Xác nhận toàn bộ snapshot rút tiền lịch sử trên coin_withdrawal_request vẫn được bảo toàn nguyên vẹn.',
   })
   historicalSnapshotsPreserved!: boolean;
 
@@ -337,7 +400,7 @@ export class VerifyUserBankAccountResponseDto extends UserBankAccountItemDto {
     example: 'VIETQR_NAPAS',
     nullable: true,
     description:
-      'Cổng tra cứu tài khoản ngân hàng đã thực hiện đối chiếu (VIETQR_NAPAS hoặc TINGEE_DIRECT_LINK).',
+      'Cổng tra cứu tài khoản ngân hàng đã thực hiện đối chiếu (VIETQR_NAPAS).',
   })
   verificationProvider!: string | null;
 
@@ -403,8 +466,8 @@ export class WalletSupportedBankItemDto {
   logoUrl!: string | null;
 
   @ApiProperty({
-    example: 'TINGEE',
-    description: 'Nhà cung cấp kết nối thanh toán/chi hộ.',
+    example: 'VIETQR',
+    description: 'Nguồn danh bạ ngân hàng (VIETQR / PAYOS).',
   })
   provider!: string;
 
@@ -413,6 +476,70 @@ export class WalletSupportedBankItemDto {
     description: 'Thứ tự ưu tiên hiển thị do Admin cấu hình.',
   })
   displayOrder!: number;
+}
+
+export class LookupUserBankAccountDto {
+  @ApiPropertyOptional({
+    example: '970422',
+    description:
+      'Mã BIN ngân hàng dạng chuỗi số (6-12 chữ số, bảo toàn chữ số 0 ở đầu).',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(16)
+  bankBIN?: string;
+
+  @ApiPropertyOptional({
+    example: '970422',
+    description: 'Bí danh camelCase của bankBIN.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(16)
+  bankBin?: string;
+
+  @ApiProperty({
+    example: '0000123456',
+    description:
+      'Số tài khoản ngân hàng cần tra cứu tên chủ tài khoản qua VietQR.',
+  })
+  @IsString()
+  @MaxLength(32)
+  accountNumber!: string;
+}
+
+export class LookupUserBankAccountResponseDto {
+  @ApiProperty({ example: true })
+  found!: boolean;
+
+  @ApiProperty({ example: '970422' })
+  bankBIN!: string;
+
+  @ApiProperty({ example: '970422' })
+  bankBin!: string;
+
+  @ApiPropertyOptional({ example: 'MB Bank', nullable: true })
+  bankName!: string | null;
+
+  @ApiPropertyOptional({ example: 'NGUYEN VAN A', nullable: true })
+  accountName!: string | null;
+
+  @ApiProperty({ example: 'VIETQR_NAPAS' })
+  provider!: 'VIETQR_NAPAS';
+
+  @ApiProperty({
+    enum: ['FOUND', 'BANK_ACCOUNT_NOT_FOUND'],
+    example: 'FOUND',
+  })
+  reasonCode!: 'FOUND' | 'BANK_ACCOUNT_NOT_FOUND';
+
+  @ApiProperty({
+    example: 'Đã tra cứu được tên chủ tài khoản ngân hàng qua VietQR.',
+  })
+  message!: string;
+
+  @ApiProperty({ example: '2026-11-27T09:00:00.000Z' })
+  checkedAt!: string;
 }
 
 export class WalletSupportedBankListResponseDto {

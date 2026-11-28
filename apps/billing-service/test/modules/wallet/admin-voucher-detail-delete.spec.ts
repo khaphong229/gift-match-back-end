@@ -321,4 +321,177 @@ describe('Admin Voucher Detail Stock Stats & Safe Delete (GET/DELETE /api/v1/adm
     expect(myVouchers.body.items).toHaveLength(1);
     expect(myVouchers.body.items[0].voucherId).toBe(voucherId);
   });
+
+  it('should permanently hard-delete an issued/disabled voucher when permanent=true is requested', async () => {
+    const appCtx = await setupApp();
+    const server = appCtx.app.getHttpServer();
+
+    const validFrom = new Date(Date.now() - 3600 * 1000).toISOString();
+    const validUntil = new Date(
+      Date.now() + 30 * 24 * 3600 * 1000,
+    ).toISOString();
+
+    const createRes = await request(server)
+      .post('/api/v1/admin/vouchers')
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        codePrefix: 'GMPERM',
+        title: 'Voucher Xóa Vĩnh Viễn',
+        sourceType: 'INTERNAL',
+        costCoin: 100,
+        quantity: 5,
+        maxPerUser: 2,
+        validFrom,
+        validUntil,
+        benefit: { discountType: 'FIXED_VND', discountValueVnd: 20000 },
+        conditions: { minOrderVnd: 100000 },
+        status: 'DRAFT',
+      })
+      .expect(200);
+
+    const voucherId = String(createRes.body.id);
+
+    await request(server)
+      .post(`/api/v1/admin/vouchers/${voucherId}/codes/import`)
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        codes: ['GMPERM-CODE-0001', 'GMPERM-CODE-0002'],
+        sourceBatchRef: 'BATCH-PERM-01',
+      })
+      .expect(200);
+
+    await request(server)
+      .patch(`/api/v1/admin/vouchers/${voucherId}`)
+      .set('Authorization', bearer(ADMIN_1))
+      .send({ status: 'ACTIVE', reason: 'Kích hoạt để test xóa vĩnh viễn' })
+      .expect(200);
+
+    // USER_7 redeems 1 voucher code
+    await request(server)
+      .post(`/api/v1/vouchers/${voucherId}/redeem`)
+      .set('Authorization', bearer(USER_7))
+      .send({})
+      .expect(200);
+
+    // Default delete soft-disables first
+    const softRes = await request(server)
+      .delete(`/api/v1/admin/vouchers/${voucherId}`)
+      .set('Authorization', bearer(ADMIN_1))
+      .send({ reason: 'Tạm lưu trữ mềm trước' })
+      .expect(200);
+    expect(softRes.body.deletionMode).toBe('SOFT_DISABLED');
+
+    // Permanent delete removes voucher + codes + user_voucher + voucher_redemption
+    const permRes = await request(server)
+      .delete(`/api/v1/admin/vouchers/${voucherId}?permanent=true`)
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        reason: 'Xóa vĩnh viễn chiến dịch thử nghiệm',
+        permanent: true,
+      })
+      .expect(200);
+    expect(permRes.body).toMatchObject({
+      voucherId,
+      deletionMode: 'HARD_DELETED',
+      status: 'DELETED',
+      issuedCount: 1,
+      archivedUnusedCodeCount: 2,
+    });
+
+    await request(server)
+      .get(`/api/v1/admin/vouchers/${voucherId}`)
+      .set('Authorization', bearer(ADMIN_1))
+      .expect(404);
+
+    const myVouchersAfter = await request(server)
+      .get('/api/v1/vouchers/me')
+      .set('Authorization', bearer(USER_7))
+      .expect(200);
+    expect(myVouchersAfter.body.items).toHaveLength(0);
+  });
+
+  it('should block permanent delete when linked to an active wheel slot, and succeed once the wheel is archived', async () => {
+    const appCtx = await setupApp();
+    const server = appCtx.app.getHttpServer();
+
+    const validFrom = new Date(Date.now() - 3600 * 1000).toISOString();
+    const validUntil = new Date(
+      Date.now() + 30 * 24 * 3600 * 1000,
+    ).toISOString();
+
+    const createRes = await request(server)
+      .post('/api/v1/admin/vouchers')
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        codePrefix: 'GMSPIN',
+        title: 'Voucher Gắn Vòng Quay',
+        sourceType: 'INTERNAL',
+        codeMode: 'SINGLE_CODE',
+        singleCode: 'GMSPIN-2026',
+        costCoin: 100,
+        quantity: 10,
+        maxPerUser: 1,
+        validFrom,
+        validUntil,
+        status: 'ACTIVE',
+      })
+      .expect(200);
+    const voucherId = String(createRes.body.id);
+
+    // Attach voucher to an active slot on the PUBLISHED config (version 1)
+    await appCtx.dataSource.manager.query(
+      `INSERT INTO lucky_spin_reward (config_version, label, name, reward_type, coin_amount, extra_spins, voucher_id, voucher_campaign_code, probability_weight, sort_order, is_active, slot_metadata, created_at, updated_at)
+       VALUES ($1, $2, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12)
+       RETURNING id`,
+      [
+        1,
+        'Voucher Spin Slot',
+        'VOUCHER',
+        0,
+        0,
+        voucherId,
+        'GMSPIN',
+        10,
+        99,
+        true,
+        '{}',
+        new Date(),
+      ],
+    );
+
+    // 1. Active wheel slot still blocks permanent delete with 409 VOUCHER_LINKED_TO_LUCKY_SPIN
+    const blockedRes = await request(server)
+      .delete(`/api/v1/admin/vouchers/${voucherId}?permanent=true`)
+      .set('Authorization', bearer(ADMIN_1))
+      .send({ permanent: true })
+      .expect(409);
+    expect(blockedRes.body.errorCode).toBe('VOUCHER_LINKED_TO_LUCKY_SPIN');
+
+    // 2. Archive/soft-delete the wheel (simulating a deleted wheel whose historical slot remains in DB) -> permanent delete now succeeds
+    await appCtx.dataSource.manager.query(
+      `UPDATE lucky_spin_config
+          SET status = 'ARCHIVED', deleted_at = $2, updated_by_admin_id = $3, updated_at = $2
+        WHERE version = $1`,
+      [1, new Date(), ADMIN_1.id],
+    );
+
+    const permRes = await request(server)
+      .delete(`/api/v1/admin/vouchers/${voucherId}?permanent=true`)
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        reason: 'Xóa vĩnh viễn voucher sau khi vòng quay đã lưu trữ',
+        permanent: true,
+      })
+      .expect(200);
+    expect(permRes.body).toMatchObject({
+      voucherId,
+      deletionMode: 'HARD_DELETED',
+      status: 'DELETED',
+    });
+
+    await request(server)
+      .get(`/api/v1/admin/vouchers/${voucherId}`)
+      .set('Authorization', bearer(ADMIN_1))
+      .expect(404);
+  });
 });

@@ -8,7 +8,7 @@ import {
   bearer,
   createBillingTestApp,
   MATCHING_SERVICE_HEADERS,
-  signTingeeWebhookRequest,
+  signPayosPaymentWebhookRequest,
   USER_7,
   USER_SERVICE_HEADERS,
 } from './billing-test-app';
@@ -96,7 +96,7 @@ describe('Billing HTTP auth boundary (e2e, real JWT)', () => {
     const crossCheckout = await request(app.getHttpServer())
       .post('/api/v1/subscriptions/checkout')
       .set('authorization', bearer(USER_7))
-      .send({ userId: 2, planCode: 'PLUS_MONTHLY', provider: 'TINGEE' });
+      .send({ userId: 2, planCode: 'PLUS_MONTHLY', provider: 'PAYOS' });
     expect(crossCheckout.status).toBe(403);
   });
 
@@ -142,42 +142,39 @@ describe('Billing HTTP auth boundary (e2e, real JWT)', () => {
 
   it('should deny unsigned webhook and accept only a verified provider signature', async () => {
     const unsigned = await request(app.getHttpServer())
-      .post('/api/v1/payments/webhook')
+      .post('/api/v1/payments/payos/webhook')
       .send({
-        orderCode: 'GM7000001',
-        amountPaid: 49000,
-        providerTxId: 'fake-1',
+        code: '00',
+        data: { orderCode: 7000001, amount: 49000 },
       });
     expect(unsigned.status).toBe(401);
     expect(unsigned.body.errorCode).toBe('WEBHOOK_SIGNATURE_MISSING');
 
     const jwtAsWebhook = await request(app.getHttpServer())
-      .post('/api/v1/payments/webhook')
+      .post('/api/v1/payments/payos/webhook')
       .set('authorization', bearer(ADMIN_1))
       .send({
-        orderCode: 'GM7000001',
-        amountPaid: 49000,
-        providerTxId: 'fake-2',
+        code: '00',
+        data: { orderCode: 7000001, amount: 49000 },
       });
     expect(jwtAsWebhook.status).toBe(401);
 
-    const signedPayload = signTingeeWebhookRequest(
-      {
-        orderCode: 'GM7000001',
-        amountPaid: 49000,
-        providerTxId: 'FT1',
-        currency: 'VND',
-        paymentStatus: 'SUCCESS',
-        code: '00',
-      },
-      { eventId: 'evt-auth-e2e-1' },
-    );
+    const signedPayload = signPayosPaymentWebhookRequest({
+      orderCode: 7000001,
+      amount: 49000,
+      description: 'GIFTMATCH GM7000001',
+      reference: 'FT1',
+      transactionDateTime: '2026-11-27 10:00:00',
+      currency: 'VND',
+      code: '00',
+      desc: 'success',
+    });
     const signed = await request(app.getHttpServer())
-      .post('/api/v1/payments/webhook')
+      .post('/api/v1/payments/payos/webhook')
       .set('content-type', 'application/json')
       .set(signedPayload.headers)
       .send(signedPayload.rawBody);
-    // Qua được trust boundary HMAC-SHA512 của Tingee (đơn không tồn tại -> 400 ORDER_CODE_NOT_FOUND, không phải 401).
+    // Qua được trust boundary HMAC-SHA256 của payOS (đơn không tồn tại -> 400 ORDER_CODE_NOT_FOUND, không phải 401).
     expect(signed.status).not.toBe(401);
   });
 });

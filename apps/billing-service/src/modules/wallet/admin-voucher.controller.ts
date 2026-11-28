@@ -95,15 +95,24 @@ export class AdminVoucherController {
   @ApiResponse({ status: 200, type: AdminDeleteVoucherResponseDto })
   @ApiResponse({ status: 403, description: 'FORBIDDEN_ROLE' })
   @ApiResponse({ status: 404, description: 'VOUCHER_NOT_FOUND' })
+  @ApiResponse({ status: 409, description: 'VOUCHER_LINKED_TO_LUCKY_SPIN' })
   deleteAdminVoucher(
     @EffectiveUserId() adminUserId: number,
     @Param('id') voucherId: string,
+    @Query('permanent') permanentQuery?: string,
     @Body() dto?: AdminDeleteVoucherDto,
   ): Promise<AdminDeleteVoucherResponseDto> {
+    const permanentFromQuery =
+      typeof permanentQuery === 'string' &&
+      (permanentQuery.trim().toLowerCase() === 'true' ||
+        permanentQuery.trim() === '1');
     return this.walletService.deleteAdminVoucher(
       Number(adminUserId),
       voucherId,
-      dto,
+      {
+        ...dto,
+        permanent: Boolean(dto?.permanent) || permanentFromQuery,
+      },
     );
   }
 

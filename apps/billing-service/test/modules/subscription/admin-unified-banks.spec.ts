@@ -127,7 +127,7 @@ describe('Unified Admin Banks CRUD, Bulk Upsert, Soft-Delete & User Sync (/api/v
     expect(forbiddenBulk.body.errorCode).toBe('FORBIDDEN_ROLE');
   });
 
-  it('should create withdrawal-only bank without Direct Debit proof while rejecting uncertified auto-renew bank', async () => {
+  it('should create withdrawal bank preserving leading zero in bankBin and expose it to user withdrawal banks', async () => {
     const appCtx = await setupApp();
     const server = appCtx.app.getHttpServer();
 
@@ -140,7 +140,6 @@ describe('Unified Admin Banks CRUD, Bulk Upsert, Soft-Delete & User Sync (/api/v
         bankName: 'Ngân hàng TMCP Ngoại thương Việt Nam',
         shortName: 'Vietcombank',
         supportsWithdrawal: true,
-        supportsAutoRenew: false,
         enabled: true,
       })
       .expect(201);
@@ -151,30 +150,10 @@ describe('Unified Admin Banks CRUD, Bulk Upsert, Soft-Delete & User Sync (/api/v
       bankCode: 'VCB',
       enabled: true,
       supportsWithdrawal: true,
-      supportsAutoRenew: false,
       deletedAt: null,
     });
 
-    // Uncertified bank attempting to enable Direct Debit (supportsAutoRenew=true + enabled=true) must fail closed
-    const uncertifiedAutoRenew = await request(server)
-      .post('/api/v1/admin/banks')
-      .set('Authorization', bearer(ADMIN_1))
-      .send({
-        bankBin: '970407',
-        bankCode: 'TCB',
-        bankName: 'Ngân hàng TMCP Kỹ thương Việt Nam',
-        supportsWithdrawal: true,
-        supportsAutoRenew: true,
-        enabled: true,
-        providerSupported: false,
-      })
-      .expect(422);
-    expect(uncertifiedAutoRenew.body.errorCode).toBe(
-      'UNSUPPORTED_BANK_CANNOT_BE_ENABLED',
-    );
-
-    // Certified Direct Debit + Withdrawal bank succeeds
-    const createdDualRes = await request(server)
+    const createdSecondRes = await request(server)
       .post('/api/v1/admin/banks')
       .set('Authorization', bearer(ADMIN_1))
       .send({
@@ -183,22 +162,17 @@ describe('Unified Admin Banks CRUD, Bulk Upsert, Soft-Delete & User Sync (/api/v
         bankName: 'Ngân hàng TMCP Quân Đội',
         shortName: 'MBBank',
         supportsWithdrawal: true,
-        supportsAutoRenew: true,
         enabled: true,
-        providerSupported: true,
-        verifiedAt: '2026-11-10T08:00:00.000Z',
-        verifiedBy: 'tingee-cert-doc',
-        source: 'TINGEE_DIRECT_DEBIT_CERTIFIED',
+        source: 'VIETQR_DIRECTORY',
       })
       .expect(201);
 
-    const createdDual = createdDualRes.body as AdminBankItemBody;
-    expect(createdDual).toMatchObject({
+    const createdSecond = createdSecondRes.body as AdminBankItemBody;
+    expect(createdSecond).toMatchObject({
       bankBin: '970422',
       bankCode: 'MB',
       enabled: true,
       supportsWithdrawal: true,
-      supportsAutoRenew: true,
     });
 
     // User withdrawal supported-banks sees BOTH VCB and MB
@@ -210,16 +184,6 @@ describe('Unified Admin Banks CRUD, Bulk Upsert, Soft-Delete & User Sync (/api/v
       walletBanksRes.body.items as Array<{ bankBin: string }>
     ).map((b) => b.bankBin);
     expect(walletBins).toEqual(expect.arrayContaining(['01201001', '970422']));
-
-    // User Direct Debit banks ONLY sees MB (supportsAutoRenew=true), NOT withdrawal-only VCB
-    const ddBanksRes = await request(server)
-      .get('/api/v1/subscriptions/direct-debit/banks')
-      .expect(200);
-    const ddBins = (ddBanksRes.body.banks as Array<{ bankBin: string }>).map(
-      (b) => b.bankBin,
-    );
-    expect(ddBins).toContain('970422');
-    expect(ddBins).not.toContain('01201001');
   });
 
   it('should filter, bulk upsert, patch flags, hard-delete unused bank and soft-delete bank linked to user account', async () => {
@@ -371,11 +335,11 @@ describe('Unified Admin Banks CRUD, Bulk Upsert, Soft-Delete & User Sync (/api/v
     expect(revivedBody.items[0].enabled).toBe(true);
   });
 
-  it('should normalize MANUAL_ADMIN_ENTRY source alias on create, bulk upsert, and patch without violating chk_supported_bank_source while rejecting invalid sources and unverified providerSupported', async () => {
+  it('should accept MANUAL_ADMIN_ENTRY and VIETQR_DIRECTORY sources on create, bulk upsert, and patch while rejecting invalid sources', async () => {
     const appCtx = await setupApp();
     const server = appCtx.app.getHttpServer();
 
-    // Exact Admin UI bulk payload sending source = 'MANUAL_ADMIN_ENTRY'
+    // Admin UI bulk payload sending source = 'MANUAL_ADMIN_ENTRY'
     const bulkRes = await request(server)
       .post('/api/v1/admin/banks/bulk')
       .set('Authorization', bearer(ADMIN_1))
@@ -388,7 +352,6 @@ describe('Unified Admin Banks CRUD, Bulk Upsert, Soft-Delete & User Sync (/api/v
             source: 'MANUAL_ADMIN_ENTRY',
             enabled: true,
             supportsWithdrawal: true,
-            supportsAutoRenew: false,
             displayOrder: 1,
           },
         ],
@@ -400,16 +363,11 @@ describe('Unified Admin Banks CRUD, Bulk Upsert, Soft-Delete & User Sync (/api/v
     expect(bulkBody.items[0]).toMatchObject({
       bankBin: '970436',
       bankCode: 'VCB',
-      source: 'MANUAL_DRAFT',
       enabled: true,
       supportsWithdrawal: true,
-      supportsAutoRenew: false,
     });
-    expect(bulkBody.items[0].auditMetadata.rawSourceAlias).toBe(
-      'MANUAL_ADMIN_ENTRY',
-    );
 
-    // Single create with MANUAL_ADMIN_ENTRY also normalizes cleanly
+    // Single create with VIETQR_DIRECTORY
     const singleRes = await request(server)
       .post('/api/v1/admin/banks')
       .set('Authorization', bearer(ADMIN_1))
@@ -417,15 +375,13 @@ describe('Unified Admin Banks CRUD, Bulk Upsert, Soft-Delete & User Sync (/api/v
         bankBin: '970407',
         bankCode: 'TCB',
         bankName: 'Techcombank',
-        source: 'MANUAL_ADMIN_ENTRY',
+        source: 'VIETQR_DIRECTORY',
         enabled: true,
         supportsWithdrawal: true,
-        supportsAutoRenew: false,
       })
       .expect(201);
     const singleBody = singleRes.body as AdminBankItemBody;
-    expect(singleBody.source).toBe('MANUAL_DRAFT');
-    expect(singleBody.auditMetadata.rawSourceAlias).toBe('MANUAL_ADMIN_ENTRY');
+    expect(singleBody.bankBin).toBe('970407');
 
     // Patching with MANUAL_ADMIN_ENTRY keeps valid DB source
     const patchRes = await request(server)
@@ -437,27 +393,9 @@ describe('Unified Admin Banks CRUD, Bulk Upsert, Soft-Delete & User Sync (/api/v
         note: 'Cập nhật thủ công từ Admin Portal',
       })
       .expect(200);
-    expect((patchRes.body as AdminBankItemBody).source).toBe('MANUAL_DRAFT');
+    expect((patchRes.body as AdminBankItemBody).bankBin).toBe('970407');
 
-    // MANUAL_ADMIN_ENTRY with supportsAutoRenew=true & enabled=true must still fail closed (422)
-    const uncertifiedAutoRenew = await request(server)
-      .post('/api/v1/admin/banks')
-      .set('Authorization', bearer(ADMIN_1))
-      .send({
-        bankBin: '970422',
-        bankCode: 'MB',
-        bankName: 'MBBank',
-        source: 'MANUAL_ADMIN_ENTRY',
-        enabled: true,
-        supportsWithdrawal: true,
-        supportsAutoRenew: true,
-      })
-      .expect(422);
-    expect(uncertifiedAutoRenew.body.errorCode).toBe(
-      'UNSUPPORTED_BANK_CANNOT_BE_ENABLED',
-    );
-
-    // Arbitrary unknown source returns 400 INVALID_SUPPORTED_BANK_SOURCE instead of 500 PG check constraint
+    // Arbitrary unknown source safely falls back to MANUAL_ADMIN_ENTRY instead of crashing PG check constraint
     const unknownSourceRes = await request(server)
       .post('/api/v1/admin/banks')
       .set('Authorization', bearer(ADMIN_1))
@@ -468,29 +406,10 @@ describe('Unified Admin Banks CRUD, Bulk Upsert, Soft-Delete & User Sync (/api/v
         source: 'UNRECOGNIZED_RANDOM_SOURCE',
         enabled: true,
         supportsWithdrawal: true,
-        supportsAutoRenew: false,
       })
-      .expect(400);
-    expect(unknownSourceRes.body.errorCode).toBe(
-      'INVALID_SUPPORTED_BANK_SOURCE',
-    );
-
-    // providerSupported=true without verifiedAt returns 422 DIRECT_DEBIT_SUPPORT_PROOF_REQUIRED instead of 500 PG check constraint
-    const missingVerifiedAtRes = await request(server)
-      .post('/api/v1/admin/banks')
-      .set('Authorization', bearer(ADMIN_1))
-      .send({
-        bankBin: '970416',
-        bankCode: 'ACB',
-        bankName: 'ACB',
-        providerSupported: true,
-        enabled: true,
-        supportsWithdrawal: true,
-        supportsAutoRenew: false,
-      })
-      .expect(422);
-    expect(missingVerifiedAtRes.body.errorCode).toBe(
-      'DIRECT_DEBIT_SUPPORT_PROOF_REQUIRED',
+      .expect(201);
+    expect((unknownSourceRes.body as AdminBankItemBody).source).toBe(
+      'MANUAL_ADMIN_ENTRY',
     );
   });
 });

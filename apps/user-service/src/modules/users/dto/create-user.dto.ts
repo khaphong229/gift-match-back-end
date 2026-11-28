@@ -77,4 +77,6 @@ export class CreateUserDto {
   otpCode?: string | null;
 
   otpExpiresAt?: Date | null;
+
+  referredByCode?: string | null;
 }

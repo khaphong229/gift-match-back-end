@@ -9,7 +9,7 @@ Tài liệu này mô tả kiến trúc Inbox/Outbox bền vững, hàng đợi s
 Migration: `1794096000022-BillingIntegrationOutboxJobsAndLocks.ts` (`M023`).
 
 ### 1.1. Durable Inbox (`inbox_message`)
-- Áp dụng cho webhook Tingee (`TINGEE_GATEWAY`, `TINGEE_DIRECT_DEBIT`, `TINGEE_PAYOUT`), webhook mô phỏng local/test (`LEGACY_WEBHOOK`), sự kiện thưởng người nhận (`USER_SERVICE_RECIPIENT`) và sự kiện đủ điều kiện giới thiệu (`USER_SERVICE_REFERRAL`). (Đã gỡ bỏ hoàn toàn `SEPAY` / `PAYOS`).
+- Áp dụng cho webhook payOS (`PAYOS_WEBHOOK`, `PAYOS_PAYOUT_WEBHOOK`), webhook mô phỏng local/test (`LEGACY_WEBHOOK`), sự kiện thưởng người nhận (`USER_SERVICE_RECIPIENT`) và sự kiện đủ điều kiện giới thiệu (`USER_SERVICE_REFERRAL`). (Đã gỡ bỏ hoàn toàn `Tingee` / `SePay`).
 - **Chống trùng lặp kép**:
   1. Khóa duy nhất `(source, message_id)`.
   2. Partial unique index `uq_inbox_message_event_fingerprint` trên `event_fingerprint` (SHA-256 của payload chuẩn hóa + source + messageId).
@@ -31,13 +31,14 @@ Migration: `1794096000022-BillingIntegrationOutboxJobsAndLocks.ts` (`M023`).
 
 ## 2. Tác vụ nền (Background Jobs), Lease Lock & Graceful Shutdown
 
-6 tác vụ nền được điều phối tại `BillingJobsService`:
-1. `RENEWAL`: tự động gia hạn gói đăng ký đến hạn theo chu kỳ Tháng Lịch thực tế (`30`/`31`/`28`/`29` ngày + `billingAnchorDay`) qua Tingee Direct Debit (`POST /v1/direct-debit/payment-bill`) khi có mandate `ACTIVE` và consent hợp lệ.
-2. `WITHDRAWAL_AUTO_REJECT`: tự động từ chối yêu cầu rút tiền `PENDING` quá hạn và mở khóa Coin an toàn.
-3. `PAYMENT_RECONCILIATION`: đối soát chủ động các đơn `PENDING` với Tingee (`POST /v1/payment-gateway/check-transaction-status` / Direct Debit status) để tự kích hoạt gói nếu mất webhook mà không bao giờ dựa vào `returnUrl`.
-4. `PAYOUT_RECONCILIATION`: tự động phát lệnh chi hộ Tingee Direct Link (`POST /v1/direct-link/create-transfer`, `safeToRetry: false`) cho các đơn `APPROVED` chưa chuyển và đối soát trạng thái các giao dịch `PROCESSING_PAYOUT` qua `POST /v1/direct-link/transaction-inquiry`.
-5. `STUCK_PENDING`: dọn dẹp đơn `PENDING` quá `expires_at` (chỉ chuyển sang `EXPIRED` khi Tingee xác nhận chưa thu tiền; nếu Tingee `UNAVAILABLE` thì giữ nguyên `PENDING`), hết hạn mandate `PENDING` quá hạn và phát cảnh báo cho lệnh rút `PROCESSING_PAYOUT` treo (tuyệt đối không tự mở khóa Coin).
-6. `OUTBOX_RETRY_SYNC`: quét và phát lại các bản ghi `outbox_event` đến hạn `next_retry_at`.
+7 tác vụ nền được điều phối tại `BillingJobsService`:
+1. `SUBSCRIPTION_RENEWAL_REMINDER`: gửi email nhắc gia hạn trước khi gói trả phí hết hạn **3 ngày** (idempotent theo `(subscriptionId, expiresAt)` qua `POST /api/v1/internal/users/:userId/subscription-renewal-reminder` sang `user-service`).
+2. `SUBSCRIPTION_EXPIRY_DOWNGRADE` (và `SUBSCRIPTION_LIFECYCLE` chạy gộp cả nhắc hạn + hạ gói): tự động chuyển các gói trả phí đã quá hạn `expires_at <= now` sang `EXPIRED` và đồng bộ hạ về gói `FREE` sang `user-service` kèm `outbox_event`.
+3. `WITHDRAWAL_AUTO_REJECT`: tự động từ chối yêu cầu rút tiền `PENDING` quá hạn và mở khóa Coin an toàn.
+4. `PAYMENT_RECONCILIATION`: đối soát chủ động các đơn `PENDING` với payOS (`GET /v2/payment-requests/{id}`) để tự kích hoạt gói nếu mất webhook mà không bao giờ dựa vào `returnUrl`.
+5. `PAYOUT_RECONCILIATION`: tự động phát lệnh chi hộ payOS Payout (`POST /v1/payouts`, `safeToRetry: false`) cho các đơn `APPROVED` chưa chuyển và đối soát trạng thái các giao dịch `PROCESSING_PAYOUT` qua `GET /v1/payouts/{id}` / `GET /v1/payouts?referenceId=...`; tự động chuyển `FAILED` và **hoàn Coin đã khóa** khi payOS xác nhận thất bại.
+6. `STUCK_PENDING`: dọn dẹp đơn `PENDING` quá `expires_at` (chỉ chuyển sang `EXPIRED` khi payOS xác nhận chưa thu tiền) và phát cảnh báo cho lệnh rút `PROCESSING_PAYOUT` treo (tuyệt đối không tự mở khóa Coin khi chưa có xác nhận `FAILED`/`CANCELLED` từ payOS).
+7. `OUTBOX_RETRY_SYNC`: quét và phát lại các bản ghi `outbox_event` đến hạn `next_retry_at`.
 
 ### Bảo vệ chống chạy trùng & Đóng tiến trình an toàn
 - **Khóa kép**: kết hợp `inProcessActiveJobs` (`Set`) trong RAM và bảng khóa phân tán `billing_job_lock` có `fence_token` tăng dần theo từng lần cấp lease (`WHERE locked_until <= now`).

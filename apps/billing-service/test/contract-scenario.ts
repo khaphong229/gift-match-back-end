@@ -4,6 +4,7 @@ import { BillingAuthModule } from '../src/common/auth/billing-auth.module';
 import { AdminReportingModule } from '../src/modules/admin-reporting/admin-billing-reporting.module';
 import { IntegrationModule } from '../src/modules/integration/integration.module';
 import { JobsModule } from '../src/modules/jobs/jobs.module';
+import { PAYOS_CLIENT, PayosClient } from '../src/modules/payos/payos.client';
 import { SubscriptionModule } from '../src/modules/subscription/subscription.module';
 import { WalletModule } from '../src/modules/wallet/wallet.module';
 import {
@@ -11,7 +12,10 @@ import {
   bearer,
   createBillingTestApp,
   MATCHING_SERVICE_HEADERS,
-  signTingeeWebhookRequest,
+  signPayosPaymentWebhookRequest,
+  TEST_PAYOS_API_KEY,
+  TEST_PAYOS_CHECKSUM_KEY,
+  TEST_PAYOS_CLIENT_ID,
   USER_7,
   USER_SERVICE_HEADERS,
 } from './billing-test-app';
@@ -78,7 +82,28 @@ export async function createAppWithMocks(options: {
   const { app, http } = await createBillingTestApp({
     imports: [BillingAuthModule, ...(options.imports ?? [])],
     controllers: options.controllers,
+    env: {
+      PAYOS_CLIENT_ID: TEST_PAYOS_CLIENT_ID,
+      PAYOS_API_KEY: TEST_PAYOS_API_KEY,
+      PAYOS_CHECKSUM_KEY: TEST_PAYOS_CHECKSUM_KEY,
+    },
   });
+  const payosClient = app.get<PayosClient>(PAYOS_CLIENT);
+  jest.spyOn(payosClient, 'createPaymentRequest').mockImplementation((req) =>
+    Promise.resolve({
+      bin: '970422',
+      accountNumber: '0000123456789',
+      accountName: 'GIFTMATCH PAYOS',
+      amount: req.amount,
+      description: req.description,
+      orderCode: req.orderCode,
+      currency: 'VND',
+      paymentLinkId: `payos-link-${req.orderCode}`,
+      status: 'PENDING',
+      checkoutUrl: `https://pay.payos.vn/web/payos-link-${req.orderCode}`,
+      qrCode: `000201010212${req.orderCode}`,
+    }),
+  );
   let available = true;
   const userServiceCalls: Array<{
     url: string;
@@ -113,22 +138,27 @@ export async function createAppWithMocks(options: {
   };
 }
 
-let tingeeEventSeq = 1000;
-function tingeeWebhook(app: INestApplication, body: Record<string, unknown>) {
-  tingeeEventSeq += 1;
-  const signed = signTingeeWebhookRequest(
-    {
-      orderCode: body.orderCode,
-      amountPaid: body.amountPaid,
-      providerTxId: body.providerTxId,
-      currency: 'VND',
-      paymentStatus: 'SUCCESS',
-      code: '00',
-    },
-    { eventId: `evt-contract-${tingeeEventSeq}` },
-  );
+function payosWebhook(
+  app: INestApplication,
+  body: {
+    payosOrderCode: number;
+    orderCode: string;
+    amountPaid: number;
+    providerTxId: string;
+  },
+) {
+  const signed = signPayosPaymentWebhookRequest({
+    orderCode: body.payosOrderCode,
+    amount: body.amountPaid,
+    description: `GIFTMATCH ${body.orderCode}`,
+    reference: body.providerTxId,
+    transactionDateTime: '2026-11-27 10:00:00',
+    currency: 'VND',
+    code: '00',
+    desc: 'success',
+  });
   return request(app.getHttpServer())
-    .post('/api/v1/payments/webhook')
+    .post('/api/v1/payments/payos/webhook')
     .set('content-type', 'application/json')
     .set(signed.headers)
     .send(signed.rawBody);
@@ -157,36 +187,41 @@ export async function runContractScenario(
     request(server)
       .post('/api/v1/subscriptions/checkout')
       .set('authorization', userAuth)
-      .send({ userId: 7, planCode: 'PLUS_MONTHLY', provider: 'TINGEE' }),
+      .send({ userId: 7, planCode: 'PLUS_MONTHLY', provider: 'PAYOS' }),
   );
   await record(
     'checkout invalid plan',
     request(server)
       .post('/api/v1/subscriptions/checkout')
       .set('authorization', userAuth)
-      .send({ planCode: 'GOLD', provider: 'TINGEE' }),
+      .send({ planCode: 'GOLD', provider: 'PAYOS' }),
   );
   await record(
     'checkout FREE',
     request(server)
       .post('/api/v1/subscriptions/checkout')
       .set('authorization', userAuth)
-      .send({ planCode: 'FREE', provider: 'TINGEE' }),
+      .send({ planCode: 'FREE', provider: 'PAYOS' }),
   );
   const orderCode = String((checkout.body as { orderCode: string }).orderCode);
+  const payosOrderCode = Number(
+    (checkout.body as { payosOrderCode: number }).payosOrderCode,
+  );
   await record(
     'webhook paid',
-    tingeeWebhook(harness.app, {
+    payosWebhook(harness.app, {
+      payosOrderCode,
       orderCode,
-      amountPaid: 49000,
+      amountPaid: 53900,
       providerTxId: 'FT-1',
     }),
   );
   await record(
     'webhook replay',
-    tingeeWebhook(harness.app, {
+    payosWebhook(harness.app, {
+      payosOrderCode,
       orderCode,
-      amountPaid: 49000,
+      amountPaid: 53900,
       providerTxId: 'FT-1',
     }),
   );
@@ -195,11 +230,12 @@ export async function runContractScenario(
     request(server)
       .post('/api/v1/subscriptions/checkout')
       .set('authorization', userAuth)
-      .send({ planCode: 'PLUS_MONTHLY', provider: 'TINGEE' }),
+      .send({ planCode: 'PLUS_MONTHLY', provider: 'PAYOS' }),
   );
   await record(
     'webhook unknown order',
-    tingeeWebhook(harness.app, {
+    payosWebhook(harness.app, {
+      payosOrderCode: 999999999,
       orderCode: 'GM0000000',
       amountPaid: 1,
       providerTxId: 'FT-2',
@@ -210,21 +246,26 @@ export async function runContractScenario(
     request(server)
       .post('/api/v1/subscriptions/checkout')
       .set('authorization', userAuth)
-      .send({ planCode: 'PRO_YEARLY', provider: 'TINGEE' }),
+      .send({ planCode: 'PRO_YEARLY', provider: 'PAYOS' }),
   );
   harness.setUserServiceAvailable(false);
   await record(
     'webhook paid, SVC-1 down',
-    tingeeWebhook(harness.app, {
+    payosWebhook(harness.app, {
+      payosOrderCode: Number(
+        (pro.body as { payosOrderCode: number }).payosOrderCode,
+      ),
       orderCode: String((pro.body as { orderCode: string }).orderCode),
-      amountPaid: 399000,
+      amountPaid: 438900,
       providerTxId: 'FT-3',
     }),
   );
   harness.setUserServiceAvailable(true);
   await record(
     'webhook unsigned',
-    request(server).post('/api/v1/payments/webhook').send({ orderCode }),
+    request(server)
+      .post('/api/v1/payments/payos/webhook')
+      .send({ code: '00', data: { orderCode: payosOrderCode } }),
   );
 
   await record(

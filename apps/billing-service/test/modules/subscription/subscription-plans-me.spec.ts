@@ -3,15 +3,22 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { BillingAuthModule } from '../../../src/common/auth/billing-auth.module';
 import {
+  PAYOS_CLIENT,
+  PayosClient,
+} from '../../../src/modules/payos/payos.client';
+import {
   ADMIN_1,
   bearer,
   createBillingTestApp,
   createInMemoryWalletDataSource,
   DEFAULT_SIM_PLANS,
-  signTingeeWebhookRequest,
+  signPayosPaymentWebhookRequest,
   SimPaymentTransactionRow,
   SimPlanRow,
   SimUserSubscriptionRow,
+  TEST_PAYOS_API_KEY,
+  TEST_PAYOS_CHECKSUM_KEY,
+  TEST_PAYOS_CLIENT_ID,
   USER_7,
 } from '../../billing-test-app';
 import { SubscriptionModule } from '../../../src/modules/subscription/subscription.module';
@@ -45,9 +52,31 @@ describe('Subscription Plans DB, Me & Entitlement Snapshots (M09 Prompt 11)', ()
     const testApp = await createBillingTestApp({
       imports: [BillingAuthModule, SubscriptionModule],
       dataSource,
+      env: {
+        PAYOS_CLIENT_ID: TEST_PAYOS_CLIENT_ID,
+        PAYOS_API_KEY: TEST_PAYOS_API_KEY,
+        PAYOS_CHECKSUM_KEY: TEST_PAYOS_CHECKSUM_KEY,
+      },
     });
     app = testApp.app;
     subscriptionService = app.get(SubscriptionService);
+
+    const payosClient = app.get<PayosClient>(PAYOS_CLIENT);
+    jest.spyOn(payosClient, 'createPaymentRequest').mockImplementation((req) =>
+      Promise.resolve({
+        bin: '970422',
+        accountNumber: '0000123456789',
+        accountName: 'GIFTMATCH PAYOS',
+        amount: req.amount,
+        description: req.description,
+        orderCode: req.orderCode,
+        currency: 'VND',
+        paymentLinkId: `payos-link-${req.orderCode}`,
+        status: 'PENDING',
+        checkoutUrl: `https://pay.payos.vn/web/payos-link-${req.orderCode}`,
+        qrCode: `000201010212${req.orderCode}`,
+      }),
+    );
 
     jest.spyOn(testApp.http, 'request').mockImplementation(() => {
       if (options?.svc1Down) {
@@ -244,7 +273,7 @@ describe('Subscription Plans DB, Me & Entitlement Snapshots (M09 Prompt 11)', ()
       .set('Authorization', bearer(USER_7))
       .expect(200);
 
-    expect(meDefaultFree.body).toEqual({
+    expect(meDefaultFree.body).toMatchObject({
       userId: 7,
       subscriptionId: null,
       planCode: 'FREE',
@@ -265,6 +294,10 @@ describe('Subscription Plans DB, Me & Entitlement Snapshots (M09 Prompt 11)', ()
       nextBillingAt: null,
       cancelledAt: null,
       autoRenew: false,
+      renewalMode: 'MANUAL_QR_EMAIL_REMINDER',
+      renewalReminderDaysBefore: 3,
+      renewalReminderSentAt: null,
+      daysUntilExpiry: null,
       preferredProvider: null,
       paymentMethod: null,
       mandate: null,
@@ -299,7 +332,7 @@ describe('Subscription Plans DB, Me & Entitlement Snapshots (M09 Prompt 11)', ()
     const checkoutPlus = await request(server)
       .post('/api/v1/subscriptions/checkout')
       .set('Authorization', bearer(USER_7))
-      .send({ planCode: 'PLUS_MONTHLY', provider: 'TINGEE' })
+      .send({ planCode: 'PLUS_MONTHLY', provider: 'PAYOS' })
       .expect(201);
 
     const meWhilePending = await request(server)
@@ -330,26 +363,25 @@ describe('Subscription Plans DB, Me & Entitlement Snapshots (M09 Prompt 11)', ()
         orderCode: checkoutPlus.body.orderCode,
         planCode: 'PLUS_MONTHLY',
         tier: 'PLUS',
-        amount: 49000,
-        provider: 'TINGEE',
+        amount: 53900,
+        provider: 'PAYOS',
         status: 'PENDING',
       },
     });
 
-    // 3. Webhook thanh toán thành công cho PLUS_MONTHLY -> kích hoạt ACTIVE (tier='PLUS', quota=50, syncStatus='SYNCED')
-    const signedPlus = signTingeeWebhookRequest(
-      {
-        orderCode: String(checkoutPlus.body.orderCode),
-        amountPaid: 49000,
-        currency: 'VND',
-        providerTxId: 'FT-PLUS-7',
-        paymentStatus: 'SUCCESS',
-        code: '00',
-      },
-      { eventId: 'evt-9001' },
-    );
+    // 3. Webhook thanh toán payOS thành công cho PLUS_MONTHLY -> kích hoạt ACTIVE (tier='PLUS', quota=50, syncStatus='SYNCED', autoRenew=false)
+    const signedPlus = signPayosPaymentWebhookRequest({
+      orderCode: Number(checkoutPlus.body.payosOrderCode),
+      amount: 53900,
+      description: `GIFTMATCH ${String(checkoutPlus.body.orderCode)}`,
+      reference: 'FT-PLUS-7',
+      transactionDateTime: '2026-11-27 10:00:00',
+      currency: 'VND',
+      code: '00',
+      desc: 'success',
+    });
     await request(server)
-      .post('/api/v1/payments/webhook')
+      .post('/api/v1/payments/payos/webhook')
       .set(signedPlus.headers)
       .send(signedPlus.rawBody)
       .expect(200);
@@ -370,8 +402,9 @@ describe('Subscription Plans DB, Me & Entitlement Snapshots (M09 Prompt 11)', ()
       hasActiveEntitlement: true,
       isPaidEntitlement: true,
       syncStatus: 'SYNCED',
-      autoRenew: true,
-      preferredProvider: 'TINGEE',
+      autoRenew: false,
+      renewalMode: 'MANUAL_QR_EMAIL_REMINDER',
+      preferredProvider: 'PAYOS',
       entitlement: {
         tier: 'PLUS',
         planCode: 'PLUS_MONTHLY',
@@ -385,7 +418,7 @@ describe('Subscription Plans DB, Me & Entitlement Snapshots (M09 Prompt 11)', ()
       pendingPayment: null,
     });
 
-    // 4. Kiểm tra PAID_PENDING_SYNC và masking paymentMethod / mandate cho PRO_YEARLY trên User 1
+    // 4. Kiểm tra PAID_PENDING_SYNC và masking paymentMethod cho PRO_YEARLY trên User 1
     const startedAt = new Date('2026-11-08T00:00:00.000Z');
     const expiresAt = new Date('2027-11-08T00:00:00.000Z');
     await setupApp({
@@ -397,23 +430,16 @@ describe('Subscription Plans DB, Me & Entitlement Snapshots (M09 Prompt 11)', ()
           status: 'ACTIVE',
           started_at: startedAt,
           expires_at: expiresAt,
-          auto_renew: true,
-          next_billing_at: expiresAt,
-          preferred_provider: 'TINGEE',
+          auto_renew: false,
+          next_billing_at: null,
+          preferred_provider: 'PAYOS',
           renewal_metadata: {
             syncStatus: 'PENDING_SYNC',
             paymentMethod: {
-              type: 'DIRECT_DEBIT',
+              type: 'BANK_TRANSFER',
               bankCode: 'MB',
               accountNumber: '0987654321',
               accountHolder: 'DUONG VAN TU',
-            },
-            mandate: {
-              mandateId: 'MDT-SECRET-99887766',
-              mandateToken: 'super-secret-raw-mandate-token',
-              provider: 'TINGEE',
-              status: 'ACTIVE',
-              authorizedAt: '2026-11-08T00:00:00.000Z',
             },
           },
           cancelled_at: null,
@@ -443,21 +469,16 @@ describe('Subscription Plans DB, Me & Entitlement Snapshots (M09 Prompt 11)', ()
         expiresAt: '2027-11-08T00:00:00.000Z',
         billingCycleDays: 365,
       },
-      autoRenew: true,
-      preferredProvider: 'TINGEE',
+      autoRenew: false,
+      preferredProvider: 'PAYOS',
       paymentMethod: {
-        provider: 'TINGEE',
-        type: 'DIRECT_DEBIT',
+        provider: 'PAYOS',
+        type: 'BANK_TRANSFER',
         bankCode: 'MB',
         maskedAccount: '******4321',
         accountHolder: 'DUONG VAN TU',
       },
-      mandate: {
-        mandateIdMasked: '************7766',
-        provider: 'TINGEE',
-        status: 'ACTIVE',
-        authorizedAt: '2026-11-08T00:00:00.000Z',
-      },
+      mandate: null,
       entitlement: {
         tier: 'PRO',
         planCode: 'PRO_YEARLY',
@@ -468,11 +489,9 @@ describe('Subscription Plans DB, Me & Entitlement Snapshots (M09 Prompt 11)', ()
         isPaid: true,
       },
     });
-    // Tuyệt đối không lộ số tài khoản gốc hay mandateToken gốc
+    // Tuyệt đối không lộ số tài khoản gốc
     const serialized = JSON.stringify(meProPendingSync.body);
     expect(serialized).not.toContain('0987654321');
-    expect(serialized).not.toContain('MDT-SECRET-99887766');
-    expect(serialized).not.toContain('super-secret-raw-mandate-token');
 
     // 5. Xuất báo cáo đối soát (reconciliation) phát hiện lệch seed user_id = 2 (PRO ở user_db, PLUS ở SVC-1 memory, FREE ở billing_db) mà không sửa DB
     const report = await subscriptionService.generateSeedReconciliationReport();

@@ -168,18 +168,21 @@ export class ApplyReferralCodeResponseDto {
   @ApiProperty({ example: 'GM000007K9X2' })
   referralCode!: string;
 
-  @ApiProperty({ example: 'APPLIED' })
-  rewardStage!: 'APPLIED';
+  @ApiProperty({ example: 'APPLIED', enum: ['APPLIED', 'REGISTERED'] })
+  rewardStage!: 'APPLIED' | 'REGISTERED';
 
-  @ApiProperty({ example: 'PENDING_ELIGIBILITY' })
-  status!: 'PENDING_ELIGIBILITY';
+  @ApiProperty({
+    example: 'PENDING_ELIGIBILITY',
+    enum: ['PENDING_ELIGIBILITY', 'REWARDED'],
+  })
+  status!: 'PENDING_ELIGIBILITY' | 'REWARDED';
 
   @ApiProperty({
     example: 0,
     description:
-      'Không tự cộng Coin từ request apply của Frontend; chỉ ghi nhận liên kết chờ sự kiện đủ điều kiện từ SVC-1',
+      'Số Coin được cộng ngay cho người được mời (0 nếu đang chờ sự kiện đủ điều kiện; >0 nếu SVC-1 đã xác minh tài khoản hoạt động với mốc REGISTERED)',
   })
-  coinsGrantedNow!: 0;
+  coinsGrantedNow!: number;
 
   @ApiProperty({
     example:

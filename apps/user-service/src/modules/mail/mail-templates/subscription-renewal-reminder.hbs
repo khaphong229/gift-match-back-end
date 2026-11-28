@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="vi">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{title}}</title>
+</head>
+
+<body style="margin:0;padding:0;background-color:#f8f5f2;font-family:Arial,Helvetica,sans-serif;color:#1f2937;">
+    <table role="presentation" style="width:100%;border-collapse:collapse;padding:24px 12px;">
+        <tr>
+            <td align="center">
+                <table role="presentation" style="max-width:580px;width:100%;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #f1e4dc;">
+                    <tr>
+                        <td style="background:#b42318;padding:24px 28px;text-align:center;color:#ffffff;">
+                            <div style="font-size:24px;font-weight:700;letter-spacing:0.3px;">{{app_name}}</div>
+                            <div style="margin-top:6px;font-size:14px;opacity:0.92;">Nhắc nhở gia hạn gói thành viên</div>
+                        </td>
+                    </tr>
+                    <tr>
+                        <td style="padding:28px;line-height:1.65;font-size:15px;color:#374151;">
+                            <p style="margin:0 0 14px 0;">Xin chào <strong>{{recipientName}}</strong>,</p>
+                            <p style="margin:0 0 14px 0;">
+                                Gói thành viên <strong>{{planName}}</strong> của bạn trên <strong>{{app_name}}</strong>
+                                sẽ hết hạn sau <strong>{{daysRemaining}} ngày</strong> (vào lúc <strong>{{expiresAtFormatted}}</strong>).
+                            </p>
+                            <div style="margin:18px 0;padding:16px;background:#fef6f2;border-left:4px solid #b42318;border-radius:8px;">
+                                <div style="font-size:14px;color:#7f1d1d;font-weight:600;margin-bottom:6px;">
+                                    Lưu ý về gia hạn chủ động qua QR payOS
+                                </div>
+                                <div style="font-size:13px;color:#4b5563;">
+                                    GiftMatch không tự động trích tiền từ tài khoản ngân hàng của bạn.
+                                    Để tiếp tục duy trì quyền lợi thành viên không bị gián đoạn, vui lòng nhấn nút bên dưới và thanh toán gia hạn bằng mã QR.
+                                    Nếu chưa gia hạn khi hết hạn, tài khoản sẽ tự động chuyển về gói <strong>FREE</strong>.
+                                </div>
+                            </div>
+                            <p style="margin:24px 0;text-align:center;">
+                                <a href="{{renewUrl}}"
+                                   style="display:inline-block;padding:14px 28px;background:#b42318;color:#ffffff;text-decoration:none;border-radius:10px;font-weight:700;font-size:15px;">
+                                    Gia hạn gói qua QR ngay
+                                </a>
+                            </p>
+                            <p style="margin:0;font-size:13px;color:#6b7280;">
+                                Nếu nút không hoạt động, bạn có thể sao chép liên kết sau vào trình duyệt:<br>
+                                <a href="{{renewUrl}}" style="color:#b42318;word-break:break-all;">{{renewUrl}}</a>
+                            </p>
+                        </td>
+                    </tr>
+                    <tr>
+                        <td style="padding:16px 28px;background:#f9fafb;text-align:center;font-size:12px;color:#9ca3af;">
+                            Email này được gửi tự động bởi hệ thống {{app_name}}.
+                        </td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+    </table>
+</body>
+
+</html>

@@ -12,7 +12,7 @@ Kế thừa quy tắc toàn dự án tại [`../../CLAUDE.md`](../../CLAUDE.md),
 - **Cô lập dữ liệu tuyệt đối**:
   - **CẤM** SQL `JOIN` chéo sang `user_db`, `catalog_db`, `matching_db`, `reminder_db` và **CẤM** khai báo `@ManyToOne` / ORM relation tới Entity của service khác.
   - Mọi khóa liên kết ngoài (`user_id`, `recipient_id`, `product_id`) lưu dạng scalar (`INT` / `INT[]`) kèm cột `_snapshot` JSONB bất biến.
-  - Mọi giao tiếp HTTP liên service (`SVC-1..4`) **bắt buộc** đi qua `ResilientHttpService` (`@app/common`); kết nối ra cổng thanh toán ngoài (`Tingee`) đi qua `TingeeClient` + `TingeeGatewaySigner`/`TingeeDirectDebitSigner` (`HMAC-SHA512`) riêng biệt.
+  - Mọi giao tiếp HTTP liên service (`SVC-1..4`) **bắt buộc** đi qua `ResilientHttpService` (`@app/common`); kết nối ra cổng thanh toán/chi hộ ngoài (`payOS`) đi qua `PayosClient` + `payos-signer` (`HMAC-SHA256`), và danh sách ngân hàng / tra cứu tên chủ tài khoản đi qua `VietQR` (`GET /v2/banks`, `POST /v2/lookup`).
 
 ---
 
