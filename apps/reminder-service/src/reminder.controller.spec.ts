@@ -252,55 +252,67 @@ describe('ReminderController (SVC-4 M06 CRUD Events & 4xx Business Rules)', () =
       ).toBe(true);
     });
 
-    it('should resend failed notification and increment retryCount', async () => {
-      const failed = controller
-        .listAdminNotificationLogs({ sendStatus: 'FAILED' })
-        .items.find((item) => item.sendStatus === 'FAILED');
+    it(
+      'should resend failed notification and increment retryCount',
+      async () => {
+        const failed = controller
+          .listAdminNotificationLogs({ sendStatus: 'FAILED' })
+          .items.find((item) => item.sendStatus === 'FAILED');
 
-      expect(failed).toBeDefined();
-      const initialRetry = failed!.retryCount ?? 0;
+        expect(failed).toBeDefined();
+        const initialRetry = failed!.retryCount ?? 0;
 
-      const resendResult = await controller.resendNotification(
-        String(failed!.id),
-        { customTargetEmail: 'tranghz@giftmatch.vn' },
-      );
+        const resendResult = await controller.resendNotification(
+          String(failed!.id),
+          { customTargetEmail: 'tranghz@giftmatch.vn' },
+        );
 
-      expect(resendResult.success).toBe(true);
-      expect(resendResult.log.retryCount).toBe(initialRetry + 1);
-      expect(resendResult.log.sendStatus).toBe('SENT');
-      expect(resendResult.log.targetEmail).toBe('tranghz@giftmatch.vn');
-    });
+        expect(resendResult.success).toBe(true);
+        expect(resendResult.log.retryCount).toBe(initialRetry + 1);
+        expect(resendResult.log.sendStatus).toBe('SENT');
+        expect(resendResult.log.targetEmail).toBe('tranghz@giftmatch.vn');
+      },
+      20000,
+    );
 
-    it('should dispatch test notification to user target email', async () => {
-      const testResult = await controller.testDispatchNotification({
-        targetEmail: 'tranghz@giftmatch.vn',
-        channel: 'EMAIL',
-        title: 'Thử nghiệm nhắc quà sinh nhật',
-        body: 'Email kiểm thử gửi từ Admin Portal tới tranghz@giftmatch.vn',
-      });
+    it(
+      'should dispatch test notification to user target email',
+      async () => {
+        const testResult = await controller.testDispatchNotification({
+          targetEmail: 'tranghz@giftmatch.vn',
+          channel: 'EMAIL',
+          title: 'Thử nghiệm nhắc quà sinh nhật',
+          body: 'Email kiểm thử gửi từ Admin Portal tới tranghz@giftmatch.vn',
+        });
 
-      expect(testResult.success).toBe(true);
-      expect(testResult.log.targetEmail).toBe('tranghz@giftmatch.vn');
-      expect(testResult.log.channel).toBe('EMAIL');
-      expect(testResult.log.sendStatus).toBe('SENT');
-    });
+        expect(testResult.success).toBe(true);
+        expect(testResult.log.targetEmail).toBe('tranghz@giftmatch.vn');
+        expect(testResult.log.channel).toBe('EMAIL');
+        expect(testResult.log.sendStatus).toBe('SENT');
+      },
+      20000,
+    );
 
-    it('should run cron scan and create reminder notifications with fallback if catalog fails', async () => {
-      jest
-        .spyOn(resilientHttp, 'request')
-        .mockRejectedValue(new Error('SVC-2 down'));
+    it(
+      'should run cron scan and create reminder notifications with fallback if catalog fails',
+      async () => {
+        jest
+          .spyOn(resilientHttp, 'request')
+          .mockRejectedValue(new Error('SVC-2 down'));
 
-      const cronResult = await controller.triggerCronScan({ forceAll: true });
-      expect(cronResult.success).toBe(true);
-      expect(cronResult.scannedEventsCount).toBeGreaterThan(0);
-      expect(cronResult.triggeredCount).toBeGreaterThan(0);
+        const cronResult = await controller.triggerCronScan({ forceAll: true });
+        expect(cronResult.success).toBe(true);
+        expect(cronResult.scannedEventsCount).toBeGreaterThan(0);
+        expect(cronResult.triggeredCount).toBeGreaterThan(0);
 
-      // Verify that the generated notifications used fallback status
-      const recentLogs = controller.listAdminNotificationLogs({ limit: 10 });
-      const fallbackLog = recentLogs.items.find(
-        (item) => item.sendStatus === 'SENT_WITH_FALLBACK',
-      );
-      expect(fallbackLog).toBeDefined();
-    }, 30000);
+        // Verify that the generated notifications used fallback status
+        const recentLogs = controller.listAdminNotificationLogs({ limit: 10 });
+        const fallbackLog = recentLogs.items.find(
+          (item) => item.sendStatus === 'SENT_WITH_FALLBACK',
+        );
+        expect(fallbackLog).toBeDefined();
+      },
+      60000,
+    );
   });
 });

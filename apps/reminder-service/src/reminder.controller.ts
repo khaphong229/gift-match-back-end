@@ -95,6 +95,11 @@ export interface NotificationRecord {
   isRead: boolean;
   readAt?: string | null;
   scheduledAt?: string | null;
+  eventDate?: string | null;
+  remindMilestones?: string | null;
+  remindersRemaining?: number | null;
+  totalReminders?: number | null;
+  nextReminderAt?: string | null;
   createdAt: string;
 }
 
@@ -522,10 +527,10 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
 
   private readonly vapidPublicKey =
     process.env.VAPID_PUBLIC_KEY ||
-    'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZElOOrCs4WUxBIQ9b6kV8ps0v-gE52Umsn5_kw';
+    'BH6CVOmx0bQF4eGzlO0OMjAUGg_Ei1blrpY0m2H9VguiSBwEkz9Bb7PV00ycqkI_N87eTkpNGHlQxiH57GOohs4';
   private readonly vapidPrivateKey =
     process.env.VAPID_PRIVATE_KEY ||
-    'UUxI4O8v8aNf8e5x6aK3v8d7b3c2d1e0f9a8b7c6d5e';
+    'LdT6xrYFPYlaD6Iss10-c0uT3WfIEN6Ne_-3yIv7X7M';
   private readonly vapidSubject =
     process.env.VAPID_SUBJECT || 'mailto:admin@giftmatch.vn';
 
@@ -647,6 +652,164 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Helper: Tính toán thông tin các mốc nhắc nhở (milestones) của một sự kiện
+   */
+  public computeEventMilestones(event: ReminderEventRecord) {
+    const milestones = event.remindDaysBefore || [3, 1];
+    const now = new Date();
+    const [rHour, rMin] = event.remindTime.split(':').map(Number);
+
+    const eventSolarParts = event.nextOccurrenceSolar.split('-').map(Number);
+    const eventYear = eventSolarParts[0] ?? now.getFullYear();
+    const eventMonth = (eventSolarParts[1] ?? 1) - 1;
+    const eventDay = eventSolarParts[2] ?? 1;
+
+    const list: Array<{
+      daysBefore: number;
+      scheduledDate: Date;
+      scheduledIso: string;
+      isUpcoming: boolean;
+    }> = [];
+
+    for (const d of milestones) {
+      const target = new Date(
+        eventYear,
+        eventMonth,
+        eventDay,
+        rHour ?? 8,
+        rMin ?? 0,
+        0,
+        0,
+      );
+      target.setDate(target.getDate() - d);
+      list.push({
+        daysBefore: d,
+        scheduledDate: target,
+        scheduledIso: target.toISOString(),
+        isUpcoming: target.getTime() > now.getTime(),
+      });
+    }
+
+    list.sort((a, b) => a.scheduledDate.getTime() - b.scheduledDate.getTime());
+
+    const upcoming = list.filter((m) => m.isUpcoming);
+    const nextMilestone = upcoming[0] ?? null;
+
+    let remindMilestonesText = 'Không nhắc nhở';
+    if (milestones.length > 0) {
+      const days = milestones.filter((d) => d > 0);
+      const hasZero = milestones.includes(0);
+      const parts: string[] = [];
+      if (days.length > 0) {
+        parts.push(`Trước ${days.join(', ')} ngày`);
+      }
+      if (hasZero) {
+        parts.push('Đúng ngày');
+      }
+      remindMilestonesText = parts.join(' & ');
+    }
+
+    let nextReminderAtText = 'Đã hoàn thành';
+    if (nextMilestone) {
+      const d = nextMilestone.scheduledDate;
+      const dayStr = String(d.getDate()).padStart(2, '0');
+      const monStr = String(d.getMonth() + 1).padStart(2, '0');
+      const yearStr = d.getFullYear();
+      nextReminderAtText = `${event.remindTime} - ${dayStr}/${monStr}/${yearStr}`;
+    }
+
+    return {
+      eventDate: event.nextOccurrenceSolar,
+      remindMilestones: remindMilestonesText,
+      remindersRemaining: upcoming.length,
+      totalReminders: milestones.length,
+      nextReminderAt: nextReminderAtText,
+      nextMilestone,
+    };
+  }
+
+  /**
+   * Đảm bảo các sự kiện có mốc trong tương lai luôn có bản ghi PENDING hiển thị trên Admin
+   */
+  public ensureUpcomingPendingLogs() {
+    const defaultProducts = [
+      { id: 101, name: 'Khăn lụa tơ tằm Bảo Lộc', price: 890000 },
+      { id: 102, name: 'Bộ quà Trà Thảo Mộc Thượng Hạng', price: 650000 },
+    ];
+
+    for (const event of this.events) {
+      if (
+        !event.isActive ||
+        !event.remindDaysBefore ||
+        event.remindDaysBefore.length === 0
+      ) {
+        continue;
+      }
+      const info = this.computeEventMilestones(event);
+      if (!info.nextMilestone) continue;
+
+      const userSetting = this.userSettings.get(event.userId);
+      const channels =
+        event.notifyChannels && event.notifyChannels.length > 0
+          ? event.notifyChannels
+          : ['WEB_PUSH', 'EMAIL'];
+
+      const enabledChannels = channels.filter((ch) => {
+        if (ch === 'EMAIL') return userSetting?.channelEmail !== false;
+        if (ch === 'WEB_PUSH') return userSetting?.channelWebPush !== false;
+        return true;
+      });
+
+      const targetEmail =
+        event.userEmail ?? this.resolveUserEmail(event.userId);
+      const includeGifts = userSetting?.giftRecommendations ?? true;
+      const suggestedProducts = includeGifts ? defaultProducts : [];
+      const scheduledAt = info.nextMilestone.scheduledIso;
+
+      for (const ch of enabledChannels) {
+        const exists = this.notificationLogs.some(
+          (l) =>
+            l.eventId === event.id &&
+            l.channel === ch &&
+            l.sendStatus === 'PENDING',
+        );
+        if (!exists) {
+          const dStr =
+            info.nextMilestone.daysBefore === 0
+              ? 'Đúng ngày'
+              : `Trước ${info.nextMilestone.daysBefore} ngày`;
+          const pendingLog: NotificationRecord = {
+            id: this.notificationLogs.length + 1,
+            userId: event.userId,
+            eventId: event.id,
+            targetEmail,
+            title: `Đang chờ gửi: ${event.title} (${event.recipientNameSnapshot})`,
+            body: `Lịch nhắc sẽ tự động gửi qua ${ch === 'WEB_PUSH' ? 'Web Push' : 'Email'} vào lúc ${event.remindTime} (${dStr}).`,
+            category: 'REMINDER',
+            iconType: 'GIGI_REMINDER',
+            actionUrl: `/trang-chu?recipientId=${event.recipientId}`,
+            actionLabel: 'Xem gợi ý',
+            isMandatory: false,
+            suggestedProducts,
+            sendStatus: 'PENDING',
+            channel: ch,
+            retryCount: 0,
+            isRead: false,
+            scheduledAt,
+            eventDate: info.eventDate,
+            remindMilestones: info.remindMilestones,
+            remindersRemaining: info.remindersRemaining,
+            totalReminders: info.totalReminders,
+            nextReminderAt: info.nextReminderAt,
+            createdAt: new Date().toISOString(),
+          };
+          this.notificationLogs.unshift(pendingLog);
+        }
+      }
+    }
+  }
+
+  /**
    * Bộ quét định kỳ tự động (Cron Scheduler) chạy ngầm mỗi 15 giây:
    * - Quét các sự kiện đến mốc ngày (7, 3, 1, 0 ngày)
    * - Nếu chưa đến giờ hẹn (currentTime < remindTime): Đảm bảo bản ghi trạng thái PENDING hiển thị trên Admin Logs
@@ -679,6 +842,23 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       if (daysLeft === 1 && userSetting?.remindEvent1Day === false) continue;
       if (daysLeft === 0 && userSetting?.remindEventSameDay === false) continue;
 
+      // Kiểm tra: nếu sự kiện được tạo HÔM NAY sau giờ hẹn remindTime
+      // (ví dụ: tạo lúc 17:15 hôm nay với remindTime = '08:00'),
+      // thì mốc nhắc nhở của hôm nay đã trôi qua trước khi tạo sự kiện -> KHÔNG gửi bù cho mốc quá khứ!
+      const eventCreatedAt = new Date(event.createdAt);
+      const isCreatedToday = event.createdAt.startsWith(todaySolarStr);
+      const eventCreatedMinutes =
+        eventCreatedAt.getHours() * 60 + eventCreatedAt.getMinutes();
+      const [rHour, rMin] = event.remindTime.split(':').map(Number);
+      const remindMinutes = (rHour ?? 8) * 60 + (rMin ?? 0);
+
+      const isCreatedAfterRemindTimeToday =
+        isCreatedToday && eventCreatedMinutes > remindMinutes;
+
+      if (isCreatedAfterRemindTimeToday) {
+        continue;
+      }
+
       const targetEmail =
         event.userEmail ?? this.resolveUserEmail(event.userId);
       const notifTitle =
@@ -707,16 +887,15 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       // Tôn trọng cấu hình gợi ý quà tặng: nếu user tắt thì không kèm quà
       const includeGifts = userSetting?.giftRecommendations ?? true;
       const suggestedProducts = includeGifts ? defaultProducts : [];
+      const milestoneInfo = this.computeEventMilestones(event);
 
-      // Tính thời điểm gửi dự kiến ISO
-      const targetDateStr =
-        daysLeft === 0 ? todaySolarStr : event.nextOccurrenceSolar;
+      // Tính thời điểm gửi dự kiến ISO cho mốc hôm nay
       const scheduledDate = new Date(
-        `${targetDateStr}T${event.remindTime}:00+07:00`,
+        `${todaySolarStr}T${event.remindTime}:00+07:00`,
       );
       const scheduledAt = !Number.isNaN(scheduledDate.getTime())
         ? scheduledDate.toISOString()
-        : `${targetDateStr}T${event.remindTime}:00.000Z`;
+        : `${todaySolarStr}T${event.remindTime}:00.000Z`;
 
       // 2. Nếu chưa đến giờ hẹn (currentTimeStr < event.remindTime): tạo bản ghi PENDING nếu chưa có
       if (currentTimeStr < event.remindTime) {
@@ -746,6 +925,11 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
               retryCount: 0,
               isRead: false,
               scheduledAt,
+              eventDate: milestoneInfo.eventDate,
+              remindMilestones: milestoneInfo.remindMilestones,
+              remindersRemaining: milestoneInfo.remindersRemaining,
+              totalReminders: milestoneInfo.totalReminders,
+              nextReminderAt: milestoneInfo.nextReminderAt,
               createdAt: `${todaySolarStr}T00:00:00.000Z`,
             };
             this.notificationLogs.unshift(pendingLog);
@@ -815,6 +999,11 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
           existingRecord.body = notifBody;
           existingRecord.suggestedProducts = suggestedProducts;
           existingRecord.scheduledAt = scheduledAt;
+          existingRecord.eventDate = milestoneInfo.eventDate;
+          existingRecord.remindMilestones = milestoneInfo.remindMilestones;
+          existingRecord.remindersRemaining = milestoneInfo.remindersRemaining;
+          existingRecord.totalReminders = milestoneInfo.totalReminders;
+          existingRecord.nextReminderAt = milestoneInfo.nextReminderAt;
           existingRecord.createdAt = new Date().toISOString();
         } else {
           const newRecord: NotificationRecord = {
@@ -836,6 +1025,11 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
             lastError,
             isRead: false,
             scheduledAt,
+            eventDate: milestoneInfo.eventDate,
+            remindMilestones: milestoneInfo.remindMilestones,
+            remindersRemaining: milestoneInfo.remindersRemaining,
+            totalReminders: milestoneInfo.totalReminders,
+            nextReminderAt: milestoneInfo.nextReminderAt,
             createdAt: new Date().toISOString(),
           };
           this.notificationLogs.unshift(newRecord);
@@ -872,6 +1066,12 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
             channel: 'IN_APP',
             retryCount: 0,
             isRead: false,
+            scheduledAt,
+            eventDate: milestoneInfo.eventDate,
+            remindMilestones: milestoneInfo.remindMilestones,
+            remindersRemaining: milestoneInfo.remindersRemaining,
+            totalReminders: milestoneInfo.totalReminders,
+            nextReminderAt: milestoneInfo.nextReminderAt,
             createdAt: new Date().toISOString(),
           };
           this.notificationLogs.unshift(inAppLog);
@@ -1590,7 +1790,14 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
         sent += 1;
       } catch (err: unknown) {
         failed += 1;
-        const webErr = err as { statusCode?: number };
+        const webErr = err as {
+          statusCode?: number;
+          message?: string;
+          body?: string;
+        };
+        this.logger.error(
+          `[WebPush] sendNotification failed: ${webErr?.statusCode} ${webErr?.message} - body: ${webErr?.body}`,
+        );
         if (webErr?.statusCode === 410 || webErr?.statusCode === 404) {
           sub.isActive = false;
         }
@@ -1785,7 +1992,25 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       'M06 (Admin): Lấy danh sách nhật ký thông báo đa kênh, lọc theo kênh, trạng thái và tìm kiếm email/tiêu đề',
   })
   listAdminNotificationLogs(@Query() query: QueryAdminNotificationLogDto) {
-    let list = [...this.notificationLogs];
+    this.ensureUpcomingPendingLogs();
+
+    let list = this.notificationLogs.map((n) => {
+      if (n.eventId) {
+        const ev = this.events.find((e) => e.id === n.eventId);
+        if (ev) {
+          const info = this.computeEventMilestones(ev);
+          return {
+            ...n,
+            eventDate: n.eventDate || info.eventDate,
+            remindMilestones: n.remindMilestones || info.remindMilestones,
+            remindersRemaining: n.remindersRemaining ?? info.remindersRemaining,
+            totalReminders: n.totalReminders ?? info.totalReminders,
+            nextReminderAt: n.nextReminderAt || info.nextReminderAt,
+          };
+        }
+      }
+      return n;
+    });
 
     if (query.channel && query.channel !== 'ALL') {
       list = list.filter((n) => n.channel === query.channel);
