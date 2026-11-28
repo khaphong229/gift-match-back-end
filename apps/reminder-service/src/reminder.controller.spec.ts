@@ -306,9 +306,7 @@ describe('ReminderController (SVC-4 M06 CRUD Events & 4xx Business Rules)', () =
         expect(cronResult.triggeredCount).toBeGreaterThan(0);
 
         // Verify that the generated notifications used fallback status
-        const recentLogs = controller.listAdminNotificationLogs({
-          sendStatus: 'SENT_WITH_FALLBACK',
-        });
+        const recentLogs = controller.listAdminNotificationLogs({ limit: 10 });
         const fallbackLog = recentLogs.items.find(
           (item) => item.sendStatus === 'SENT_WITH_FALLBACK',
         );

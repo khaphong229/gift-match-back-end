@@ -698,7 +698,13 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
     let remindMilestonesText = 'Không nhắc nhở';
     if (milestones.length > 0) {
       const maxDays = Math.max(...milestones);
-      if (maxDays === 0) {
+      if (maxDays === 7) {
+        remindMilestonesText = 'Trước 7 ngày';
+      } else if (maxDays === 3) {
+        remindMilestonesText = 'Trước 3 ngày';
+      } else if (maxDays === 1) {
+        remindMilestonesText = 'Trước 1 ngày';
+      } else if (maxDays === 0) {
         remindMilestonesText = 'Đúng ngày';
       } else {
         remindMilestonesText = `Trước ${maxDays} ngày`;
@@ -893,16 +899,6 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
         return true;
       });
 
-      // Xóa các bản ghi PENDING cũ của những kênh không còn được bật
-      this.notificationLogs = this.notificationLogs.filter(
-        (l) =>
-          !(
-            l.eventId === event.id &&
-            l.sendStatus === 'PENDING' &&
-            !enabledChannels.includes(l.channel)
-          ),
-      );
-
       const actionUrl = `/trang-chu?recipientId=${event.recipientId}`;
       const defaultProducts = [
         { id: 101, name: 'Khăn lụa tơ tằm Bảo Lộc', price: 890000 },
@@ -966,22 +962,27 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       // 3. Nếu đã ĐẾN hoặc QUA giờ hẹn (currentTimeStr >= event.remindTime):
       // Chỉ gửi và tạo duy nhất 1 lần mỗi ngày cho từng kênh (chống trùng lặp tuyệt đối)
       for (const ch of enabledChannels) {
+        // Kiểm tra xem kênh này đã gửi cho sự kiện hôm nay chưa
+        const hasSentToday = this.notificationLogs.some(
+          (l) =>
+            l.eventId === event.id &&
+            l.channel === ch &&
+            (l.sendStatus === 'SENT' ||
+              l.sendStatus === 'SENT_WITH_FALLBACK' ||
+              l.sendStatus === 'FAILED') &&
+            (l.createdAt.startsWith(todaySolarStr) ||
+              (l.scheduledAt && l.scheduledAt.startsWith(todaySolarStr))),
+        );
+        if (hasSentToday) {
+          continue;
+        }
+
         const existingRecord = this.notificationLogs.find(
           (l) =>
             l.eventId === event.id &&
             l.channel === ch &&
-            l.createdAt.startsWith(todaySolarStr),
+            l.sendStatus === 'PENDING',
         );
-
-        // Nếu đã có bản ghi SENT, SENT_WITH_FALLBACK hoặc FAILED trong ngày -> ĐÃ XỬ LÝ XONG, KHÔNG GỬI LẠI!
-        if (
-          existingRecord &&
-          (existingRecord.sendStatus === 'SENT' ||
-            existingRecord.sendStatus === 'SENT_WITH_FALLBACK' ||
-            existingRecord.sendStatus === 'FAILED')
-        ) {
-          continue;
-        }
 
         let channelStatus: 'SENT' | 'SENT_WITH_FALLBACK' | 'FAILED' = 'SENT';
         let lastError: string | null = null;
@@ -1071,7 +1072,8 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
           (l) =>
             l.eventId === event.id &&
             l.channel === 'IN_APP' &&
-            l.createdAt.startsWith(todaySolarStr),
+            (l.createdAt.startsWith(todaySolarStr) ||
+              (l.scheduledAt && l.scheduledAt.startsWith(todaySolarStr))),
         );
         if (!existingInApp) {
           const inAppLog: NotificationRecord = {
@@ -2077,6 +2079,13 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       return n;
     });
 
+    // Sắp xếp mới nhất lên đầu (createdAt desc)
+    list.sort(
+      (a, b) =>
+        new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime() ||
+        b.id - a.id,
+    );
+
     if (query.channel && query.channel !== 'ALL') {
       list = list.filter((n) => n.channel === query.channel);
     }
@@ -2094,13 +2103,6 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
           (n.targetEmail && n.targetEmail.toLowerCase().includes(term)),
       );
     }
-
-    // Cái nào tạo trước sẽ hiển thị trước (createdAt cũ hơn / nhỏ hơn lên đầu, hoặc id tăng dần)
-    list.sort(
-      (a, b) =>
-        new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime() ||
-        a.id - b.id,
-    );
 
     const page = query.page ? Number(query.page) : 1;
     const limit = query.limit ? Number(query.limit) : 20;
