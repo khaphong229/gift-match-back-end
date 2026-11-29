@@ -25,6 +25,41 @@ describe('ReminderController (SVC-4 M06 CRUD Events & 4xx Business Rules)', () =
     ).rejects.toThrow(BadRequestException);
   });
 
+  it('should keep notification log ids unique after pending logs are synced', () => {
+    const { items } = controller.listAdminNotificationLogs({ limit: 1000 });
+    const ids = items.map((item) => item.id);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it('should schedule yearly event reminders for next year once all milestones have passed', () => {
+    const now = new Date();
+    const past = new Date(now.getTime() - 10 * 24 * 60 * 60 * 1000);
+    const occurrence = past.toISOString().slice(0, 10);
+    const cycle = controller.getReminderCycle({
+      id: 999,
+      userId: 1,
+      recipientId: 1,
+      recipientNameSnapshot: 'Test',
+      title: 'Test yearly',
+      eventType: 'BIRTHDAY',
+      calendarType: 'SOLAR',
+      eventDay: past.getUTCDate(),
+      eventMonth: past.getUTCMonth() + 1,
+      repeatYearly: true,
+      nextOccurrenceSolar: occurrence,
+      remindDaysBefore: [3, 1],
+      remindTime: '08:00',
+      notifyChannels: ['EMAIL'],
+      isActive: true,
+      createdAt: past.toISOString(),
+      updatedAt: past.toISOString(),
+    });
+
+    expect(cycle.eventDate > occurrence).toBe(true);
+    expect(cycle.remindersRemaining).toBe(4);
+    expect(cycle.nextMilestone).not.toBeNull();
+  });
+
   it('should reject invalid solar date 30/02 with 400 BadRequestException', async () => {
     await expect(
       controller.createEvent({
@@ -252,67 +287,197 @@ describe('ReminderController (SVC-4 M06 CRUD Events & 4xx Business Rules)', () =
       ).toBe(true);
     });
 
-    it(
-      'should resend failed notification and increment retryCount',
-      async () => {
-        const failed = controller
-          .listAdminNotificationLogs({ sendStatus: 'FAILED' })
-          .items.find((item) => item.sendStatus === 'FAILED');
+    it('should resend failed notification and increment retryCount', async () => {
+      const failed = controller
+        .listAdminNotificationLogs({ sendStatus: 'FAILED' })
+        .items.find((item) => item.sendStatus === 'FAILED');
 
-        expect(failed).toBeDefined();
-        const initialRetry = failed!.retryCount ?? 0;
+      expect(failed).toBeDefined();
+      const initialRetry = failed!.retryCount ?? 0;
 
-        const resendResult = await controller.resendNotification(
-          String(failed!.id),
-          { customTargetEmail: 'tranghz@giftmatch.vn' },
-        );
+      const resendResult = await controller.resendNotification(
+        String(failed!.id),
+        { customTargetEmail: 'tranghz@giftmatch.vn' },
+      );
 
-        expect(resendResult.success).toBe(true);
-        expect(resendResult.log.retryCount).toBe(initialRetry + 1);
-        expect(resendResult.log.sendStatus).toBe('SENT');
-        expect(resendResult.log.targetEmail).toBe('tranghz@giftmatch.vn');
-      },
-      20000,
-    );
+      expect(resendResult.success).toBe(true);
+      expect(resendResult.log.retryCount).toBe(initialRetry + 1);
+      expect(resendResult.log.sendStatus).toBe('SENT');
+      expect(resendResult.log.targetEmail).toBe('tranghz@giftmatch.vn');
+    }, 20000);
 
-    it(
-      'should dispatch test notification to user target email',
-      async () => {
-        const testResult = await controller.testDispatchNotification({
-          targetEmail: 'tranghz@giftmatch.vn',
-          channel: 'EMAIL',
-          title: 'Thử nghiệm nhắc quà sinh nhật',
-          body: 'Email kiểm thử gửi từ Admin Portal tới tranghz@giftmatch.vn',
-        });
+    it('should dispatch test notification to user target email', async () => {
+      const testResult = await controller.testDispatchNotification({
+        targetEmail: 'tranghz@giftmatch.vn',
+        channel: 'EMAIL',
+        title: 'Thử nghiệm nhắc quà sinh nhật',
+        body: 'Email kiểm thử gửi từ Admin Portal tới tranghz@giftmatch.vn',
+      });
 
-        expect(testResult.success).toBe(true);
-        expect(testResult.log.targetEmail).toBe('tranghz@giftmatch.vn');
-        expect(testResult.log.channel).toBe('EMAIL');
-        expect(testResult.log.sendStatus).toBe('SENT');
-      },
-      20000,
-    );
+      expect(testResult.success).toBe(true);
+      expect(testResult.log.targetEmail).toBe('tranghz@giftmatch.vn');
+      expect(testResult.log.channel).toBe('EMAIL');
+      expect(testResult.log.sendStatus).toBe('SENT');
+    }, 20000);
 
-    it(
-      'should run cron scan and create reminder notifications with fallback if catalog fails',
-      async () => {
-        jest
-          .spyOn(resilientHttp, 'request')
-          .mockRejectedValue(new Error('SVC-2 down'));
+    it('should run cron scan and create reminder notifications with fallback if catalog fails', async () => {
+      jest
+        .spyOn(resilientHttp, 'request')
+        .mockRejectedValue(new Error('SVC-2 down'));
 
-        const cronResult = await controller.triggerCronScan({ forceAll: true });
-        expect(cronResult.success).toBe(true);
-        expect(cronResult.scannedEventsCount).toBeGreaterThan(0);
-        expect(cronResult.triggeredCount).toBeGreaterThan(0);
+      const cronResult = await controller.triggerCronScan({ forceAll: true });
+      expect(cronResult.success).toBe(true);
+      expect(cronResult.scannedEventsCount).toBeGreaterThan(0);
+      expect(cronResult.triggeredCount).toBeGreaterThan(0);
 
-        // Verify that the generated notifications used fallback status
-        const recentLogs = controller.listAdminNotificationLogs({ limit: 10 });
-        const fallbackLog = recentLogs.items.find(
-          (item) => item.sendStatus === 'SENT_WITH_FALLBACK',
-        );
-        expect(fallbackLog).toBeDefined();
-      },
-      60000,
-    );
+      // Verify that the generated notifications used fallback status
+      const recentLogs = controller.listAdminNotificationLogs({ limit: 10 });
+      const fallbackLog = recentLogs.items.find(
+        (item) => item.sendStatus === 'SENT_WITH_FALLBACK',
+      );
+      expect(fallbackLog).toBeDefined();
+    }, 60000);
+  });
+
+  describe('Scheduled reminders follow configured time and notification settings', () => {
+    const vn = (iso: string) => new Date(`${iso}+07:00`);
+
+    beforeEach(() => {
+      jest.useFakeTimers({
+        now: vn('2026-11-29T09:00:00'),
+        doNotFake: ['nextTick', 'setImmediate'],
+      });
+      controller = new ReminderController(resilientHttp);
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    const createTodayEvent = () =>
+      controller.createEvent({
+        userId: 5,
+        recipientId: 0,
+        recipientNameSnapshot: 'Mẹ',
+        title: 'Sinh nhật test 10h',
+        eventType: 'BIRTHDAY',
+        calendarType: 'SOLAR',
+        eventDay: 29,
+        eventMonth: 11,
+        repeatYearly: true,
+        remindDaysBefore: [3, 1, 0],
+        remindTime: '10:00',
+        notifyChannels: ['EMAIL'],
+      });
+
+    const logsOf = (eventId: number) =>
+      controller
+        .listAdminNotificationLogs({ eventId, limit: 1000 })
+        .items.filter((l) => l.channel === 'EMAIL');
+
+    it('should send exactly at configured time once and then schedule next year', async () => {
+      const created = await createTodayEvent();
+
+      const before = logsOf(created.id);
+      expect(before).toHaveLength(1);
+      expect(before[0]?.sendStatus).toBe('PENDING');
+      expect(before[0]?.scheduledAt).toBe(
+        vn('2026-11-29T10:00:00').toISOString(),
+      );
+
+      jest.setSystemTime(vn('2026-11-29T09:59:00'));
+      await controller.runScheduledReminderScan();
+      expect(logsOf(created.id).some((l) => l.sendStatus === 'SENT')).toBe(
+        false,
+      );
+
+      jest.setSystemTime(vn('2026-11-29T10:00:30'));
+      await controller.runScheduledReminderScan();
+      await controller.runScheduledReminderScan();
+
+      const after = logsOf(created.id);
+      expect(after.filter((l) => l.sendStatus === 'SENT')).toHaveLength(1);
+      const pending = after.filter((l) => l.sendStatus === 'PENDING');
+      expect(pending).toHaveLength(1);
+      expect(pending[0]?.scheduledAt?.startsWith('2027-11-')).toBe(true);
+    }, 20000);
+
+    it('should remind daily and move next reminder to the following day after each send', async () => {
+      const created = await controller.createEvent({
+        userId: 5,
+        recipientId: 0,
+        recipientNameSnapshot: 'Mẹ',
+        title: 'Kỷ niệm 3 ngày tới',
+        eventType: 'ANNIVERSARY',
+        calendarType: 'SOLAR',
+        eventDay: 2,
+        eventMonth: 12,
+        repeatYearly: true,
+        remindDaysBefore: [3, 2, 1, 0],
+        remindTime: '10:00',
+        notifyChannels: ['EMAIL'],
+      });
+
+      const first = logsOf(created.id).find((l) => l.sendStatus === 'PENDING');
+      expect(first?.totalReminders).toBe(4);
+      expect(first?.remindersRemaining).toBe(4);
+      expect(first?.scheduledAt).toBe(vn('2026-11-29T10:00:00').toISOString());
+
+      jest.setSystemTime(vn('2026-11-29T10:00:30'));
+      await controller.runScheduledReminderScan();
+
+      const sent = logsOf(created.id).filter((l) => l.sendStatus === 'SENT');
+      expect(sent).toHaveLength(1);
+      expect(sent[0]?.daysBefore).toBe(3);
+      expect(sent[0]?.remindersRemaining).toBe(3);
+
+      const next = logsOf(created.id).find((l) => l.sendStatus === 'PENDING');
+      expect(next?.scheduledAt).toBe(vn('2026-11-30T10:00:00').toISOString());
+      expect(next?.daysBefore).toBe(2);
+      expect(next?.remindersRemaining).toBe(3);
+
+      const history = controller.getEventSendHistory(String(created.id));
+      expect(history.items.map((h) => h.channel).sort()).toEqual([
+        'EMAIL',
+        'IN_APP',
+      ]);
+    }, 20000);
+
+    it('should apply notification settings immediately when toggled', async () => {
+      const created = await createTodayEvent();
+      jest.setSystemTime(vn('2026-11-29T10:00:30'));
+      await controller.runScheduledReminderScan();
+
+      controller.updateNotificationSettings(
+        {
+          channelInApp: false,
+          giftRecommendations: false,
+          remindEvent3Days: false,
+        },
+        '5',
+      );
+      expect(controller.listNotifications({ userId: 5 }).items).toHaveLength(0);
+      const pending = logsOf(created.id).find(
+        (l) => l.sendStatus === 'PENDING',
+      );
+      expect(pending?.suggestedProducts).toEqual([]);
+      expect(pending?.totalReminders).toBe(2);
+
+      controller.updateNotificationSettings(
+        {
+          channelInApp: true,
+          giftRecommendations: true,
+          remindEvent3Days: true,
+        },
+        '5',
+      );
+      const items = controller.listNotifications({ userId: 5 }).items;
+      expect(items.length).toBeGreaterThan(0);
+      const restored = logsOf(created.id).find(
+        (l) => l.sendStatus === 'PENDING',
+      );
+      expect(restored?.suggestedProducts?.length).toBeGreaterThan(0);
+      expect(restored?.totalReminders).toBe(4);
+    }, 20000);
   });
 });
