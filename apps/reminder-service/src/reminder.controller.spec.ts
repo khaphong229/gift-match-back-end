@@ -480,4 +480,366 @@ describe('ReminderController (SVC-4 M06 CRUD Events & 4xx Business Rules)', () =
       expect(restored?.totalReminders).toBe(4);
     }, 20000);
   });
+
+  describe('National holiday reminders (20/11, 20/10, 8/3, Tết...)', () => {
+    const vn = (iso: string) => new Date(`${iso}+07:00`);
+    const holidayLogs = (key: string) =>
+      controller
+        .listAdminNotificationLogs({ scope: 'BROADCAST', limit: 1000 })
+        .items.filter((l) => l.holidayKey === key);
+
+    beforeEach(() => {
+      jest.useFakeTimers({
+        now: vn('2026-11-17T07:59:00'),
+        doNotFake: ['nextTick', 'setImmediate'],
+      });
+      controller = new ReminderController(resilientHttp);
+      jest
+        .spyOn(resilientHttp, 'request')
+        .mockRejectedValue(new Error('catalog-service down'));
+      jest
+        .spyOn(
+          controller as unknown as {
+            dispatchEmail: () => Promise<{ success: boolean }>;
+          },
+          'dispatchEmail',
+        )
+        .mockResolvedValue({ success: true });
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+      jest.restoreAllMocks();
+    });
+
+    const inAppOf = (key: string) =>
+      holidayLogs(key).filter((l) => l.userId === 5 && l.channel === 'IN_APP');
+
+    it('should remind 20/11 once per day at 08:00 from 3 days before to the holiday', async () => {
+      await controller.runNationalHolidayReminders();
+      expect(holidayLogs('NHA_GIAO_VIET_NAM')).toHaveLength(0);
+
+      for (const day of ['17', '18', '19', '20']) {
+        jest.setSystemTime(vn(`2026-11-${day}T07:59:00`));
+        await controller.runNationalHolidayReminders();
+        jest.setSystemTime(vn(`2026-11-${day}T08:00:30`));
+        await controller.runNationalHolidayReminders();
+        jest.setSystemTime(vn(`2026-11-${day}T15:00:00`));
+        await controller.runNationalHolidayReminders();
+      }
+      jest.setSystemTime(vn('2026-11-21T08:00:30'));
+      await controller.runNationalHolidayReminders();
+
+      const inApp = inAppOf('NHA_GIAO_VIET_NAM');
+      expect(inApp.map((l) => l.daysBefore).sort()).toEqual([0, 1, 2, 3]);
+      expect(inApp.every((l) => l.occurrenceDate === '2026-11-20')).toBe(true);
+      // 1 lượt nhắc/ngày gửi ra nhiều kênh (In-app + Email) vẫn chỉ tính 1 lần → 4 lần trong 4 ngày
+      const allChannels = holidayLogs('NHA_GIAO_VIET_NAM').filter(
+        (l) => l.userId === 5,
+      );
+      expect(new Set(allChannels.map((l) => l.channel))).toEqual(
+        new Set(['IN_APP', 'EMAIL']),
+      );
+      expect(new Set(allChannels.map((l) => l.daysBefore)).size).toBe(4);
+      expect(inApp[0]?.title).toContain('Nhà giáo');
+      expect(inApp[0]?.actionUrl?.startsWith('/goi-y-qua?q=')).toBe(true);
+      expect(inApp[0]?.fallbackReason).not.toBeNull();
+    }, 20000);
+
+    it('should report remaining reminders and move to next year after the holiday', () => {
+      jest.setSystemTime(vn('2026-11-18T09:00:00'));
+      const midCycle = controller
+        .listNationalHolidays('5')
+        .items.find((h) => h.key === 'NHA_GIAO_VIET_NAM');
+      expect(midCycle?.totalReminders).toBe(4);
+      expect(midCycle?.remindersRemaining).toBe(2);
+      expect(midCycle?.remindAt).toBe(vn('2026-11-19T08:00:00').toISOString());
+
+      jest.setSystemTime(vn('2026-11-21T09:00:00'));
+      const nextYear = controller
+        .listNationalHolidays('5')
+        .items.find((h) => h.key === 'NHA_GIAO_VIET_NAM');
+      expect(nextYear?.remindAt).toBe(vn('2027-11-17T08:00:00').toISOString());
+      expect(nextYear?.remindersRemaining).toBe(4);
+    });
+
+    it('should follow configured time and days before for holiday reminders', async () => {
+      controller.updateNotificationSettings(
+        { specialHolidayRemindTime: '20:00', specialHolidayDaysBefore: 1 },
+        '5',
+      );
+
+      jest.setSystemTime(vn('2026-11-18T20:00:30'));
+      await controller.runNationalHolidayReminders();
+      expect(inAppOf('NHA_GIAO_VIET_NAM')).toHaveLength(0);
+
+      jest.setSystemTime(vn('2026-11-19T19:59:00'));
+      await controller.runNationalHolidayReminders();
+      expect(inAppOf('NHA_GIAO_VIET_NAM')).toHaveLength(0);
+
+      jest.setSystemTime(vn('2026-11-19T20:00:30'));
+      await controller.runNationalHolidayReminders();
+      jest.setSystemTime(vn('2026-11-20T20:00:30'));
+      await controller.runNationalHolidayReminders();
+      expect(
+        inAppOf('NHA_GIAO_VIET_NAM')
+          .map((l) => l.daysBefore)
+          .sort(),
+      ).toEqual([0, 1]);
+    }, 20000);
+
+    it('should skip holiday reminders when the toggle is off', async () => {
+      controller.updateNotificationSettings(
+        { remindSpecialHolidays: false },
+        '5',
+      );
+      jest.setSystemTime(vn('2026-11-17T08:00:30'));
+      await controller.runNationalHolidayReminders();
+      expect(holidayLogs('NHA_GIAO_VIET_NAM').some((l) => l.userId === 5)).toBe(
+        false,
+      );
+    });
+
+    it('should attach gift suggestions matching the holiday tags from catalog', async () => {
+      jest.spyOn(resilientHttp, 'request').mockResolvedValue({
+        telemetry: {
+          serviceName: 'catalog-service',
+          attempts: 1,
+          durationMs: 5,
+          circuitState: 'CLOSED',
+        },
+        data: {
+          items: [
+            { id: 1, name: 'Đồ chơi', price: 100000, tagSlugs: ['tre-em'] },
+            {
+              id: 2,
+              name: 'Trà sen',
+              price: 300000,
+              tagSlugs: ['tra-thao-moc'],
+            },
+          ],
+        },
+      } as Awaited<ReturnType<ResilientHttpService['request']>>);
+
+      const res = await controller.triggerHolidayReminder(
+        'NHA_GIAO_VIET_NAM',
+        '5',
+      );
+      const inApp = res.items.find((l) => l.channel === 'IN_APP');
+      expect(inApp?.suggestedProducts).toEqual([
+        { id: 2, name: 'Trà sen', price: 300000 },
+      ]);
+      expect(inApp?.sendStatus).toBe('SENT');
+    });
+
+    it('should reject unknown holiday key with 404', async () => {
+      await expect(
+        controller.triggerHolidayReminder('UNKNOWN', '5'),
+      ).rejects.toThrow(NotFoundException);
+    });
+  });
+
+  describe('Daily check-in reminder, event edits and admin broadcasts', () => {
+    const vn = (iso: string) => new Date(`${iso}+07:00`);
+    type HttpCall = { url: string; body?: unknown };
+    let calls: HttpCall[];
+
+    const fakeResult = (data: unknown) =>
+      ({
+        telemetry: {
+          serviceName: 'test',
+          attempts: 1,
+          durationMs: 1,
+          circuitState: 'CLOSED',
+        },
+        data,
+      }) as Awaited<ReturnType<ResilientHttpService['request']>>;
+
+    beforeEach(() => {
+      jest.useFakeTimers({
+        now: vn('2026-11-29T20:00:00'),
+        doNotFake: ['nextTick', 'setImmediate'],
+      });
+      controller = new ReminderController(resilientHttp);
+      calls = [];
+      jest.spyOn(resilientHttp, 'request').mockImplementation((options) => {
+        calls.push({ url: options.url, body: options.body });
+        if (options.url.includes('/internal/users/notification-targets')) {
+          return Promise.resolve(
+            fakeResult({
+              items: [
+                { id: 1, email: 'tu.user@giftmatch.vn' },
+                { id: 5, email: 'tranghz2003@gmail.com' },
+                { id: 42, email: 'new.user@giftmatch.vn' },
+              ],
+              hasNextPage: false,
+            }),
+          );
+        }
+        if (options.url.includes('/wallet/checkin/today-status')) {
+          return Promise.resolve(fakeResult({ checkedInUserIds: [1] }));
+        }
+        return Promise.reject(new Error('service down'));
+      });
+      jest
+        .spyOn(
+          controller as unknown as {
+            dispatchEmail: () => Promise<{ success: boolean }>;
+          },
+          'dispatchEmail',
+        )
+        .mockResolvedValue({ success: true });
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+      jest.restoreAllMocks();
+    });
+
+    const checkinLogs = (userId: number) =>
+      controller
+        .listAdminNotificationLogs({ scope: 'BROADCAST', limit: 1000 })
+        .items.filter(
+          (l) => l.userId === userId && l.campaign === 'DAILY_CHECKIN',
+        );
+
+    it('should remind check-in at 21:00 VN only to users who have not checked in', async () => {
+      await controller.refreshUserDirectory(true);
+
+      await controller.runDailyCheckinReminder();
+      expect(checkinLogs(5)).toHaveLength(0);
+
+      jest.setSystemTime(vn('2026-11-29T21:00:30'));
+      await controller.runDailyCheckinReminder();
+      await controller.runDailyCheckinReminder();
+
+      // user 1 đã điểm danh → không nhắc; user 42 (chỉ có trong user-service) vẫn được nhắc
+      expect(checkinLogs(1)).toHaveLength(0);
+      const logs = checkinLogs(42);
+      expect(logs.map((l) => l.channel).sort()).toEqual([
+        'EMAIL',
+        'IN_APP',
+        'WEB_PUSH',
+      ]);
+      expect(logs[0]?.scheduledAt).toBe(
+        vn('2026-11-29T21:00:00').toISOString(),
+      );
+      expect(logs.every((l) => l.occurrenceDate === '2026-11-29')).toBe(true);
+      expect(logs[0]?.targetEmail).toBe('new.user@giftmatch.vn');
+      // Log hàng loạt không trộn vào danh sách nhắc sự kiện của Admin
+      expect(
+        controller
+          .listAdminNotificationLogs({ limit: 1000 })
+          .items.some((l) => l.campaign),
+      ).toBe(false);
+    });
+
+    it('should follow the check-in time chosen by the user', async () => {
+      controller.updateNotificationSettings(
+        { dailyCheckinRemindTime: '22:30' },
+        '5',
+      );
+      jest.setSystemTime(vn('2026-11-29T21:00:30'));
+      await controller.runDailyCheckinReminder();
+      expect(checkinLogs(5)).toHaveLength(0);
+
+      jest.setSystemTime(vn('2026-11-29T22:30:30'));
+      await controller.runDailyCheckinReminder();
+      expect(checkinLogs(5).length).toBeGreaterThan(0);
+    });
+
+    it('should not re-send after admin deletes the log', async () => {
+      jest.setSystemTime(vn('2026-11-29T21:00:30'));
+      await controller.runDailyCheckinReminder();
+      const [first] = checkinLogs(5);
+      expect(first).toBeDefined();
+      for (const log of checkinLogs(5)) {
+        controller.deleteAdminNotificationLog(String(log.id));
+      }
+      await controller.runDailyCheckinReminder();
+      expect(checkinLogs(5)).toHaveLength(0);
+    });
+
+    it('should summarize broadcast runs and paginate recipients', async () => {
+      await controller.refreshUserDirectory(true);
+      jest.setSystemTime(vn('2026-11-29T21:00:30'));
+      await controller.runDailyCheckinReminder();
+
+      const overview = controller.listBroadcastRuns();
+      expect(overview.summary.totalUsers).toBeGreaterThanOrEqual(3);
+      const keys = overview.items.map((r) => r.holidayKey);
+      expect(keys).toEqual(
+        expect.arrayContaining(['GIANG_SINH', 'TET_DUONG_LICH']),
+      );
+      const checkinRun = overview.items.find(
+        (r) => r.id === 'DAILY_CHECKIN:2026-11-29',
+      );
+      expect(checkinRun?.reachedUsers).toBe(2);
+      expect(checkinRun?.channels.IN_APP.sent).toBe(2);
+
+      const page = controller.listBroadcastRecipients(
+        'DAILY_CHECKIN:2026-11-29',
+        { page: 1, limit: 1 },
+      );
+      expect(page.total).toBe(2);
+      expect(page.items).toHaveLength(1);
+      expect(Object.keys(page.items[0]?.channels ?? {}).sort()).toEqual([
+        'EMAIL',
+        'IN_APP',
+        'WEB_PUSH',
+      ]);
+
+      const removed = controller.deleteBroadcastRun('DAILY_CHECKIN:2026-11-29');
+      expect(removed.deletedCount).toBeGreaterThan(0);
+      expect(() => controller.deleteBroadcastRun('BAD')).toThrow(
+        BadRequestException,
+      );
+    });
+
+    it('should keep past milestones silent and only accept future reminder times when editing', async () => {
+      jest.setSystemTime(vn('2026-11-29T09:00:00'));
+      const created = await controller.createEvent({
+        userId: 5,
+        recipientId: 0,
+        recipientNameSnapshot: 'Mẹ',
+        title: 'Sinh nhật mẹ',
+        eventType: 'BIRTHDAY',
+        calendarType: 'SOLAR',
+        eventDay: 1,
+        eventMonth: 12,
+        repeatYearly: true,
+        remindDaysBefore: [3, 2, 1, 0],
+        remindTime: '10:00',
+        notifyChannels: ['EMAIL'],
+      });
+
+      jest.setSystemTime(vn('2026-11-29T11:00:00'));
+      await expect(
+        controller.updateEvent(String(created.id), { remindTime: '08:00' }),
+      ).rejects.toThrow(BadRequestException);
+
+      // Giữ nguyên giờ nhắc, chỉ sửa ghi chú → hợp lệ, cấu hình không đổi
+      const updated = await controller.updateEvent(String(created.id), {
+        notes: 'Thích hoa',
+      });
+      expect(updated.remindTime).toBe('10:00');
+      expect(updated.remindDaysBefore).toEqual([3, 2, 1, 0]);
+
+      // Đổi sang giờ tương lai → hợp lệ; mốc 10:00 hôm nay (đã qua) không bị gửi bù
+      await controller.updateEvent(String(created.id), { remindTime: '12:00' });
+      jest.setSystemTime(vn('2026-11-29T11:30:00'));
+      await controller.runScheduledReminderScan();
+      const sent = controller
+        .listAdminNotificationLogs({ eventId: created.id, limit: 100 })
+        .items.filter((l) => l.sendStatus !== 'PENDING');
+      expect(sent).toHaveLength(0);
+
+      jest.setSystemTime(vn('2026-11-29T12:00:30'));
+      await controller.runScheduledReminderScan();
+      const sentAfter = controller
+        .listAdminNotificationLogs({ eventId: created.id, limit: 100 })
+        .items.filter((l) => l.sendStatus !== 'PENDING');
+      expect(sentAfter.length).toBeGreaterThan(0);
+    }, 20000);
+  });
 });

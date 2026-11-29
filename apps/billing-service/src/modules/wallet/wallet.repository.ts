@@ -602,6 +602,20 @@ export class WalletRepository {
     return { items, total, page, pageSize };
   }
 
+  /** Các userId (trong danh sách) đã điểm danh vào ngày `calendarDate` */
+  async findCheckedInUserIds(
+    manager: EntityManager,
+    userIds: number[],
+    calendarDate: string,
+  ): Promise<number[]> {
+    if (userIds.length === 0) return [];
+    const rows: Array<{ user_id: number | string }> = await manager.query(
+      'SELECT DISTINCT user_id FROM daily_checkin WHERE checkin_date = $1 AND user_id = ANY($2::int[])',
+      [calendarDate, userIds],
+    );
+    return rows.map((r) => Number(r.user_id));
+  }
+
   async hasCheckin(
     manager: EntityManager,
     userId: number,

@@ -85,6 +85,7 @@ services:
       CATALOG_SERVICE_URL: http://catalog-service:3002
       BILLING_SERVICE_URL: http://billing-service:3005
       RABBITMQ_URL: amqp://rabbitmq:5672
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -158,6 +159,8 @@ services:
       USER_SERVICE_URL: http://user-service:3001
       CATALOG_SERVICE_URL: http://catalog-service:3002
       MATCHING_SERVICE_URL: http://matching-service:3003
+      BILLING_SERVICE_URL: http://billing-service:3005
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
       HTTP_TIMEOUT_MS: 2000
       HTTP_MAX_RETRIES: 2
       SMTP_HOST: ${SMTP_HOST:-}

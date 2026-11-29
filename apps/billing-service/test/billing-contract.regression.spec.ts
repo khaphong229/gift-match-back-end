@@ -135,6 +135,7 @@ const EXPECTED_ROUTES = [
   'POST /api/v1/internal/referrals/eligible-event',
   'POST /api/v1/wallet/deduct',
   'POST /api/v1/wallet/refund',
+  'POST /api/v1/wallet/checkin/today-status',
   'POST /api/v1/wallet/events/recipient-completed',
   'GET /api/v1/admin/billing/monitoring/readiness',
   'GET /api/v1/admin/billing/monitoring/metrics',
