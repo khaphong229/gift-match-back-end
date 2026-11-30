@@ -2,32 +2,35 @@ import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { BillingAuthModule } from '../../../src/common/auth/billing-auth.module';
-import { encryptMandateSecret } from '../../../src/common/utils/mandate-crypto.util';
+import {
+  PAYOS_CLIENT,
+  PayosClient,
+} from '../../../src/modules/payos/payos.client';
 import {
   ADMIN_1,
   bearer,
   createBillingTestApp,
   createInMemoryWalletDataSource,
   DEFAULT_SIM_PLANS,
-  signTingeeWebhookRequest,
-  SimDirectDebitMandateRow,
+  signPayosPaymentWebhookRequest,
   SimPlanRow,
-  TEST_JWT_SECRET,
+  TEST_PAYOS_API_KEY,
+  TEST_PAYOS_CHECKSUM_KEY,
+  TEST_PAYOS_CLIENT_ID,
   USER_7,
   USER_SERVICE_HEADERS,
 } from '../../billing-test-app';
 import { SubscriptionModule } from '../../../src/modules/subscription/subscription.module';
+import { WalletModule } from '../../../src/modules/wallet/wallet.module';
 
 const USER_2 = { id: 2, role: { id: 2 }, sessionId: 12 };
 
 describe('Admin Subscription Plans CRUD, Pricing/Version/EffectiveAt & Snapshot Protection (M09 Prompt 33)', () => {
   let app: INestApplication;
   let dataSource: DataSource;
+  let httpSpy: jest.SpyInstance;
 
-  async function setupApp(options?: {
-    plans?: SimPlanRow[];
-    directDebitMandates?: SimDirectDebitMandateRow[];
-  }): Promise<void> {
+  async function setupApp(options?: { plans?: SimPlanRow[] }): Promise<void> {
     if (app) {
       await app.close();
     }
@@ -46,10 +49,10 @@ describe('Admin Subscription Plans CRUD, Pricing/Version/EffectiveAt & Snapshot 
           bank_name: 'Ngân hàng TMCP Quân Đội',
           short_name: 'MBBank',
           logo_url: null,
-          provider: 'TINGEE',
+          provider: 'VIETQR',
           provider_supported: true,
           verified_at: new Date('2026-11-01T00:00:00.000Z'),
-          source: 'TINGEE_F2_CERTIFIED',
+          source: 'VIETQR_DIRECTORY',
           enabled: true,
           display_order: 1,
           version: 1,
@@ -61,16 +64,38 @@ describe('Admin Subscription Plans CRUD, Pricing/Version/EffectiveAt & Snapshot 
           updated_at: new Date('2026-11-01T00:00:00.000Z'),
         },
       ],
-      options?.directDebitMandates ?? [],
+      [],
     );
 
     const testApp = await createBillingTestApp({
-      imports: [BillingAuthModule, SubscriptionModule],
+      imports: [BillingAuthModule, SubscriptionModule, WalletModule],
       dataSource,
+      env: {
+        PAYOS_CLIENT_ID: TEST_PAYOS_CLIENT_ID,
+        PAYOS_API_KEY: TEST_PAYOS_API_KEY,
+        PAYOS_CHECKSUM_KEY: TEST_PAYOS_CHECKSUM_KEY,
+      },
     });
     app = testApp.app;
 
-    jest.spyOn(testApp.http, 'request').mockResolvedValue({
+    const payosClient = app.get<PayosClient>(PAYOS_CLIENT);
+    jest.spyOn(payosClient, 'createPaymentRequest').mockImplementation((req) =>
+      Promise.resolve({
+        bin: '970422',
+        accountNumber: '0000123456789',
+        accountName: 'GIFTMATCH PAYOS',
+        amount: req.amount,
+        description: req.description,
+        orderCode: req.orderCode,
+        currency: 'VND',
+        paymentLinkId: `payos-link-${req.orderCode}`,
+        status: 'PENDING',
+        checkoutUrl: `https://pay.payos.vn/web/payos-link-${req.orderCode}`,
+        qrCode: `000201010212${req.orderCode}`,
+      }),
+    );
+
+    httpSpy = jest.spyOn(testApp.http, 'request').mockResolvedValue({
       data: { ok: true },
       telemetry: {
         serviceName: 'user-service',
@@ -416,46 +441,7 @@ describe('Admin Subscription Plans CRUD, Pricing/Version/EffectiveAt & Snapshot 
   });
 
   it('should keep historical price snapshot', async () => {
-    const encryptedTokenRef = encryptMandateSecret(
-      'tok_ref_user2_active_mandate',
-      TEST_JWT_SECRET,
-    );
-    const encryptedPhone = encryptMandateSecret('0912345678', TEST_JWT_SECRET);
-
-    await setupApp({
-      directDebitMandates: [
-        {
-          id: '00000000-0000-4000-8000-000000000202',
-          user_id: 2,
-          provider: 'TINGEE',
-          provider_request_id: 'GMDD-U2-001',
-          subscription_id: 'tingee_sub_u2_001',
-          encrypted_token_ref: encryptedTokenRef,
-          encrypted_phone: encryptedPhone,
-          masked_phone: '091***5678',
-          bank_bin: '970422',
-          bank_code: 'MB',
-          bank_name: 'Ngân hàng TMCP Quân Đội',
-          masked_account: '******1234',
-          account_holder_name: 'NGUYEN VAN B',
-          return_url: 'https://giftmatch.vn/billing/return',
-          authorization_url: null,
-          status: 'ACTIVE',
-          activation_source: 'SIGNED_REGISTER_WEBHOOK',
-          requires_account_confirmation_per_charge: true,
-          charge_confirmation_state: 'AWAITING_ACCOUNT_CONFIRMATION',
-          requires_reconciliation: false,
-          last_reconciliation_error: null,
-          activated_at: new Date('2026-11-01T00:00:00.000Z'),
-          revoked_at: null,
-          revoke_reason: null,
-          expires_at: null,
-          audit_metadata: null,
-          created_at: new Date('2026-11-01T00:00:00.000Z'),
-          updated_at: new Date('2026-11-01T00:00:00.000Z'),
-        },
-      ],
-    });
+    await setupApp();
 
     const server = app.getHttpServer();
 
@@ -466,38 +452,40 @@ describe('Admin Subscription Plans CRUD, Pricing/Version/EffectiveAt & Snapshot 
       .send({
         planCode: 'PRO_YEARLY',
         paymentMethod: 'BANK_TRANSFER',
-        provider: 'TINGEE',
+        provider: 'PAYOS',
       })
       .expect(201);
 
-    expect(pendingCheckout.body.amount).toBe(399000);
+    expect(pendingCheckout.body.originalAmount).toBe(399000);
+    expect(pendingCheckout.body.vatRate).toBe(0.1);
+    expect(pendingCheckout.body.vatAmount).toBe(39900);
+    expect(pendingCheckout.body.amount).toBe(438900);
     expect(pendingCheckout.body.planSnapshot.price).toBe(399000);
     expect(pendingCheckout.body.planSnapshot.version).toBe(1);
 
-    // 2. User 2 creates and pays a checkout order for PRO_YEARLY at initial price 399,000 VND
+    // 2. User 2 creates and pays a checkout order for PRO_YEARLY at initial price 399,000 VND + 10% VAT = 438,900 VND
     const paidCheckout = await request(server)
       .post('/api/v1/subscriptions/checkout')
       .set('Authorization', bearer(USER_2))
       .send({
         planCode: 'PRO_YEARLY',
         paymentMethod: 'BANK_TRANSFER',
-        provider: 'TINGEE',
+        provider: 'PAYOS',
       })
       .expect(201);
 
-    const signedPaid = signTingeeWebhookRequest(
-      {
-        orderCode: String(paidCheckout.body.orderCode),
-        amountPaid: 399000,
-        currency: 'VND',
-        providerTxId: 'FT-USER2-INITIAL-399K',
-        paymentStatus: 'SUCCESS',
-        code: '00',
-      },
-      { eventId: 'evt-8801' },
-    );
+    const signedPaid = signPayosPaymentWebhookRequest({
+      orderCode: Number(paidCheckout.body.payosOrderCode),
+      amount: 438900,
+      description: `GIFTMATCH ${String(paidCheckout.body.orderCode)}`,
+      reference: 'FT-USER2-INITIAL-399K',
+      transactionDateTime: '2026-11-27 10:00:00',
+      currency: 'VND',
+      code: '00',
+      desc: 'success',
+    });
     await request(server)
-      .post('/api/v1/payments/webhook')
+      .post('/api/v1/payments/payos/webhook')
       .set(signedPaid.headers)
       .send(signedPaid.rawBody)
       .expect(200);
@@ -542,24 +530,24 @@ describe('Admin Subscription Plans CRUD, Pricing/Version/EffectiveAt & Snapshot 
       },
     });
 
-    // 5. User 7's in-flight PENDING checkout order STILL keeps historical snapshot (399,000 VND, version 1, maxRecipients 100)
+    // 5. User 7's in-flight PENDING checkout order STILL keeps historical snapshot (399,000 VND + 10% VAT = 438,900 VND, version 1, maxRecipients 100)
     const order7Detail = await request(server)
       .get(`/api/v1/subscriptions/checkout/${pendingCheckout.body.orderCode}`)
       .set('Authorization', bearer(USER_7))
       .query({ reconcile: 'false' })
       .expect(200);
 
-    expect(order7Detail.body.amount).toBe(399000);
+    expect(order7Detail.body.amount).toBe(438900);
     expect(order7Detail.body.planSnapshot).toMatchObject({
       planCode: 'PRO_YEARLY',
       planName: 'Gói GiftMatch VIP Pro (Năm)',
       price: 399000,
-      amount: 399000,
+      amount: 438900,
       version: 1,
       maxRecipients: 100,
     });
 
-    // 6. User 2's paid subscription & receipt STILL keep historical snapshot (399,000 VND, maxRecipients 100)
+    // 6. User 2's paid subscription & receipt STILL keep historical snapshot (399,000 VND + 10% VAT = 438,900 VND, maxRecipients 100)
     const user2Me = await request(server)
       .get('/api/v1/subscriptions/me')
       .set('Authorization', bearer(USER_2))
@@ -586,8 +574,8 @@ describe('Admin Subscription Plans CRUD, Pricing/Version/EffectiveAt & Snapshot 
       .get(`/api/v1/payments/${paidCheckout.body.orderCode}/receipt`)
       .set('Authorization', bearer(USER_2))
       .expect(200);
-    expect(user2Receipt.body.amount).toBe(399000);
-    expect(user2Receipt.body.amountPaid).toBe(399000);
+    expect(user2Receipt.body.amount).toBe(438900);
+    expect(user2Receipt.body.amountPaid).toBe(438900);
     expect(user2Receipt.body.planSnapshot).toMatchObject({
       planCode: 'PRO_YEARLY',
       planName: 'Gói GiftMatch VIP Pro (Năm)',
@@ -606,13 +594,12 @@ describe('Admin Subscription Plans CRUD, Pricing/Version/EffectiveAt & Snapshot 
       priceChangedSinceSnapshot: true,
     });
 
-    // 7. Auto-renew protection: when User 2's subscription reaches next_billing_at,
-    //    auto-renew MUST NOT silently charge the unconsented new price (599,000 VND > 399,000 VND)!
+    // 7. When User 2's subscription expires without manual QR renewal, expire-downgrade moves User 2 back to FREE (no silent auto-charge)
     const futureDueIso = new Date(
       Date.now() + 370 * 24 * 60 * 60 * 1000,
     ).toISOString();
-    const renewRes = await request(server)
-      .post('/api/v1/internal/subscriptions/renew')
+    const expireRes = await request(server)
+      .post('/api/v1/internal/subscriptions/expire-downgrade')
       .set(USER_SERVICE_HEADERS)
       .send({
         userId: 2,
@@ -620,14 +607,170 @@ describe('Admin Subscription Plans CRUD, Pricing/Version/EffectiveAt & Snapshot 
       })
       .expect(200);
 
-    expect(renewRes.body.renewedCount).toBe(0);
-    expect(renewRes.body.skippedCount).toBe(1);
-    expect(renewRes.body.items[0]).toMatchObject({
+    expect(expireRes.body.downgradedCount).toBe(1);
+    expect(expireRes.body.items[0]).toMatchObject({
       userId: 2,
-      planCode: 'PRO_YEARLY',
-      outcome: 'SKIPPED_PRICE_INCREASE_RECONSENT_REQUIRED',
-      reasonCode:
-        'PLAN_PRICE_INCREASED_FROM_399000_TO_599000_WITHOUT_RECONSENT',
+      previousPlanCode: 'PRO_YEARLY',
+      newTier: 'FREE',
+      outcome: 'DOWNGRADED_TO_FREE',
     });
+  });
+
+  it('should allow editing FREE plan name, description, billingCycleDays and benefits and sync quota to SVC-1', async () => {
+    const server = app.getHttpServer();
+    httpSpy.mockClear();
+
+    const patchFree = await request(server)
+      .patch('/api/v1/admin/subscription-plans/1')
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        expectedVersion: 1,
+        tier: 'FREE',
+        name: 'Gói Miễn Phí Khởi Đầu',
+        description: 'Tối đa 5 hồ sơ người nhận & 2 lượt quay miễn phí/ngày',
+        priceVnd: 0,
+        billingCycle: 'MONTHLY',
+        billingCycleDays: 45,
+        trialDays: 0,
+        isActive: true,
+        benefits: {
+          maxRecipients: 5,
+          dailyFreeSpins: 2,
+          bonusCoins: 50,
+        },
+        reason: 'Mở rộng quyền lợi gói FREE mặc định',
+      })
+      .expect(200);
+
+    expect(patchFree.body).toMatchObject({
+      id: 1,
+      code: 'FREE',
+      tier: 'FREE',
+      name: 'Gói Miễn Phí Khởi Đầu',
+      description: 'Tối đa 5 hồ sơ người nhận & 2 lượt quay miễn phí/ngày',
+      priceVnd: 0,
+      billingCycle: null,
+      billingCycleDays: 45,
+      periodDays: 45,
+      trialDays: 0,
+      isActive: true,
+      version: 2,
+      benefits: {
+        maxRecipients: 5,
+        dailyFreeSpins: 2,
+        bonusCoins: 50,
+      },
+      svc1TierMapping: {
+        planCode: 'FREE',
+        svc1Tier: 'FREE',
+        maxRecipientsQuota: 5,
+      },
+    });
+
+    expect(httpSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        serviceName: 'user-service',
+        method: 'PATCH',
+        body: {
+          tier: 'FREE',
+          maxRecipientsQuota: 5,
+          isDefaultFreePlan: true,
+        },
+      }),
+    );
+
+    const meRes = await request(server)
+      .get('/api/v1/subscriptions/me')
+      .set('Authorization', bearer(USER_7))
+      .expect(200);
+
+    expect(meRes.body).toMatchObject({
+      planCode: 'FREE',
+      planName: 'Gói Miễn Phí Khởi Đầu',
+      tier: 'FREE',
+      period: {
+        billingCycleDays: 45,
+      },
+      entitlement: {
+        tier: 'FREE',
+        planCode: 'FREE',
+        planName: 'Gói Miễn Phí Khởi Đầu',
+        maxRecipients: 5,
+        dailyFreeSpins: 2,
+        bonusCoins: 50,
+      },
+    });
+
+    // User 7 mới hoàn toàn mở ví lần đầu -> tự động nhận 50 Coin WELCOME_FREE_BONUS (1 lần duy nhất)
+    const u7Wallet = await request(server)
+      .get('/api/v1/wallet')
+      .set('Authorization', bearer(USER_7))
+      .expect(200);
+    expect(u7Wallet.body).toMatchObject({
+      userId: USER_7.id,
+      coinBalance: 50,
+      availableCoin: 50,
+    });
+    expect(u7Wallet.body.ledgers).toEqual([
+      expect.objectContaining({
+        reasonCode: 'WELCOME_FREE_BONUS',
+        amount: 50,
+        balanceAfter: 50,
+      }),
+    ]);
+
+    // User 2 mua gói PRO_YEARLY (bonusCoins = 1000) qua QR payOS -> tự động cộng 1000 Coin SUBSCRIPTION_BONUS ngay khi thanh toán thành công (idempotent khi replay webhook)
+    const checkoutPro = await request(server)
+      .post('/api/v1/subscriptions/checkout')
+      .set('Authorization', bearer(USER_2))
+      .send({
+        planCode: 'PRO_YEARLY',
+        paymentMethod: 'BANK_TRANSFER',
+        provider: 'PAYOS',
+      })
+      .expect(201);
+
+    const signedProPaid = signPayosPaymentWebhookRequest({
+      orderCode: Number(checkoutPro.body.payosOrderCode),
+      amount: 438900,
+      description: `GIFTMATCH ${String(checkoutPro.body.orderCode)}`,
+      reference: 'FT-PRO-BONUS-1000',
+      transactionDateTime: '2026-11-27 10:15:00',
+      currency: 'VND',
+      code: '00',
+      desc: 'success',
+    });
+
+    await request(server)
+      .post('/api/v1/payments/payos/webhook')
+      .set(signedProPaid.headers)
+      .send(signedProPaid.rawBody)
+      .expect(200);
+
+    // Replay cùng webhook không được cộng trùng xu lần 2
+    await request(server)
+      .post('/api/v1/payments/payos/webhook')
+      .set(signedProPaid.headers)
+      .send(signedProPaid.rawBody)
+      .expect(200);
+
+    const u2Wallet = await request(server)
+      .get('/api/v1/wallet')
+      .set('Authorization', bearer(USER_2))
+      .expect(200);
+    // USER_2 có sẵn 300 Coin seed mặc định + 1000 Coin SUBSCRIPTION_BONUS = 1300 Coin
+    expect(u2Wallet.body).toMatchObject({
+      userId: USER_2.id,
+      coinBalance: 1300,
+      availableCoin: 1300,
+    });
+    expect(u2Wallet.body.ledgers).toEqual([
+      expect.objectContaining({
+        reasonCode: 'SUBSCRIPTION_BONUS',
+        amount: 1000,
+        balanceAfter: 1300,
+        idempotencyKey: `sub-bonus:${String(checkoutPro.body.orderCode)}`,
+      }),
+    ]);
   });
 });

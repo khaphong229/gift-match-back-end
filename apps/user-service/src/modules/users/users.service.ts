@@ -129,6 +129,7 @@ export class UsersService {
       gender: createUserDto.gender,
       otpCode: createUserDto.otpCode,
       otpExpiresAt: createUserDto.otpExpiresAt,
+      referredByCode: createUserDto.referredByCode ?? null,
     });
 
     return this.usersRepository.save(entity);
@@ -324,6 +325,33 @@ export class UsersService {
     }
 
     return this.usersRepository.save(entity);
+  }
+
+  async updateSubscriptionTier(
+    id: UserEntity['id'],
+    tier: 'FREE' | 'PLUS' | 'PRO',
+    maxRecipientsQuota: number,
+  ): Promise<void> {
+    const normalizedId = Number(id);
+    if (!Number.isInteger(normalizedId) || normalizedId <= 0) {
+      return;
+    }
+    const normalizedQuota = Math.max(1, Math.trunc(maxRecipientsQuota));
+    await this.usersRepository.update(
+      { id: normalizedId },
+      {
+        subscriptionTier: tier,
+        maxRecipientsQuota: normalizedQuota,
+      },
+    );
+  }
+
+  async updateDefaultFreeQuota(maxRecipientsQuota: number): Promise<void> {
+    const normalizedQuota = Math.max(1, Math.trunc(maxRecipientsQuota));
+    await this.usersRepository.update(
+      { subscriptionTier: 'FREE' },
+      { maxRecipientsQuota: normalizedQuota },
+    );
   }
 
   async remove(id: UserEntity['id']): Promise<void> {

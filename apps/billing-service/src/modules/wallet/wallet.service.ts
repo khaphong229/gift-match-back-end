@@ -1,4 +1,10 @@
-import { createHash, createHmac, randomInt, randomUUID } from 'node:crypto';
+import {
+  createHash,
+  createHmac,
+  randomBytes,
+  randomInt,
+  randomUUID,
+} from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
@@ -14,7 +20,11 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
-import { getServiceUrl, ResilientHttpService } from '@app/common';
+import {
+  getServiceUrl,
+  markPassthroughHttpException,
+  ResilientHttpService,
+} from '@app/common';
 import {
   redactAdminSensitiveData,
   redactAdminText,
@@ -36,11 +46,17 @@ import {
 } from '../../common/utils/transfer-content.util';
 import { BillingConfig } from '../../config/billing-config.type';
 import { DurableInboxService } from '../integration/durable-inbox.service';
-import { TingeePayoutAdapter } from '../payments/adapters/tingee-payout.adapter';
+import { PayosPayoutAdapter } from '../payments/adapters/payos-payout.adapter';
+import { PayosError } from '../payos/payos.errors';
 import {
-  buildCheckinRewardSchedule,
+  BankAccountVerificationService,
+  normalizeBankHolderNameForComparison,
+} from './bank-account-verification.service';
+import {
   CheckinRewardPolicy,
+  CheckinRewardScheduleItem,
   computeCheckinReward,
+  computeCheckinScheduleWindow,
   computeEffectiveCheckinStreak,
   computeNextCheckinStreak,
   DEFAULT_CHECKIN_REWARD_POLICY,
@@ -71,16 +87,23 @@ import {
   AdminLuckySpinConfigVersionDto,
   AdminLuckySpinDailyStatsItemDto,
   AdminLuckySpinRewardListResponseDto,
+  AdminLuckySpinRewardMutationResponseDto,
   AdminLuckySpinRewardSlotDto,
   AdminLuckySpinRewardType,
   AdminLuckySpinRewardTypeBreakdownDto,
   AdminLuckySpinSlotBreakdownDto,
   AdminLuckySpinStatisticsResponseDto,
   CreateAdminLuckySpinRewardDto,
+  CreateAdminLuckySpinWheelDto,
+  DeleteAdminLuckySpinRewardQueryDto,
   DeleteAdminLuckySpinRewardResponseDto,
+  DeleteAdminLuckySpinWheelResponseDto,
   GetAdminLuckySpinConfigQueryDto,
   GetAdminLuckySpinRewardsQueryDto,
   GetAdminLuckySpinStatisticsQueryDto,
+  MAX_LUCKY_SPIN_DRAFT_WHEELS,
+  MAX_LUCKY_SPIN_TOTAL_PROBABILITY_PCT,
+  MAX_LUCKY_SPIN_WHEEL_SLOTS,
   PublishAdminLuckySpinDto,
   PublishAdminLuckySpinResponseDto,
   PutAdminLuckySpinConfigDto,
@@ -134,13 +157,18 @@ import {
 } from './dto/admin-coin-governance.dto';
 import {
   BankAccountStatus,
+  BankAccountVerificationReasonCode,
   BankAccountVerificationStatus,
   CreateUserBankAccountDto,
   DeleteUserBankAccountBodyDto,
   DeleteUserBankAccountResponseDto,
   ListUserBankAccountsQueryDto,
+  LookupUserBankAccountDto,
+  LookupUserBankAccountResponseDto,
   UserBankAccountItemDto,
   UserBankAccountListResponseDto,
+  VerifyUserBankAccountBodyDto,
+  VerifyUserBankAccountResponseDto,
   WalletSupportedBankItemDto,
   WalletSupportedBankListResponseDto,
   WithdrawalBankRecipientSnapshot,
@@ -159,8 +187,8 @@ import {
   ListWithdrawalsQueryDto,
   PayoutReconciliationRunResult,
   RunWithdrawalAutoRejectJobDto,
-  TingeePayoutWebhookDto,
-  TingeePayoutWebhookResponseDto,
+  PayosPayoutWebhookDto,
+  PayosPayoutWebhookResponseDto,
   WITHDRAWAL_STATUSES,
   WithdrawalAutoRejectAlertDto,
   WithdrawalAutoRejectJobResponseDto,
@@ -183,10 +211,12 @@ import {
   AdminVoucherDetailDto,
   AdminVoucherItemDto,
   AdminVoucherListResponseDto,
+  AdminVoucherPoolCodeItemDto,
   AdminVoucherRedemptionItemDto,
   AdminVoucherRedemptionListResponseDto,
   PublicVoucherItemDto,
   PublicVoucherListResponseDto,
+  USER_VOUCHER_CHANNELS,
   USER_VOUCHER_STATUSES,
   UserGetVoucherDetailQueryDto,
   UserListMyVouchersQueryDto,
@@ -195,10 +225,15 @@ import {
   UserOwnedVoucherItemDto,
   UserRedeemVoucherDto,
   UserRedeemVoucherResponseDto,
+  UserVoucherChannel,
   UserVoucherStatus,
+  VOUCHER_CODE_MODES,
+  VOUCHER_POOL_CODE_STATUSES,
   VOUCHER_REDEMPTION_STATUSES,
   VOUCHER_SOURCE_TYPES,
   VOUCHER_STATUSES,
+  VoucherCodeMode,
+  VoucherPoolCodeStatus,
   VoucherRedemptionStatus,
   VoucherSourceType,
   VoucherStatus,
@@ -218,6 +253,7 @@ import {
   StartVideoViewSessionDto,
   StartVideoViewSessionResponseDto,
   UpdateRewardVideoDto,
+  UploadRewardThumbnailResponseDto,
   UploadRewardVideoResponseDto,
   validateSafeMediaUrl,
   VideoFeedItemDto,
@@ -231,6 +267,7 @@ import {
 } from './dto/reward-video.dto';
 import {
   CloudinaryVideoService,
+  LocalMediaAssetDescriptor,
   UploadedMultipartVideoFile,
 } from './cloudinary/cloudinary-video.service';
 import {
@@ -260,6 +297,7 @@ import {
   UserBankAccountRow,
   UserVoucherRow,
   VideoRewardSettingsRow,
+  VoucherCodeRow,
   VoucherRedemptionRow,
   VoucherRow,
   WalletRepository,
@@ -291,6 +329,12 @@ export interface CheckinResult {
   userId: number;
   coinsEarned: number;
   currentStreak: number;
+  nextStreakDay: number;
+  nextRewardCoins: number;
+  wasReset: boolean;
+  windowStartDay: number;
+  windowEndDay: number;
+  schedule: CheckinRewardScheduleItem[];
   coinBalance: number;
   ledger: LegacyLedgerView;
 }
@@ -400,12 +444,16 @@ const FORBIDDEN_VIDEO_REWARD_CLIENT_FIELDS = [
   'video_version',
 ] as const;
 
+/** Số lượt nhận xu miễn phí mỗi ngày mặc định khi Admin chưa cấu hình `maxViewsPerDay`. */
+const DEFAULT_VIDEO_REWARD_MAX_VIEWS_PER_DAY = 5;
+
 interface EffectiveVideoRewardPolicy {
   version: number;
   enabled: boolean;
   coinPerView: number;
   minWatchSeconds: number;
   maxCoinPerDay: number;
+  maxViewsPerDay: number;
   repeatRewardAllowed: boolean;
 }
 
@@ -427,9 +475,16 @@ const FORBIDDEN_PRODUCT_VIEW_CLIENT_FIELDS = [
   'view_date',
 ] as const;
 
+/** Cấu hình mặc định 5 lượt lướt quà nhận xu lũy tiến mỗi ngày (+10 xu & +10 giây mỗi lượt). */
+const DEFAULT_PRODUCT_VIEW_DAILY_CAP = 5;
+const DEFAULT_PRODUCT_VIEW_BASE_COIN = 10;
+const DEFAULT_PRODUCT_VIEW_COIN_STEP = 10;
+const DEFAULT_PRODUCT_VIEW_BASE_SECONDS = 30;
+const DEFAULT_PRODUCT_VIEW_SECONDS_STEP = 10;
+
 interface ResolvedProductViewConfig {
-  minDurationSeconds: number;
-  rewardCoin: number;
+  explicitMinDurationSeconds: number | null;
+  explicitRewardCoin: number | null;
   dailyRewardCap: number;
   sessionTtlSeconds: number;
   verifyCatalogProduct: boolean;
@@ -460,6 +515,7 @@ interface ResolvedLuckySpinSlot {
   voucherId: string | null;
   voucherCampaignCode: string | null;
   probabilityWeight: number;
+  normalizedProbabilityPct: number;
   scaledBasisPoints: number;
 }
 
@@ -565,9 +621,11 @@ export class WalletService {
     @Optional()
     private readonly durableInbox?: DurableInboxService,
     @Optional()
-    private readonly tingeePayoutAdapter?: TingeePayoutAdapter,
+    private readonly payosPayoutAdapter?: PayosPayoutAdapter,
     @Optional()
     private readonly cloudinaryVideoService?: CloudinaryVideoService,
+    @Optional()
+    private readonly bankAccountVerificationService?: BankAccountVerificationService,
   ) {}
 
   private async inTransaction<T>(
@@ -594,9 +652,20 @@ export class WalletService {
   }
 
   async getWallet(userId: number, now: Date = new Date()): Promise<WalletView> {
-    const manager = this.dataSource.manager;
+    let manager = this.dataSource.manager;
     const today = toCalendarDate(now);
-    const wallet = await this.walletRepository.findWallet(manager, userId);
+    let wallet = await this.walletRepository.findWallet(manager, userId);
+    if (!wallet) {
+      const freeBonusCoins =
+        await this.walletRepository.findFreePlanBonusCoins(manager);
+      if (freeBonusCoins > 0) {
+        await this.inTransaction(async (txManager) => {
+          await this.coinLedger.lockWallet(txManager, userId);
+        });
+        manager = this.dataSource.manager;
+        wallet = await this.walletRepository.findWallet(manager, userId);
+      }
+    }
     const ledgers = wallet
       ? await this.walletRepository.recentLedgers(manager, userId)
       : [];
@@ -721,6 +790,12 @@ export class WalletService {
       };
     });
 
+    const scheduleWindow = computeCheckinScheduleWindow(policy, {
+      currentStreak,
+      nextStreakDay,
+      todayCheckedIn,
+    });
+
     return {
       userId,
       today,
@@ -735,9 +810,13 @@ export class WalletService {
       rewardPolicy: {
         version: policy.version,
         baseCoins: policy.baseCoins,
+        tierDays: policy.tierDays,
+        tierStepCoins: policy.tierStepCoins,
         milestoneStreakDays: policy.milestoneStreakDays,
         milestoneCoins: policy.milestoneCoins,
-        schedule: buildCheckinRewardSchedule(policy),
+        windowStartDay: scheduleWindow.windowStartDay,
+        windowEndDay: scheduleWindow.windowEndDay,
+        schedule: scheduleWindow.schedule,
       },
       month,
       checkedInDates,
@@ -776,7 +855,7 @@ export class WalletService {
         );
       }
 
-      const { nextStreak: currentStreak } = computeNextCheckinStreak(
+      const { nextStreak: currentStreak, wasReset } = computeNextCheckinStreak(
         wallet.lastCheckinDate,
         wallet.currentStreak,
         today,
@@ -823,10 +902,30 @@ export class WalletService {
         [userId, currentStreak, today],
       );
 
+      const nextStreakDay = currentStreak + 1;
+      const nextRewardCoins = computeCheckinReward(
+        nextStreakDay,
+        checkinGovernance.policy,
+      );
+      const scheduleWindow = computeCheckinScheduleWindow(
+        checkinGovernance.policy,
+        {
+          currentStreak,
+          nextStreakDay,
+          todayCheckedIn: true,
+        },
+      );
+
       return {
         userId,
         coinsEarned: earned,
         currentStreak,
+        nextStreakDay,
+        nextRewardCoins,
+        wasReset,
+        windowStartDay: scheduleWindow.windowStartDay,
+        windowEndDay: scheduleWindow.windowEndDay,
+        schedule: scheduleWindow.schedule,
         coinBalance: result.balanceAfter,
         ledger: toLegacyLedger(result),
       };
@@ -834,6 +933,16 @@ export class WalletService {
   }
 
   async deductCoins(dto: WalletDeductDto): Promise<DeductResult> {
+    if (
+      typeof dto.reasonCode === 'string' &&
+      dto.reasonCode.trim().toUpperCase().includes('VIDEO')
+    ) {
+      throw new ForbiddenException({
+        errorCode: 'PAID_VIDEO_WATCH_FORBIDDEN',
+        message:
+          'Xem video hoàn toàn miễn phí — người dùng không được phép dùng Gift Coin để xem video hoặc mua thêm lượt nhận xu video.',
+      });
+    }
     const command = {
       userId: dto.userId,
       amount: -dto.amount,
@@ -1154,6 +1263,14 @@ export class WalletService {
         }
       }
 
+      if (mode !== 'FREE') {
+        throw new ForbiddenException({
+          errorCode: 'PAID_SPIN_POLICY_NOT_ENABLED',
+          message:
+            'Vòng quay may mắn chỉ cho phép quay bằng lượt miễn phí theo gói đăng ký; không cho phép dùng xu để quay.',
+        });
+      }
+
       const resolved = await this.resolvePublishedLuckySpinConfig(manager);
       const quota = await this.walletRepository.getLuckySpinDailyQuotaStats(
         manager,
@@ -1163,43 +1280,21 @@ export class WalletService {
       const totalFreeSpinsToday =
         quota.baseDailyFreeSpins + quota.extraFreeSpinsWonToday;
 
-      if (mode === 'FREE') {
-        if (!resolved.freeSpinEnabled) {
-          throw new ForbiddenException({
-            errorCode: 'FREE_SPIN_DISABLED',
-            message: 'Chế độ quay miễn phí hiện đang tạm khóa.',
-          });
-        }
-        if (quota.usedFreeSpinsToday >= totalFreeSpinsToday) {
-          throw new ForbiddenException({
-            errorCode: 'DAILY_FREE_SPIN_QUOTA_EXCEEDED',
-            message:
-              'Bạn đã sử dụng hết lượt quay Vòng quay may mắn miễn phí trong ngày hôm nay.',
-            dailyFreeSpinsTotal: totalFreeSpinsToday,
-            usedFreeSpinsToday: quota.usedFreeSpinsToday,
-            remainingFreeSpinsToday: 0,
-          });
-        }
-      } else {
-        if (!resolved.paidSpinEnabled) {
-          throw new ForbiddenException({
-            errorCode: 'PAID_SPIN_POLICY_NOT_ENABLED',
-            message:
-              'Chính sách quay Vòng quay may mắn trả phí bằng Gift Coin hiện chưa được bật.',
-          });
-        }
-        if (
-          resolved.dailyPaidSpinLimit > 0 &&
-          quota.usedPaidSpinsToday >= resolved.dailyPaidSpinLimit
-        ) {
-          throw new ForbiddenException({
-            errorCode: 'DAILY_PAID_SPIN_LIMIT_EXCEEDED',
-            message:
-              'Bạn đã đạt giới hạn số lượt quay trả phí tối đa trong ngày hôm nay.',
-            dailyPaidSpinLimit: resolved.dailyPaidSpinLimit,
-            usedPaidSpinsToday: quota.usedPaidSpinsToday,
-          });
-        }
+      if (!resolved.freeSpinEnabled) {
+        throw new ForbiddenException({
+          errorCode: 'FREE_SPIN_DISABLED',
+          message: 'Chế độ quay miễn phí hiện đang tạm khóa.',
+        });
+      }
+      if (quota.usedFreeSpinsToday >= totalFreeSpinsToday) {
+        throw new ForbiddenException({
+          errorCode: 'DAILY_FREE_SPIN_QUOTA_EXCEEDED',
+          message:
+            'Bạn đã sử dụng hết lượt quay Vòng quay may mắn miễn phí trong ngày hôm nay.',
+          dailyFreeSpinsTotal: totalFreeSpinsToday,
+          usedFreeSpinsToday: quota.usedFreeSpinsToday,
+          remainingFreeSpinsToday: 0,
+        });
       }
 
       const winningSlot = this.pickWeightedSlot(resolved.slots);
@@ -1233,21 +1328,8 @@ export class WalletService {
         normalizedIdempotencyKey ??
         `spin:${dto.userId}:${today}:${mode}:${randomUUID()}`;
 
-      let paidCostCoin = 0;
-      let debitLedgerId: string | null = null;
-      if (mode === 'PAID') {
-        paidCostCoin = resolved.paidSpinCostCoin;
-        const debitLedger = await this.coinLedger.applyCoinChange(manager, {
-          userId: dto.userId,
-          amount: -paidCostCoin,
-          reasonCode: REASON_LUCKY_SPIN_PAID_COST,
-          refType: 'LUCKY_SPIN',
-          refId: `cfg-v${resolved.configVersion}`,
-          idempotencyKey: `${spinOperationKey}:debit`,
-          description: `Trừ phí lượt quay Vòng quay may mắn (PAID v${resolved.configVersion})`,
-        });
-        debitLedgerId = String(debitLedger.ledgerId);
-      }
+      const paidCostCoin = 0;
+      const debitLedgerId: string | null = null;
 
       let coinsWon = 0;
       let extraSpinsWon = 0;
@@ -1322,10 +1404,7 @@ export class WalletService {
       };
 
       const updatedTotalFreeSpins = totalFreeSpinsToday + extraSpinsWon;
-      const updatedUsedFreeSpins =
-        mode === 'FREE'
-          ? quota.usedFreeSpinsToday + 1
-          : quota.usedFreeSpinsToday;
+      const updatedUsedFreeSpins = quota.usedFreeSpinsToday + 1;
       const updatedRemainingFreeSpins = Math.max(
         0,
         updatedTotalFreeSpins - updatedUsedFreeSpins,
@@ -1441,6 +1520,20 @@ export class WalletService {
       manager,
       now,
     );
+    if (!configRow) {
+      const allConfigsIncludingDeleted =
+        await this.walletRepository.findAllLuckySpinConfigs(
+          manager,
+          false,
+          true,
+        );
+      if (allConfigsIncludingDeleted.length > 0) {
+        throw new UnprocessableEntityException({
+          errorCode: 'LUCKY_SPIN_CONFIG_INVALID_WEIGHTS',
+          message: 'Hiện chưa có vòng quay may mắn nào đang xuất bản.',
+        });
+      }
+    }
     const configVersion = Number(configRow?.version ?? 1);
     const rewardRows = await this.walletRepository.findActiveLuckySpinRewards(
       manager,
@@ -1524,6 +1617,7 @@ export class WalletService {
         voucherId: row.voucher_id ?? null,
         voucherCampaignCode: row.voucher_campaign_code ?? null,
         probabilityWeight: weight,
+        normalizedProbabilityPct: 0,
         scaledBasisPoints,
       });
     }
@@ -1534,6 +1628,13 @@ export class WalletService {
         message:
           'Không có ô phần thưởng nào đang kích hoạt trên Vòng quay may mắn.',
       });
+    }
+
+    const publicBasisPoints = this.computeNormalizedBasisPoints(
+      slots.map((s) => s.probabilityWeight),
+    );
+    for (let idx = 0; idx < slots.length; idx += 1) {
+      slots[idx].normalizedProbabilityPct = publicBasisPoints[idx] / 100;
     }
 
     const coinSettingsOverride =
@@ -1560,33 +1661,10 @@ export class WalletService {
       useCoinSettingsOverride && coinSettingsOverride
         ? Boolean(coinSettingsOverride.lucky_spin_free_enabled)
         : (configRow?.free_spin_enabled ?? true);
-    const paidSpinEnabled =
-      useCoinSettingsOverride && coinSettingsOverride
-        ? Boolean(coinSettingsOverride.lucky_spin_paid_enabled)
-        : Boolean(configRow?.paid_spin_enabled ?? false) ||
-          process.env.BILLING_PAID_LUCKY_SPIN_ENABLED === 'true';
-    const paidSpinCostCoin = Math.max(
-      1,
-      Number(
-        (useCoinSettingsOverride
-          ? coinSettingsOverride?.lucky_spin_paid_cost_coin
-          : undefined) ??
-          configRow?.paid_spin_cost_coin ??
-          process.env.BILLING_PAID_LUCKY_SPIN_COST_COIN ??
-          20,
-      ),
-    );
-    const dailyPaidSpinLimit = Math.max(
-      0,
-      Number(
-        (useCoinSettingsOverride
-          ? coinSettingsOverride?.lucky_spin_daily_paid_limit
-          : undefined) ??
-          configRow?.daily_paid_spin_limit ??
-          process.env.BILLING_DAILY_PAID_SPIN_LIMIT ??
-          10,
-      ),
-    );
+    // Nghiêm cấm quay bằng xu: chỉ cho phép quay bằng lượt miễn phí theo Gói đăng ký
+    const paidSpinEnabled = false;
+    const paidSpinCostCoin = 20;
+    const dailyPaidSpinLimit = 0;
     const weightsExposed =
       Boolean(configRow?.expose_weights_publicly ?? false) ||
       process.env.BILLING_LUCKY_SPIN_EXPOSE_WEIGHTS === 'true';
@@ -1618,6 +1696,7 @@ export class WalletService {
     };
     if (weightsExposed) {
       dto.probabilityWeight = slot.probabilityWeight;
+      dto.normalizedProbabilityPct = slot.normalizedProbabilityPct;
     }
     return dto;
   }
@@ -1752,8 +1831,9 @@ export class WalletService {
         startedAt: now,
       });
 
+      const tier = this.resolveProductViewTier(cfg, quota.rewardedTodayCount);
       const expiresAt = new Date(
-        now.getTime() + cfg.sessionTtlSeconds * 1000,
+        now.getTime() + tier.sessionTtlSeconds * 1000,
       ).toISOString();
 
       return {
@@ -1763,8 +1843,8 @@ export class WalletService {
         viewDate,
         startedAt: now.toISOString(),
         expiresAt,
-        minDurationSeconds: cfg.minDurationSeconds,
-        rewardCoin: cfg.rewardCoin,
+        minDurationSeconds: tier.minDurationSeconds,
+        rewardCoin: tier.rewardCoin,
         dailyRewardCap: cfg.dailyRewardCap,
         rewardedTodayCount: quota.rewardedTodayCount,
         remainingDailyRewards: Math.max(
@@ -1855,20 +1935,10 @@ export class WalletService {
       const productId = Number(session.product_id);
       const viewDate = session.view_date;
 
-      const ledgerCommand = {
-        userId,
-        amount: cfg.rewardCoin,
-        reasonCode: REASON_PRODUCT_VIEW_REWARD,
-        refType: 'PRODUCT_VIEW_SESSION',
-        refId: session.id,
-        idempotencyKey: canonicalLedgerKey,
-        description: `Thưởng xem sản phẩm #${productId}`,
-      };
-
       if (session.is_rewarded) {
-        const replayLedger = await this.coinLedger.findReplay(
+        const replayLedger = await this.coinLedger.findByIdempotencyKey(
           manager,
-          ledgerCommand,
+          canonicalLedgerKey,
         );
         const quota = await this.walletRepository.getProductViewDailyQuotaStats(
           manager,
@@ -1895,7 +1965,7 @@ export class WalletService {
           startedAt: startedAt.toISOString(),
           completedAt: completedAt.toISOString(),
           elapsedSeconds,
-          rewardCoin: replayLedger?.amount ?? cfg.rewardCoin,
+          rewardCoin: replayLedger?.amount ?? DEFAULT_PRODUCT_VIEW_BASE_COIN,
           ledgerId: replayLedger
             ? toLedgerIdContract(replayLedger.ledgerId)
             : 0,
@@ -1909,50 +1979,41 @@ export class WalletService {
         };
       }
 
-      const now = new Date();
-      const elapsedSeconds = Math.floor(
-        (now.getTime() - startedAt.getTime()) / 1000,
-      );
-
-      if (elapsedSeconds < cfg.minDurationSeconds) {
-        throw new UnprocessableEntityException({
-          errorCode: 'VIEW_DURATION_TOO_SHORT',
-          message: `Thời gian xem sản phẩm (${Math.max(0, elapsedSeconds)}s) chưa đạt tối thiểu ${cfg.minDurationSeconds}s.`,
-          elapsedSeconds: Math.max(0, elapsedSeconds),
-          minDurationSeconds: cfg.minDurationSeconds,
-        });
-      }
-
-      if (elapsedSeconds > cfg.sessionTtlSeconds) {
-        throw new ConflictException({
-          errorCode: 'VIEW_SESSION_EXPIRED',
-          message: 'Phiên xem sản phẩm đã hết hạn.',
-          elapsedSeconds,
-          maxSessionTtlSeconds: cfg.sessionTtlSeconds,
-        });
-      }
-
       const quota = await this.walletRepository.getProductViewDailyQuotaStats(
         manager,
         userId,
         productId,
         viewDate,
       );
+      const tier = this.resolveProductViewTier(cfg, quota.rewardedTodayCount);
 
-      if (quota.alreadyRewardedForProductToday) {
+      const now = new Date();
+      const elapsedSeconds = Math.floor(
+        (now.getTime() - startedAt.getTime()) / 1000,
+      );
+
+      if (elapsedSeconds < tier.minDurationSeconds) {
+        throw new UnprocessableEntityException({
+          errorCode: 'VIEW_DURATION_TOO_SHORT',
+          message: `Thời gian lướt quà (${Math.max(0, elapsedSeconds)}s) chưa đạt tối thiểu ${tier.minDurationSeconds}s.`,
+          elapsedSeconds: Math.max(0, elapsedSeconds),
+          minDurationSeconds: tier.minDurationSeconds,
+        });
+      }
+
+      if (elapsedSeconds > tier.sessionTtlSeconds) {
         throw new ConflictException({
-          errorCode: 'VIEW_ALREADY_REWARDED',
-          message:
-            'Sản phẩm này đã được nhận thưởng xem trong ngày hôm nay (tối đa 1 lần/sản phẩm/ngày).',
-          productId,
-          viewDate,
+          errorCode: 'VIEW_SESSION_EXPIRED',
+          message: 'Phiên lướt quà đã hết hạn.',
+          elapsedSeconds,
+          maxSessionTtlSeconds: tier.sessionTtlSeconds,
         });
       }
 
       if (quota.rewardedTodayCount >= cfg.dailyRewardCap) {
         throw new ForbiddenException({
           errorCode: 'DAILY_PRODUCT_VIEW_QUOTA_EXCEEDED',
-          message: `Bạn đã đạt giới hạn nhận thưởng xem sản phẩm tối đa trong ngày (${cfg.dailyRewardCap} lần/ngày).`,
+          message: `Bạn đã đạt giới hạn lướt quà nhận xu tối đa trong ngày (${cfg.dailyRewardCap} lần/ngày).`,
           dailyRewardCap: cfg.dailyRewardCap,
           rewardedTodayCount: quota.rewardedTodayCount,
           remainingDailyRewards: 0,
@@ -1961,31 +2022,27 @@ export class WalletService {
 
       await this.verifyCatalogProductIfRequired(productId, cfg);
 
-      try {
-        const marked =
-          await this.walletRepository.markProductViewSessionRewarded(
-            manager,
-            session.id,
-            now,
-          );
-        if (!marked) {
-          throw new ConflictException({
-            errorCode: 'VIEW_ALREADY_REWARDED',
-            message: 'Phiên xem sản phẩm này đã được nhận thưởng.',
-          });
-        }
-      } catch (error: unknown) {
-        if (pgErrorCode(error) === '23505') {
-          throw new ConflictException({
-            errorCode: 'VIEW_ALREADY_REWARDED',
-            message:
-              'Sản phẩm này đã được nhận thưởng xem trong ngày hôm nay (tối đa 1 lần/sản phẩm/ngày).',
-            productId,
-            viewDate,
-          });
-        }
-        throw error;
+      const marked = await this.walletRepository.markProductViewSessionRewarded(
+        manager,
+        session.id,
+        now,
+      );
+      if (!marked) {
+        throw new ConflictException({
+          errorCode: 'VIEW_ALREADY_REWARDED',
+          message: 'Phiên xem sản phẩm này đã được nhận thưởng.',
+        });
       }
+
+      const ledgerCommand = {
+        userId,
+        amount: tier.rewardCoin,
+        reasonCode: REASON_PRODUCT_VIEW_REWARD,
+        refType: 'PRODUCT_VIEW_SESSION',
+        refId: session.id,
+        idempotencyKey: canonicalLedgerKey,
+        description: `Thưởng lướt quà lượt ${quota.rewardedTodayCount + 1}/${cfg.dailyRewardCap}`,
+      };
 
       const ledgerResult = await this.coinLedger.applyCoinChange(
         manager,
@@ -2002,7 +2059,7 @@ export class WalletService {
         startedAt: startedAt.toISOString(),
         completedAt: now.toISOString(),
         elapsedSeconds,
-        rewardCoin: cfg.rewardCoin,
+        rewardCoin: tier.rewardCoin,
         ledgerId: toLedgerIdContract(ledgerResult.ledgerId),
         balanceAfter: ledgerResult.balanceAfter,
         rewardedTodayCount: updatedRewardedCount,
@@ -2051,20 +2108,27 @@ export class WalletService {
       });
     }
 
-    const minDurationSeconds = Math.max(
-      1,
-      Number(process.env.BILLING_PRODUCT_VIEW_MIN_SECONDS ?? 30),
-    );
-    const rewardCoin = Math.max(
-      1,
-      Number(process.env.BILLING_PRODUCT_VIEW_REWARD_COIN ?? 5),
-    );
+    const rawMinSeconds = process.env.BILLING_PRODUCT_VIEW_MIN_SECONDS?.trim();
+    const explicitMinDurationSeconds =
+      rawMinSeconds && rawMinSeconds.length > 0
+        ? Math.max(1, Number(rawMinSeconds))
+        : null;
+
+    const rawRewardCoin = process.env.BILLING_PRODUCT_VIEW_REWARD_COIN?.trim();
+    const explicitRewardCoin =
+      rawRewardCoin && rawRewardCoin.length > 0
+        ? Math.max(1, Number(rawRewardCoin))
+        : null;
+
     const dailyRewardCap = Math.max(
       1,
-      Number(process.env.BILLING_PRODUCT_VIEW_DAILY_CAP ?? 3),
+      Number(
+        process.env.BILLING_PRODUCT_VIEW_DAILY_CAP ??
+          DEFAULT_PRODUCT_VIEW_DAILY_CAP,
+      ),
     );
     const sessionTtlSeconds = Math.max(
-      minDurationSeconds + 10,
+      90,
       Number(process.env.BILLING_PRODUCT_VIEW_SESSION_TTL_SECONDS ?? 1800),
     );
     const verifyCatalogProduct =
@@ -2073,12 +2137,48 @@ export class WalletService {
       process.env.BILLING_PRODUCT_VIEW_POLICY_LOCKED !== 'true';
 
     return {
-      minDurationSeconds,
-      rewardCoin,
+      explicitMinDurationSeconds,
+      explicitRewardCoin,
       dailyRewardCap,
       sessionTtlSeconds,
       verifyCatalogProduct,
       isProvisionalPolicy,
+    };
+  }
+
+  /**
+   * Tính mức xu thưởng và thời lượng tương tác tối thiểu cho lượt lướt quà thứ `rewardedTodayCount + 1` trong ngày:
+   * - Mặc định 5 lượt/ngày, lượt 1: 30s / +10 xu, mỗi lượt tiếp theo +10s và +10 xu (10 -> 20 -> 30 -> 40 -> 50 xu; 30s -> 40s -> 50s -> 60s -> 70s).
+   */
+  private resolveProductViewTier(
+    cfg: ResolvedProductViewConfig,
+    rewardedTodayCount: number,
+  ): {
+    minDurationSeconds: number;
+    rewardCoin: number;
+    sessionTtlSeconds: number;
+  } {
+    const turnIndex = Math.min(
+      Math.max(0, rewardedTodayCount),
+      Math.max(0, cfg.dailyRewardCap - 1),
+    );
+    const minDurationSeconds =
+      cfg.explicitMinDurationSeconds ??
+      DEFAULT_PRODUCT_VIEW_BASE_SECONDS +
+        turnIndex * DEFAULT_PRODUCT_VIEW_SECONDS_STEP;
+    const rewardCoin =
+      cfg.explicitRewardCoin ??
+      DEFAULT_PRODUCT_VIEW_BASE_COIN +
+        turnIndex * DEFAULT_PRODUCT_VIEW_COIN_STEP;
+    const sessionTtlSeconds = Math.max(
+      minDurationSeconds + 10,
+      cfg.sessionTtlSeconds,
+    );
+
+    return {
+      minDurationSeconds,
+      rewardCoin,
+      sessionTtlSeconds,
     };
   }
 
@@ -2208,19 +2308,87 @@ export class WalletService {
   }
 
   /**
+   * M10 (Admin): Tải tệp ảnh bìa (thumbnail) cho video nhận thưởng lên Cloudinary hoặc Local fallback.
+   */
+  async uploadAdminRewardThumbnail(
+    adminUserId: number,
+    file?: UploadedMultipartVideoFile,
+  ): Promise<UploadRewardThumbnailResponseDto> {
+    this.validateAdminActorId(adminUserId);
+    if (!this.cloudinaryVideoService) {
+      throw new ServiceUnavailableException({
+        errorCode: 'CLOUDINARY_NOT_CONFIGURED',
+        message: 'Dịch vụ Cloudinary upload chưa được cấu hình.',
+      });
+    }
+    return this.cloudinaryVideoService.uploadRewardThumbnail(file);
+  }
+
+  /**
+   * M10 (Public): Phân giải tệp video / ảnh bìa local fallback trên ổ đĩa để phát trực tuyến.
+   */
+  async resolveLocalRewardMedia(
+    assetName: string,
+  ): Promise<LocalMediaAssetDescriptor> {
+    if (!this.cloudinaryVideoService) {
+      throw new NotFoundException({
+        errorCode: 'MEDIA_ASSET_NOT_FOUND',
+        message: 'Không tìm thấy tệp media yêu cầu.',
+      });
+    }
+    return this.cloudinaryVideoService.resolveLocalMediaAsset(assetName);
+  }
+
+  private async ensureLocalRewardMediaConstraintsIfNeeded(
+    urls: Array<string | undefined>,
+  ): Promise<void> {
+    const usesLocalMedia = urls.some(
+      (u) => typeof u === 'string' && u.includes('/api/v1/videos/media/rv_'),
+    );
+    if (!usesLocalMedia) {
+      return;
+    }
+    try {
+      await this.dataSource.manager.query(
+        'ALTER TABLE reward_video DROP CONSTRAINT IF EXISTS chk_reward_video_url_https',
+      );
+      await this.dataSource.manager.query(`
+        ALTER TABLE reward_video
+          ADD CONSTRAINT chk_reward_video_url_https
+            CHECK (
+              video_url ~ '^https://'
+              OR video_url ~ '^https?://(localhost|127\\.0\\.0\\.1)(:[0-9]+)?/api/v1/videos/media/rv_(vid|thumb)_[A-Za-z0-9_-]+\\.(mp4|webm|mov|jpg|jpeg|png|webp|svg)$'
+              OR video_url ~ '^/api/v1/videos/media/rv_(vid|thumb)_[A-Za-z0-9_-]+\\.(mp4|webm|mov|jpg|jpeg|png|webp|svg)$'
+            )
+      `);
+      await this.dataSource.manager.query(
+        'ALTER TABLE reward_video DROP CONSTRAINT IF EXISTS chk_reward_video_thumbnail_https',
+      );
+      await this.dataSource.manager.query(`
+        ALTER TABLE reward_video
+          ADD CONSTRAINT chk_reward_video_thumbnail_https
+            CHECK (
+              thumbnail_url IS NULL
+              OR thumbnail_url ~ '^https://'
+              OR thumbnail_url ~ '^https?://(localhost|127\\.0\\.0\\.1)(:[0-9]+)?/api/v1/videos/media/rv_(vid|thumb)_[A-Za-z0-9_-]+\\.(mp4|webm|mov|jpg|jpeg|png|webp|svg)$'
+              OR thumbnail_url ~ '^/api/v1/videos/media/rv_(vid|thumb)_[A-Za-z0-9_-]+\\.(mp4|webm|mov|jpg|jpeg|png|webp|svg)$'
+            )
+      `);
+    } catch {
+      // Bỏ qua an toàn trên môi trường in-memory mock DataSource không chạy DDL ALTER TABLE.
+    }
+  }
+
+  /**
    * M10 (Admin): Tạo mới metadata video thưởng (`9:16`, `durationSeconds > 0`, URL HTTPS trong allowlist, `rewardCoin` riêng tùy chọn).
    */
   async createAdminRewardVideo(
     adminUserId: number,
     dto: CreateRewardVideoDto,
   ): Promise<RewardVideoItemDto> {
-    const aspectRatio = (dto.aspectRatio ?? '9:16').trim();
-    if (aspectRatio !== '9:16') {
-      throw new UnprocessableEntityException({
-        errorCode: 'INVALID_VIDEO_ASPECT_RATIO',
-        message: 'Video thưởng bắt buộc có tỷ lệ khung hình dọc 9:16.',
-      });
-    }
+    const aspectRatio = this.normalizeRewardVideoAspectRatio(
+      dto.aspectRatio ?? '9:16',
+    );
 
     const durationSeconds = Number(dto.durationSeconds);
     if (!Number.isInteger(durationSeconds) || durationSeconds <= 0) {
@@ -2280,6 +2448,10 @@ export class WalletService {
     const pausedAt = status === 'PAUSED' ? now : null;
     const unpublishedAt = status === 'UNPUBLISHED' ? now : null;
     const id = randomUUID();
+    await this.ensureLocalRewardMediaConstraintsIfNeeded([
+      safeVideoUrl,
+      safeThumbnailUrl,
+    ]);
 
     const row = await this.dataSource.transaction((manager) => {
       return this.walletRepository.insertRewardVideo(manager, {
@@ -2293,7 +2465,7 @@ export class WalletService {
         videoUrl: safeVideoUrl,
         thumbnailUrl: safeThumbnailUrl,
         durationSeconds,
-        aspectRatio: '9:16',
+        aspectRatio,
         displayOrder,
         rewardCoin,
         cloudinaryPublicId,
@@ -2346,12 +2518,10 @@ export class WalletService {
       });
     }
 
-    if (dto.aspectRatio !== undefined && dto.aspectRatio.trim() !== '9:16') {
-      throw new UnprocessableEntityException({
-        errorCode: 'INVALID_VIDEO_ASPECT_RATIO',
-        message: 'Video thưởng bắt buộc có tỷ lệ khung hình dọc 9:16.',
-      });
-    }
+    const nextAspectRatio =
+      dto.aspectRatio !== undefined
+        ? this.normalizeRewardVideoAspectRatio(dto.aspectRatio)
+        : null;
 
     if (
       dto.durationSeconds !== undefined &&
@@ -2392,6 +2562,11 @@ export class WalletService {
             allowedHostsCsv,
           )
         : undefined;
+
+    await this.ensureLocalRewardMediaConstraintsIfNeeded([
+      nextSafeVideoUrl,
+      nextSafeThumbnailUrl,
+    ]);
 
     return this.dataSource.transaction(async (manager) => {
       const existing = await this.walletRepository.findRewardVideoByIdForUpdate(
@@ -2500,7 +2675,7 @@ export class WalletService {
           dto.durationSeconds !== undefined
             ? Number(dto.durationSeconds)
             : Number(existing.duration_seconds),
-        aspectRatio: '9:16',
+        aspectRatio: nextAspectRatio ?? existing.aspect_ratio ?? '9:16',
         displayOrder:
           dto.displayOrder !== undefined
             ? Math.max(0, Number(dto.displayOrder))
@@ -2751,6 +2926,7 @@ export class WalletService {
           coinPerView: 10,
           minWatchSeconds: 15,
           maxCoinPerDay: 50,
+          maxViewsPerDay: DEFAULT_VIDEO_REWARD_MAX_VIEWS_PER_DAY,
           repeatRewardAllowed: false,
           effectiveAt: fallbackNow,
           updatedByAdminId: null,
@@ -2806,34 +2982,59 @@ export class WalletService {
       expectedVersion = rawExpectedVersion;
     }
 
-    const rawCoinPerView: unknown = dto.coinPerView;
-    const rawMinWatchSeconds: unknown = dto.minWatchSeconds;
-    const rawMaxCoinPerDay: unknown = dto.maxCoinPerDay;
-
+    // Các trường cũ (coinPerView / minWatchSeconds / maxCoinPerDay) không còn được Admin cấu hình:
+    // - Số xu mỗi lượt lấy theo `rewardCoin` riêng của từng video.
+    // - Thời lượng bắt buộc xem lấy theo độ dài video gốc (`durationSeconds`).
+    // - Không còn trần xu/ngày; hạn mức ngày chỉ tính theo số lượt nhận xu miễn phí (`maxViewsPerDay`).
+    // Nếu client cũ vẫn gửi thì chỉ kiểm tra kiểu dữ liệu và lưu lại để tương thích ngược.
+    const legacyFieldInvalid = (
+      raw: unknown,
+      min: number,
+      max: number,
+    ): boolean =>
+      raw !== undefined &&
+      raw !== null &&
+      (typeof raw !== 'number' ||
+        !Number.isSafeInteger(raw) ||
+        raw < min ||
+        raw > max);
     if (
-      typeof rawCoinPerView !== 'number' ||
-      !Number.isSafeInteger(rawCoinPerView) ||
-      rawCoinPerView < 1 ||
-      rawCoinPerView > 10000 ||
-      typeof rawMinWatchSeconds !== 'number' ||
-      !Number.isSafeInteger(rawMinWatchSeconds) ||
-      rawMinWatchSeconds < 1 ||
-      rawMinWatchSeconds > 3600 ||
-      typeof rawMaxCoinPerDay !== 'number' ||
-      !Number.isSafeInteger(rawMaxCoinPerDay) ||
-      rawMaxCoinPerDay < rawCoinPerView ||
-      rawMaxCoinPerDay > 100000
+      legacyFieldInvalid(dto.coinPerView, 1, 10000) ||
+      legacyFieldInvalid(dto.minWatchSeconds, 1, 3600) ||
+      legacyFieldInvalid(dto.maxCoinPerDay, 1, 100000)
     ) {
       throw new UnprocessableEntityException({
         errorCode: 'INVALID_VIDEO_REWARD_SETTINGS',
         message:
-          'coinPerView (1..10000), minWatchSeconds (1..3600) và maxCoinPerDay (coinPerView..100000) phải là số nguyên dương nằm trong biên cho phép.',
+          'coinPerView (1..10000), minWatchSeconds (1..3600) và maxCoinPerDay (1..100000) nếu gửi lên phải là số nguyên dương nằm trong biên cho phép.',
       });
     }
+    const legacyCoinPerView =
+      typeof dto.coinPerView === 'number' ? dto.coinPerView : undefined;
+    const legacyMinWatchSeconds =
+      typeof dto.minWatchSeconds === 'number' ? dto.minWatchSeconds : undefined;
+    const legacyMaxCoinPerDay =
+      typeof dto.maxCoinPerDay === 'number' ? dto.maxCoinPerDay : undefined;
 
-    const coinPerView = rawCoinPerView;
-    const minWatchSeconds = rawMinWatchSeconds;
-    const maxCoinPerDay = rawMaxCoinPerDay;
+    const rawMaxViewsPerDay: unknown = dto.maxViewsPerDay;
+    let explicitMaxViewsPerDay: number | null | undefined;
+    if (rawMaxViewsPerDay === null) {
+      explicitMaxViewsPerDay = null;
+    } else if (rawMaxViewsPerDay !== undefined) {
+      if (
+        typeof rawMaxViewsPerDay !== 'number' ||
+        !Number.isSafeInteger(rawMaxViewsPerDay) ||
+        rawMaxViewsPerDay < 1 ||
+        rawMaxViewsPerDay > 1000
+      ) {
+        throw new UnprocessableEntityException({
+          errorCode: 'INVALID_VIDEO_REWARD_SETTINGS',
+          message:
+            'maxViewsPerDay (số lượt nhận xu miễn phí tối đa mỗi ngày) phải là số nguyên dương từ 1 đến 1000 hoặc null.',
+        });
+      }
+      explicitMaxViewsPerDay = rawMaxViewsPerDay;
+    }
 
     const isProduction =
       this.configService?.get('app', { infer: true })?.isProduction ??
@@ -2924,12 +3125,30 @@ export class WalletService {
           dto.changeReason.trim().length > 0
             ? dto.changeReason.trim()
             : null;
+        const nextMaxViewsPerDay =
+          explicitMaxViewsPerDay !== undefined &&
+          explicitMaxViewsPerDay !== null
+            ? explicitMaxViewsPerDay
+            : (this.extractMaxViewsPerDayFromRow(currentActive) ??
+              DEFAULT_VIDEO_REWARD_MAX_VIEWS_PER_DAY);
+        const coinPerView =
+          legacyCoinPerView ??
+          Math.max(1, Number(currentActive?.coin_per_view ?? 10));
+        const minWatchSeconds =
+          legacyMinWatchSeconds ??
+          Math.max(1, Number(currentActive?.min_watch_seconds ?? 15));
+        const maxCoinPerDay = Math.max(
+          coinPerView,
+          legacyMaxCoinPerDay ??
+            Math.max(1, Number(currentActive?.max_coin_per_day ?? 50)),
+        );
         const auditMetadata = {
           previousVersion: currentVersion > 0 ? currentVersion : null,
           updatedByAdminId: normalizedAdminId,
           updatedAt: now.toISOString(),
           effectiveAt: effectiveAt.toISOString(),
           changeReason: normalizedReason,
+          maxViewsPerDay: nextMaxViewsPerDay,
         };
 
         const newActiveRow =
@@ -2991,6 +3210,25 @@ export class WalletService {
     }
   }
 
+  /**
+   * Chuẩn hoá tỉ lệ khung hình video (tự nhận diện từ tệp video gốc).
+   * Chỉ chấp nhận video dọc hoặc vuông (W <= H) vì feed hiển thị dạng dọc.
+   */
+  private normalizeRewardVideoAspectRatio(raw: unknown): string {
+    const value = typeof raw === 'string' ? raw.trim() : '';
+    const match = /^(\d{1,4}):(\d{1,4})$/.exec(value);
+    const width = match ? Number(match[1]) : 0;
+    const height = match ? Number(match[2]) : 0;
+    if (!match || width <= 0 || height <= 0 || width > height) {
+      throw new UnprocessableEntityException({
+        errorCode: 'INVALID_VIDEO_ASPECT_RATIO',
+        message:
+          'Tỉ lệ khung hình video phải có dạng W:H và là video dọc hoặc vuông (W <= H).',
+      });
+    }
+    return `${width}:${height}`;
+  }
+
   private mapRewardVideoRow(row: RewardVideoRow): RewardVideoItemDto {
     const toIsoOrNull = (
       val: Date | string | null | undefined,
@@ -3039,6 +3277,25 @@ export class WalletService {
     };
   }
 
+  private extractMaxViewsPerDayFromRow(
+    row: VideoRewardSettingsRow | null | undefined,
+  ): number | null {
+    if (!row || !row.audit_metadata || typeof row.audit_metadata !== 'object') {
+      return null;
+    }
+    const candidate = (row.audit_metadata as Record<string, unknown>)
+      .maxViewsPerDay;
+    if (
+      typeof candidate === 'number' &&
+      Number.isSafeInteger(candidate) &&
+      candidate >= 1 &&
+      candidate <= 1000
+    ) {
+      return candidate;
+    }
+    return null;
+  }
+
   private mapVideoRewardSettingsRow(
     row: VideoRewardSettingsRow,
   ): VideoRewardSettingsVersionDto {
@@ -3053,6 +3310,9 @@ export class WalletService {
       coinPerView: Number(row.coin_per_view),
       minWatchSeconds: Number(row.min_watch_seconds),
       maxCoinPerDay: Number(row.max_coin_per_day),
+      maxViewsPerDay:
+        this.extractMaxViewsPerDayFromRow(row) ??
+        DEFAULT_VIDEO_REWARD_MAX_VIEWS_PER_DAY,
       repeatRewardAllowed: Boolean(row.repeat_reward_allowed),
       effectiveAt: toIso(row.effective_at),
       updatedByAdminId:
@@ -3067,7 +3327,8 @@ export class WalletService {
   }
 
   /**
-   * M10 (User): Lấy feed video thưởng đang ở trạng thái PUBLISHED theo cursor/limit, kèm cờ `alreadyRewarded` trọn đời theo user.
+   * M10 (User): Lấy feed video đang ở trạng thái PUBLISHED theo cursor/limit, kèm cờ `alreadyRewarded` trọn đời theo user.
+   * Luôn trả về danh sách video PUBLISHED để người dùng xem miễn phí (0 xu) ngay cả khi đã hết lượt nhận xu hoặc chương trình thưởng đang tắt.
    */
   async getVideoFeed(
     query: GetVideoFeedQueryDto,
@@ -3078,23 +3339,6 @@ export class WalletService {
     const policy = await this.resolveEffectiveVideoRewardPolicy(
       this.dataSource.manager,
     );
-
-    if (!policy.enabled) {
-      return {
-        enabled: false,
-        items: [],
-        nextCursor: null,
-        hasMore: false,
-        settings: {
-          version: policy.version,
-          enabled: false,
-          coinPerView: policy.coinPerView,
-          minWatchSeconds: policy.minWatchSeconds,
-          maxCoinPerDay: policy.maxCoinPerDay,
-          repeatRewardAllowed: false,
-        },
-      };
-    }
 
     const rows = await this.walletRepository.findPublishedRewardVideosByCursor(
       this.dataSource.manager,
@@ -3117,17 +3361,22 @@ export class WalletService {
       Number(viewerUserId) > 0
         ? Number(viewerUserId)
         : null;
+    const todayWatchDate = toCalendarDate(
+      new Date(),
+      BILLING_CALENDAR_TIME_ZONE,
+    );
     const rewardedVideoIds =
       normalizedViewerId !== null && pageRows.length > 0
         ? await this.walletRepository.findRewardedVideoIdsForUser(
             this.dataSource.manager,
             normalizedViewerId,
+            todayWatchDate,
             pageRows.map((row) => row.id),
           )
         : new Set<string>();
 
     return {
-      enabled: true,
+      enabled: policy.enabled,
       items: pageRows.map((row) =>
         this.mapVideoFeedItem(row, policy, rewardedVideoIds.has(row.id)),
       ),
@@ -3139,6 +3388,7 @@ export class WalletService {
         coinPerView: policy.coinPerView,
         minWatchSeconds: policy.minWatchSeconds,
         maxCoinPerDay: policy.maxCoinPerDay,
+        maxViewsPerDay: policy.maxViewsPerDay,
         repeatRewardAllowed: false,
       },
     };
@@ -3224,6 +3474,7 @@ export class WalletService {
         coinReward,
         minWatchSeconds,
         maxCoinPerDay,
+        maxViewsPerDay: policy.maxViewsPerDay,
         repeatRewardAllowed: false,
       };
 
@@ -3399,7 +3650,7 @@ export class WalletService {
 
       const requiredWatchSeconds =
         snapshot.durationSeconds > 0
-          ? Math.max(snapshot.durationSeconds, snapshot.minWatchSeconds)
+          ? snapshot.durationSeconds
           : snapshot.minWatchSeconds;
 
       return {
@@ -3503,7 +3754,7 @@ export class WalletService {
       const watchedSeconds = Number(session.watched_seconds ?? 0);
       const requiredWatchSeconds =
         snapshot.durationSeconds > 0
-          ? Math.max(snapshot.durationSeconds, snapshot.minWatchSeconds)
+          ? snapshot.durationSeconds
           : snapshot.minWatchSeconds;
 
       if (
@@ -3525,19 +3776,23 @@ export class WalletService {
           todayWatchDate,
         );
 
-      if (quotaStats.alreadyRewardedForVideo) {
+      if (quotaStats.alreadyRewardedForVideoToday) {
         throw new ConflictException({
           errorCode: 'VIDEO_REPEAT_REWARD_NOT_ALLOWED',
           message:
-            'Mỗi người dùng chỉ được nhận thưởng tối đa 1 lần duy nhất trọn đời cho mỗi video.',
+            'Mỗi tài khoản chỉ được nhận thưởng tối đa 1 lần / ngày cho mỗi video. Sang ngày mới bạn có thể xem lại và nhận xu.',
         });
       }
 
-      const dailyLimit = snapshot.maxCoinPerDay;
-      if (quotaStats.earnedToday + snapshot.coinReward > dailyLimit) {
+      const dailyLimit =
+        snapshot.maxViewsPerDay !== null &&
+        snapshot.maxViewsPerDay !== undefined
+          ? snapshot.maxViewsPerDay
+          : DEFAULT_VIDEO_REWARD_MAX_VIEWS_PER_DAY;
+      if (quotaStats.rewardedSessionsToday >= dailyLimit) {
         throw new ForbiddenException({
           errorCode: 'DAILY_VIDEO_REWARD_QUOTA_EXCEEDED',
-          message: `Đã đạt trần nhận thưởng xem video trong ngày (${quotaStats.earnedToday}/${dailyLimit} Gift Coin).`,
+          message: `Đã hết lượt xem video nhận xu miễn phí trong ngày (${quotaStats.rewardedSessionsToday}/${dailyLimit} lượt). Bạn vẫn có thể xem video miễn phí nhưng không được cộng thêm xu hôm nay.`,
         });
       }
 
@@ -3567,7 +3822,7 @@ export class WalletService {
           throw new ConflictException({
             errorCode: 'VIDEO_REPEAT_REWARD_NOT_ALLOWED',
             message:
-              'Mỗi người dùng chỉ được nhận thưởng tối đa 1 lần duy nhất trọn đời cho mỗi video.',
+              'Mỗi tài khoản chỉ được nhận thưởng tối đa 1 lần / ngày cho mỗi video. Sang ngày mới bạn có thể xem lại và nhận xu.',
           });
         }
         throw error;
@@ -3582,7 +3837,9 @@ export class WalletService {
       const earnedToday =
         quotaStats.earnedToday +
         (ledgerResult.replayed ? 0 : snapshot.coinReward);
-      const remaining = Math.max(0, dailyLimit - earnedToday);
+      const rewardedSessionsAfter =
+        quotaStats.rewardedSessionsToday + (ledgerResult.replayed ? 0 : 1);
+      const remaining = Math.max(0, dailyLimit - rewardedSessionsAfter);
 
       return {
         sessionId: session.id,
@@ -3636,15 +3893,15 @@ export class WalletService {
     ]);
 
     const earnedToday = quotaStats.earnedToday;
-    const dailyLimit = policy.maxCoinPerDay;
-    const remaining = policy.enabled
-      ? Math.max(0, dailyLimit - earnedToday)
-      : 0;
     const balance = walletRow ? Number(walletRow.coinBalance ?? 0) : 0;
-    const dailyCapReached =
-      !policy.enabled ||
-      remaining < policy.coinPerView ||
-      earnedToday >= dailyLimit;
+    // Hạn mức ngày chỉ tính theo số lượt nhận xu miễn phí (không còn trần xu/ngày).
+    const maxViewsPerDay = policy.maxViewsPerDay;
+    const dailyLimit = maxViewsPerDay;
+    const remainingFreeViewsToday = policy.enabled
+      ? Math.max(0, maxViewsPerDay - quotaStats.rewardedSessionsToday)
+      : 0;
+    const remaining = remainingFreeViewsToday;
+    const dailyCapReached = !policy.enabled || remainingFreeViewsToday <= 0;
 
     return {
       userId: normalizedUserId,
@@ -3658,6 +3915,8 @@ export class WalletService {
       earnedToday,
       remaining,
       rewardedSessionsToday: quotaStats.rewardedSessionsToday,
+      maxViewsPerDay,
+      remainingFreeViewsToday,
       repeatRewardAllowed: policy.repeatRewardAllowed,
       dailyCapReached,
       balance,
@@ -3735,6 +3994,9 @@ export class WalletService {
         coinPerView: Math.max(1, Number(activeRow.coin_per_view ?? 10)),
         minWatchSeconds: Math.max(1, Number(activeRow.min_watch_seconds ?? 15)),
         maxCoinPerDay: Math.max(1, Number(activeRow.max_coin_per_day ?? 50)),
+        maxViewsPerDay:
+          this.extractMaxViewsPerDayFromRow(activeRow) ??
+          DEFAULT_VIDEO_REWARD_MAX_VIEWS_PER_DAY,
         repeatRewardAllowed: Boolean(activeRow.repeat_reward_allowed),
       };
     }
@@ -3763,6 +4025,13 @@ export class WalletService {
           50,
       ),
     );
+    const rawEnvMaxViews = process.env.BILLING_VIDEO_REWARD_MAX_VIEWS_PER_DAY;
+    const parsedEnvMaxViews = rawEnvMaxViews ? Number(rawEnvMaxViews) : NaN;
+    const maxViewsPerDay =
+      Number.isSafeInteger(parsedEnvMaxViews) && parsedEnvMaxViews >= 1
+        ? parsedEnvMaxViews
+        : (this.extractMaxViewsPerDayFromRow(activeRow) ??
+          DEFAULT_VIDEO_REWARD_MAX_VIEWS_PER_DAY);
 
     const enabled = isProduction
       ? process.env.BILLING_VIDEO_REWARD_ENABLED === 'true' &&
@@ -3780,6 +4049,7 @@ export class WalletService {
       coinPerView,
       minWatchSeconds,
       maxCoinPerDay,
+      maxViewsPerDay,
       repeatRewardAllowed,
     };
   }
@@ -3794,6 +4064,13 @@ export class WalletService {
     const coinReward = Math.max(1, Number(raw.coinReward ?? 10));
     const minWatchSeconds = Math.max(1, Number(raw.minWatchSeconds ?? 15));
     const maxCoinPerDay = Math.max(coinReward, Number(raw.maxCoinPerDay ?? 50));
+    const rawMaxViews = raw.maxViewsPerDay;
+    const maxViewsPerDay =
+      typeof rawMaxViews === 'number' &&
+      Number.isSafeInteger(rawMaxViews) &&
+      rawMaxViews >= 1
+        ? rawMaxViews
+        : null;
     const repeatRewardAllowed =
       raw.repeatRewardAllowed !== undefined
         ? Boolean(raw.repeatRewardAllowed)
@@ -3817,6 +4094,7 @@ export class WalletService {
       coinReward,
       minWatchSeconds,
       maxCoinPerDay,
+      maxViewsPerDay,
       repeatRewardAllowed,
     };
   }
@@ -4074,13 +4352,60 @@ export class WalletService {
         referredUserId: normalizedUserId,
         referrerUserId,
         referralCode: mapping.referral_code,
-        rewardStage: 'APPLIED',
-        status: 'PENDING_ELIGIBILITY',
+        rewardStage: 'APPLIED' as const,
+        status: 'PENDING_ELIGIBILITY' as const,
         coinsGrantedNow: 0,
         message:
           'Đã ghi nhận mã giới thiệu; phần thưởng sẽ được xét duyệt khi nhận sự kiện đủ điều kiện xác thực từ User Service (SVC-1).',
         createdAt: new Date(inserted.created_at).toISOString(),
+        _canAutoSettleRegistered:
+          policy.enabled &&
+          !policy.policyBlocked &&
+          (policy.eligibleStage === 'REGISTERED' ||
+            policy.eligibleStage === 'BOTH'),
       };
+    }).then(async (appliedResult): Promise<ApplyReferralCodeResponseDto> => {
+      const { _canAutoSettleRegistered, ...publicResult } = appliedResult;
+      if (!_canAutoSettleRegistered) {
+        return publicResult;
+      }
+
+      const isVerifiedActiveUser =
+        await this.isReferralUserActiveInUserService(normalizedUserId);
+      if (!isVerifiedActiveUser) {
+        return publicResult;
+      }
+
+      try {
+        const settled = await this.handleReferralEligibleEvent({
+          eventId: `referral-apply-registered:${normalizedUserId}`,
+          referrerUserId: publicResult.referrerUserId,
+          referredUserId: normalizedUserId,
+          referralCode: publicResult.referralCode,
+          stage: 'REGISTERED',
+          occurredAt: new Date().toISOString(),
+        });
+
+        if (settled.status === 'REWARDED') {
+          return {
+            ...publicResult,
+            recordId: settled.recordId,
+            rewardStage: 'REGISTERED' as const,
+            status: 'REWARDED' as const,
+            coinsGrantedNow: settled.refereeCoinsGranted,
+            message:
+              'Áp mã giới thiệu thành công! Phần thưởng Gift Coin đã được cộng cho cả hai tài khoản.',
+          };
+        }
+      } catch (error: unknown) {
+        this.logger.warn(
+          `Không thể tự chốt thưởng mốc REGISTERED sau khi áp mã cho userId=${normalizedUserId}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+
+      return publicResult;
     });
   }
 
@@ -4314,8 +4639,44 @@ export class WalletService {
         policy.eligibleStage !== 'BOTH' &&
         policy.eligibleStage !== dto.stage
       ) {
+        let attributionRecordId = existingRecords[0]?.id ?? randomUUID();
+        if (existingRecords.length === 0) {
+          const attributionNow = new Date();
+          const insertedAttribution =
+            await this.walletRepository.insertReferralRewardRecord(manager, {
+              id: attributionRecordId,
+              referrerUserId,
+              referredUserId,
+              referralCode,
+              rewardStage: 'APPLIED',
+              eventId: null,
+              sourceService: 'user-service',
+              configVersion: policy.configVersion,
+              rewardSnapshot: {
+                stage: 'APPLIED',
+                originEventId: eventId,
+                originStage: dto.stage,
+                configVersion: policy.configVersion,
+                eligibleStage: policy.eligibleStage,
+                referrerRewardCoin: policy.referrerRewardCoin,
+                refereeRewardCoin: policy.refereeRewardCoin,
+                policyBlocked: policy.policyBlocked,
+                appliedAt: attributionNow.toISOString(),
+              },
+              status: 'PENDING_ELIGIBILITY',
+              referrerCoinsRewarded: 0,
+              refereeCoinsRewarded: 0,
+              referrerLedgerId: null,
+              refereeLedgerId: null,
+              idempotencyKey: `referral-apply:${referredUserId}`,
+              qualifiedAt: null,
+              rewardedAt: null,
+              now: attributionNow,
+            });
+          attributionRecordId = insertedAttribution.id;
+        }
         return {
-          recordId: existingRecords[0]?.id ?? randomUUID(),
+          recordId: attributionRecordId,
           eventId,
           referrerUserId,
           referredUserId,
@@ -4725,6 +5086,33 @@ export class WalletService {
     }
   }
 
+  private async isReferralUserActiveInUserService(
+    userId: number,
+  ): Promise<boolean> {
+    if (!this.http) {
+      return false;
+    }
+
+    const baseUrl = getServiceUrl('user-service').replace(/\/+$/, '');
+    try {
+      const response = await this.http.request<{
+        exists?: boolean;
+        isActive?: boolean;
+        data?: { exists?: boolean; isActive?: boolean };
+      }>({
+        serviceName: 'user-service',
+        url: `${baseUrl}/api/v1/internal/users/${userId}/referral-status`,
+        method: 'GET',
+        timeoutMs: 2000,
+        maxRetries: 0,
+      });
+      const payload = response.data?.data ?? response.data;
+      return payload?.exists === true && payload?.isActive === true;
+    } catch {
+      return false;
+    }
+  }
+
   private mapEligibleEventReplayResponse(
     row: ReferralRewardRecordRow,
     eventId: string,
@@ -4864,8 +5252,9 @@ export class WalletService {
       minNetVnd: rule.minNetVnd,
       quoteTtlSeconds: rule.quoteTtlSeconds,
       withdrawablePolicyEnabled: rule.withdrawablePolicyEnabled,
+      allowPromoCashout: rule.allowPromoCashout,
       allowedWithdrawableSources: rule.allowedWithdrawableSources,
-      nonCashoutPromoSources: [...NON_CASHOUT_PROMO_SOURCES],
+      nonCashoutPromoSources: [...rule.nonCashoutPromoSources],
       availableCoin,
       lockedCoin,
       totalCoin,
@@ -5066,7 +5455,7 @@ export class WalletService {
       const ruleSnapshot: ConversionRuleSnapshotDto = {
         ...rule,
         allowedWithdrawableSources: [...rule.allowedWithdrawableSources],
-        nonCashoutPromoSources: [...NON_CASHOUT_PROMO_SOURCES],
+        nonCashoutPromoSources: [...rule.nonCashoutPromoSources],
       };
 
       const inserted = await this.walletRepository.insertCoinConversionQuote(
@@ -5277,10 +5666,24 @@ export class WalletService {
       ? (rawRoundingMode as ConversionRoundingMode)
       : 'FLOOR';
 
+    const useWithdrawalOverrideForPolicy = Boolean(
+      withdrawalOverride &&
+      (!activeRow?.updated_by_admin_id ||
+        new Date(withdrawalOverride.updated_at).getTime() >=
+          new Date(activeRow.updated_at).getTime()),
+    );
+    const useWithdrawalOverrideForLimits = Boolean(
+      useWithdrawalOverrideForPolicy &&
+      withdrawalOverride &&
+      withdrawalOverride.withdrawable_policy_enabled,
+    );
+
     const minCoinAmount = Math.max(
       1,
       Number(
-        activeRow?.min_coin_amount ??
+        (useWithdrawalOverrideForLimits && withdrawalOverride
+          ? withdrawalOverride.min_coin_amount
+          : activeRow?.min_coin_amount) ??
           process.env.BILLING_CONVERSION_MIN_COIN ??
           50,
       ),
@@ -5288,7 +5691,9 @@ export class WalletService {
     const maxCoinAmount = Math.max(
       minCoinAmount,
       Number(
-        activeRow?.max_coin_amount ??
+        (useWithdrawalOverrideForLimits && withdrawalOverride
+          ? withdrawalOverride.max_coin_amount
+          : activeRow?.max_coin_amount) ??
           process.env.BILLING_CONVERSION_MAX_COIN ??
           10000,
       ),
@@ -5340,13 +5745,6 @@ export class WalletService {
       ),
     );
 
-    const useWithdrawalOverrideForPolicy = Boolean(
-      withdrawalOverride &&
-      (!activeRow?.updated_by_admin_id ||
-        new Date(withdrawalOverride.updated_at).getTime() >=
-          new Date(activeRow.updated_at).getTime()),
-    );
-
     // Policy Coin withdrawable cần bật explicitly, không mặc định cho phép rút tiền từ VIDEO_REWARD/LUCKY_SPIN.
     const withdrawablePolicyEnabled =
       process.env.BILLING_WITHDRAWABLE_POLICY_ENABLED === 'true'
@@ -5376,15 +5774,7 @@ export class WalletService {
         : envAllowedSources.length > 0
           ? envAllowedSources
           : withdrawablePolicyEnabled && !useWithdrawalOverrideForPolicy
-            ? [
-                'REFERRAL_REWARD',
-                'REFERRAL_REWARD_REFERRER',
-                'REFERRAL_REWARD_REFEREE',
-                'WITHDRAWABLE_GRANT',
-                'ADMIN_GRANT',
-                'TOPUP',
-                'CASHBACK',
-              ]
+            ? [...APPROVED_ELIGIBLE_WITHDRAWABLE_SOURCES]
             : [];
 
     // Mặc định loại trừ các nguồn khuyến mãi/gamification (VIDEO_REWARD, LUCKY_SPIN, DAILY_CHECKIN, PRODUCT_VIEW)
@@ -5417,8 +5807,11 @@ export class WalletService {
       status,
       enabled,
       withdrawablePolicyEnabled,
+      allowPromoCashout,
       allowedWithdrawableSources,
-      nonCashoutPromoSources: [...NON_CASHOUT_PROMO_SOURCES],
+      nonCashoutPromoSources: allowPromoCashout
+        ? []
+        : [...NON_CASHOUT_PROMO_SOURCES],
       coinUnit: Number(coinUnitBig),
       vndUnit: Number(vndUnitBig),
       roundingMode,
@@ -5554,6 +5947,7 @@ export class WalletService {
       enabled:
         rawSnapshot.enabled !== undefined ? Boolean(rawSnapshot.enabled) : true,
       withdrawablePolicyEnabled,
+      allowPromoCashout: Boolean(rawSnapshot.allowPromoCashout ?? false),
       allowedWithdrawableSources: Array.isArray(
         rawSnapshot.allowedWithdrawableSources,
       )
@@ -5561,7 +5955,9 @@ export class WalletService {
         : [],
       nonCashoutPromoSources: Array.isArray(rawSnapshot.nonCashoutPromoSources)
         ? rawSnapshot.nonCashoutPromoSources.map((s) => String(s))
-        : [...NON_CASHOUT_PROMO_SOURCES],
+        : rawSnapshot.allowPromoCashout === true
+          ? []
+          : [...NON_CASHOUT_PROMO_SOURCES],
       coinUnit: Number(rawSnapshot.coinUnit ?? coinUnit),
       vndUnit: Number(rawSnapshot.vndUnit ?? vndUnit),
       roundingMode,
@@ -5626,10 +6022,14 @@ export class WalletService {
    * loại bỏ nguồn `TEST_ONLY` trên Production) để khách hàng lựa chọn khi thêm tài khoản thụ hưởng.
    */
   async listSupportedBanksForUserBankAccount(): Promise<WalletSupportedBankListResponseDto> {
-    const configuredBanks =
-      await this.walletRepository.findAllConfiguredSupportedBanks(
+    const [configuredBanks, vietQrBanks] = await Promise.all([
+      this.walletRepository.findAllConfiguredSupportedBanks(
         this.dataSource.manager,
-      );
+      ),
+      this.bankAccountVerificationService
+        ? this.bankAccountVerificationService.listVietQrBanks()
+        : Promise.resolve(null),
+    ]);
     const isProduction =
       this.configService?.get('app', { infer: true })?.isProduction ??
       process.env.NODE_ENV === 'production';
@@ -5637,43 +6037,175 @@ export class WalletService {
       configuredBanks.length > 0 ||
       process.env.BILLING_ENFORCE_SUPPORTED_BANK_FOR_WALLET === 'true';
 
-    const items: WalletSupportedBankItemDto[] = configuredBanks
-      .filter(
-        (row) =>
-          Boolean(row.enabled) &&
-          row.supports_withdrawal !== false &&
-          (row.deleted_at === null || row.deleted_at === undefined) &&
-          !(
-            isProduction &&
-            String(row.source ?? '').toUpperCase() === 'TEST_ONLY'
-          ),
-      )
-      .map((row) => {
-        const bankBin = String(row.bank_bin);
-        return {
-          bankBIN: bankBin,
-          bankBin,
-          bankCode: String(row.bank_code ?? bankBin),
-          bankName: String(row.bank_name ?? row.bank_code ?? bankBin),
-          shortName:
-            typeof row.short_name === 'string' &&
-            row.short_name.trim().length > 0
-              ? row.short_name.trim()
-              : null,
-          logoUrl:
-            typeof row.logo_url === 'string' &&
-            /^https:\/\//i.test(row.logo_url.trim())
-              ? row.logo_url.trim()
-              : null,
-          provider: String(row.provider ?? 'TINGEE'),
-          displayOrder: Number(row.display_order ?? 100),
-        };
-      });
+    const vietQrByBin = new Map(
+      (vietQrBanks ?? []).map((bank) => [bank.bankBin, bank]),
+    );
+
+    if (configuredBanks.length > 0 || enforced) {
+      const items: WalletSupportedBankItemDto[] = configuredBanks
+        .filter(
+          (row) =>
+            Boolean(row.enabled) &&
+            row.supports_withdrawal !== false &&
+            (row.deleted_at === null || row.deleted_at === undefined) &&
+            !(
+              isProduction &&
+              String(row.source ?? '').toUpperCase() === 'TEST_ONLY'
+            ),
+        )
+        .map((row) => {
+          const bankBin = String(row.bank_bin);
+          const vietQrMeta = vietQrByBin.get(bankBin);
+          return {
+            bankBIN: bankBin,
+            bankBin,
+            bankCode: String(row.bank_code ?? vietQrMeta?.bankCode ?? bankBin),
+            bankName: String(
+              row.bank_name ?? vietQrMeta?.bankName ?? row.bank_code ?? bankBin,
+            ),
+            shortName:
+              typeof row.short_name === 'string' &&
+              row.short_name.trim().length > 0
+                ? row.short_name.trim()
+                : (vietQrMeta?.shortName ?? null),
+            logoUrl:
+              typeof row.logo_url === 'string' &&
+              /^https:\/\//i.test(row.logo_url.trim())
+                ? row.logo_url.trim()
+                : (vietQrMeta?.logoUrl ?? null),
+            provider: String(row.provider ?? 'VIETQR'),
+            displayOrder: Number(row.display_order ?? 100),
+          };
+        });
+
+      return {
+        enforced,
+        total: items.length,
+        items,
+      };
+    }
+
+    const vietQrItems: WalletSupportedBankItemDto[] = (vietQrBanks ?? []).map(
+      (bank, index) => ({
+        bankBIN: bank.bankBin,
+        bankBin: bank.bankBin,
+        bankCode: bank.bankCode,
+        bankName: bank.bankName,
+        shortName: bank.shortName,
+        logoUrl: bank.logoUrl,
+        provider: 'VIETQR',
+        displayOrder: index + 1,
+      }),
+    );
 
     return {
-      enforced,
-      total: items.length,
-      items,
+      enforced: false,
+      total: vietQrItems.length,
+      items: vietQrItems,
+    };
+  }
+
+  /**
+   * M10: `POST /api/v1/wallet/bank-accounts/lookup`
+   * Tra cứu tên chủ tài khoản ngân hàng trực tiếp qua VietQR (`/v2/lookup`) trước khi người dùng lưu tài khoản nhận tiền.
+   * Không bao giờ lưu hay ghi log số tài khoản thô.
+   */
+  async lookupUserBankAccount(
+    userId: number,
+    dto: LookupUserBankAccountDto,
+    rawBody?: Record<string, unknown>,
+  ): Promise<LookupUserBankAccountResponseDto> {
+    const normalizedUserId = Number(userId);
+    if (!Number.isInteger(normalizedUserId) || normalizedUserId <= 0) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_USER_ID',
+        message: 'userId phải là số nguyên dương.',
+      });
+    }
+
+    const rawBankBin =
+      rawBody?.bankBIN !== undefined
+        ? rawBody.bankBIN
+        : rawBody?.bankBin !== undefined
+          ? rawBody.bankBin
+          : (dto.bankBIN ?? dto.bankBin);
+    if (typeof rawBankBin !== 'string') {
+      throw new BadRequestException({
+        errorCode: 'INVALID_BANK_BIN',
+        message:
+          'bankBIN bắt buộc là chuỗi số (6-12 chữ số, bảo toàn chữ số 0 ở đầu).',
+      });
+    }
+    const bankBin = rawBankBin.trim();
+    if (!/^[0-9]{6,12}$/.test(bankBin)) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_BANK_BIN',
+        message: 'bankBIN phải gồm từ 6 đến 12 chữ số.',
+      });
+    }
+
+    const accountNumber =
+      typeof dto.accountNumber === 'string'
+        ? dto.accountNumber.replace(/\s+/g, '').trim()
+        : '';
+    if (!/^[A-Za-z0-9]{4,32}$/.test(accountNumber)) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_BANK_ACCOUNT_NUMBER',
+        message: 'Số tài khoản ngân hàng phải gồm từ 4 đến 32 ký tự chữ/số.',
+      });
+    }
+
+    const supported = await this.listSupportedBanksForUserBankAccount();
+    const matchedBank =
+      supported.items.find((item) => item.bankBin === bankBin) ?? null;
+    if (supported.enforced && !matchedBank) {
+      throw new BadRequestException({
+        errorCode: 'UNSUPPORTED_USER_BANK_BIN',
+        message: `Ngân hàng với mã BIN ${bankBin} chưa được kích hoạt hỗ trợ rút tiền.`,
+      });
+    }
+
+    if (!this.bankAccountVerificationService) {
+      throw markPassthroughHttpException(
+        new ServiceUnavailableException({
+          errorCode: 'BANK_VERIFICATION_PROVIDER_NOT_CONFIGURED',
+          message: 'Dịch vụ tra cứu tài khoản ngân hàng VietQR chưa sẵn sàng.',
+        }),
+      );
+    }
+
+    const inquiry =
+      await this.bankAccountVerificationService.inquireAccountHolder({
+        bankBin,
+        accountNumber,
+      });
+
+    const checkedAt = new Date().toISOString();
+    if (inquiry.status === 'FOUND') {
+      return {
+        found: true,
+        bankBIN: bankBin,
+        bankBin,
+        bankName: matchedBank?.shortName ?? matchedBank?.bankName ?? null,
+        accountName: inquiry.accountName,
+        provider: 'VIETQR_NAPAS',
+        reasonCode: 'FOUND',
+        message: 'Đã tra cứu được tên chủ tài khoản ngân hàng qua VietQR.',
+        checkedAt,
+      };
+    }
+
+    return {
+      found: false,
+      bankBIN: bankBin,
+      bankBin,
+      bankName: matchedBank?.shortName ?? matchedBank?.bankName ?? null,
+      accountName: null,
+      provider: 'VIETQR_NAPAS',
+      reasonCode: 'BANK_ACCOUNT_NOT_FOUND',
+      message:
+        'Không tìm thấy số tài khoản hợp lệ tại ngân hàng đã chọn. Vui lòng kiểm tra lại.',
+      checkedAt,
     };
   }
 
@@ -5967,15 +6499,19 @@ export class WalletService {
 
   /**
    * M10 (P27): `DELETE /api/v1/wallet/bank-accounts/:id`
-   * Vô hiệu hóa mềm (`soft disable`) tài khoản ngân hàng của chính chủ sở hữu (`userId` từ JWT):
+   * Vô hiệu hóa mềm (`soft disable`, mặc định) hoặc xóa vĩnh viễn (`permanent = true`) tài khoản ngân hàng
+   * của chính chủ sở hữu (`userId` từ JWT):
    * - Kiểm tra chính chủ (`403 FORBIDDEN_BANK_ACCOUNT_OWNER`).
-   * - Chỉ cập nhật `status = 'DISABLED'`, `disabled_at = NOW()`; tuyệt đối không xóa cứng (`DELETE`)
-   *   để giữ nguyên bằng chứng đối soát và các snapshot rút tiền (`withdrawal_request`) lịch sử.
+   * - Mặc định (`permanent != true`): chỉ cập nhật `status = 'DISABLED'`, `disabled_at = NOW()`.
+   * - Khi `permanent === true`: chặn với `409 BANK_ACCOUNT_HAS_ACTIVE_WITHDRAWAL` nếu đang có đơn rút tiền
+   *   chờ xử lý (`PENDING`/`APPROVED`/`PROCESSING_PAYOUT`); nếu không có thì xóa hẳn bản ghi khỏi `user_bank_account`
+   *   (mọi snapshot rút tiền lịch sử trong `coin_withdrawal_request.bank_account_snapshot` vẫn được bảo toàn).
    */
   async deleteUserBankAccount(
     userId: number,
     bankAccountId: string,
     body: DeleteUserBankAccountBodyDto = {},
+    query?: { permanent?: boolean },
   ): Promise<DeleteUserBankAccountResponseDto> {
     const normalizedUserId = Number(userId);
     if (!Number.isInteger(normalizedUserId) || normalizedUserId <= 0) {
@@ -6000,6 +6536,9 @@ export class WalletService {
 
     this.resolveBankAccountEncryptionKey();
 
+    const isPermanentDelete =
+      body.permanent === true || query?.permanent === true;
+
     return this.dataSource.transaction(async (manager) => {
       const existing =
         await this.walletRepository.findUserBankAccountByIdForUpdate(
@@ -6021,6 +6560,53 @@ export class WalletService {
         });
       }
 
+      const now = new Date();
+
+      if (isPermanentDelete) {
+        const activeWithdrawalsCount =
+          await this.walletRepository.countActiveWithdrawalsForBankAccount(
+            manager,
+            {
+              bankAccountId: existing.id,
+              userId: normalizedUserId,
+            },
+          );
+        if (activeWithdrawalsCount > 0) {
+          throw new ConflictException({
+            errorCode: 'BANK_ACCOUNT_HAS_ACTIVE_WITHDRAWAL',
+            message:
+              'Tài khoản ngân hàng đang có yêu cầu rút tiền chờ xử lý nên chưa thể xóa vĩnh viễn.',
+          });
+        }
+
+        const deletedRow =
+          await this.walletRepository.hardDeleteUserBankAccount(manager, {
+            id: existing.id,
+            userId: normalizedUserId,
+          });
+        const target = deletedRow ?? existing;
+
+        return {
+          id: target.id,
+          userId: normalizedUserId,
+          bankBIN: String(target.bank_bin),
+          bankBin: String(target.bank_bin),
+          bankName: target.bank_name,
+          accountName: target.account_name,
+          maskedAccount: target.masked_account,
+          last4: target.account_last4,
+          accountLast4: target.account_last4,
+          status: 'DISABLED',
+          disabledAt: target.disabled_at
+            ? new Date(target.disabled_at).toISOString()
+            : now.toISOString(),
+          deletionMode: 'HARD_DELETED',
+          deleted: true,
+          historicalSnapshotsPreserved: true,
+          idempotentReplay: false,
+        };
+      }
+
       if (existing.status === 'DISABLED' && existing.disabled_at) {
         return {
           id: existing.id,
@@ -6034,12 +6620,13 @@ export class WalletService {
           accountLast4: existing.account_last4,
           status: 'DISABLED',
           disabledAt: new Date(existing.disabled_at).toISOString(),
+          deletionMode: 'SOFT_DISABLED',
+          deleted: false,
           historicalSnapshotsPreserved: true,
           idempotentReplay: true,
         };
       }
 
-      const now = new Date();
       const disableReason =
         typeof body.reason === 'string' && body.reason.trim().length > 0
           ? body.reason.trim()
@@ -6069,10 +6656,233 @@ export class WalletService {
         disabledAt: target.disabled_at
           ? new Date(target.disabled_at).toISOString()
           : now.toISOString(),
+        deletionMode: 'SOFT_DISABLED',
+        deleted: false,
         historicalSnapshotsPreserved: true,
         idempotentReplay: false,
       };
     });
+  }
+
+  /**
+   * M10: `POST /api/v1/wallet/bank-accounts/:id/verify`
+   * Xác minh trực tiếp chủ tài khoản ngân hàng qua VietQR Account Lookup:
+   * - Kiểm tra chính chủ (`403 FORBIDDEN_BANK_ACCOUNT_OWNER`) và trạng thái `ACTIVE` (`422 BANK_ACCOUNT_DISABLED`).
+   * - Giải mã `account_number_encrypted` trong bộ nhớ (không ghi log, không trả ra API), gọi cổng tra cứu theo
+   *   `bankBIN` + `accountNumber` ngoài transaction DB để không giữ khóa hàng khi gọi mạng.
+   * - So khớp tên chủ tài khoản đã chuẩn hóa in hoa không dấu:
+   *   - Khớp → cập nhật `is_verified = TRUE`, `verification_status = 'VERIFIED'`, `verified_at = NOW()`.
+   *   - Không khớp hoặc số tài khoản không tồn tại → cập nhật `is_verified = FALSE`, `verification_status = 'FAILED'`, `verified_at = NULL`.
+   *   - Provider chưa cấu hình hoặc tạm dừng tính năng → fail-closed `503` (giữ nguyên trạng thái, tuyệt đối không giả lập `VERIFIED`).
+   */
+  async verifyUserBankAccount(
+    userId: number,
+    bankAccountId: string,
+    body: VerifyUserBankAccountBodyDto = {},
+  ): Promise<VerifyUserBankAccountResponseDto> {
+    const normalizedUserId = Number(userId);
+    if (!Number.isInteger(normalizedUserId) || normalizedUserId <= 0) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_USER_ID',
+        message: 'userId phải là số nguyên dương.',
+      });
+    }
+
+    const trimmedId =
+      typeof bankAccountId === 'string' ? bankAccountId.trim() : '';
+    if (
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+        trimmedId,
+      )
+    ) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_BANK_ACCOUNT_ID',
+        message: 'ID tài khoản ngân hàng phải là UUID hợp lệ.',
+      });
+    }
+
+    const encryptionKey = this.resolveBankAccountEncryptionKey();
+
+    const existing = await this.walletRepository.findUserBankAccountById(
+      this.dataSource.manager,
+      trimmedId,
+    );
+    if (!existing) {
+      throw new NotFoundException({
+        errorCode: 'BANK_ACCOUNT_NOT_FOUND',
+        message: `Không tìm thấy tài khoản ngân hàng #${trimmedId}.`,
+      });
+    }
+
+    if (Number(existing.user_id) !== normalizedUserId) {
+      throw new ForbiddenException({
+        errorCode: 'FORBIDDEN_BANK_ACCOUNT_OWNER',
+        message:
+          'Tài khoản ngân hàng thuộc về người dùng khác; nghiêm cấm xác minh chéo tài khoản.',
+      });
+    }
+
+    if (existing.status !== 'ACTIVE' || existing.disabled_at !== null) {
+      throw new UnprocessableEntityException({
+        errorCode: 'BANK_ACCOUNT_DISABLED',
+        message:
+          'Tài khoản ngân hàng đã bị vô hiệu hóa mềm; không thể thực hiện xác minh.',
+      });
+    }
+
+    if (
+      existing.is_verified === true &&
+      existing.verification_status === 'VERIFIED' &&
+      body.forceRecheck !== true
+    ) {
+      const existingProvider =
+        existing.audit_metadata &&
+        typeof existing.audit_metadata.verificationSource === 'string'
+          ? existing.audit_metadata.verificationSource
+          : null;
+      return {
+        ...this.mapUserBankAccountItem(existing),
+        verified: true,
+        verificationProvider: existingProvider,
+        verificationReasonCode: 'ALREADY_VERIFIED',
+        verificationMessage:
+          'Tài khoản ngân hàng này đã được xác minh trước đó.',
+        checkedAt: new Date().toISOString(),
+      };
+    }
+
+    if (!isEncryptedMandateSecret(existing.account_number_encrypted)) {
+      throw markPassthroughHttpException(
+        new ServiceUnavailableException({
+          errorCode: 'BANK_ACCOUNT_CIPHERTEXT_CORRUPTED',
+          message:
+            'Dữ liệu mã hóa tài khoản ngân hàng không hợp lệ; từ chối xác minh để bảo vệ an toàn.',
+        }),
+      );
+    }
+
+    let decryptedAccountNumber: string;
+    try {
+      decryptedAccountNumber = decryptMandateSecret(
+        existing.account_number_encrypted,
+        encryptionKey,
+      );
+    } catch {
+      throw markPassthroughHttpException(
+        new ServiceUnavailableException({
+          errorCode: 'BANK_ACCOUNT_CIPHERTEXT_CORRUPTED',
+          message:
+            'Không thể giải mã tài khoản ngân hàng bằng khóa hiện tại; từ chối xác minh (fail-closed).',
+        }),
+      );
+    }
+
+    if (!this.bankAccountVerificationService) {
+      throw markPassthroughHttpException(
+        new ServiceUnavailableException({
+          errorCode: 'BANK_VERIFICATION_PROVIDER_NOT_CONFIGURED',
+          message:
+            'Dịch vụ xác minh tài khoản ngân hàng chưa được khởi tạo trong hệ thống.',
+        }),
+      );
+    }
+
+    const inquiry =
+      await this.bankAccountVerificationService.inquireAccountHolder({
+        bankBin: String(existing.bank_bin),
+        accountNumber: decryptedAccountNumber,
+      });
+
+    let nextIsVerified = false;
+    let nextStatus: BankAccountVerificationStatus = 'FAILED';
+    let verificationReasonCode: BankAccountVerificationReasonCode =
+      'BANK_ACCOUNT_NOT_FOUND';
+    let verificationMessage =
+      'Không tìm thấy số tài khoản hợp lệ tại ngân hàng đã chọn. Vui lòng kiểm tra lại mã BIN và số tài khoản.';
+
+    if (inquiry.status === 'FOUND') {
+      const expectedHolder = normalizeBankHolderNameForComparison(
+        existing.account_name,
+      );
+      const providerHolder = normalizeBankHolderNameForComparison(
+        inquiry.accountName,
+      );
+      const matched =
+        expectedHolder.length > 0 &&
+        providerHolder.length > 0 &&
+        expectedHolder === providerHolder;
+
+      if (matched) {
+        nextIsVerified = true;
+        nextStatus = 'VERIFIED';
+        verificationReasonCode = 'MATCHED';
+        verificationMessage =
+          'Xác minh thành công! Tên chủ tài khoản khớp với dữ liệu từ ngân hàng.';
+      } else {
+        nextIsVerified = false;
+        nextStatus = 'FAILED';
+        verificationReasonCode = 'ACCOUNT_NAME_MISMATCH';
+        verificationMessage =
+          'Tên chủ tài khoản không khớp với dữ liệu tra cứu từ ngân hàng. Vui lòng kiểm tra lại số tài khoản và họ tên không dấu.';
+      }
+    }
+
+    const now = new Date();
+    const updatedRow = await this.dataSource.transaction(async (manager) => {
+      const locked =
+        await this.walletRepository.findUserBankAccountByIdForUpdate(
+          manager,
+          trimmedId,
+        );
+      if (!locked) {
+        throw new NotFoundException({
+          errorCode: 'BANK_ACCOUNT_NOT_FOUND',
+          message: `Không tìm thấy tài khoản ngân hàng #${trimmedId}.`,
+        });
+      }
+      if (Number(locked.user_id) !== normalizedUserId) {
+        throw new ForbiddenException({
+          errorCode: 'FORBIDDEN_BANK_ACCOUNT_OWNER',
+          message:
+            'Tài khoản ngân hàng thuộc về người dùng khác; nghiêm cấm xác minh chéo tài khoản.',
+        });
+      }
+      if (locked.status !== 'ACTIVE' || locked.disabled_at !== null) {
+        throw new UnprocessableEntityException({
+          errorCode: 'BANK_ACCOUNT_DISABLED',
+          message:
+            'Tài khoản ngân hàng đã bị vô hiệu hóa mềm; không thể cập nhật trạng thái xác minh.',
+        });
+      }
+
+      const persisted =
+        await this.walletRepository.updateUserBankAccountVerification(manager, {
+          id: locked.id,
+          userId: normalizedUserId,
+          isVerified: nextIsVerified,
+          verificationStatus: nextStatus,
+          verifiedAt: nextIsVerified ? now : null,
+          auditMetadataPatch: {
+            verificationSource: inquiry.provider,
+            lastVerificationReasonCode: verificationReasonCode,
+            lastVerificationProviderCode: inquiry.providerCode,
+            lastVerificationCheckedAtIso: now.toISOString(),
+            accountNameMatched: nextIsVerified,
+          },
+          now,
+        });
+
+      return persisted ?? locked;
+    });
+
+    return {
+      ...this.mapUserBankAccountItem(updatedRow),
+      verified: nextIsVerified,
+      verificationProvider: inquiry.provider,
+      verificationReasonCode,
+      verificationMessage,
+      checkedAt: now.toISOString(),
+    };
   }
 
   /**
@@ -6489,7 +7299,7 @@ export class WalletService {
           : {};
 
       const policyEnabled = withdrawalOverride
-        ? Boolean(withdrawalOverride.withdrawable_policy_enabled)
+        ? currentRule.withdrawablePolicyEnabled
         : currentRule.withdrawablePolicyEnabled ||
           Boolean(rawQuoteRuleSnapshot.withdrawablePolicyEnabled);
       if (!policyEnabled) {
@@ -6500,29 +7310,24 @@ export class WalletService {
         });
       }
 
-      const minCoinAmount = withdrawalOverride
-        ? Math.max(1, Number(withdrawalOverride.min_coin_amount ?? 50))
-        : Math.max(
-            1,
-            Number(
-              rawQuoteRuleSnapshot.minCoinAmount ??
-                currentRule.minCoinAmount ??
-                50,
-            ),
-          );
-      const maxCoinAmount = withdrawalOverride
-        ? Math.max(
-            minCoinAmount,
-            Number(withdrawalOverride.max_coin_amount ?? 10000),
-          )
-        : Math.max(
-            minCoinAmount,
-            Number(
-              rawQuoteRuleSnapshot.maxCoinAmount ??
-                currentRule.maxCoinAmount ??
-                10000,
-            ),
-          );
+      const minCoinAmount = Math.max(
+        1,
+        Number(
+          currentRule.minCoinAmount ??
+            rawQuoteRuleSnapshot.minCoinAmount ??
+            withdrawalOverride?.min_coin_amount ??
+            50,
+        ),
+      );
+      const maxCoinAmount = Math.max(
+        minCoinAmount,
+        Number(
+          currentRule.maxCoinAmount ??
+            rawQuoteRuleSnapshot.maxCoinAmount ??
+            withdrawalOverride?.max_coin_amount ??
+            10000,
+        ),
+      );
       const minNetVnd = Math.max(
         0,
         Number(rawQuoteRuleSnapshot.minNetVnd ?? currentRule.minNetVnd ?? 0),
@@ -6615,7 +7420,10 @@ export class WalletService {
             .filter(
               (s) =>
                 s.length > 0 &&
-                !(NON_CASHOUT_PROMO_SOURCES as readonly string[]).includes(s),
+                (currentRule.allowPromoCashout ||
+                  !(NON_CASHOUT_PROMO_SOURCES as readonly string[]).includes(
+                    s,
+                  )),
             )
         : [];
       const overrideAllowedSources = withdrawalOverride
@@ -6623,21 +7431,14 @@ export class WalletService {
             withdrawalOverride.allowed_withdrawable_sources,
           )
         : [];
-      const effectiveAllowedSources = withdrawalOverride
-        ? overrideAllowedSources
-        : currentRule.allowedWithdrawableSources.length > 0
+      const effectiveAllowedSources =
+        currentRule.allowedWithdrawableSources.length > 0
           ? currentRule.allowedWithdrawableSources
-          : snapshotAllowedSources.length > 0
-            ? snapshotAllowedSources
-            : [
-                'REFERRAL_REWARD',
-                'REFERRAL_REWARD_REFERRER',
-                'REFERRAL_REWARD_REFEREE',
-                'WITHDRAWABLE_GRANT',
-                'ADMIN_GRANT',
-                'TOPUP',
-                'CASHBACK',
-              ];
+          : overrideAllowedSources.length > 0
+            ? overrideAllowedSources
+            : snapshotAllowedSources.length > 0
+              ? snapshotAllowedSources
+              : [...APPROVED_ELIGIBLE_WITHDRAWABLE_SOURCES];
 
       const eligibility = await this.computeWithdrawableEligibility(
         manager,
@@ -6654,8 +7455,9 @@ export class WalletService {
       if (!eligibility.withdrawalEligible) {
         throw new BadRequestException({
           errorCode: 'INSUFFICIENT_WITHDRAWABLE_COIN',
-          message:
-            'Số dư Gift Coin khả dụng thuộc nhóm được phép rút không đủ để thực hiện lệnh rút tiền (Coin khuyến mãi từ xem video/vòng quay/điểm danh không được rút thành tiền).',
+          message: currentRule.allowPromoCashout
+            ? 'Số dư Gift Coin đủ điều kiện rút không đủ để thực hiện lệnh rút tiền.'
+            : 'Số dư Gift Coin khả dụng thuộc nhóm được phép rút không đủ để thực hiện lệnh rút tiền (Coin khuyến mãi từ xem video/vòng quay/điểm danh không được rút thành tiền).',
           availableCoin,
           withdrawableCoinBalance: eligibility.withdrawableCoinBalance,
           requestedCoinAmount: coinAmount,
@@ -7223,13 +8025,13 @@ export class WalletService {
 
       if (
         dto.skipAutoPayout !== true &&
-        (!this.tingeePayoutAdapter?.isConfigured ||
-          !this.tingeePayoutAdapter.autoDispatchOnApprove)
+        (!this.payosPayoutAdapter?.isConfigured ||
+          !this.payosPayoutAdapter.autoDispatchOnApprove)
       ) {
         throw new ServiceUnavailableException({
-          errorCode: 'TINGEE_PAYOUT_NOT_CONFIGURED',
+          errorCode: 'PAYOS_PAYOUT_NOT_CONFIGURED',
           message:
-            'Cổng chi hộ Tingee Direct Link chưa được cấu hình đầy đủ hoặc đang tắt tự động chi hộ (TINGEE_PAYOUT_*). Vui lòng cấu hình Tingee Payout trước khi duyệt chi tự động hoặc truyền skipAutoPayout=true nếu xử lý đối soát thủ công.',
+            'Cổng chi hộ payOS Payout chưa được cấu hình đầy đủ hoặc đang tắt tự động chi hộ (PAYOS_PAYOUT_*). Vui lòng cấu hình payOS Payout trước khi duyệt chi tự động hoặc truyền skipAutoPayout=true nếu xử lý đối soát thủ công.',
         });
       }
 
@@ -7319,10 +8121,10 @@ export class WalletService {
 
     if (
       dto.skipAutoPayout !== true &&
-      this.tingeePayoutAdapter?.isConfigured &&
-      this.tingeePayoutAdapter.autoDispatchOnApprove
+      this.payosPayoutAdapter?.isConfigured &&
+      this.payosPayoutAdapter.autoDispatchOnApprove
     ) {
-      return this.executeAutomaticTingeePayout(trimmedId, {
+      return this.executeAutomaticPayosPayout(trimmedId, {
         actorAdminId: normalizedAdminId,
         actorType: 'ADMIN',
         actorId: `ADMIN:${normalizedAdminId}`,
@@ -7520,14 +8322,14 @@ export class WalletService {
 
     if (
       dto.manualFallback !== true &&
-      this.tingeePayoutAdapter?.isConfigured &&
-      (requestedChannel === null || requestedChannel === 'TINGEE')
+      this.payosPayoutAdapter?.isConfigured &&
+      (requestedChannel === null || requestedChannel === 'PAYOS')
     ) {
       const autoReasonNote =
         (typeof dto.reason === 'string' && dto.reason.trim()) ||
         (typeof dto.note === 'string' && dto.note.trim()) ||
-        'Admin kích hoạt chi hộ tự động qua Tingee Direct Link.';
-      return this.executeAutomaticTingeePayout(trimmedId, {
+        'Admin kích hoạt chi hộ tự động qua payOS Payout.';
+      return this.executeAutomaticPayosPayout(trimmedId, {
         actorAdminId: normalizedAdminId,
         actorType: 'ADMIN',
         actorId: `ADMIN:${normalizedAdminId}`,
@@ -7538,14 +8340,14 @@ export class WalletService {
     }
 
     if (
-      requestedChannel === 'TINGEE' &&
+      requestedChannel === 'PAYOS' &&
       dto.manualFallback !== true &&
-      !this.tingeePayoutAdapter?.isConfigured
+      !this.payosPayoutAdapter?.isConfigured
     ) {
       throw new ServiceUnavailableException({
-        errorCode: 'TINGEE_PAYOUT_NOT_CONFIGURED',
+        errorCode: 'PAYOS_PAYOUT_NOT_CONFIGURED',
         message:
-          'Kênh chi hộ tự động Tingee Direct Link chưa được cấu hình hoặc đang tạm tắt.',
+          'Kênh chi hộ tự động payOS Payout chưa được cấu hình hoặc đang tạm tắt.',
       });
     }
 
@@ -8071,16 +8873,16 @@ export class WalletService {
   }
 
   /**
-   * M10: Thực thi chi hộ tự động qua Tingee Direct Link (`POST /v1/direct-link/create-transfer`, `safeToRetry = false`).
-   * - Bước 1 (DB tx ngắn): Khóa lệnh rút tiền `APPROVED`, giải mã `accountNumberEncrypted` trong RAM,
-   *   lưu bản ghi `coin_payout_transaction` (`provider = 'TINGEE'`, `status = 'PROCESSING'`) và chuyển `APPROVED -> PROCESSING_PAYOUT`.
-   * - Bước 2 (Ngoài DB tx): Gọi `TingeePayoutAdapter.initiateTransferSafely` (tuyệt đối không gửi lại `create-transfer` khi timeout).
-   * - Bước 3 (DB tx ngắn):
-   *   + `SUCCEEDED` -> khóa ví, trừ dứt điểm `locked_coin` & `coin_balance`, ghi sổ cái âm `COIN_WITHDRAWAL`, chuyển `PAID`.
-   *   + `PROCESSING` / `UNKNOWN` -> giữ `PROCESSING_PAYOUT` + `UNCERTAIN_PENDING_RECONCILE` chờ worker đối soát `transaction-inquiry` hoặc webhook.
-   *   + `FAILED` xác định (trước khi trích nợ) -> đánh dấu giao dịch chi hộ `FAILED` và hoàn trạng thái về `APPROVED` (giữ nguyên khóa Coin để Admin kiểm tra).
+   * M10: Thực thi chi hộ tự động qua payOS Payout (`POST /v1/payouts`, `safeToRetry = false`).
+   * - Bước 1 (DB tx): Khoá lệnh rút tiền `FOR UPDATE`, giải mã số tài khoản thụ hưởng từ snapshot,
+   *   lưu bản ghi `coin_payout_transaction` (`provider = 'PAYOS'`, `status = 'PROCESSING'`) và chuyển `APPROVED -> PROCESSING_PAYOUT`.
+   * - Bước 2 (Ngoài DB tx): Gọi `PayosPayoutAdapter.createPayout` với `x-idempotency-key` và `x-signature`.
+   * - Bước 3:
+   *   - `SUCCEEDED` -> `PAID` + capture locked coins đúng 1 lần.
+   *   - Xác nhận `FAILED` / `CANCELLED` hoặc bị từ chối xác định trước trích nợ -> chuyển `FAILED` và **hoàn Coin đã khóa (`locked_coin -> available_coin`) đúng 1 lần**.
+   *   - `PROCESSING` / lỗi mạng / timeout / 5xx -> giữ `PROCESSING_PAYOUT` (KHÔNG mở khóa Coin sớm) chờ đối soát nền hoặc Webhook.
    */
-  async executeAutomaticTingeePayout(
+  async executeAutomaticPayosPayout(
     withdrawalId: string,
     actor: {
       actorAdminId: number | null;
@@ -8091,11 +8893,11 @@ export class WalletService {
       expectedVersion?: number;
     },
   ): Promise<AdminWithdrawalItemDto> {
-    if (!this.tingeePayoutAdapter?.isConfigured) {
+    if (!this.payosPayoutAdapter?.isConfigured) {
       throw new ServiceUnavailableException({
-        errorCode: 'TINGEE_PAYOUT_NOT_CONFIGURED',
+        errorCode: 'PAYOS_PAYOUT_NOT_CONFIGURED',
         message:
-          'Kênh chi hộ tự động Tingee Direct Link chưa được cấu hình hoặc đang tạm tắt.',
+          'Kênh chi hộ tự động payOS Payout chưa được cấu hình hoặc đang tạm tắt.',
       });
     }
 
@@ -8107,16 +8909,15 @@ export class WalletService {
       actor.actorId ??
       (actor.actorAdminId !== null
         ? `ADMIN:${actor.actorAdminId}`
-        : 'SYSTEM:TINGEE_AUTO_PAYOUT_WORKER');
+        : 'SYSTEM:PAYOS_AUTO_PAYOUT_WORKER');
     const reasonNote =
-      actor.reason?.trim() || 'Thực thi chi hộ tự động qua Tingee Direct Link.';
+      actor.reason?.trim() || 'Thực thi chi hộ tự động qua payOS Payout.';
 
-    const tingeeCfg = this.configService?.get('tingee', { infer: true });
-    const contentPrefix =
-      tingeeCfg?.vietQr.transferContentPrefix ?? 'GIFTMATCH';
+    const payosCfg = this.configService?.get('payos', { infer: true });
+    const contentPrefix = payosCfg?.transferContentPrefix ?? 'GM';
 
     type ClaimedPayoutAction =
-      | { kind: 'REPLAY_PAID'; item: AdminWithdrawalItemDto }
+      | { kind: 'REPLAY_TERMINAL'; item: AdminWithdrawalItemDto }
       | { kind: 'INQUIRE_EXISTING' }
       | {
           kind: 'DISPATCH';
@@ -8126,7 +8927,7 @@ export class WalletService {
           beneficiaryBankBin: string;
           beneficiaryAccountNumber: string;
           beneficiaryAccountName: string;
-          providerRequestId: string;
+          referenceId: string;
           payoutReferenceCode: string;
           transferContent: string;
           attemptNo: number;
@@ -8155,13 +8956,13 @@ export class WalletService {
             row.id,
           );
 
-        if (currentStatus === 'PAID') {
+        if (currentStatus === 'PAID' || currentStatus === 'FAILED') {
           const wallet = await this.walletRepository.findWallet(
             manager,
             Number(row.user_id),
           );
           return {
-            kind: 'REPLAY_PAID',
+            kind: 'REPLAY_TERMINAL',
             item: this.mapAdminWithdrawalItemDto(
               row,
               wallet,
@@ -8174,7 +8975,7 @@ export class WalletService {
         if (
           currentStatus === 'PROCESSING_PAYOUT' &&
           existingPayoutTx &&
-          String(existingPayoutTx.provider ?? '').toUpperCase() === 'TINGEE'
+          String(existingPayoutTx.provider ?? '').toUpperCase() === 'PAYOS'
         ) {
           return { kind: 'INQUIRE_EXISTING' };
         }
@@ -8239,7 +9040,7 @@ export class WalletService {
             ? Math.max(1, previousAttemptNo) + 1
             : 1;
         const compactId = row.id.replace(/-/g, '');
-        const providerRequestId =
+        const referenceId =
           attemptNo === 1
             ? `wd_payout_${compactId}`
             : `wd_payout_${compactId}_r${attemptNo}`;
@@ -8249,10 +9050,15 @@ export class WalletService {
           existingPayload.payoutReferenceCode.trim().length > 0
             ? existingPayload.payoutReferenceCode.trim().toUpperCase()
             : generatePayoutReferenceCode();
-        const transferContent = buildPayoutTransferContent({
+        // payOS description tối đa 25 ký tự
+        const rawTransferContent = buildPayoutTransferContent({
           prefix: contentPrefix,
           referenceCode: payoutReferenceCode,
         });
+        const transferContent =
+          rawTransferContent.length <= 25
+            ? rawTransferContent
+            : `RUTCOIN ${payoutReferenceCode}`.slice(0, 25);
 
         const now = new Date();
         const maskedBeneficiarySnapshot = this.extractMaskedBankSnapshot(row);
@@ -8262,7 +9068,7 @@ export class WalletService {
             id: existingPayoutTx?.id ?? randomUUID(),
             withdrawalId: row.id,
             userId: Number(row.user_id),
-            provider: 'TINGEE',
+            provider: 'PAYOS',
             providerTxId: null,
             amountVnd: Number(row.net_vnd),
             status: 'PROCESSING',
@@ -8271,8 +9077,9 @@ export class WalletService {
               dispatchedAt: now.toISOString(),
             },
             providerPayload: {
-              mode: 'TINGEE_DIRECT_LINK_AUTO_PAYOUT',
-              providerRequestId,
+              mode: 'PAYOS_AUTO_PAYOUT',
+              referenceId,
+              providerRequestId: referenceId,
               payoutReferenceCode,
               transferContent,
               attemptNo,
@@ -8281,7 +9088,7 @@ export class WalletService {
             },
             errorCode: null,
             errorMessage: null,
-            idempotencyKey: providerRequestId,
+            idempotencyKey: referenceId,
             initiatedAt: now,
             completedAt: null,
             now,
@@ -8291,12 +9098,12 @@ export class WalletService {
           status: 'PROCESSING_PAYOUT',
           fromStatus: 'APPROVED',
           toStatus: 'PROCESSING_PAYOUT',
-          action: 'TINGEE_AUTO_PAYOUT_DISPATCHED',
+          action: 'PAYOS_AUTO_PAYOUT_DISPATCHED',
           actorAdminId: actor.actorAdminId,
           actorType,
           actorId,
           reason: reasonNote,
-          note: `Đã gửi lệnh chi hộ tự động Tingee Direct Link (${Number(row.net_vnd)} VNĐ, mã đối soát ${payoutReferenceCode}).`,
+          note: `Đã gửi lệnh chi hộ tự động payOS (${Number(row.net_vnd)} VNĐ, mã đối soát ${payoutReferenceCode}).`,
           at: now.toISOString(),
         });
 
@@ -8318,9 +9125,9 @@ export class WalletService {
             paidAt: null,
             bankTransferReference: null,
             payoutEvidence: {
-              provider: 'TINGEE',
-              mode: 'TINGEE_DIRECT_LINK_AUTO_PAYOUT',
-              providerRequestId,
+              provider: 'PAYOS',
+              mode: 'PAYOS_AUTO_PAYOUT',
+              referenceId,
               payoutReferenceCode,
               transferContent,
               reconciliationStatus: 'PROCESSING',
@@ -8340,7 +9147,7 @@ export class WalletService {
           adminUserId: actor.actorAdminId,
           actorType,
           actorId,
-          action: 'DISPATCH_TINGEE_AUTO_PAYOUT',
+          action: 'DISPATCH_PAYOS_AUTO_PAYOUT',
           entityType: 'COIN_PAYOUT_TRANSACTION',
           entityId: payoutTx.id,
           beforeData: {
@@ -8352,8 +9159,8 @@ export class WalletService {
             withdrawalId: row.id,
             withdrawalStatus: 'PROCESSING_PAYOUT',
             payoutTransactionId: payoutTx.id,
-            provider: 'TINGEE',
-            providerRequestId,
+            provider: 'PAYOS',
+            referenceId,
             payoutReferenceCode,
             amountVnd: Number(row.net_vnd),
           },
@@ -8375,7 +9182,7 @@ export class WalletService {
           beneficiaryBankBin,
           beneficiaryAccountNumber,
           beneficiaryAccountName,
-          providerRequestId,
+          referenceId,
           payoutReferenceCode,
           transferContent,
           attemptNo,
@@ -8383,11 +9190,11 @@ export class WalletService {
       },
     );
 
-    if (claimed.kind === 'REPLAY_PAID') {
+    if (claimed.kind === 'REPLAY_TERMINAL') {
       return claimed.item;
     }
     if (claimed.kind === 'INQUIRE_EXISTING') {
-      return this.inquireAndSettleSingleTingeePayout(trimmedId, {
+      return this.inquireAndSettleSinglePayosPayout(trimmedId, {
         actorAdminId: actor.actorAdminId,
         actorType,
         actorId,
@@ -8395,50 +9202,50 @@ export class WalletService {
     }
 
     try {
-      const safeResult = await this.tingeePayoutAdapter.initiateTransferSafely({
-        requestId: claimed.providerRequestId,
-        beneficiaryBankBin: claimed.beneficiaryBankBin,
-        beneficiaryAccountNumber: claimed.beneficiaryAccountNumber,
-        beneficiaryAccountName: claimed.beneficiaryAccountName,
+      const payoutRes = await this.payosPayoutAdapter.createPayout({
+        referenceId: claimed.referenceId,
+        idempotencyKey: claimed.referenceId,
         amountVnd: claimed.amountVnd,
-        content: claimed.transferContent,
+        bankBin: claimed.beneficiaryBankBin,
+        accountNumber: claimed.beneficiaryAccountNumber,
+        description: claimed.transferContent,
       });
 
-      const tx = safeResult.transfer;
-      if (
-        tx &&
-        tx.status === 'SUCCEEDED' &&
-        !safeResult.requiresReconciliation
-      ) {
-        const providerRef = tx.transactionId || claimed.payoutReferenceCode;
-        return await this.settleTingeePayoutSucceededInTx({
+      if (payoutRes.status === 'SUCCEEDED') {
+        const providerRef =
+          payoutRes.providerTxId ||
+          payoutRes.payoutId ||
+          claimed.payoutReferenceCode;
+        return await this.settlePayosPayoutSucceededInTx({
           withdrawalId: claimed.withdrawalId,
           providerTxId: providerRef,
-          providerRequestId: claimed.providerRequestId,
+          payoutId: payoutRes.payoutId,
+          referenceId: claimed.referenceId,
           payoutReferenceCode: claimed.payoutReferenceCode,
           transferContent: claimed.transferContent,
-          paidAt: new Date(),
+          paidAt: payoutRes.completedAt ?? new Date(),
           actorAdminId: actor.actorAdminId,
           actorType,
           actorId,
           providerPayloadExtra: {
-            outcome: safeResult.outcome,
-            providerCode: tx.rawCode,
-            providerStatus: tx.providerStatus,
+            outcome: 'SUCCEEDED_IMMEDIATELY',
+            payoutId: payoutRes.payoutId,
           },
         });
       }
 
-      if (tx && tx.status === 'FAILED' && !safeResult.requiresReconciliation) {
-        return await this.revertFailedTingeePayoutToApprovedInTx({
+      if (payoutRes.status === 'FAILED') {
+        return await this.failPayosPayoutAndRefundCoinsInTx({
           withdrawalId: claimed.withdrawalId,
-          providerRequestId: claimed.providerRequestId,
+          payoutId: payoutRes.payoutId,
+          referenceId: claimed.referenceId,
           payoutReferenceCode: claimed.payoutReferenceCode,
           transferContent: claimed.transferContent,
           attemptNo: claimed.attemptNo,
-          errorCode: tx.rawCode || 'TINGEE_PAYOUT_REJECTED',
+          errorCode: payoutRes.errorCode || 'PAYOS_PAYOUT_FAILED',
           errorMessage: redactAdminText(
-            tx.providerStatus || 'Tingee Direct Link từ chối lệnh chi hộ.',
+            payoutRes.errorMessage ||
+              'payOS Payout xác nhận giao dịch chi hộ thất bại.',
           ),
           actorAdminId: actor.actorAdminId,
           actorType,
@@ -8446,71 +9253,58 @@ export class WalletService {
         });
       }
 
-      return await this.holdTingeePayoutForReconciliationInTx({
+      return await this.holdPayosPayoutForReconciliationInTx({
         withdrawalId: claimed.withdrawalId,
-        providerTxId: tx?.transactionId ?? null,
-        providerRequestId: claimed.providerRequestId,
+        providerTxId: payoutRes.providerTxId ?? payoutRes.payoutId ?? null,
+        payoutId: payoutRes.payoutId,
+        referenceId: claimed.referenceId,
         payoutReferenceCode: claimed.payoutReferenceCode,
         transferContent: claimed.transferContent,
         attemptNo: claimed.attemptNo,
-        payoutStatus:
-          safeResult.outcome === 'UNKNOWN' || tx?.status === 'UNKNOWN'
-            ? 'UNCERTAIN_PENDING_RECONCILE'
-            : 'PROCESSING',
+        payoutStatus: 'PROCESSING',
         actorAdminId: actor.actorAdminId,
         actorType,
         actorId,
-        note:
-          safeResult.outcome === 'UNKNOWN'
-            ? 'Kết quả chi hộ Tingee Direct Link chưa xác định sau đối soát tức thời; giữ PROCESSING_PAYOUT chờ worker đối soát nền (không gọi lại create-transfer).'
-            : 'Giao dịch chi hộ Tingee Direct Link đang được ngân hàng xử lý (PROCESSING); chờ đối soát nền hoặc webhook.',
+        note: 'Giao dịch chi hộ payOS đang được ngân hàng xử lý (PROCESSING); chờ đối soát nền hoặc webhook.',
       });
     } catch (error: unknown) {
-      const responseObj =
-        error instanceof HttpException ? error.getResponse() : null;
-      const errCode =
-        responseObj &&
-        typeof responseObj === 'object' &&
-        'errorCode' in responseObj &&
-        typeof (responseObj as { errorCode?: unknown }).errorCode === 'string'
-          ? (responseObj as { errorCode: string }).errorCode
-          : null;
-      const providerCode =
-        responseObj &&
-        typeof responseObj === 'object' &&
-        'providerCode' in responseObj &&
-        typeof (responseObj as { providerCode?: unknown }).providerCode ===
-          'string'
-          ? (responseObj as { providerCode: string }).providerCode
-          : null;
       const isDeterministicPreDebitRejection =
-        errCode === 'PAYMENT_PROVIDER_REJECTED' ||
-        errCode === 'PAYMENT_PROVIDER_NOT_CONFIGURED' ||
-        errCode === 'TINGEE_PAYOUT_NOT_CONFIGURED';
+        (error instanceof PayosError && !error.outcomeUnknown) ||
+        (error instanceof HttpException &&
+          error.getStatus() >= 400 &&
+          error.getStatus() < 500);
 
       if (isDeterministicPreDebitRejection) {
-        return this.revertFailedTingeePayoutToApprovedInTx({
+        const errCode =
+          error instanceof PayosError
+            ? (error.providerCode ?? `PAYOS_${error.kind}`)
+            : 'PAYOS_PAYOUT_REJECTED';
+        const errMsg =
+          error instanceof PayosError
+            ? (error.providerMessage ?? error.message)
+            : error instanceof Error
+              ? error.message
+              : 'payOS từ chối yêu cầu chi hộ trước bước chuyển tiền.';
+        return this.failPayosPayoutAndRefundCoinsInTx({
           withdrawalId: claimed.withdrawalId,
-          providerRequestId: claimed.providerRequestId,
+          payoutId: null,
+          referenceId: claimed.referenceId,
           payoutReferenceCode: claimed.payoutReferenceCode,
           transferContent: claimed.transferContent,
           attemptNo: claimed.attemptNo,
-          errorCode: providerCode ?? errCode ?? 'PAYMENT_PROVIDER_REJECTED',
-          errorMessage: redactAdminText(
-            error instanceof Error
-              ? error.message
-              : 'Tingee từ chối yêu cầu chi hộ trước bước trích nợ.',
-          ),
+          errorCode: errCode,
+          errorMessage: redactAdminText(errMsg),
           actorAdminId: actor.actorAdminId,
           actorType,
           actorId,
         });
       }
 
-      return this.holdTingeePayoutForReconciliationInTx({
+      return this.holdPayosPayoutForReconciliationInTx({
         withdrawalId: claimed.withdrawalId,
         providerTxId: null,
-        providerRequestId: claimed.providerRequestId,
+        payoutId: null,
+        referenceId: claimed.referenceId,
         payoutReferenceCode: claimed.payoutReferenceCode,
         transferContent: claimed.transferContent,
         attemptNo: claimed.attemptNo,
@@ -8518,16 +9312,16 @@ export class WalletService {
         actorAdminId: actor.actorAdminId,
         actorType,
         actorId,
-        note: 'Gặp lỗi mạng/cổng mơ hồ khi gọi chi hộ Tingee Direct Link; giữ nguyên PROCESSING_PAYOUT chờ đối soát transaction-inquiry.',
+        note: 'Gặp lỗi mạng/timeout/5xx mơ hồ khi gọi payOS Payout; giữ nguyên PROCESSING_PAYOUT và giữ khóa Coin chờ đối soát GET /v1/payouts.',
       });
     }
   }
 
   /**
-   * Đối soát một giao dịch chi hộ Tingee đang ở trạng thái `PROCESSING` / `UNCERTAIN_PENDING_RECONCILE`
-   * thông qua `POST /v1/direct-link/transaction-inquiry` (`safeToRetry = true`).
+   * Đối soát một giao dịch chi hộ payOS đang ở trạng thái `PROCESSING` / `UNCERTAIN_PENDING_RECONCILE`
+   * thông qua `GET /v1/payouts/{id}` hoặc `GET /v1/payouts?referenceId=...`.
    */
-  async inquireAndSettleSingleTingeePayout(
+  async inquireAndSettleSinglePayosPayout(
     withdrawalId: string,
     actor: {
       actorAdminId: number | null;
@@ -8535,11 +9329,11 @@ export class WalletService {
       actorId?: string;
     } = { actorAdminId: null },
   ): Promise<AdminWithdrawalItemDto> {
-    if (!this.tingeePayoutAdapter?.isConfigured) {
+    if (!this.payosPayoutAdapter?.isConfigured) {
       throw new ServiceUnavailableException({
-        errorCode: 'TINGEE_PAYOUT_NOT_CONFIGURED',
+        errorCode: 'PAYOS_PAYOUT_NOT_CONFIGURED',
         message:
-          'Kênh chi hộ tự động Tingee Direct Link chưa được cấu hình hoặc đang tạm tắt.',
+          'Kênh chi hộ tự động payOS Payout chưa được cấu hình hoặc đang tạm tắt.',
       });
     }
 
@@ -8568,7 +9362,8 @@ export class WalletService {
         message: `Không tìm thấy yêu cầu rút tiền #${trimmedId}.`,
       });
     }
-    if (String(row.status).toUpperCase() === 'PAID') {
+    const existingStatus = String(row.status).toUpperCase();
+    if (existingStatus === 'PAID' || existingStatus === 'FAILED') {
       const wallet = await this.walletRepository.findWallet(
         this.dataSource.manager,
         Number(row.user_id),
@@ -8581,11 +9376,17 @@ export class WalletService {
       typeof payoutTx.provider_payload === 'object'
         ? payoutTx.provider_payload
         : null;
-    const originalRequestId =
+    const referenceId =
+      (typeof payload?.referenceId === 'string' &&
+        payload.referenceId.trim()) ||
       (typeof payload?.providerRequestId === 'string' &&
         payload.providerRequestId.trim()) ||
       payoutTx?.idempotency_key ||
       `wd_payout_${row.id.replace(/-/g, '')}`;
+    const payoutId =
+      (typeof payload?.payoutId === 'string' && payload.payoutId.trim()) ||
+      payoutTx?.provider_tx_id ||
+      null;
     const payoutReferenceCode =
       (typeof payload?.payoutReferenceCode === 'string' &&
         payload.payoutReferenceCode.trim().toUpperCase()) ||
@@ -8593,13 +9394,12 @@ export class WalletService {
     const transferContent =
       (typeof payload?.transferContent === 'string' &&
         payload.transferContent.trim()) ||
-      buildPayoutTransferContent({ referenceCode: payoutReferenceCode });
+      `RUTCOIN ${payoutReferenceCode}`.slice(0, 25);
     const attemptNo = Math.max(1, Number(payload?.attemptNo ?? 1));
 
-    const inquiry = await this.tingeePayoutAdapter.inquireTransferStatus({
-      inquiryRequestId: `${originalRequestId}_inq_${Date.now()}`,
-      originalRequestId,
-      transactionId: payoutTx?.provider_tx_id ?? null,
+    const inquiry = await this.payosPayoutAdapter.inquirePayout({
+      payoutId,
+      referenceId,
     });
 
     if (inquiry.status === 'SUCCEEDED') {
@@ -8610,39 +9410,41 @@ export class WalletService {
         throw new BadRequestException({
           errorCode: 'PAYOUT_INQUIRY_AMOUNT_MISMATCH',
           message:
-            'Số tiền đối soát chi hộ từ Tingee không khớp với netVnd của lệnh rút tiền.',
+            'Số tiền đối soát chi hộ từ payOS không khớp với netVnd của lệnh rút tiền.',
         });
       }
-      const providerRef = inquiry.transactionId || payoutReferenceCode;
-      return this.settleTingeePayoutSucceededInTx({
+      const providerRef =
+        inquiry.providerTxId || inquiry.payoutId || payoutReferenceCode;
+      return this.settlePayosPayoutSucceededInTx({
         withdrawalId: row.id,
         providerTxId: providerRef,
-        providerRequestId: originalRequestId,
+        payoutId: inquiry.payoutId ?? payoutId,
+        referenceId,
         payoutReferenceCode,
         transferContent,
-        paidAt: new Date(),
+        paidAt: inquiry.completedAt ?? new Date(),
         actorAdminId: actor.actorAdminId,
         actorType,
         actorId,
         providerPayloadExtra: {
           outcome: 'RECONCILED_BY_INQUIRY',
-          providerCode: inquiry.rawCode,
-          providerStatus: inquiry.providerStatus,
+          payoutId: inquiry.payoutId ?? payoutId,
         },
       });
     }
 
     if (inquiry.status === 'FAILED') {
-      return this.revertFailedTingeePayoutToApprovedInTx({
+      return this.failPayosPayoutAndRefundCoinsInTx({
         withdrawalId: row.id,
-        providerRequestId: originalRequestId,
+        payoutId: inquiry.payoutId ?? payoutId,
+        referenceId,
         payoutReferenceCode,
         transferContent,
         attemptNo,
-        errorCode: inquiry.rawCode || 'TINGEE_PAYOUT_FAILED_ON_INQUIRY',
+        errorCode: inquiry.errorCode || 'PAYOS_PAYOUT_FAILED_ON_INQUIRY',
         errorMessage: redactAdminText(
-          inquiry.providerStatus ||
-            'Giao dịch chi hộ xác nhận thất bại qua transaction-inquiry.',
+          inquiry.errorMessage ||
+            'Giao dịch chi hộ payOS xác nhận thất bại khi đối soát.',
         ),
         actorAdminId: actor.actorAdminId,
         actorType,
@@ -8650,10 +9452,15 @@ export class WalletService {
       });
     }
 
-    return this.holdTingeePayoutForReconciliationInTx({
+    return this.holdPayosPayoutForReconciliationInTx({
       withdrawalId: row.id,
-      providerTxId: inquiry.transactionId ?? payoutTx?.provider_tx_id ?? null,
-      providerRequestId: originalRequestId,
+      providerTxId:
+        inquiry.providerTxId ??
+        inquiry.payoutId ??
+        payoutTx?.provider_tx_id ??
+        null,
+      payoutId: inquiry.payoutId ?? payoutId,
+      referenceId,
       payoutReferenceCode,
       transferContent,
       attemptNo,
@@ -8664,28 +9471,30 @@ export class WalletService {
       actorAdminId: actor.actorAdminId,
       actorType,
       actorId,
-      note: 'Giao dịch chi hộ Tingee vẫn đang xử lý khi truy vấn transaction-inquiry.',
+      note: 'Giao dịch chi hộ payOS vẫn đang xử lý khi truy vấn đối soát.',
     });
   }
 
   /**
-   * M10: Worker đối soát định kỳ giao dịch chi hộ tự động Tingee Direct Link (`PAYOUT_RECONCILIATION`):
-   * 1. Truy vấn `transaction-inquiry` cho các bản ghi `PROCESSING` / `UNCERTAIN_PENDING_RECONCILE`.
-   * 2. Nếu bật `autoDispatchOnApprove`, tự động gửi chi hộ cho các lệnh `APPROVED` chưa từng có bản ghi `coin_payout_transaction`.
+   * M10: Worker đối soát định kỳ giao dịch chi hộ tự động payOS Payout (`PAYOUT_RECONCILIATION`):
+   * 1. Truy vấn trạng thái cho các bản ghi `PROCESSING` / `UNCERTAIN_PENDING_RECONCILE`.
+   *    - Nếu `SUCCEEDED` -> quyết toán `PAID`.
+   *    - Nếu `FAILED` / `CANCELLED` -> chuyển `FAILED` và hoàn Coin đã khóa về `available_coin`.
+   * 2. Nếu bật `autoDispatchOnApprove`, tự động gửi chi hộ cho các lệnh `APPROVED` chưa có `coin_payout_transaction`.
    */
-  async reconcilePendingTingeePayouts(options?: {
+  async reconcilePendingPayosPayouts(options?: {
     batchSize?: number;
     workerId?: string;
     leaseDurationSeconds?: number;
   }): Promise<PayoutReconciliationRunResult> {
     const now = new Date();
-    if (!this.tingeePayoutAdapter?.isConfigured) {
+    if (!this.payosPayoutAdapter?.isConfigured) {
       return {
         evaluatedAt: now.toISOString(),
         configured: false,
         inquiredCount: 0,
         settledPaidCount: 0,
-        revertedApprovedCount: 0,
+        failedRefundedCount: 0,
         stillProcessingCount: 0,
         dispatchedApprovedCount: 0,
         errorCount: 0,
@@ -8704,7 +9513,7 @@ export class WalletService {
     try {
       const lease = await this.inTransaction((manager) =>
         this.walletRepository.acquireWithdrawalAutoRejectJobLease(manager, {
-          jobName: 'TINGEE_PAYOUT_RECONCILIATION',
+          jobName: 'PAYOS_PAYOUT_RECONCILIATION',
           workerId,
           now,
           leaseUntil,
@@ -8716,7 +9525,7 @@ export class WalletService {
           configured: true,
           inquiredCount: 0,
           settledPaidCount: 0,
-          revertedApprovedCount: 0,
+          failedRefundedCount: 0,
           stillProcessingCount: 0,
           dispatchedApprovedCount: 0,
           errorCount: 0,
@@ -8730,13 +9539,13 @@ export class WalletService {
 
     let inquiredCount = 0;
     let settledPaidCount = 0;
-    let revertedApprovedCount = 0;
+    let failedRefundedCount = 0;
     let stillProcessingCount = 0;
     let dispatchedApprovedCount = 0;
     let errorCount = 0;
 
     const pendingPayouts =
-      await this.walletRepository.findPendingTingeePayoutTransactions(
+      await this.walletRepository.findPendingPayosPayoutTransactions(
         this.dataSource.manager,
         batchSize,
       );
@@ -8744,7 +9553,7 @@ export class WalletService {
     for (const payoutRow of pendingPayouts) {
       inquiredCount += 1;
       try {
-        const result = await this.inquireAndSettleSingleTingeePayout(
+        const result = await this.inquireAndSettleSinglePayosPayout(
           payoutRow.withdrawal_id,
           {
             actorAdminId: null,
@@ -8754,20 +9563,20 @@ export class WalletService {
         );
         if (result.status === 'PAID') {
           settledPaidCount += 1;
-        } else if (result.status === 'APPROVED') {
-          revertedApprovedCount += 1;
+        } else if (result.status === 'FAILED') {
+          failedRefundedCount += 1;
         } else {
           stillProcessingCount += 1;
         }
       } catch (error: unknown) {
         errorCount += 1;
         this.logger.warn(
-          `Đối soát chi hộ Tingee thất bại cho withdrawal=${payoutRow.withdrawal_id}: ${redactAdminText(error instanceof Error ? error.message : 'UNKNOWN_ERROR')}`,
+          `Đối soát chi hộ payOS thất bại cho withdrawal=${payoutRow.withdrawal_id}: ${redactAdminText(error instanceof Error ? error.message : 'UNKNOWN_ERROR')}`,
         );
       }
     }
 
-    if (this.tingeePayoutAdapter.autoDispatchOnApprove) {
+    if (this.payosPayoutAdapter.autoDispatchOnApprove) {
       const approvedPage =
         await this.walletRepository.findAdminCoinWithdrawalsPage(
           this.dataSource.manager,
@@ -8787,24 +9596,26 @@ export class WalletService {
           if (existingTx) {
             continue;
           }
-          const dispatched = await this.executeAutomaticTingeePayout(
+          const dispatched = await this.executeAutomaticPayosPayout(
             approvedRow.id,
             {
               actorAdminId: null,
               actorType: 'SYSTEM_JOB',
               actorId: `SYSTEM:${workerId}`,
               reason:
-                'Worker đối soát tự động phát lệnh chi hộ cho yêu cầu rút tiền đã APPROVED.',
+                'Worker đối soát tự động phát lệnh chi hộ payOS cho yêu cầu rút tiền đã APPROVED.',
             },
           );
           dispatchedApprovedCount += 1;
           if (dispatched.status === 'PAID') {
             settledPaidCount += 1;
+          } else if (dispatched.status === 'FAILED') {
+            failedRefundedCount += 1;
           }
         } catch (error: unknown) {
           errorCount += 1;
           this.logger.warn(
-            `Tự động phát lệnh chi hộ Tingee thất bại cho withdrawal=${approvedRow.id}: ${redactAdminText(error instanceof Error ? error.message : 'UNKNOWN_ERROR')}`,
+            `Tự động phát lệnh chi hộ payOS thất bại cho withdrawal=${approvedRow.id}: ${redactAdminText(error instanceof Error ? error.message : 'UNKNOWN_ERROR')}`,
           );
         }
       }
@@ -8815,7 +9626,7 @@ export class WalletService {
       configured: true,
       inquiredCount,
       settledPaidCount,
-      revertedApprovedCount,
+      failedRefundedCount,
       stillProcessingCount,
       dispatchedApprovedCount,
       errorCount,
@@ -8823,61 +9634,95 @@ export class WalletService {
   }
 
   /**
-   * M10: Xử lý Webhook đối soát chi hộ tự động từ Tingee Direct Link (`POST /api/v1/payments/tingee/payout-webhook`).
-   * Đã được bảo vệ bởi `@SignedWebhook('TINGEE')` (HMAC-SHA512 trên raw body + timestamp UTC+7).
+   * M10: Xử lý Webhook đối soát chi hộ tự động từ payOS (`POST /api/v1/payments/payos/payout-webhook`).
+   * Đã được bảo vệ bởi `@SignedWebhook('PAYOS_PAYOUT')` (HMAC-SHA256).
+   * - Khi payOS xác nhận `SUCCEEDED` / `COMPLETED`: chuyển `PAID` + trừ dứt điểm Coin đã khóa đúng 1 lần.
+   * - Khi payOS xác nhận `FAILED` / `CANCELLED`: chuyển `FAILED` + **hoàn Coin đã khóa về `available_coin` đúng 1 lần**.
    */
-  async handleTingeePayoutWebhook(
-    body: TingeePayoutWebhookDto,
+  async handlePayosPayoutWebhook(
+    body: PayosPayoutWebhookDto,
     webhookCtx?: VerifiedWebhookContext,
-  ): Promise<TingeePayoutWebhookResponseDto> {
+  ): Promise<PayosPayoutWebhookResponseDto> {
     const nested =
       body.data && typeof body.data === 'object' ? body.data : null;
-    const pickStr = (direct: unknown, nestedVal: unknown): string | null => {
-      if (typeof direct === 'string' && direct.trim().length > 0) {
-        return direct.trim();
-      }
-      if (typeof nestedVal === 'string' && nestedVal.trim().length > 0) {
-        return nestedVal.trim();
+    const firstTx =
+      nested &&
+      Array.isArray(nested.transactions) &&
+      nested.transactions.length > 0 &&
+      typeof nested.transactions[0] === 'object' &&
+      nested.transactions[0] !== null
+        ? (nested.transactions[0] as Record<string, unknown>)
+        : null;
+
+    const pickStr = (...candidates: unknown[]): string | null => {
+      for (const c of candidates) {
+        if (typeof c === 'string' && c.trim().length > 0) {
+          return c.trim();
+        }
       }
       return null;
     };
 
-    const requestId = pickStr(body.requestId, nested?.requestId);
-    const originalRequestId =
-      pickStr(body.originalRequestId, nested?.originalRequestId) ?? requestId;
+    const payoutId = pickStr(body.id, nested?.id, firstTx?.id);
+    const referenceId = pickStr(
+      body.referenceId,
+      nested?.referenceId,
+      firstTx?.referenceId,
+    );
     const explicitWithdrawalId = pickStr(
       body.withdrawalId,
       nested?.withdrawalId,
     );
-    const transactionId = pickStr(body.transactionId, nested?.transactionId);
-    const refTransactionId = pickStr(
-      body.refTransactionId,
-      nested?.refTransactionId,
+    const bankReference = pickStr(
+      body.reference,
+      nested?.reference,
+      firstTx?.reference,
     );
-    const rawStatus = pickStr(body.status, nested?.status);
-    const rawCode = pickStr(body.code, nested?.code);
-    const rawMessage = pickStr(body.message, nested?.message);
-    const rawContent = pickStr(body.content, nested?.content);
-    const rawTxDate = pickStr(body.transactionDate, nested?.transactionDate);
-    const rawAmount =
-      typeof body.amount === 'number' && Number.isFinite(body.amount)
-        ? body.amount
-        : typeof nested?.amount === 'number' && Number.isFinite(nested.amount)
-          ? nested.amount
-          : typeof nested?.amount === 'string' &&
-              nested.amount.trim().length > 0 &&
-              Number.isFinite(Number(nested.amount))
-            ? Number(nested.amount)
-            : null;
+    const rawState = pickStr(
+      firstTx?.state,
+      nested?.approvalState,
+      nested?.state,
+      nested?.status,
+      body.state,
+      body.status,
+    );
+    const rawCode = pickStr(firstTx?.errorCode, nested?.code, body.code);
+    const rawMessage = pickStr(firstTx?.errorMessage, nested?.desc, body.desc);
+    const rawDescription = pickStr(
+      firstTx?.description,
+      nested?.description,
+      body.description,
+    );
+    const rawTxDate = pickStr(
+      firstTx?.transactionDatetime,
+      nested?.transactionDatetime,
+      body.transactionDatetime,
+    );
 
-    const payoutReferenceCode = extractPayoutReferenceFromContent(rawContent);
-    const parsedUuidFromReqId = this.extractUuidFromPayoutRequestId(
-      originalRequestId ?? requestId,
-    );
-    const candidateWithdrawalId = explicitWithdrawalId ?? parsedUuidFromReqId;
+    const amountCandidates = [body.amount, nested?.amount, firstTx?.amount];
+    let rawAmount: number | null = null;
+    for (const candidate of amountCandidates) {
+      if (typeof candidate === 'number' && Number.isFinite(candidate)) {
+        rawAmount = candidate;
+        break;
+      }
+      if (
+        typeof candidate === 'string' &&
+        candidate.trim().length > 0 &&
+        Number.isFinite(Number(candidate))
+      ) {
+        rawAmount = Number(candidate);
+        break;
+      }
+    }
+
+    const payoutReferenceCode =
+      extractPayoutReferenceFromContent(rawDescription);
+    const parsedUuidFromRef = this.extractUuidFromPayoutRequestId(referenceId);
+    const candidateWithdrawalId = explicitWithdrawalId ?? parsedUuidFromRef;
 
     const matchedPayoutTx =
-      await this.walletRepository.findTingeePayoutTransactionForWebhook(
+      await this.walletRepository.findPayosPayoutTransactionForWebhook(
         this.dataSource.manager,
         {
           withdrawalId:
@@ -8885,8 +9730,8 @@ export class WalletService {
             UUID_V4_OR_GENERIC_PATTERN.test(candidateWithdrawalId)
               ? candidateWithdrawalId
               : null,
-          providerTxId: transactionId ?? refTransactionId,
-          originalRequestId,
+          providerTxId: bankReference ?? payoutId,
+          referenceId,
           payoutReferenceCode,
         },
       );
@@ -8901,13 +9746,15 @@ export class WalletService {
     if (!targetWithdrawalId) {
       return {
         code: '00',
-        message: 'Không tìm thấy giao dịch chi hộ tương ứng; bỏ qua an toàn.',
+        message:
+          'Không tìm thấy giao dịch chi hộ payOS tương ứng; bỏ qua an toàn.',
         status: 'IGNORED',
         withdrawalId: null,
         withdrawalStatus: null,
-        providerTxId: transactionId ?? refTransactionId ?? null,
+        providerTxId: bankReference ?? payoutId ?? null,
         idempotentReplay: false,
         reconciliationRequired: false,
+        coinRefunded: false,
       };
     }
 
@@ -8922,9 +9769,10 @@ export class WalletService {
         status: 'IGNORED',
         withdrawalId: null,
         withdrawalStatus: null,
-        providerTxId: transactionId ?? refTransactionId ?? null,
+        providerTxId: bankReference ?? payoutId ?? null,
         idempotentReplay: false,
         reconciliationRequired: false,
+        coinRefunded: false,
       };
     }
 
@@ -8935,23 +9783,24 @@ export class WalletService {
       throw new BadRequestException({
         errorCode: 'PAYOUT_WEBHOOK_AMOUNT_MISMATCH',
         message:
-          'Số tiền trong webhook chi hộ Tingee không khớp với netVnd của lệnh rút tiền.',
+          'Số tiền trong webhook chi hộ payOS không khớp với netVnd của lệnh rút tiền.',
       });
     }
 
-    const normalizedOutcome = this.classifyTingeePayoutWebhookOutcome(
-      rawStatus,
+    const normalizedOutcome = this.classifyPayosPayoutWebhookOutcome(
+      rawState,
       rawCode,
+      body.success,
     );
     const payloadObj =
       matchedPayoutTx?.provider_payload &&
       typeof matchedPayoutTx.provider_payload === 'object'
         ? matchedPayoutTx.provider_payload
         : null;
-    const effectiveRequestId =
-      originalRequestId ??
-      (typeof payloadObj?.providerRequestId === 'string'
-        ? payloadObj.providerRequestId
+    const effectiveReferenceId =
+      referenceId ??
+      (typeof payloadObj?.referenceId === 'string'
+        ? payloadObj.referenceId
         : `wd_payout_${withdrawalRow.id.replace(/-/g, '')}`);
     const effectiveRefCode =
       payoutReferenceCode ??
@@ -8959,13 +9808,14 @@ export class WalletService {
         ? payloadObj.payoutReferenceCode
         : generatePayoutReferenceCode());
     const effectiveTransferContent =
-      rawContent ??
+      rawDescription ??
       (typeof payloadObj?.transferContent === 'string'
         ? payloadObj.transferContent
-        : buildPayoutTransferContent({ referenceCode: effectiveRefCode }));
+        : `RUTCOIN ${effectiveRefCode}`.slice(0, 25));
     const attemptNo = Math.max(1, Number(payloadObj?.attemptNo ?? 1));
 
-    if (String(withdrawalRow.status).toUpperCase() === 'PAID') {
+    const currentStatusUpper = String(withdrawalRow.status).toUpperCase();
+    if (currentStatusUpper === 'PAID') {
       return {
         code: '00',
         message: 'Lệnh rút tiền đã ở trạng thái PAID (idempotent replay).',
@@ -8975,98 +9825,123 @@ export class WalletService {
         providerTxId:
           withdrawalRow.bank_transfer_reference ??
           matchedPayoutTx?.provider_tx_id ??
-          transactionId ??
+          bankReference ??
+          payoutId ??
           null,
         idempotentReplay: true,
         reconciliationRequired: false,
+        coinRefunded: false,
+      };
+    }
+
+    if (currentStatusUpper === 'FAILED') {
+      return {
+        code: '00',
+        message:
+          'Lệnh rút tiền đã được ghi nhận FAILED và hoàn Coin trước đó (idempotent replay).',
+        status: 'FAILED_COIN_REFUNDED',
+        withdrawalId: withdrawalRow.id,
+        withdrawalStatus: 'FAILED',
+        providerTxId:
+          matchedPayoutTx?.provider_tx_id ?? bankReference ?? payoutId ?? null,
+        idempotentReplay: true,
+        reconciliationRequired: false,
+        coinRefunded: true,
       };
     }
 
     if (normalizedOutcome === 'SUCCEEDED') {
-      const providerRef = transactionId || refTransactionId || effectiveRefCode;
+      const providerRef = bankReference || payoutId || effectiveRefCode;
       const parsedPaidAt =
         rawTxDate && !Number.isNaN(new Date(rawTxDate).getTime())
           ? new Date(rawTxDate)
           : new Date();
-      const settled = await this.settleTingeePayoutSucceededInTx({
+      const settled = await this.settlePayosPayoutSucceededInTx({
         withdrawalId: withdrawalRow.id,
         providerTxId: providerRef,
-        providerRequestId: effectiveRequestId,
+        payoutId,
+        referenceId: effectiveReferenceId,
         payoutReferenceCode: effectiveRefCode,
         transferContent: effectiveTransferContent,
         paidAt: parsedPaidAt,
         actorAdminId: null,
         actorType: 'WEBHOOK',
-        actorId: `WEBHOOK:${webhookCtx?.provider ?? 'TINGEE'}`,
+        actorId: `WEBHOOK:${webhookCtx?.provider ?? 'PAYOS_PAYOUT'}`,
         providerPayloadExtra: {
-          outcome: 'SETTLED_BY_PAYOUT_WEBHOOK',
+          outcome: 'SETTLED_BY_PAYOS_PAYOUT_WEBHOOK',
           providerCode: rawCode ?? '00',
           providerMessage: redactAdminText(rawMessage ?? 'Thành công'),
-          refTransactionId,
+          bankReference,
+          payoutId,
         },
       });
       return {
         code: '00',
-        message: 'Đã đối soát hoàn tất giao dịch chi hộ Tingee Direct Link.',
+        message: 'Đã đối soát hoàn tất giao dịch chi hộ payOS.',
         status: 'PROCESSED',
         withdrawalId: settled.id,
         withdrawalStatus: settled.status,
         providerTxId: settled.bankTransferReference,
         idempotentReplay: settled.idempotentReplay,
         reconciliationRequired: false,
+        coinRefunded: false,
       };
     }
 
     if (normalizedOutcome === 'FAILED') {
-      const reverted = await this.revertFailedTingeePayoutToApprovedInTx({
+      const failed = await this.failPayosPayoutAndRefundCoinsInTx({
         withdrawalId: withdrawalRow.id,
-        providerRequestId: effectiveRequestId,
+        payoutId,
+        referenceId: effectiveReferenceId,
         payoutReferenceCode: effectiveRefCode,
         transferContent: effectiveTransferContent,
         attemptNo,
-        errorCode: rawCode ?? 'TINGEE_PAYOUT_WEBHOOK_FAILED',
+        errorCode: rawCode ?? 'PAYOS_PAYOUT_WEBHOOK_FAILED',
         errorMessage: redactAdminText(
-          rawMessage ?? 'Webhook Tingee báo giao dịch chi hộ thất bại.',
+          rawMessage ?? 'Webhook payOS xác nhận giao dịch chi hộ thất bại.',
         ),
         actorAdminId: null,
         actorType: 'WEBHOOK',
-        actorId: `WEBHOOK:${webhookCtx?.provider ?? 'TINGEE'}`,
+        actorId: `WEBHOOK:${webhookCtx?.provider ?? 'PAYOS_PAYOUT'}`,
       });
       return {
         code: '00',
         message:
-          'Đã ghi nhận giao dịch chi hộ thất bại và giữ khóa Coin ở trạng thái APPROVED để Admin kiểm tra.',
-        status: 'REVERTED_TO_APPROVED',
-        withdrawalId: reverted.id,
-        withdrawalStatus: reverted.status,
-        providerTxId: transactionId ?? refTransactionId ?? null,
-        idempotentReplay: false,
+          'Đã ghi nhận giao dịch chi hộ payOS thất bại và hoàn Coin đã khóa về số dư khả dụng của người dùng.',
+        status: 'FAILED_COIN_REFUNDED',
+        withdrawalId: failed.id,
+        withdrawalStatus: failed.status,
+        providerTxId: bankReference ?? payoutId ?? null,
+        idempotentReplay: failed.idempotentReplay,
         reconciliationRequired: false,
+        coinRefunded: true,
       };
     }
 
-    const held = await this.holdTingeePayoutForReconciliationInTx({
+    const held = await this.holdPayosPayoutForReconciliationInTx({
       withdrawalId: withdrawalRow.id,
-      providerTxId: transactionId ?? refTransactionId ?? null,
-      providerRequestId: effectiveRequestId,
+      providerTxId: bankReference ?? payoutId ?? null,
+      payoutId,
+      referenceId: effectiveReferenceId,
       payoutReferenceCode: effectiveRefCode,
       transferContent: effectiveTransferContent,
       attemptNo,
       payoutStatus: 'PROCESSING',
       actorAdminId: null,
       actorType: 'WEBHOOK',
-      actorId: `WEBHOOK:${webhookCtx?.provider ?? 'TINGEE'}`,
-      note: 'Nhận webhook chi hộ Tingee ở trạng thái đang xử lý; giữ PROCESSING_PAYOUT chờ xác nhận cuối.',
+      actorId: `WEBHOOK:${webhookCtx?.provider ?? 'PAYOS_PAYOUT'}`,
+      note: 'Nhận webhook chi hộ payOS ở trạng thái đang xử lý; giữ PROCESSING_PAYOUT chờ xác nhận cuối.',
     });
     return {
       code: '00',
-      message: 'Giao dịch chi hộ vẫn đang xử lý; chờ đối soát hoàn tất.',
+      message: 'Giao dịch chi hộ payOS vẫn đang xử lý; chờ đối soát hoàn tất.',
       status: 'HELD_FOR_RECONCILIATION',
       withdrawalId: held.id,
       withdrawalStatus: held.status,
-      providerTxId: transactionId ?? refTransactionId ?? null,
+      providerTxId: bankReference ?? payoutId ?? null,
       idempotentReplay: false,
       reconciliationRequired: true,
+      coinRefunded: false,
     };
   }
 
@@ -9086,11 +9961,12 @@ export class WalletService {
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
   }
 
-  private classifyTingeePayoutWebhookOutcome(
-    rawStatus: string | null,
+  private classifyPayosPayoutWebhookOutcome(
+    rawState: string | null,
     rawCode: string | null,
+    explicitSuccess?: boolean,
   ): 'SUCCEEDED' | 'FAILED' | 'PROCESSING' {
-    const upper = rawStatus?.trim().toUpperCase() ?? '';
+    const upper = rawState?.trim().toUpperCase() ?? '';
     if (
       upper === 'SUCCEEDED' ||
       upper === 'SUCCESS' ||
@@ -9114,20 +9990,26 @@ export class WalletService {
       upper === 'PROCESSING' ||
       upper === 'PENDING' ||
       upper === 'IN_PROGRESS' ||
-      upper === 'QUEUED'
+      upper === 'QUEUED' ||
+      upper === 'DRAFTING' ||
+      upper === 'SUBMITTED'
     ) {
       return 'PROCESSING';
     }
-    if (rawCode === '00' && upper === '') {
+    if (explicitSuccess === false && rawCode && rawCode !== '00') {
+      return 'FAILED';
+    }
+    if ((rawCode === '00' || explicitSuccess === true) && upper === '') {
       return 'SUCCEEDED';
     }
     return 'PROCESSING';
   }
 
-  private async settleTingeePayoutSucceededInTx(input: {
+  private async settlePayosPayoutSucceededInTx(input: {
     withdrawalId: string;
     providerTxId: string;
-    providerRequestId: string;
+    payoutId: string | null;
+    referenceId: string;
     payoutReferenceCode: string;
     transferContent: string;
     paidAt: Date;
@@ -9221,9 +10103,10 @@ export class WalletService {
       }
 
       const evidencePayload: Record<string, unknown> = {
-        provider: 'TINGEE',
-        mode: 'TINGEE_DIRECT_LINK_AUTO_PAYOUT',
-        providerRequestId: input.providerRequestId,
+        provider: 'PAYOS',
+        mode: 'PAYOS_AUTO_PAYOUT',
+        payoutId: input.payoutId,
+        referenceId: input.referenceId,
         providerTxId: input.providerTxId,
         payoutReferenceCode: input.payoutReferenceCode,
         transferContent: input.transferContent,
@@ -9237,7 +10120,7 @@ export class WalletService {
           id: existingPayoutTx?.id ?? randomUUID(),
           withdrawalId: row.id,
           userId: ownerUserId,
-          provider: 'TINGEE',
+          provider: 'PAYOS',
           providerTxId: uniqueBankTransferRef,
           amountVnd: Number(row.net_vnd),
           status: 'SUCCEEDED',
@@ -9245,7 +10128,7 @@ export class WalletService {
           providerPayload: redactAdminSensitiveData(evidencePayload),
           errorCode: null,
           errorMessage: null,
-          idempotencyKey: input.providerRequestId,
+          idempotencyKey: input.referenceId,
           initiatedAt: existingPayoutTx?.initiated_at
             ? new Date(existingPayoutTx.initiated_at)
             : now,
@@ -9258,12 +10141,12 @@ export class WalletService {
         status: 'PAID',
         fromStatus: currentStatus,
         toStatus: 'PAID',
-        action: 'TINGEE_AUTO_PAYOUT_SETTLED_PAID',
+        action: 'PAYOS_AUTO_PAYOUT_SETTLED_PAID',
         actorAdminId: input.actorAdminId,
         actorType: input.actorType,
         actorId: input.actorId,
-        reason: 'Chi hộ tự động Tingee Direct Link hoàn tất thành công.',
-        note: `Đã chi hộ tự động ${Number(row.net_vnd)} VNĐ qua Tingee Direct Link (mã GD: ${uniqueBankTransferRef}, nội dung: ${input.transferContent}) và trừ dứt điểm ${coinAmount} Gift Coin.`,
+        reason: 'Chi hộ tự động payOS Payout hoàn tất thành công.',
+        note: `Đã chi hộ tự động ${Number(row.net_vnd)} VNĐ qua payOS (mã GD: ${uniqueBankTransferRef}, nội dung: ${input.transferContent}) và trừ dứt điểm ${coinAmount} Gift Coin.`,
         at: now.toISOString(),
       });
 
@@ -9302,7 +10185,7 @@ export class WalletService {
         adminUserId: input.actorAdminId,
         actorType: input.actorType,
         actorId: input.actorId,
-        action: 'SETTLE_TINGEE_AUTO_PAYOUT_PAID',
+        action: 'SETTLE_PAYOS_AUTO_PAYOUT_PAID',
         entityType: 'COIN_PAYOUT_TRANSACTION',
         entityId: payoutTx.id,
         beforeData: {
@@ -9314,7 +10197,7 @@ export class WalletService {
           withdrawalId: row.id,
           withdrawalStatus: 'PAID',
           payoutTransactionId: payoutTx.id,
-          provider: 'TINGEE',
+          provider: 'PAYOS',
           bankTransferReference: uniqueBankTransferRef,
           captureLedgerId: captured.captureLedgerId,
         },
@@ -9341,10 +10224,11 @@ export class WalletService {
     });
   }
 
-  private async holdTingeePayoutForReconciliationInTx(input: {
+  private async holdPayosPayoutForReconciliationInTx(input: {
     withdrawalId: string;
     providerTxId: string | null;
-    providerRequestId: string;
+    payoutId: string | null;
+    referenceId: string;
     payoutReferenceCode: string;
     transferContent: string;
     attemptNo: number;
@@ -9377,7 +10261,7 @@ export class WalletService {
           row.id,
         );
 
-      if (currentStatus === 'PAID') {
+      if (currentStatus === 'PAID' || currentStatus === 'FAILED') {
         const wallet = await this.walletRepository.findWallet(
           manager,
           ownerUserId,
@@ -9398,15 +10282,17 @@ export class WalletService {
           id: existingPayoutTx?.id ?? randomUUID(),
           withdrawalId: row.id,
           userId: ownerUserId,
-          provider: 'TINGEE',
+          provider: 'PAYOS',
           providerTxId:
             input.providerTxId ?? existingPayoutTx?.provider_tx_id ?? null,
           amountVnd: Number(row.net_vnd),
           status: input.payoutStatus,
           beneficiarySnapshot: { ...maskedBeneficiarySnapshot },
           providerPayload: {
-            mode: 'TINGEE_DIRECT_LINK_AUTO_PAYOUT',
-            providerRequestId: input.providerRequestId,
+            mode: 'PAYOS_AUTO_PAYOUT',
+            payoutId: input.payoutId,
+            referenceId: input.referenceId,
+            providerRequestId: input.referenceId,
             payoutReferenceCode: input.payoutReferenceCode,
             transferContent: input.transferContent,
             attemptNo: input.attemptNo,
@@ -9414,13 +10300,13 @@ export class WalletService {
           },
           errorCode:
             input.payoutStatus === 'UNCERTAIN_PENDING_RECONCILE'
-              ? 'TINGEE_PAYOUT_PENDING_RECONCILIATION'
+              ? 'PAYOS_PAYOUT_PENDING_RECONCILIATION'
               : null,
           errorMessage:
             input.payoutStatus === 'UNCERTAIN_PENDING_RECONCILE'
               ? redactAdminText(input.note)
               : null,
-          idempotencyKey: input.providerRequestId,
+          idempotencyKey: input.referenceId,
           initiatedAt: existingPayoutTx?.initiated_at
             ? new Date(existingPayoutTx.initiated_at)
             : now,
@@ -9433,7 +10319,7 @@ export class WalletService {
         status: 'PROCESSING_PAYOUT',
         fromStatus: currentStatus,
         toStatus: 'PROCESSING_PAYOUT',
-        action: 'TINGEE_AUTO_PAYOUT_HELD_FOR_RECONCILIATION',
+        action: 'PAYOS_AUTO_PAYOUT_HELD_FOR_RECONCILIATION',
         actorAdminId: input.actorAdminId,
         actorType: input.actorType,
         actorId: input.actorId,
@@ -9461,9 +10347,10 @@ export class WalletService {
           paidAt: null,
           bankTransferReference: null,
           payoutEvidence: {
-            provider: 'TINGEE',
-            mode: 'TINGEE_DIRECT_LINK_AUTO_PAYOUT',
-            providerRequestId: input.providerRequestId,
+            provider: 'PAYOS',
+            mode: 'PAYOS_AUTO_PAYOUT',
+            payoutId: input.payoutId,
+            referenceId: input.referenceId,
             payoutReferenceCode: input.payoutReferenceCode,
             transferContent: input.transferContent,
             reconciliationStatus: input.payoutStatus,
@@ -9486,9 +10373,16 @@ export class WalletService {
     });
   }
 
-  private async revertFailedTingeePayoutToApprovedInTx(input: {
+  /**
+   * Khi payOS xác nhận chi hộ THẤT BẠI (hoặc từ chối xác định trước khi chuyển tiền):
+   * - Đánh dấu `coin_payout_transaction.status = 'FAILED'` và `coin_withdrawal_request.status = 'FAILED'`.
+   * - Mở khóa nguyên tử (`unlock`) đúng 1 lần số Coin đã giữ chỗ (`locked_coin -> available_coin`, `coin_reservation.status = 'RELEASED'`).
+   * - Bảo vệ idempotent tuyệt đối: không bao giờ hoàn Coin 2 lần hoặc ghi đè trạng thái `PAID`.
+   */
+  private async failPayosPayoutAndRefundCoinsInTx(input: {
     withdrawalId: string;
-    providerRequestId: string;
+    payoutId: string | null;
+    referenceId: string;
     payoutReferenceCode: string;
     transferContent: string;
     attemptNo: number;
@@ -9521,7 +10415,12 @@ export class WalletService {
           row.id,
         );
 
-      if (currentStatus === 'PAID') {
+      if (
+        currentStatus === 'PAID' ||
+        currentStatus === 'FAILED' ||
+        currentStatus === 'REJECTED' ||
+        currentStatus === 'AUTO_REJECTED'
+      ) {
         const wallet = await this.walletRepository.findWallet(
           manager,
           ownerUserId,
@@ -9535,29 +10434,55 @@ export class WalletService {
       }
 
       const now = new Date();
+      const coinAmount = Number(row.coin_amount);
       const maskedBeneficiarySnapshot = this.extractMaskedBankSnapshot(row);
+
+      await this.coinLedger.lockWallet(manager, ownerUserId);
+
+      const unlockedWallet =
+        await this.walletRepository.unlockWalletCoinsForRejectedWithdrawal(
+          manager,
+          {
+            userId: ownerUserId,
+            reservationId: row.reservation_id,
+            coinAmount,
+            now,
+          },
+        );
+      if (!unlockedWallet) {
+        throw new ConflictException({
+          errorCode: 'WITHDRAWAL_RESERVATION_ALREADY_SETTLED',
+          message:
+            'Bản ghi giữ chỗ Coin của yêu cầu rút tiền này đã được xử lý trước đó; nghiêm cấm hoàn Coin trùng lặp.',
+        });
+      }
+
       const payoutTx = await this.walletRepository.upsertCoinPayoutTransaction(
         manager,
         {
           id: existingPayoutTx?.id ?? randomUUID(),
           withdrawalId: row.id,
           userId: ownerUserId,
-          provider: 'TINGEE',
-          providerTxId: existingPayoutTx?.provider_tx_id ?? null,
+          provider: 'PAYOS',
+          providerTxId:
+            input.payoutId ?? existingPayoutTx?.provider_tx_id ?? null,
           amountVnd: Number(row.net_vnd),
           status: 'FAILED',
           beneficiarySnapshot: { ...maskedBeneficiarySnapshot },
           providerPayload: {
-            mode: 'TINGEE_DIRECT_LINK_AUTO_PAYOUT',
-            providerRequestId: input.providerRequestId,
+            mode: 'PAYOS_AUTO_PAYOUT',
+            payoutId: input.payoutId,
+            referenceId: input.referenceId,
+            providerRequestId: input.referenceId,
             payoutReferenceCode: input.payoutReferenceCode,
             transferContent: input.transferContent,
             attemptNo: input.attemptNo,
             failedAt: now.toISOString(),
+            coinRefunded: true,
           },
           errorCode: input.errorCode,
           errorMessage: redactAdminText(input.errorMessage),
-          idempotencyKey: input.providerRequestId,
+          idempotencyKey: input.referenceId,
           initiatedAt: existingPayoutTx?.initiated_at
             ? new Date(existingPayoutTx.initiated_at)
             : now,
@@ -9567,15 +10492,15 @@ export class WalletService {
       );
 
       const updatedTimeline = this.appendWithdrawalAuditEntry(row.timeline, {
-        status: 'APPROVED',
+        status: 'FAILED',
         fromStatus: currentStatus,
-        toStatus: 'APPROVED',
-        action: 'TINGEE_AUTO_PAYOUT_FAILED_REVERTED_TO_APPROVED',
+        toStatus: 'FAILED',
+        action: 'PAYOS_AUTO_PAYOUT_FAILED_AND_COIN_REFUNDED',
         actorAdminId: input.actorAdminId,
         actorType: input.actorType,
         actorId: input.actorId,
         reason: input.errorMessage,
-        note: `Chi hộ tự động Tingee Direct Link bị từ chối (${input.errorCode}); giữ khóa Coin ở trạng thái APPROVED để Admin kiểm tra hoặc chi hộ lại.`,
+        note: `Chi hộ tự động payOS xác nhận thất bại (${input.errorCode}); đã hoàn lại ${coinAmount} Gift Coin về số dư khả dụng của người dùng.`,
         at: now.toISOString(),
       });
 
@@ -9585,37 +10510,75 @@ export class WalletService {
           id: row.id,
           fromStatus: currentStatus,
           expectedVersion: currentVersion,
-          toStatus: 'APPROVED',
+          toStatus: 'FAILED',
           timeline: updatedTimeline,
-          rejectReason: row.reject_reason ?? null,
+          rejectReason: redactAdminText(input.errorMessage),
           reviewedByAdminId:
             row.reviewed_by_admin_id !== null &&
             row.reviewed_by_admin_id !== undefined
               ? Number(row.reviewed_by_admin_id)
               : input.actorAdminId,
           reviewedAt: row.reviewed_at ? new Date(row.reviewed_at) : now,
-          completedAt: null,
+          completedAt: now,
           paidAt: null,
           bankTransferReference: null,
           payoutEvidence: {
-            provider: 'TINGEE',
-            mode: 'TINGEE_DIRECT_LINK_AUTO_PAYOUT',
-            providerRequestId: input.providerRequestId,
+            provider: 'PAYOS',
+            mode: 'PAYOS_AUTO_PAYOUT',
+            payoutId: input.payoutId,
+            referenceId: input.referenceId,
             payoutReferenceCode: input.payoutReferenceCode,
             lastFailureCode: input.errorCode,
+            coinRefunded: true,
+            coinRefundedAt: now.toISOString(),
           },
           captureLedgerId: null,
           now,
         },
       );
+      if (!updated) {
+        throw new ConflictException({
+          errorCode: 'WITHDRAWAL_CONCURRENT_STATE_CONFLICT',
+          message:
+            'Trạng thái hoặc phiên bản của yêu cầu rút tiền vừa bị thay đổi bởi một tác vụ đồng thời khác.',
+        });
+      }
 
-      const wallet = await this.walletRepository.findWallet(
-        manager,
-        ownerUserId,
-      );
+      await this.walletRepository.insertAdminGovernanceAuditLog(manager, {
+        adminUserId: input.actorAdminId,
+        actorType: input.actorType,
+        actorId: input.actorId,
+        action: 'FAIL_PAYOS_AUTO_PAYOUT_AND_REFUND_COINS',
+        entityType: 'COIN_PAYOUT_TRANSACTION',
+        entityId: payoutTx.id,
+        beforeData: {
+          withdrawalId: row.id,
+          withdrawalStatus: currentStatus,
+          version: currentVersion,
+        },
+        afterData: {
+          withdrawalId: row.id,
+          withdrawalStatus: 'FAILED',
+          payoutTransactionId: payoutTx.id,
+          provider: 'PAYOS',
+          errorCode: input.errorCode,
+          coinRefunded: true,
+          availableCoin: unlockedWallet.availableCoin,
+          lockedCoin: unlockedWallet.lockedCoin,
+        },
+        metadata: {
+          withdrawalId: row.id,
+          userId: ownerUserId,
+          coinAmount,
+          amountVnd: Number(row.net_vnd),
+          payoutReferenceCode: input.payoutReferenceCode,
+        },
+        now,
+      });
+
       return this.mapAdminWithdrawalItemDto(
-        updated ?? row,
-        wallet,
+        updated,
+        unlockedWallet,
         payoutTx,
         false,
       );
@@ -10426,7 +11389,9 @@ export class WalletService {
       },
     );
 
-    const items = rows.map((row) => this.mapAdminVoucherItemDto(row, false));
+    const items = rows.map((row) =>
+      this.mapAdminVoucherItemDto(row, false, { includeSingleCode: true }),
+    );
     const totalPages = total === 0 ? 0 : Math.ceil(total / limit);
 
     return {
@@ -10461,11 +11426,67 @@ export class WalletService {
       });
     }
 
-    const stockStats = await this.walletRepository.getVoucherCodeStockStats(
-      this.dataSource.manager,
-      trimmedVoucherId,
-    );
     const baseItem = this.mapAdminVoucherItemDto(existing, false);
+    if (baseItem.codeMode === 'SINGLE_CODE') {
+      const voidedOrExpired =
+        baseItem.status === 'DISABLED'
+          ? Math.max(0, baseItem.totalQuantity - baseItem.issuedCount)
+          : 0;
+      return {
+        ...baseItem,
+        codeStockStats: {
+          totalPoolCodes: baseItem.totalQuantity,
+          availablePoolCodes: baseItem.availableQuantity,
+          assignedPoolCodes: baseItem.issuedCount,
+          redeemedPoolCodes: baseItem.redeemedCount,
+          voidedOrExpiredPoolCodes: voidedOrExpired,
+          remainingQuota: baseItem.availableQuantity,
+        },
+        poolCodes: [],
+        singleCode: this.decryptAdminSingleCode(existing.conditions),
+      };
+    }
+
+    const [stockStats, rawCodeRows, redemptionsPage] = await Promise.all([
+      this.walletRepository.getVoucherCodeStockStats(
+        this.dataSource.manager,
+        trimmedVoucherId,
+      ),
+      this.walletRepository.findVoucherCodesByVoucherId(
+        this.dataSource.manager,
+        trimmedVoucherId,
+      ),
+      this.walletRepository.findAdminVoucherRedemptionsPage(
+        this.dataSource.manager,
+        {
+          page: 1,
+          limit: 1000,
+          voucherId: trimmedVoucherId,
+        },
+      ),
+    ]);
+
+    const redemptionByCodeId = new Map<string, VoucherRedemptionRow>();
+    for (const red of redemptionsPage.rows) {
+      redemptionByCodeId.set(red.voucher_code_id.toLowerCase(), red);
+    }
+
+    const encryptionKey = this.resolveVoucherCodeEncryptionKey();
+    const sortedRows = rawCodeRows
+      .slice()
+      .sort(
+        (a, b) =>
+          new Date(a.created_at).getTime() - new Date(b.created_at).getTime() ||
+          a.id.localeCompare(b.id),
+      );
+
+    const poolCodes: AdminVoucherPoolCodeItemDto[] = sortedRows.map((codeRow) =>
+      this.mapAdminVoucherPoolCodeItemDto(
+        codeRow,
+        redemptionByCodeId.get(codeRow.id.toLowerCase()) ?? null,
+        encryptionKey,
+      ),
+    );
 
     return {
       ...baseItem,
@@ -10473,7 +11494,32 @@ export class WalletService {
         ...stockStats,
         remainingQuota: baseItem.availableQuantity,
       },
+      poolCodes,
+      singleCode: null,
     };
+  }
+
+  /**
+   * Giải mã mã ưu đãi dùng chung (SINGLE_CODE) để hiển thị cho admin; trả `null` nếu không có hoặc lỗi giải mã.
+   */
+  private decryptAdminSingleCode(rawConditions: unknown): string | null {
+    const { policy } = this.extractVoucherCodePolicy(rawConditions);
+    if (
+      !policy.singleCodeEncrypted ||
+      !isEncryptedMandateSecret(policy.singleCodeEncrypted)
+    ) {
+      return null;
+    }
+    try {
+      return decryptMandateSecret(
+        policy.singleCodeEncrypted,
+        this.resolveVoucherCodeEncryptionKey(),
+      )
+        .trim()
+        .toUpperCase();
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -10512,6 +11558,66 @@ export class WalletService {
         typeof dto.reason === 'string' && dto.reason.trim().length > 0
           ? dto.reason.trim()
           : 'Admin xóa / ngưng phát hành chương trình voucher.';
+
+      const permanent = Boolean(dto?.permanent);
+
+      if (permanent) {
+        if (refs.activeLuckySpinSlotCount > 0) {
+          throw new ConflictException({
+            errorCode: 'VOUCHER_LINKED_TO_LUCKY_SPIN',
+            message:
+              'Voucher đang được gắn vào ô thưởng của Vòng quay may mắn đang hoạt động hoặc bản nháp. Vui lòng gỡ liên kết voucher khỏi vòng quay trước khi xóa vĩnh viễn.',
+            luckySpinSlotCount: refs.activeLuckySpinSlotCount,
+          });
+        }
+
+        const {
+          detachedLuckySpinSlotCount,
+          deletedRedemptionCount,
+          deletedUserVoucherCount,
+          deletedCodeCount,
+        } = await this.walletRepository.hardDeleteVoucherCascade(
+          manager,
+          trimmedVoucherId,
+          existing.code_prefix,
+          now,
+        );
+
+        await this.walletRepository.insertAdminGovernanceAuditLog(manager, {
+          adminUserId: normalizedAdminId,
+          action: 'DELETE_VOUCHER_HARD',
+          entityType: 'VOUCHER',
+          entityId: trimmedVoucherId,
+          beforeData: {
+            codePrefix: existing.code_prefix,
+            title: existing.title,
+            status: existing.status,
+            issuedCount,
+            redeemedCount,
+            availableQuantity: Number(existing.available_quantity ?? 0),
+          },
+          afterData: {
+            deletionMode: 'HARD_DELETED',
+            permanentRequested: true,
+            detachedLuckySpinSlotCount,
+            deletedCodeCount,
+            deletedUserVoucherCount,
+            deletedRedemptionCount,
+          },
+          metadata: { reason, permanent: true },
+          now,
+        });
+
+        return {
+          voucherId: trimmedVoucherId,
+          deletionMode: 'HARD_DELETED',
+          status: 'DELETED',
+          issuedCount,
+          redeemedCount,
+          archivedUnusedCodeCount: deletedCodeCount,
+          processedAt: now.toISOString(),
+        };
+      }
 
       const canHardDelete =
         issuedCount === 0 &&
@@ -10709,6 +11815,17 @@ export class WalletService {
 
     const sourceType: VoucherSourceType =
       dto.sourceType === 'THIRD_PARTY' ? 'THIRD_PARTY' : 'INTERNAL';
+    const codeModeRaw =
+      typeof dto.codeMode === 'string'
+        ? dto.codeMode.trim().toUpperCase()
+        : 'MULTI_CODE';
+    if (!(VOUCHER_CODE_MODES as readonly string[]).includes(codeModeRaw)) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_VOUCHER_CODE_MODE',
+        message: 'codeMode phải là MULTI_CODE hoặc SINGLE_CODE.',
+      });
+    }
+    const codeMode = codeModeRaw as VoucherCodeMode;
     const partnerName =
       typeof dto.partnerName === 'string' && dto.partnerName.trim().length > 0
         ? dto.partnerName.trim()
@@ -10742,13 +11859,33 @@ export class WalletService {
       });
     }
 
-    const totalQuantity = dto.quantity !== undefined ? Number(dto.quantity) : 0;
-    if (!Number.isInteger(totalQuantity) || totalQuantity < 0) {
+    const totalQuantity =
+      dto.quantity !== undefined
+        ? Number(dto.quantity)
+        : codeMode === 'SINGLE_CODE'
+          ? 100
+          : 0;
+    if (
+      !Number.isInteger(totalQuantity) ||
+      totalQuantity < (codeMode === 'SINGLE_CODE' ? 1 : 0)
+    ) {
       throw new BadRequestException({
         errorCode: 'INVALID_VOUCHER_QUANTITY',
-        message: 'Số lượng voucher (quantity) phải là số nguyên >= 0.',
+        message:
+          codeMode === 'SINGLE_CODE'
+            ? 'Chương trình ưu đãi dùng 1 mã duy nhất bắt buộc có tổng hạn ngạch phát hành (quantity) >= 1.'
+            : 'Số lượng voucher (quantity) phải là số nguyên >= 0.',
       });
     }
+
+    const encryptionKey = this.resolveVoucherCodeEncryptionKey();
+    const preparedSingleCode =
+      codeMode === 'SINGLE_CODE'
+        ? this.validateAndPrepareSingleVoucherCode(
+            dto.singleCode,
+            encryptionKey,
+          )
+        : null;
 
     const maxPerUser =
       dto.maxPerUser !== undefined ? Number(dto.maxPerUser) : 1;
@@ -10778,7 +11915,11 @@ export class WalletService {
         ? dto.status
         : 'DRAFT';
 
-    if (sourceType === 'THIRD_PARTY' && status === 'ACTIVE') {
+    if (
+      sourceType === 'THIRD_PARTY' &&
+      codeMode === 'MULTI_CODE' &&
+      status === 'ACTIVE'
+    ) {
       throw new UnprocessableEntityException({
         errorCode: 'THIRD_PARTY_VOUCHER_CODES_REQUIRED_BEFORE_ACTIVE',
         message:
@@ -10796,12 +11937,27 @@ export class WalletService {
       !Array.isArray(dto.benefit)
         ? { ...dto.benefit }
         : {};
-    const conditions: Record<string, unknown> =
-      dto.conditions &&
-      typeof dto.conditions === 'object' &&
-      !Array.isArray(dto.conditions)
-        ? { ...dto.conditions }
-        : {};
+    const { cleanConditions } = this.extractVoucherCodePolicy(dto.conditions);
+    const initialAvailableQuantity =
+      codeMode === 'SINGLE_CODE' ? totalQuantity : 0;
+    const storedConditions = this.embedVoucherCodePolicy(
+      cleanConditions,
+      preparedSingleCode
+        ? {
+            codeMode: 'SINGLE_CODE',
+            singleCodeEncrypted: preparedSingleCode.codeEncrypted,
+            singleCodeMasked: preparedSingleCode.maskedCode,
+            singleCodeLast4: preparedSingleCode.codeLast4,
+            singleCodeFingerprint: preparedSingleCode.codeFingerprint,
+          }
+        : {
+            codeMode: 'MULTI_CODE',
+            singleCodeEncrypted: null,
+            singleCodeMasked: null,
+            singleCodeLast4: null,
+            singleCodeFingerprint: null,
+          },
+    );
 
     const idempotencyKey =
       typeof rawIdempotencyKey === 'string' &&
@@ -10826,24 +11982,46 @@ export class WalletService {
         }
       }
 
+      if (preparedSingleCode) {
+        const existingPoolConflict =
+          await this.walletRepository.findExistingVoucherCodesByFingerprints(
+            manager,
+            [preparedSingleCode.codeFingerprint],
+          );
+        if (existingPoolConflict.length > 0) {
+          throw new ConflictException({
+            errorCode: 'VOUCHER_CODE_ALREADY_EXISTS',
+            message:
+              'Mã ưu đãi dùng chung đã tồn tại trong kho mã riêng biệt của hệ thống.',
+            duplicateMaskedCodes: existingPoolConflict.map(
+              (r) => r.masked_code,
+            ),
+          });
+        }
+      }
+
       const now = new Date();
       const afterSnapshot: Record<string, unknown> = {
         codePrefix: codePrefixRaw,
         title,
         description,
         sourceType,
+        codeMode,
+        ...(preparedSingleCode
+          ? { singleCodeMasked: preparedSingleCode.maskedCode }
+          : {}),
         partnerName,
         partnerLicenseRef,
         costCoin,
         totalQuantity,
-        availableQuantity: 0,
+        availableQuantity: initialAvailableQuantity,
         issuedCount: 0,
         redeemedCount: 0,
         maxPerUser,
         validFrom: validFrom.toISOString(),
         validUntil: validUntil.toISOString(),
         benefit: benefitSnapshot,
-        conditions,
+        conditions: cleanConditions,
         status,
       };
 
@@ -10868,9 +12046,9 @@ export class WalletService {
         partnerLicenseRef,
         costCoin,
         benefitSnapshot,
-        conditions,
+        conditions: storedConditions,
         totalQuantity,
-        availableQuantity: 0,
+        availableQuantity: initialAvailableQuantity,
         maxPerUser,
         validFrom,
         validUntil,
@@ -10940,10 +12118,13 @@ export class WalletService {
         typeof existing.benefit_snapshot === 'object'
           ? existing.benefit_snapshot
           : {};
-      const currentConditions =
-        existing.conditions && typeof existing.conditions === 'object'
-          ? existing.conditions
-          : {};
+      const { policy: currentPolicy, cleanConditions: currentConditions } =
+        this.extractVoucherCodePolicy(existing.conditions);
+      const incomingConditions =
+        dto.conditions !== undefined
+          ? this.extractVoucherCodePolicy(dto.conditions).cleanConditions
+          : undefined;
+      const encryptionKey = this.resolveVoucherCodeEncryptionKey();
 
       const isCommittedTermsLocked = issuedCount > 0 || redeemedCount > 0;
 
@@ -10953,36 +12134,63 @@ export class WalletService {
 
         if (
           dto.costCoin !== undefined &&
+          dto.costCoin !== null &&
           Number(dto.costCoin) !== currentCostCoin
         ) {
           mutatedCommittedFields.push('costCoin');
         }
         if (
           dto.benefit !== undefined &&
+          dto.benefit !== null &&
           JSON.stringify(dto.benefit) !== JSON.stringify(currentBenefit)
         ) {
           mutatedCommittedFields.push('benefit');
         }
         if (
-          dto.conditions !== undefined &&
-          JSON.stringify(dto.conditions) !== JSON.stringify(currentConditions)
+          incomingConditions !== undefined &&
+          JSON.stringify(incomingConditions) !==
+            JSON.stringify(currentConditions)
         ) {
           mutatedCommittedFields.push('conditions');
         }
         if (
+          typeof dto.codeMode === 'string' &&
+          dto.codeMode.trim().toUpperCase() !== currentPolicy.codeMode
+        ) {
+          mutatedCommittedFields.push('codeMode');
+        }
+        if (
+          typeof dto.singleCode === 'string' &&
+          dto.singleCode.trim().length > 0
+        ) {
+          const candidateFp = this.computeVoucherCodeFingerprint(
+            dto.singleCode.trim().toUpperCase(),
+            encryptionKey,
+          );
+          if (
+            currentPolicy.codeMode !== 'SINGLE_CODE' ||
+            candidateFp !== currentPolicy.singleCodeFingerprint
+          ) {
+            mutatedCommittedFields.push('singleCode');
+          }
+        }
+        if (
           dto.validFrom !== undefined &&
+          dto.validFrom !== null &&
           new Date(dto.validFrom).getTime() !== currentValidFrom.getTime()
         ) {
           mutatedCommittedFields.push('validFrom');
         }
         if (
           dto.validUntil !== undefined &&
+          dto.validUntil !== null &&
           new Date(dto.validUntil).getTime() < currentValidUntil.getTime()
         ) {
           mutatedCommittedFields.push('validUntil');
         }
         if (
           dto.maxPerUser !== undefined &&
+          dto.maxPerUser !== null &&
           Number(dto.maxPerUser) < currentMaxPerUser
         ) {
           mutatedCommittedFields.push('maxPerUser');
@@ -10999,8 +12207,95 @@ export class WalletService {
         }
       }
 
+      const nextCodeModeRaw =
+        typeof dto.codeMode === 'string'
+          ? dto.codeMode.trim().toUpperCase()
+          : currentPolicy.codeMode;
+      if (
+        !(VOUCHER_CODE_MODES as readonly string[]).includes(nextCodeModeRaw)
+      ) {
+        throw new BadRequestException({
+          errorCode: 'INVALID_VOUCHER_CODE_MODE',
+          message: 'codeMode phải là MULTI_CODE hoặc SINGLE_CODE.',
+        });
+      }
+      const nextCodeMode = nextCodeModeRaw as VoucherCodeMode;
+
+      if (
+        nextCodeMode === 'SINGLE_CODE' &&
+        currentPolicy.codeMode === 'MULTI_CODE'
+      ) {
+        const poolStats = await this.walletRepository.getVoucherCodeStockStats(
+          manager,
+          existing.id,
+        );
+        if (poolStats.totalPoolCodes > 0) {
+          throw new UnprocessableEntityException({
+            errorCode: 'VOUCHER_HAS_POOL_CODES_CANNOT_SWITCH_SINGLE',
+            message:
+              'Chương trình đã có mã nhập kho riêng biệt, không thể chuyển sang chế độ 1 mã duy nhất.',
+          });
+        }
+      }
+
+      let nextPolicy = currentPolicy;
+      if (nextCodeMode === 'SINGLE_CODE') {
+        if (
+          typeof dto.singleCode === 'string' &&
+          dto.singleCode.trim().length > 0
+        ) {
+          const preparedSingle = this.validateAndPrepareSingleVoucherCode(
+            dto.singleCode,
+            encryptionKey,
+          );
+          const existingPoolConflict =
+            await this.walletRepository.findExistingVoucherCodesByFingerprints(
+              manager,
+              [preparedSingle.codeFingerprint],
+            );
+          if (existingPoolConflict.length > 0) {
+            throw new ConflictException({
+              errorCode: 'VOUCHER_CODE_ALREADY_EXISTS',
+              message:
+                'Mã ưu đãi dùng chung đã tồn tại trong kho mã riêng biệt của hệ thống.',
+              duplicateMaskedCodes: existingPoolConflict.map(
+                (r) => r.masked_code,
+              ),
+            });
+          }
+          nextPolicy = {
+            codeMode: 'SINGLE_CODE',
+            singleCodeEncrypted: preparedSingle.codeEncrypted,
+            singleCodeMasked: preparedSingle.maskedCode,
+            singleCodeLast4: preparedSingle.codeLast4,
+            singleCodeFingerprint: preparedSingle.codeFingerprint,
+          };
+        } else if (
+          currentPolicy.codeMode !== 'SINGLE_CODE' ||
+          !currentPolicy.singleCodeEncrypted
+        ) {
+          throw new BadRequestException({
+            errorCode: 'VOUCHER_SINGLE_CODE_REQUIRED',
+            message:
+              'Bắt buộc cung cấp mã ưu đãi dùng chung (singleCode) khi chọn chế độ 1 mã duy nhất.',
+          });
+        }
+      } else {
+        nextPolicy = {
+          codeMode: 'MULTI_CODE',
+          singleCodeEncrypted: null,
+          singleCodeMasked: null,
+          singleCodeLast4: null,
+          singleCodeFingerprint: null,
+        };
+      }
+
       const nextTitle =
-        dto.title !== undefined ? dto.title.trim() : existing.title;
+        dto.title !== undefined
+          ? typeof dto.title === 'string'
+            ? dto.title.trim()
+            : ''
+          : existing.title;
       if (nextTitle.length < 3 || nextTitle.length > 180) {
         throw new BadRequestException({
           errorCode: 'INVALID_VOUCHER_TITLE',
@@ -11010,15 +12305,21 @@ export class WalletService {
 
       const nextDescription =
         dto.description !== undefined
-          ? dto.description.trim() || null
+          ? typeof dto.description === 'string'
+            ? dto.description.trim() || null
+            : null
           : existing.description;
       const nextPartnerName =
         dto.partnerName !== undefined
-          ? dto.partnerName.trim() || null
+          ? typeof dto.partnerName === 'string'
+            ? dto.partnerName.trim() || null
+            : null
           : existing.partner_name;
       const nextPartnerLicenseRef =
         dto.partnerLicenseRef !== undefined
-          ? dto.partnerLicenseRef.trim() || null
+          ? typeof dto.partnerLicenseRef === 'string'
+            ? dto.partnerLicenseRef.trim() || null
+            : null
           : existing.partner_license_ref;
 
       if (existing.source_type === 'THIRD_PARTY') {
@@ -11037,7 +12338,9 @@ export class WalletService {
       }
 
       const nextCostCoin =
-        dto.costCoin !== undefined ? Number(dto.costCoin) : currentCostCoin;
+        dto.costCoin !== undefined && dto.costCoin !== null
+          ? Number(dto.costCoin)
+          : currentCostCoin;
       if (!Number.isInteger(nextCostCoin) || nextCostCoin <= 0) {
         throw new BadRequestException({
           errorCode: 'INVALID_VOUCHER_COST_COIN',
@@ -11045,26 +12348,57 @@ export class WalletService {
         });
       }
 
+      const nextStatus: VoucherStatus =
+        dto.status &&
+        (VOUCHER_STATUSES as readonly string[]).includes(dto.status)
+          ? dto.status
+          : (String(existing.status) as VoucherStatus);
+
       const nextTotalQuantity =
-        dto.quantity !== undefined
+        dto.quantity !== undefined && dto.quantity !== null
           ? Number(dto.quantity)
           : currentTotalQuantity;
-      if (
-        !Number.isInteger(nextTotalQuantity) ||
-        nextTotalQuantity < 0 ||
-        nextTotalQuantity < availableQuantity + issuedCount
-      ) {
-        throw new UnprocessableEntityException({
-          errorCode: 'VOUCHER_QUANTITY_BELOW_COMMITTED_STOCK',
-          message: `Tổng hạn mức số lượng (${nextTotalQuantity}) không được nhỏ hơn tổng số mã đang khả dụng và đã cấp (${availableQuantity + issuedCount}).`,
-          availableQuantity,
-          issuedCount,
-          requestedQuantity: nextTotalQuantity,
-        });
+
+      let nextAvailableQuantity = availableQuantity;
+      if (nextCodeMode === 'SINGLE_CODE') {
+        const minRequiredForSingle = Math.max(1, issuedCount);
+        if (
+          !Number.isInteger(nextTotalQuantity) ||
+          nextTotalQuantity < minRequiredForSingle
+        ) {
+          throw new UnprocessableEntityException({
+            errorCode: 'VOUCHER_QUANTITY_BELOW_COMMITTED_STOCK',
+            message: `Tổng hạn mức số lượng (${nextTotalQuantity}) không được nhỏ hơn số lượt đã cấp (${minRequiredForSingle}).`,
+            availableQuantity,
+            issuedCount,
+            requestedQuantity: nextTotalQuantity,
+          });
+        }
+        nextAvailableQuantity =
+          nextStatus === 'DISABLED'
+            ? 0
+            : Math.max(0, nextTotalQuantity - issuedCount);
+      } else {
+        const baseAvailableForMulti =
+          currentPolicy.codeMode === 'SINGLE_CODE' ? 0 : availableQuantity;
+        if (
+          !Number.isInteger(nextTotalQuantity) ||
+          nextTotalQuantity < 0 ||
+          nextTotalQuantity < baseAvailableForMulti + issuedCount
+        ) {
+          throw new UnprocessableEntityException({
+            errorCode: 'VOUCHER_QUANTITY_BELOW_COMMITTED_STOCK',
+            message: `Tổng hạn mức số lượng (${nextTotalQuantity}) không được nhỏ hơn tổng số mã đang khả dụng và đã cấp (${baseAvailableForMulti + issuedCount}).`,
+            availableQuantity: baseAvailableForMulti,
+            issuedCount,
+            requestedQuantity: nextTotalQuantity,
+          });
+        }
+        nextAvailableQuantity = baseAvailableForMulti;
       }
 
       const nextMaxPerUser =
-        dto.maxPerUser !== undefined
+        dto.maxPerUser !== undefined && dto.maxPerUser !== null
           ? Number(dto.maxPerUser)
           : currentMaxPerUser;
       if (
@@ -11079,11 +12413,11 @@ export class WalletService {
       }
 
       const nextValidFrom =
-        dto.validFrom !== undefined
+        dto.validFrom !== undefined && dto.validFrom !== null
           ? new Date(dto.validFrom)
           : currentValidFrom;
       const nextValidUntil =
-        dto.validUntil !== undefined
+        dto.validUntil !== undefined && dto.validUntil !== null
           ? new Date(dto.validUntil)
           : currentValidUntil;
       if (
@@ -11099,21 +12433,23 @@ export class WalletService {
       }
 
       const nextBenefit: Record<string, unknown> =
-        dto.benefit !== undefined ? { ...dto.benefit } : { ...currentBenefit };
-      const nextConditions: Record<string, unknown> =
-        dto.conditions !== undefined
-          ? { ...dto.conditions }
+        dto.benefit !== undefined && dto.benefit !== null
+          ? { ...dto.benefit }
+          : { ...currentBenefit };
+      const nextCleanConditions: Record<string, unknown> =
+        incomingConditions !== undefined
+          ? { ...incomingConditions }
           : { ...currentConditions };
-      const nextStatus: VoucherStatus =
-        dto.status &&
-        (VOUCHER_STATUSES as readonly string[]).includes(dto.status)
-          ? dto.status
-          : (String(existing.status) as VoucherStatus);
+      const storedNextConditions = this.embedVoucherCodePolicy(
+        nextCleanConditions,
+        nextPolicy,
+      );
 
       if (
         existing.source_type === 'THIRD_PARTY' &&
+        nextCodeMode === 'MULTI_CODE' &&
         nextStatus === 'ACTIVE' &&
-        availableQuantity + issuedCount === 0
+        nextAvailableQuantity + issuedCount === 0
       ) {
         throw new UnprocessableEntityException({
           errorCode: 'THIRD_PARTY_VOUCHER_CODES_REQUIRED_BEFORE_ACTIVE',
@@ -11127,6 +12463,10 @@ export class WalletService {
         description: existing.description,
         partnerName: existing.partner_name,
         partnerLicenseRef: existing.partner_license_ref,
+        codeMode: currentPolicy.codeMode,
+        ...(currentPolicy.singleCodeMasked
+          ? { singleCodeMasked: currentPolicy.singleCodeMasked }
+          : {}),
         costCoin: currentCostCoin,
         totalQuantity: currentTotalQuantity,
         availableQuantity,
@@ -11145,16 +12485,20 @@ export class WalletService {
         description: nextDescription,
         partnerName: nextPartnerName,
         partnerLicenseRef: nextPartnerLicenseRef,
+        codeMode: nextPolicy.codeMode,
+        ...(nextPolicy.singleCodeMasked
+          ? { singleCodeMasked: nextPolicy.singleCodeMasked }
+          : {}),
         costCoin: nextCostCoin,
         totalQuantity: nextTotalQuantity,
-        availableQuantity,
+        availableQuantity: nextAvailableQuantity,
         issuedCount,
         redeemedCount,
         maxPerUser: nextMaxPerUser,
         validFrom: nextValidFrom.toISOString(),
         validUntil: nextValidUntil.toISOString(),
         benefit: nextBenefit,
-        conditions: nextConditions,
+        conditions: nextCleanConditions,
         status: nextStatus,
       };
 
@@ -11197,9 +12541,9 @@ export class WalletService {
         partnerLicenseRef: nextPartnerLicenseRef,
         costCoin: nextCostCoin,
         benefitSnapshot: nextBenefit,
-        conditions: nextConditions,
+        conditions: storedNextConditions,
         totalQuantity: nextTotalQuantity,
-        availableQuantity,
+        availableQuantity: nextAvailableQuantity,
         maxPerUser: nextMaxPerUser,
         validFrom: nextValidFrom,
         validUntil: nextValidUntil,
@@ -11242,14 +12586,34 @@ export class WalletService {
     const trimmedVoucherId = this.validateWithdrawalUuid(voucherId);
     const encryptionKey = this.resolveVoucherCodeEncryptionKey();
 
-    const rawCandidates: string[] = [];
+    const autoGenerateCount =
+      dto.autoGenerateCount !== undefined && dto.autoGenerateCount !== null
+        ? Number(dto.autoGenerateCount)
+        : 0;
+    if (
+      dto.autoGenerateCount !== undefined &&
+      dto.autoGenerateCount !== null &&
+      (!Number.isInteger(autoGenerateCount) ||
+        autoGenerateCount < 1 ||
+        autoGenerateCount > 500)
+    ) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_VOUCHER_AUTO_GENERATE_COUNT',
+        message:
+          'Số lượng mã cần tự động sinh (autoGenerateCount) phải là số nguyên từ 1 đến 500.',
+      });
+    }
+
+    const arrayCandidates: string[] = [];
     if (Array.isArray(dto.codes)) {
       for (const item of dto.codes) {
-        if (typeof item === 'string') {
-          rawCandidates.push(item);
+        if (typeof item === 'string' && item.trim().length > 0) {
+          arrayCandidates.push(item.trim());
         }
       }
     }
+
+    const csvCandidates: string[] = [];
     if (
       typeof dto.csvContent === 'string' &&
       dto.csvContent.trim().length > 0
@@ -11258,18 +12622,90 @@ export class WalletService {
         .split(/\r?\n|,|;/)
         .map((part) => part.trim())
         .filter((part) => part.length > 0 && !/^code$/i.test(part));
-      rawCandidates.push(...lines);
+      csvCandidates.push(...lines);
     }
 
-    if (rawCandidates.length === 0) {
-      throw new BadRequestException({
-        errorCode: 'VOUCHER_IMPORT_EMPTY_PAYLOAD',
+    // Kiểm tra trùng lặp nội bộ trong từng nguồn (codes[] và csvContent),
+    // đồng thời hợp nhất không nhân đôi khi Frontend gửi đồng thời cả codes[] lẫn csvContent của cùng 1 ô textarea
+    const seenInArrayUpper = new Set<string>();
+    const dupValuesInArray = new Set<string>();
+    let dupCountInArray = 0;
+    const rawCandidates: string[] = [];
+
+    for (const item of arrayCandidates) {
+      const upper = item.toUpperCase();
+      if (seenInArrayUpper.has(upper)) {
+        dupCountInArray += 1;
+        dupValuesInArray.add(upper);
+      } else {
+        seenInArrayUpper.add(upper);
+      }
+      rawCandidates.push(item);
+    }
+
+    const seenInCsvUpper = new Set<string>();
+    let dupCountInCsv = 0;
+    for (const item of csvCandidates) {
+      const upper = item.toUpperCase();
+      if (seenInCsvUpper.has(upper)) {
+        // Không tính đúp nếu cùng 1 mã trùng trong textarea vừa bị đếm ở codes[] vừa lặp lại ở csvContent
+        if (!dupValuesInArray.has(upper)) {
+          dupCountInCsv += 1;
+        }
+      } else {
+        seenInCsvUpper.add(upper);
+        if (!seenInArrayUpper.has(upper)) {
+          rawCandidates.push(item);
+        }
+      }
+    }
+
+    const effectiveAutoGenerateCount =
+      rawCandidates.length > 0 ? 0 : autoGenerateCount;
+
+    const precheckVoucher = await this.walletRepository.findVoucherById(
+      this.dataSource.manager,
+      trimmedVoucherId,
+    );
+    if (!precheckVoucher) {
+      throw new NotFoundException({
+        errorCode: 'VOUCHER_NOT_FOUND',
+        message: `Không tìm thấy chương trình voucher #${trimmedVoucherId}.`,
+      });
+    }
+    const { policy: precheckPolicy } = this.extractVoucherCodePolicy(
+      precheckVoucher.conditions,
+    );
+    if (precheckPolicy.codeMode === 'SINGLE_CODE') {
+      throw new UnprocessableEntityException({
+        errorCode: 'VOUCHER_SINGLE_CODE_IMPORT_NOT_ALLOWED',
         message:
-          'Danh sách mã voucher cần import (codes hoặc csvContent) không được để trống.',
+          'Chương trình ưu đãi dùng 1 mã duy nhất không cần và không cho phép nhập kho mã rời.',
+      });
+    }
+    if (
+      effectiveAutoGenerateCount > 0 &&
+      precheckVoucher.source_type === 'THIRD_PARTY'
+    ) {
+      throw new UnprocessableEntityException({
+        errorCode: 'THIRD_PARTY_VOUCHER_AUTO_GENERATE_FORBIDDEN',
+        message:
+          'Voucher đối tác bên thứ ba bắt buộc nhập mã thực tế từ đối tác, không tự sinh mã.',
       });
     }
 
-    if (rawCandidates.length > 500) {
+    if (rawCandidates.length === 0 && effectiveAutoGenerateCount === 0) {
+      throw new BadRequestException({
+        errorCode: 'VOUCHER_IMPORT_EMPTY_PAYLOAD',
+        message:
+          'Danh sách mã voucher cần import (codes, csvContent hoặc autoGenerateCount) không được để trống.',
+      });
+    }
+
+    const uniqueCandidateEstimate =
+      seenInArrayUpper.size +
+      Array.from(seenInCsvUpper).filter((u) => !seenInArrayUpper.has(u)).length;
+    if (uniqueCandidateEstimate + effectiveAutoGenerateCount > 500) {
       throw new BadRequestException({
         errorCode: 'VOUCHER_IMPORT_BATCH_LIMIT_EXCEEDED',
         message: 'Mỗi lượt import chỉ cho phép tối đa 500 mã voucher.',
@@ -11278,7 +12714,7 @@ export class WalletService {
     }
 
     const forbiddenFakePatterns =
-      /^(TEST|FAKE|DUMMY|SAMPLE|PLACEHOLDER|MOCK|0+|1+|A+)([-_]?[0-9A-Z]*)?$/i;
+      /^(TEST|FAKE|DUMMY|SAMPLE|PLACEHOLDER|MOCK|0{4,}|1{4,}|A{4,})([-_]?[0-9A-Z]*)?$/i;
     const validCodePattern = /^[A-Z0-9][A-Z0-9_-]{4,62}[A-Z0-9]$/;
 
     const normalizedCodes: string[] = [];
@@ -11305,7 +12741,16 @@ export class WalletService {
       });
     }
 
-    // Kiểm tra trùng lặp ngay trong cùng payload/file import
+    const duplicateInPayloadCount = dupCountInArray + dupCountInCsv;
+    if (duplicateInPayloadCount > 0) {
+      throw new ConflictException({
+        errorCode: 'DUPLICATE_VOUCHER_CODE_IN_PAYLOAD',
+        message: `Phát hiện ${duplicateInPayloadCount} mã voucher bị trùng lặp ngay trong cùng danh sách import.`,
+        duplicateCount: duplicateInPayloadCount,
+      });
+    }
+
+    // Mã hóa & tạo fingerprint cho các mã hợp lệ duy nhất
     const seenFingerprints = new Set<string>();
     const preparedCodes: Array<{
       codeFingerprint: string;
@@ -11313,7 +12758,6 @@ export class WalletService {
       maskedCode: string;
       codeLast4: string;
     }> = [];
-    let duplicateInPayloadCount = 0;
 
     for (const code of normalizedCodes) {
       const codeFingerprint = this.computeVoucherCodeFingerprint(
@@ -11321,7 +12765,6 @@ export class WalletService {
         encryptionKey,
       );
       if (seenFingerprints.has(codeFingerprint)) {
-        duplicateInPayloadCount += 1;
         continue;
       }
       seenFingerprints.add(codeFingerprint);
@@ -11335,23 +12778,11 @@ export class WalletService {
       });
     }
 
-    if (duplicateInPayloadCount > 0) {
-      throw new ConflictException({
-        errorCode: 'DUPLICATE_VOUCHER_CODE_IN_PAYLOAD',
-        message: `Phát hiện ${duplicateInPayloadCount} mã voucher bị trùng lặp ngay trong cùng danh sách import.`,
-        duplicateCount: duplicateInPayloadCount,
-      });
-    }
-
     const sourceBatchRef =
       typeof dto.sourceBatchRef === 'string' &&
       dto.sourceBatchRef.trim().length > 0
         ? dto.sourceBatchRef.trim()
         : null;
-    const reason =
-      typeof dto.reason === 'string' && dto.reason.trim().length > 0
-        ? dto.reason.trim()
-        : `Admin import ${preparedCodes.length} mã voucher vào kho.`;
 
     try {
       return await this.inTransaction(async (manager) => {
@@ -11363,6 +12794,17 @@ export class WalletService {
           throw new NotFoundException({
             errorCode: 'VOUCHER_NOT_FOUND',
             message: `Không tìm thấy chương trình voucher #${trimmedVoucherId}.`,
+          });
+        }
+
+        const { policy: lockedPolicy } = this.extractVoucherCodePolicy(
+          voucher.conditions,
+        );
+        if (lockedPolicy.codeMode === 'SINGLE_CODE') {
+          throw new UnprocessableEntityException({
+            errorCode: 'VOUCHER_SINGLE_CODE_IMPORT_NOT_ALLOWED',
+            message:
+              'Chương trình ưu đãi dùng 1 mã duy nhất không cần và không cho phép nhập kho mã rời.',
           });
         }
 
@@ -11383,10 +12825,29 @@ export class WalletService {
           });
         }
 
+        const allPreparedCodes = [...preparedCodes];
+        if (effectiveAutoGenerateCount > 0) {
+          if (voucher.source_type === 'THIRD_PARTY') {
+            throw new UnprocessableEntityException({
+              errorCode: 'THIRD_PARTY_VOUCHER_AUTO_GENERATE_FORBIDDEN',
+              message:
+                'Voucher đối tác bên thứ ba bắt buộc nhập mã thực tế từ đối tác, không tự sinh mã.',
+            });
+          }
+          const generatedItems = await this.generateUniquePoolVoucherCodes(
+            manager,
+            voucher.code_prefix,
+            effectiveAutoGenerateCount,
+            encryptionKey,
+            seenFingerprints,
+          );
+          allPreparedCodes.push(...generatedItems);
+        }
+
         const existingCodeRows =
           await this.walletRepository.findExistingVoucherCodesByFingerprints(
             manager,
-            preparedCodes.map((c) => c.codeFingerprint),
+            allPreparedCodes.map((c) => c.codeFingerprint),
           );
         if (existingCodeRows.length > 0) {
           throw new ConflictException({
@@ -11397,7 +12858,7 @@ export class WalletService {
         }
 
         const now = new Date();
-        for (const item of preparedCodes) {
+        for (const item of allPreparedCodes) {
           await this.walletRepository.insertVoucherCode(manager, {
             id: randomUUID(),
             voucherId: voucher.id,
@@ -11416,7 +12877,7 @@ export class WalletService {
         const issuedCount = Number(voucher.issued_count ?? 0);
         const currentVersion = Number(voucher.version ?? 1);
 
-        const nextAvailable = prevAvailable + preparedCodes.length;
+        const nextAvailable = prevAvailable + allPreparedCodes.length;
         const nextTotal = Math.max(prevTotal, nextAvailable + issuedCount);
 
         const beforeInventorySnapshot: Record<string, unknown> = {
@@ -11428,7 +12889,7 @@ export class WalletService {
           totalQuantity: nextTotal,
           availableQuantity: nextAvailable,
           issuedCount,
-          importedCount: preparedCodes.length,
+          importedCount: allPreparedCodes.length,
           sourceBatchRef,
         };
 
@@ -11439,7 +12900,10 @@ export class WalletService {
           changedFields: ['availableQuantity', 'totalQuantity'],
           before: beforeInventorySnapshot,
           after: afterInventorySnapshot,
-          reason,
+          reason:
+            typeof dto.reason === 'string' && dto.reason.trim().length > 0
+              ? dto.reason.trim()
+              : `Admin import ${allPreparedCodes.length} mã voucher vào kho.`,
           at: now.toISOString(),
         };
 
@@ -11494,12 +12958,12 @@ export class WalletService {
 
         return {
           voucherId: updatedVoucher.id,
-          importedCount: preparedCodes.length,
+          importedCount: allPreparedCodes.length,
           availableQuantity: Number(updatedVoucher.available_quantity),
           totalQuantity: Number(updatedVoucher.total_quantity),
           issuedCount: Number(updatedVoucher.issued_count),
           version: Number(updatedVoucher.version),
-          maskedPreviewCodes: preparedCodes
+          maskedPreviewCodes: allPreparedCodes
             .slice(0, 10)
             .map((c) => c.maskedCode),
           sourceBatchRef,
@@ -11613,14 +13077,385 @@ export class WalletService {
     };
   }
 
+  private mapAdminVoucherPoolCodeItemDto(
+    row: VoucherCodeRow,
+    redemption: VoucherRedemptionRow | null,
+    encryptionKey: string,
+  ): AdminVoucherPoolCodeItemDto {
+    const rawMasked = String(row.masked_code ?? '********0000');
+    const maskedCode = /^\*{4,24}[A-Z0-9]{2,6}$/.test(rawMasked)
+      ? rawMasked
+      : `********${rawMasked.slice(-4)}`;
+
+    let plainCode = maskedCode;
+    if (
+      typeof row.code_encrypted === 'string' &&
+      isEncryptedMandateSecret(row.code_encrypted)
+    ) {
+      try {
+        plainCode = decryptMandateSecret(row.code_encrypted, encryptionKey);
+      } catch {
+        plainCode = maskedCode;
+      }
+    }
+
+    const statusRaw = String(row.status ?? 'AVAILABLE').toUpperCase();
+    let status: VoucherPoolCodeStatus = (
+      VOUCHER_POOL_CODE_STATUSES as readonly string[]
+    ).includes(statusRaw)
+      ? (statusRaw as VoucherPoolCodeStatus)
+      : 'AVAILABLE';
+    if (status === 'ISSUED' && redemption?.status === 'USED') {
+      status = 'REDEEMED';
+    }
+
+    const redeemedDate = row.redeemed_at ?? redemption?.used_at ?? null;
+    const issuedToUserId =
+      row.issued_to_user_id !== null && row.issued_to_user_id !== undefined
+        ? Number(row.issued_to_user_id)
+        : redemption?.user_id !== undefined && redemption?.user_id !== null
+          ? Number(redemption.user_id)
+          : null;
+
+    return {
+      id: row.id,
+      code: plainCode,
+      maskedCode,
+      status,
+      isUsed: status === 'ISSUED' || status === 'REDEEMED',
+      sourceBatchRef: row.source_batch_ref ?? null,
+      issuedToUserId,
+      issuedAt: row.issued_at ? new Date(row.issued_at).toISOString() : null,
+      redeemedAt: redeemedDate ? new Date(redeemedDate).toISOString() : null,
+      channel: redemption?.channel ?? null,
+      orderOrUsageRef: redemption?.order_or_usage_ref ?? null,
+      createdAt: row.created_at
+        ? new Date(row.created_at).toISOString()
+        : new Date().toISOString(),
+    };
+  }
+
+  private extractVoucherCodePolicy(rawConditions: unknown): {
+    policy: {
+      codeMode: VoucherCodeMode;
+      singleCodeEncrypted: string | null;
+      singleCodeMasked: string | null;
+      singleCodeLast4: string | null;
+      singleCodeFingerprint: string | null;
+    };
+    cleanConditions: Record<string, unknown>;
+  } {
+    const cleanConditions: Record<string, unknown> =
+      rawConditions &&
+      typeof rawConditions === 'object' &&
+      !Array.isArray(rawConditions)
+        ? { ...(rawConditions as Record<string, unknown>) }
+        : {};
+
+    const rawPolicy = cleanConditions.__voucherCodePolicy;
+    delete cleanConditions.__voucherCodePolicy;
+
+    if (
+      rawPolicy &&
+      typeof rawPolicy === 'object' &&
+      !Array.isArray(rawPolicy)
+    ) {
+      const rec = rawPolicy as Record<string, unknown>;
+      const modeRaw = String(rec.codeMode ?? 'MULTI_CODE').toUpperCase();
+      const singleCodeEncrypted =
+        typeof rec.singleCodeEncrypted === 'string' &&
+        rec.singleCodeEncrypted.trim().length > 0
+          ? rec.singleCodeEncrypted.trim()
+          : null;
+      if (modeRaw === 'SINGLE_CODE' && singleCodeEncrypted) {
+        return {
+          policy: {
+            codeMode: 'SINGLE_CODE',
+            singleCodeEncrypted,
+            singleCodeMasked:
+              typeof rec.singleCodeMasked === 'string'
+                ? rec.singleCodeMasked
+                : null,
+            singleCodeLast4:
+              typeof rec.singleCodeLast4 === 'string'
+                ? rec.singleCodeLast4
+                : null,
+            singleCodeFingerprint:
+              typeof rec.singleCodeFingerprint === 'string'
+                ? rec.singleCodeFingerprint
+                : null,
+          },
+          cleanConditions,
+        };
+      }
+    }
+
+    return {
+      policy: {
+        codeMode: 'MULTI_CODE',
+        singleCodeEncrypted: null,
+        singleCodeMasked: null,
+        singleCodeLast4: null,
+        singleCodeFingerprint: null,
+      },
+      cleanConditions,
+    };
+  }
+
+  private embedVoucherCodePolicy(
+    cleanConditions: Record<string, unknown>,
+    policy: {
+      codeMode: VoucherCodeMode;
+      singleCodeEncrypted: string | null;
+      singleCodeMasked: string | null;
+      singleCodeLast4: string | null;
+      singleCodeFingerprint: string | null;
+    },
+  ): Record<string, unknown> {
+    const sanitized = { ...cleanConditions };
+    delete sanitized.__voucherCodePolicy;
+
+    if (policy.codeMode !== 'SINGLE_CODE' || !policy.singleCodeEncrypted) {
+      return sanitized;
+    }
+
+    return {
+      ...sanitized,
+      __voucherCodePolicy: {
+        codeMode: 'SINGLE_CODE',
+        singleCodeEncrypted: policy.singleCodeEncrypted,
+        singleCodeMasked: policy.singleCodeMasked,
+        singleCodeLast4: policy.singleCodeLast4,
+        singleCodeFingerprint: policy.singleCodeFingerprint,
+      },
+    };
+  }
+
+  private validateAndPrepareSingleVoucherCode(
+    rawSingleCode: string | undefined,
+    encryptionKey: string,
+  ): {
+    normalizedCode: string;
+    codeFingerprint: string;
+    codeEncrypted: string;
+    maskedCode: string;
+    codeLast4: string;
+  } {
+    const cleaned =
+      typeof rawSingleCode === 'string'
+        ? rawSingleCode.trim().toUpperCase()
+        : '';
+    if (cleaned.length === 0) {
+      throw new BadRequestException({
+        errorCode: 'VOUCHER_SINGLE_CODE_REQUIRED',
+        message:
+          'Bắt buộc cung cấp mã ưu đãi dùng chung (singleCode) khi chọn chế độ 1 mã duy nhất.',
+      });
+    }
+
+    const forbiddenFakePatterns =
+      /^(TEST|FAKE|DUMMY|SAMPLE|PLACEHOLDER|MOCK|0+|1+|A+)([-_]?[0-9A-Z]*)?$/i;
+    const validCodePattern = /^[A-Z0-9][A-Z0-9_-]{4,62}[A-Z0-9]$/;
+    if (
+      !validCodePattern.test(cleaned) ||
+      forbiddenFakePatterns.test(cleaned)
+    ) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_VOUCHER_CODE_FORMAT',
+        message:
+          'Mã ưu đãi dùng chung không đúng định dạng hoặc là mã giả/placeholder không hợp lệ (6..64 ký tự chữ/số/gạch ngang).',
+      });
+    }
+
+    const codeFingerprint = this.computeVoucherCodeFingerprint(
+      cleaned,
+      encryptionKey,
+    );
+    const codeEncrypted = encryptMandateSecret(cleaned, encryptionKey);
+    const { maskedCode, codeLast4 } = this.maskVoucherCode(cleaned);
+
+    return {
+      normalizedCode: cleaned,
+      codeFingerprint,
+      codeEncrypted,
+      maskedCode,
+      codeLast4,
+    };
+  }
+
+  private sanitizePrefixForAutoGeneration(rawPrefix: string): string {
+    const upper = rawPrefix
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '')
+      .replace(/^[-_]+|[-_]+$/g, '')
+      .slice(0, 24);
+    return upper.length >= 2 ? upper : 'GMV';
+  }
+
+  private generateOneFormattedVoucherCode(safePrefix: string): string {
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const bytes = randomBytes(8);
+    let part1 = '';
+    let part2 = '';
+    for (let i = 0; i < 4; i += 1) {
+      part1 += alphabet[bytes[i] & 31];
+      part2 += alphabet[bytes[i + 4] & 31];
+    }
+    return `${safePrefix}-${part1}-${part2}`;
+  }
+
+  private async generateUniquePoolVoucherCodes(
+    manager: EntityManager,
+    codePrefix: string,
+    count: number,
+    encryptionKey: string,
+    seenFingerprints: Set<string>,
+  ): Promise<
+    Array<{
+      codeFingerprint: string;
+      codeEncrypted: string;
+      maskedCode: string;
+      codeLast4: string;
+    }>
+  > {
+    const safePrefix = this.sanitizePrefixForAutoGeneration(codePrefix);
+    const generated: Array<{
+      codeFingerprint: string;
+      codeEncrypted: string;
+      maskedCode: string;
+      codeLast4: string;
+    }> = [];
+
+    let safetyAttempts = 0;
+    const maxAttempts = count * 20 + 50;
+
+    while (generated.length < count && safetyAttempts < maxAttempts) {
+      safetyAttempts += 1;
+      const batchNeeded = count - generated.length;
+      const candidateBatch: Array<{
+        code: string;
+        codeFingerprint: string;
+      }> = [];
+
+      for (let i = 0; i < batchNeeded; i += 1) {
+        const candidateCode = this.generateOneFormattedVoucherCode(safePrefix);
+        const fp = this.computeVoucherCodeFingerprint(
+          candidateCode,
+          encryptionKey,
+        );
+        if (!seenFingerprints.has(fp)) {
+          seenFingerprints.add(fp);
+          candidateBatch.push({ code: candidateCode, codeFingerprint: fp });
+        }
+      }
+
+      if (candidateBatch.length === 0) {
+        continue;
+      }
+
+      const existingRows =
+        await this.walletRepository.findExistingVoucherCodesByFingerprints(
+          manager,
+          candidateBatch.map((c) => c.codeFingerprint),
+        );
+      const existingFpSet = new Set(
+        existingRows.map((r) => r.code_fingerprint),
+      );
+
+      for (const item of candidateBatch) {
+        if (!existingFpSet.has(item.codeFingerprint)) {
+          const { maskedCode, codeLast4 } = this.maskVoucherCode(item.code);
+          generated.push({
+            codeFingerprint: item.codeFingerprint,
+            codeEncrypted: encryptMandateSecret(item.code, encryptionKey),
+            maskedCode,
+            codeLast4,
+          });
+        }
+      }
+    }
+
+    if (generated.length < count) {
+      throw new ConflictException({
+        errorCode: 'VOUCHER_AUTO_GENERATE_COLLISION_EXHAUSTED',
+        message:
+          'Không thể sinh đủ số lượng mã voucher duy nhất; vui lòng thử lại.',
+      });
+    }
+
+    return generated;
+  }
+
+  private async issueSingleCodeRowForRecipient(
+    manager: EntityManager,
+    voucher: VoucherRow,
+    encryptedSingleCode: string,
+    userId: number,
+    now: Date,
+  ): Promise<VoucherCodeRow> {
+    const encryptionKey = this.resolveVoucherCodeEncryptionKey();
+    const plainSingleCode = decryptMandateSecret(
+      encryptedSingleCode,
+      encryptionKey,
+    )
+      .trim()
+      .toUpperCase();
+    const perIssueFingerprint = this.computeVoucherCodeFingerprint(
+      `${plainSingleCode}#SINGLE:${voucher.id}:${randomUUID()}`,
+      encryptionKey,
+    );
+    const { maskedCode, codeLast4 } = this.maskVoucherCode(plainSingleCode);
+    const importedByAdminId = Math.max(
+      1,
+      Number(voucher.created_by_admin_id ?? voucher.updated_by_admin_id ?? 1),
+    );
+
+    const createdCode = await this.walletRepository.insertVoucherCode(manager, {
+      id: randomUUID(),
+      voucherId: voucher.id,
+      codeFingerprint: perIssueFingerprint,
+      codeEncrypted: encryptMandateSecret(plainSingleCode, encryptionKey),
+      maskedCode,
+      codeLast4,
+      sourceBatchRef: 'SINGLE_CODE',
+      importedByAdminId,
+      now,
+    });
+
+    const issuedCode = await this.walletRepository.markVoucherCodeIssuedCas(
+      manager,
+      {
+        id: createdCode.id,
+        expectedVersion: Number(createdCode.version ?? 1),
+        userId,
+        now,
+      },
+    );
+
+    if (!issuedCode) {
+      throw new ConflictException({
+        errorCode: 'VOUCHER_CODE_ISSUE_CONFLICT',
+        message:
+          'Xung đột cấp phát mã ưu đãi dùng chung; giao dịch đã được hoàn tác nguyên tử.',
+      });
+    }
+
+    return issuedCode;
+  }
+
   private mapAdminVoucherItemDto(
     row: VoucherRow,
     idempotentReplay: boolean,
+    options?: { includeSingleCode?: boolean },
   ): AdminVoucherItemDto {
     const totalQuantity = Number(row.total_quantity ?? 0);
     const availableQuantity = Number(row.available_quantity ?? 0);
     const issuedCount = Number(row.issued_count ?? 0);
     const redeemedCount = Number(row.redeemed_count ?? 0);
+    const { policy, cleanConditions } = this.extractVoucherCodePolicy(
+      row.conditions,
+    );
 
     const rawAuditTrail = Array.isArray(row.audit_trail) ? row.audit_trail : [];
     const auditTrail: AdminVoucherAuditEntryDto[] = rawAuditTrail
@@ -11683,6 +13518,16 @@ export class WalletService {
       title: row.title,
       description: row.description ?? null,
       sourceType,
+      codeMode: policy.codeMode,
+      singleCodeMasked: policy.singleCodeMasked,
+      ...(options?.includeSingleCode
+        ? {
+            singleCode:
+              policy.codeMode === 'SINGLE_CODE'
+                ? this.decryptAdminSingleCode(row.conditions)
+                : null,
+          }
+        : {}),
       partnerName: row.partner_name ?? null,
       partnerLicenseRef: row.partner_license_ref ?? null,
       costCoin: Number(row.cost_coin),
@@ -11698,10 +13543,7 @@ export class WalletService {
         row.benefit_snapshot && typeof row.benefit_snapshot === 'object'
           ? { ...row.benefit_snapshot }
           : {},
-      conditions:
-        row.conditions && typeof row.conditions === 'object'
-          ? { ...row.conditions }
-          : {},
+      conditions: cleanConditions,
       status,
       committedTermsLocked: issuedCount > 0 || redeemedCount > 0,
       version: Number(row.version ?? 1),
@@ -11931,16 +13773,18 @@ export class WalletService {
             'Bạn chưa sở hữu mã voucher nào thuộc chương trình này nên không được phép xem mã đầy đủ.',
         });
       }
-      const myVoucherDto = await this.mapUserOwnedVoucherItemDto(
-        manager,
-        ownedRows[0],
-        true,
-        false,
-      );
+      const [myVoucherDto, myRedeemedCount] = await Promise.all([
+        this.mapUserOwnedVoucherItemDto(manager, ownedRows[0], true, false),
+        this.walletRepository.countUserVouchersForCampaign(
+          manager,
+          userId,
+          voucher.id,
+        ),
+      ]);
       return this.mapPublicVoucherItemDto(
         voucher,
         now,
-        ownedRows.length,
+        myRedeemedCount,
         myVoucherDto,
       );
     }
@@ -11963,7 +13807,7 @@ export class WalletService {
    * - Nhận `Idempotency-Key` (header hoặc body) chống trừ Coin đúp khi mạng lỗi/retry.
    * - Khóa `user_wallet` (`FOR UPDATE`), `voucher` (`FOR UPDATE`) và 1 `voucher_code` đang `AVAILABLE` (`FOR UPDATE`).
    * - Kiểm tra `ACTIVE`, thời hạn hiệu lực (`valid_from <= now < valid_until`), tồn kho (`available_quantity > 0`),
-   *   hạn mức `max_per_user`, và số dư Coin khả dụng (`availableCoin >= costCoin`).
+   *   hạn mức `max_per_user` (chỉ tính lượt đổi bằng xu `WALLET_EXCHANGE`, không tính voucher trúng thưởng Vòng quay may mắn `LUCKY_SPIN`), và số dư Coin khả dụng (`availableCoin >= costCoin`).
    * - Thực hiện trong 1 DB transaction duy nhất: trừ Coin (`VOUCHER_REDEEM`) + đánh dấu `voucher_code = 'ISSUED'`
    *   + giảm `voucher.available_quantity` + tạo `user_voucher` và `voucher_redemption`.
    * - Nếu bất kỳ bước nào lỗi -> rollback toàn bộ (không mất Coin, không hỏng tồn kho, không oversell).
@@ -12099,7 +13943,7 @@ export class WalletService {
         });
       }
 
-      // 4. Kiểm tra hạn mức max_per_user
+      // 4. Kiểm tra hạn mức max_per_user (chỉ tính lượt đổi bằng xu WALLET_EXCHANGE; voucher trúng vòng quay LUCKY_SPIN không trừ hạn mức đổi xu)
       const maxPerUser = Math.max(1, Number(voucher.max_per_user ?? 1));
       const userRedeemedCount =
         await this.walletRepository.countUserVouchersForCampaign(
@@ -12117,13 +13961,20 @@ export class WalletService {
         });
       }
 
-      // 5. Khóa 1 mã voucher đang AVAILABLE (FOR UPDATE)
-      const lockedCode =
-        await this.walletRepository.lockNextAvailableVoucherCodeForUpdate(
-          manager,
-          voucher.id,
-        );
-      if (!lockedCode) {
+      const { policy: voucherPolicy, cleanConditions: committedConditions } =
+        this.extractVoucherCodePolicy(voucher.conditions);
+      const isSingleCodeMode =
+        voucherPolicy.codeMode === 'SINGLE_CODE' &&
+        Boolean(voucherPolicy.singleCodeEncrypted);
+
+      // 5. Khóa 1 mã voucher đang AVAILABLE (FOR UPDATE) khi chương trình thuộc chế độ MULTI_CODE
+      const lockedCode = isSingleCodeMode
+        ? null
+        : await this.walletRepository.lockNextAvailableVoucherCodeForUpdate(
+            manager,
+            voucher.id,
+          );
+      if (!isSingleCodeMode && !lockedCode) {
         throw new ConflictException({
           errorCode: 'VOUCHER_OUT_OF_STOCK',
           message: 'Kho mã voucher khả dụng của chương trình đã hết.',
@@ -12157,16 +14008,24 @@ export class WalletService {
         });
       }
 
-      // 7. Đánh dấu voucher_code -> ISSUED kèm CAS version
-      const issuedCode = await this.walletRepository.markVoucherCodeIssuedCas(
-        manager,
-        {
-          id: lockedCode.id,
-          expectedVersion: Number(lockedCode.version ?? 1),
-          userId,
-          now,
-        },
-      );
+      // 7. Cấp phát bản ghi voucher_code -> ISSUED kèm CAS version
+      const issuedCode =
+        isSingleCodeMode && voucherPolicy.singleCodeEncrypted
+          ? await this.issueSingleCodeRowForRecipient(
+              manager,
+              voucher,
+              voucherPolicy.singleCodeEncrypted,
+              userId,
+              now,
+            )
+          : lockedCode
+            ? await this.walletRepository.markVoucherCodeIssuedCas(manager, {
+                id: lockedCode.id,
+                expectedVersion: Number(lockedCode.version ?? 1),
+                userId,
+                now,
+              })
+            : null;
       if (!issuedCode) {
         throw new ConflictException({
           errorCode: 'VOUCHER_CODE_ISSUE_CONFLICT',
@@ -12194,10 +14053,6 @@ export class WalletService {
       const committedBenefit =
         voucher.benefit_snapshot && typeof voucher.benefit_snapshot === 'object'
           ? { ...voucher.benefit_snapshot }
-          : {};
-      const committedConditions =
-        voucher.conditions && typeof voucher.conditions === 'object'
-          ? { ...voucher.conditions }
           : {};
 
       const insertedUserVoucher = await this.walletRepository.insertUserVoucher(
@@ -12291,6 +14146,17 @@ export class WalletService {
       )
         ? (query.status.trim().toUpperCase() as UserVoucherStatus)
         : undefined;
+    const channelFilter =
+      typeof query.channel === 'string' &&
+      (USER_VOUCHER_CHANNELS as readonly string[]).includes(
+        query.channel.trim().toUpperCase(),
+      )
+        ? (query.channel.trim().toUpperCase() as UserVoucherChannel)
+        : undefined;
+    const searchFilter =
+      typeof query.search === 'string' && query.search.trim().length > 0
+        ? query.search.trim()
+        : undefined;
 
     let voucherIdFilter: string | undefined;
     if (
@@ -12307,14 +14173,20 @@ export class WalletService {
     }
 
     const manager = this.dataSource.manager;
-    const { rows, total } =
-      await this.walletRepository.findOwnerUserVouchersPage(manager, {
+    const now = new Date();
+    const [{ rows, total }, summary] = await Promise.all([
+      this.walletRepository.findOwnerUserVouchersPage(manager, {
         userId,
         page,
         limit,
         status: statusFilter,
         voucherId: voucherIdFilter,
-      });
+        channel: channelFilter,
+        search: searchFilter,
+        now,
+      }),
+      this.walletRepository.getOwnerUserVoucherSummary(manager, userId, now),
+    ]);
 
     const revealCode = Boolean(query.revealCode);
     const items: UserOwnedVoucherItemDto[] = [];
@@ -12337,6 +14209,7 @@ export class WalletService {
         hasNext: page < totalPages,
         hasPrev: page > 1 && totalPages > 0,
       },
+      summary,
     };
   }
 
@@ -12399,28 +14272,45 @@ export class WalletService {
       });
     }
 
-    const lockedCode =
-      await this.walletRepository.lockNextAvailableVoucherCodeForUpdate(
-        manager,
-        voucher.id,
-      );
-    if (!lockedCode) {
-      throw new ConflictException({
-        errorCode: 'VOUCHER_OUT_OF_STOCK',
-        message:
-          'Kho mã voucher của ô thưởng đã hết; giao dịch lượt quay đã được hoàn tác.',
-      });
-    }
+    const { policy: spinVoucherPolicy, cleanConditions: committedConditions } =
+      this.extractVoucherCodePolicy(voucher.conditions);
+    const isSingleCodeSpin =
+      spinVoucherPolicy.codeMode === 'SINGLE_CODE' &&
+      Boolean(spinVoucherPolicy.singleCodeEncrypted);
 
-    const issuedCode = await this.walletRepository.markVoucherCodeIssuedCas(
-      manager,
-      {
-        id: lockedCode.id,
-        expectedVersion: Number(lockedCode.version ?? 1),
-        userId: input.userId,
+    let issuedCode: VoucherCodeRow | null = null;
+    if (isSingleCodeSpin && spinVoucherPolicy.singleCodeEncrypted) {
+      issuedCode = await this.issueSingleCodeRowForRecipient(
+        manager,
+        voucher,
+        spinVoucherPolicy.singleCodeEncrypted,
+        input.userId,
         now,
-      },
-    );
+      );
+    } else {
+      const lockedCode =
+        await this.walletRepository.lockNextAvailableVoucherCodeForUpdate(
+          manager,
+          voucher.id,
+        );
+      if (!lockedCode) {
+        throw new ConflictException({
+          errorCode: 'VOUCHER_OUT_OF_STOCK',
+          message:
+            'Kho mã voucher của ô thưởng đã hết; giao dịch lượt quay đã được hoàn tác.',
+        });
+      }
+
+      issuedCode = await this.walletRepository.markVoucherCodeIssuedCas(
+        manager,
+        {
+          id: lockedCode.id,
+          expectedVersion: Number(lockedCode.version ?? 1),
+          userId: input.userId,
+          now,
+        },
+      );
+    }
     if (!issuedCode) {
       throw new ConflictException({
         errorCode: 'VOUCHER_CODE_ISSUE_CONFLICT',
@@ -12444,10 +14334,6 @@ export class WalletService {
     const committedBenefit =
       voucher.benefit_snapshot && typeof voucher.benefit_snapshot === 'object'
         ? { ...voucher.benefit_snapshot }
-        : {};
-    const committedConditions =
-      voucher.conditions && typeof voucher.conditions === 'object'
-        ? { ...voucher.conditions }
         : {};
 
     const spinVoucherIdempotencyKey = `spin-voucher:${input.spinOperationKey}`;
@@ -12601,10 +14487,7 @@ export class WalletService {
         row.benefit_snapshot && typeof row.benefit_snapshot === 'object'
           ? { ...row.benefit_snapshot }
           : {},
-      conditions:
-        row.conditions && typeof row.conditions === 'object'
-          ? { ...row.conditions }
-          : {},
+      conditions: this.extractVoucherCodePolicy(row.conditions).cleanConditions,
       status,
       inStock,
       isRedeemable,
@@ -12672,6 +14555,23 @@ export class WalletService {
       }
     }
 
+    const sourceTypeRaw = String(
+      voucher?.source_type ?? 'INTERNAL',
+    ).toUpperCase();
+    const sourceType: VoucherSourceType = (
+      VOUCHER_SOURCE_TYPES as readonly string[]
+    ).includes(sourceTypeRaw)
+      ? (sourceTypeRaw as VoucherSourceType)
+      : 'INTERNAL';
+
+    const resolvedChannel =
+      redemption?.channel && redemption.channel.trim().length > 0
+        ? redemption.channel.trim().toUpperCase()
+        : Number(row.cost_coin_paid) === 0 &&
+            String(row.idempotency_key ?? '').startsWith('spin-voucher:')
+          ? 'LUCKY_SPIN'
+          : 'WALLET_EXCHANGE';
+
     return {
       id: row.id,
       userVoucherId: row.id,
@@ -12681,6 +14581,9 @@ export class WalletService {
       userId: Number(row.user_id),
       codePrefix: voucher?.code_prefix ?? 'GMV',
       title: row.committed_title,
+      description: voucher?.description ?? null,
+      sourceType,
+      partnerName: voucher?.partner_name ?? null,
       costCoinPaid: Number(row.cost_coin_paid),
       debitLedgerId:
         row.debit_ledger_id !== null && row.debit_ledger_id !== undefined
@@ -12700,7 +14603,8 @@ export class WalletService {
       validFrom: validFrom.toISOString(),
       validUntil: validUntil.toISOString(),
       status,
-      channel: redemption?.channel ?? 'WALLET_EXCHANGE',
+      channel: resolvedChannel,
+      orderOrUsageRef: redemption?.order_or_usage_ref ?? null,
       issuedAt: row.issued_at
         ? new Date(row.issued_at).toISOString()
         : new Date().toISOString(),
@@ -12799,35 +14703,62 @@ export class WalletService {
           return fallbackVal;
         };
 
+        const isBaseAdminEdited =
+          base !== null &&
+          base.updated_by_admin_id !== null &&
+          base.updated_by_admin_id !== undefined;
+
         const rawCheckinEnabled = pickField(
           dto.checkin,
           'enabled',
           dto.checkinEnabled,
-          base ? Boolean(base.checkin_enabled) : true,
+          isBaseAdminEdited && base ? Boolean(base.checkin_enabled) : true,
         );
         const rawCheckinBaseCoins = pickField(
           dto.checkin,
           'baseCoins',
           dto.checkinBaseCoins,
-          base ? Number(base.checkin_base_coins) : 10,
+          isBaseAdminEdited && base
+            ? Number(base.checkin_base_coins)
+            : DEFAULT_CHECKIN_REWARD_POLICY.baseCoins,
         );
-        const rawCheckinMilestoneDays = pickField(
+        const explicitTierDays = pickField(
+          dto.checkin,
+          'tierDays',
+          dto.checkinTierDays,
+          undefined,
+        );
+        const explicitTierStepCoins = pickField(
+          dto.checkin,
+          'tierStepCoins',
+          dto.checkinTierStepCoins,
+          undefined,
+        );
+        const explicitMilestoneDays = pickField(
           dto.checkin,
           'milestoneStreakDays',
           dto.checkinMilestoneStreakDays,
-          base ? Number(base.checkin_milestone_streak_days) : 7,
+          undefined,
         );
-        const rawCheckinMilestoneCoins = pickField(
+        const explicitMilestoneCoins = pickField(
           dto.checkin,
           'milestoneCoins',
           dto.checkinMilestoneCoins,
-          base ? Number(base.checkin_milestone_coins) : 30,
+          undefined,
         );
+        const rawCheckinMilestoneDays =
+          explicitTierDays ??
+          explicitMilestoneDays ??
+          (isBaseAdminEdited && base
+            ? Number(base.checkin_milestone_streak_days)
+            : DEFAULT_CHECKIN_REWARD_POLICY.tierDays);
         const rawCheckinScheduleDays = pickField(
           dto.checkin,
           'scheduleDays',
           dto.checkinScheduleDays,
-          base ? Number(base.checkin_schedule_days) : 7,
+          isBaseAdminEdited && base
+            ? Number(base.checkin_schedule_days)
+            : DEFAULT_CHECKIN_REWARD_POLICY.scheduleDays,
         );
 
         const rawReferralEnabled = pickField(
@@ -12901,13 +14832,38 @@ export class WalletService {
           365,
           'INVALID_COIN_SETTINGS_BOUNDS',
         );
-        const checkinMilestoneCoins = this.requireBoundedSafeInteger(
-          rawCheckinMilestoneCoins,
-          'checkin.milestoneCoins',
-          checkinBaseCoins,
-          50000,
-          'INVALID_COIN_SETTINGS_BOUNDS',
-        );
+        let checkinMilestoneCoins: number;
+        if (explicitTierStepCoins !== undefined) {
+          const validatedStepCoins = this.requireBoundedSafeInteger(
+            explicitTierStepCoins,
+            'checkin.tierStepCoins',
+            0,
+            50000 - checkinBaseCoins,
+            'INVALID_COIN_SETTINGS_BOUNDS',
+          );
+          checkinMilestoneCoins = checkinBaseCoins + validatedStepCoins;
+        } else if (explicitMilestoneCoins !== undefined) {
+          checkinMilestoneCoins = this.requireBoundedSafeInteger(
+            explicitMilestoneCoins,
+            'checkin.milestoneCoins',
+            checkinBaseCoins,
+            50000,
+            'INVALID_COIN_SETTINGS_BOUNDS',
+          );
+        } else {
+          const fallbackStep =
+            isBaseAdminEdited && base
+              ? Math.max(
+                  0,
+                  Number(base.checkin_milestone_coins) -
+                    Number(base.checkin_base_coins),
+                )
+              : DEFAULT_CHECKIN_REWARD_POLICY.tierStepCoins;
+          checkinMilestoneCoins = Math.min(
+            50000,
+            checkinBaseCoins + fallbackStep,
+          );
+        }
         const checkinScheduleDays = this.requireBoundedSafeInteger(
           rawCheckinScheduleDays,
           'checkin.scheduleDays',
@@ -13361,6 +15317,7 @@ export class WalletService {
       dto.withdrawablePolicyEnabled,
       dto.allowedWithdrawableSources,
       'INVALID_CONVERSION_BOUNDS',
+      dto.allowPromoCashout,
     );
 
     const supersedeOpenEndedActive =
@@ -13519,6 +15476,14 @@ export class WalletService {
             ? 'ACTIVE'
             : 'SCHEDULED';
         const latestRow = existingRules[0] ?? null;
+        const resolvedAllowedWithdrawableSources =
+          withdrawablePolicy.explicitSourcesProvided ||
+          !withdrawablePolicy.withdrawablePolicyEnabled
+            ? withdrawablePolicy.allowedWithdrawableSources
+            : this.resolveDefaultApprovedWithdrawableSources(
+                latestRow?.allowed_withdrawable_sources,
+                withdrawablePolicy.allowPromoCashout,
+              );
         const normalizedReason =
           typeof dto.changeReason === 'string' &&
           dto.changeReason.trim().length > 0
@@ -13542,8 +15507,7 @@ export class WalletService {
             enabled,
             withdrawablePolicyEnabled:
               withdrawablePolicy.withdrawablePolicyEnabled,
-            allowedWithdrawableSources:
-              withdrawablePolicy.allowedWithdrawableSources,
+            allowedWithdrawableSources: resolvedAllowedWithdrawableSources,
             coinUnit: Number(coinUnitBig),
             vndUnit: Number(vndUnitBig),
             roundingMode,
@@ -13740,6 +15704,7 @@ export class WalletService {
       dto.withdrawablePolicyEnabled,
       dto.allowedWithdrawableSources,
       'INVALID_WITHDRAWAL_SETTINGS_BOUNDS',
+      dto.allowPromoCashout,
     );
 
     const now = new Date();
@@ -13779,6 +15744,15 @@ export class WalletService {
         }
 
         const nextVersion = latestVersion + 1;
+        const base = currentEffective ?? latestRow;
+        const resolvedAllowedWithdrawableSources =
+          withdrawablePolicy.explicitSourcesProvided ||
+          !withdrawablePolicy.withdrawablePolicyEnabled
+            ? withdrawablePolicy.allowedWithdrawableSources
+            : this.resolveDefaultApprovedWithdrawableSources(
+                base?.allowed_withdrawable_sources,
+                withdrawablePolicy.allowPromoCashout,
+              );
         const normalizedReason =
           typeof dto.changeReason === 'string' &&
           dto.changeReason.trim().length > 0
@@ -13801,8 +15775,7 @@ export class WalletService {
             enabled,
             withdrawablePolicyEnabled:
               withdrawablePolicy.withdrawablePolicyEnabled,
-            allowedWithdrawableSources:
-              withdrawablePolicy.allowedWithdrawableSources,
+            allowedWithdrawableSources: resolvedAllowedWithdrawableSources,
             minCoinAmount,
             maxCoinAmount,
             dailyMaxCoin,
@@ -13817,7 +15790,6 @@ export class WalletService {
             now,
           });
 
-        const base = currentEffective ?? latestRow;
         const beforeMapped = base
           ? (this.mapWithdrawalSettingsVersionDto(
               base,
@@ -13982,13 +15954,53 @@ export class WalletService {
     return [...deduped];
   }
 
+  private resolveDefaultApprovedWithdrawableSources(
+    inheritedRawSources: unknown,
+    allowPromoCashout: boolean,
+  ): string[] {
+    const promoSources = [
+      ...new Set<string>([
+        ...FORBIDDEN_PROMO_WITHDRAWABLE_SOURCES,
+        ...NON_CASHOUT_PROMO_SOURCES,
+      ]),
+    ];
+    const promoSet = new Set<string>(promoSources);
+    const isApprovedNonPromoSource = (code: string): boolean =>
+      (APPROVED_ELIGIBLE_WITHDRAWABLE_SOURCES as readonly string[]).includes(
+        code,
+      );
+
+    const inheritedNonPromo = this.parseStoredSourceList(
+      inheritedRawSources,
+    ).filter(isApprovedNonPromoSource);
+    const envNonPromo = (process.env.BILLING_ALLOWED_WITHDRAWABLE_SOURCES ?? '')
+      .split(',')
+      .map((s) => s.trim().toUpperCase())
+      .filter((s) => s.length > 0 && isApprovedNonPromoSource(s));
+
+    const baseNonPromo =
+      inheritedNonPromo.length > 0
+        ? inheritedNonPromo
+        : envNonPromo.length > 0
+          ? [...new Set(envNonPromo)]
+          : [...APPROVED_ELIGIBLE_WITHDRAWABLE_SOURCES];
+
+    if (!allowPromoCashout) {
+      return baseNonPromo.filter((code) => !promoSet.has(code));
+    }
+
+    return [...new Set([...baseNonPromo, ...promoSources])];
+  }
+
   private validateAdminWithdrawablePolicyInput(
     rawPolicyEnabled: unknown,
     rawSources: unknown,
     boundsErrorCode: string,
+    rawAllowPromoCashout?: unknown,
   ): {
     withdrawablePolicyEnabled: boolean;
     allowedWithdrawableSources: string[];
+    explicitSourcesProvided: boolean;
     allowPromoCashout: boolean;
   } {
     const withdrawablePolicyEnabled =
@@ -14000,8 +16012,10 @@ export class WalletService {
             boundsErrorCode,
           );
 
+    const explicitSourcesProvided =
+      rawSources !== undefined && rawSources !== null;
     const normalizedSources: string[] = [];
-    if (rawSources !== undefined && rawSources !== null) {
+    if (explicitSourcesProvided) {
       if (!Array.isArray(rawSources)) {
         throw new UnprocessableEntityException({
           errorCode: boundsErrorCode,
@@ -14039,7 +16053,13 @@ export class WalletService {
     }
 
     const allowPromoCashout =
-      process.env.BILLING_PROMO_CASHOUT_POLICY_APPROVED === 'true';
+      rawAllowPromoCashout !== undefined
+        ? this.requireExactBoolean(
+            rawAllowPromoCashout,
+            'allowPromoCashout',
+            boundsErrorCode,
+          )
+        : process.env.BILLING_PROMO_CASHOUT_POLICY_APPROVED === 'true';
     const promoSet = new Set<string>([
       ...FORBIDDEN_PROMO_WITHDRAWABLE_SOURCES,
       ...NON_CASHOUT_PROMO_SOURCES,
@@ -14077,7 +16097,7 @@ export class WalletService {
             'Chính sách rút tiền mặt từ Gift Coin trên môi trường Production chưa được phê duyệt (BILLING_WITHDRAWAL_POLICY_APPROVED=true).',
         });
       }
-      if (normalizedSources.length === 0) {
+      if (explicitSourcesProvided && normalizedSources.length === 0) {
         throw new UnprocessableEntityException({
           errorCode: 'WITHDRAWABLE_SOURCES_REQUIRED',
           message:
@@ -14089,6 +16109,7 @@ export class WalletService {
     return {
       withdrawablePolicyEnabled,
       allowedWithdrawableSources: normalizedSources,
+      explicitSourcesProvided,
       allowPromoCashout,
     };
   }
@@ -14125,19 +16146,25 @@ export class WalletService {
         policy: DEFAULT_CHECKIN_REWARD_POLICY,
       };
     }
+    const baseCoins = Math.max(1, Number(override.checkin_base_coins ?? 10));
+    const tierDays = Math.max(
+      2,
+      Number(override.checkin_milestone_streak_days ?? 10),
+    );
+    const milestoneCoins = Math.max(
+      baseCoins,
+      Number(override.checkin_milestone_coins ?? baseCoins + 10),
+    );
+    const tierStepCoins = Math.max(0, milestoneCoins - baseCoins);
     return {
       enabled: Boolean(override.checkin_enabled),
       policy: {
         version: `v${Math.max(1, Number(override.version ?? 1))}`,
-        baseCoins: Math.max(1, Number(override.checkin_base_coins ?? 10)),
-        milestoneStreakDays: Math.max(
-          2,
-          Number(override.checkin_milestone_streak_days ?? 7),
-        ),
-        milestoneCoins: Math.max(
-          1,
-          Number(override.checkin_milestone_coins ?? 30),
-        ),
+        baseCoins,
+        tierDays,
+        tierStepCoins,
+        milestoneStreakDays: tierDays,
+        milestoneCoins,
         scheduleDays: Math.max(1, Number(override.checkin_schedule_days ?? 7)),
       },
     };
@@ -14174,8 +16201,10 @@ export class WalletService {
       checkin: {
         enabled: true,
         baseCoins: 10,
-        milestoneStreakDays: 7,
-        milestoneCoins: 30,
+        tierDays: 10,
+        tierStepCoins: 10,
+        milestoneStreakDays: 10,
+        milestoneCoins: 20,
         scheduleDays: 7,
       },
       referral: {
@@ -14193,8 +16222,8 @@ export class WalletService {
       effectiveAt: defaultIso,
       updatedByAdminId: null,
       changeReason:
-        'Default v1 coin settings (legacy check-in preserved, referral & paid spin fail-closed)',
-      auditMetadata: { source: 'migration_seed', provisionalPolicy: true },
+        'Default v1 coin settings (tiered 10-day check-in +10 coins/tier, referral & paid spin fail-closed)',
+      auditMetadata: { source: 'migration_seed', provisionalPolicy: false },
       createdAt: defaultIso,
       updatedAt: defaultIso,
     };
@@ -14250,15 +16279,22 @@ export class WalletService {
         ? rawStage
         : 'FIRST_QUALIFIED_ACTION';
 
+    const baseCoins = Number(row.checkin_base_coins);
+    const tierDays = Number(row.checkin_milestone_streak_days);
+    const milestoneCoins = Number(row.checkin_milestone_coins);
+    const tierStepCoins = Math.max(0, milestoneCoins - baseCoins);
+
     return {
       id: Number(row.id),
       version: Number(row.version),
       status,
       checkin: {
         enabled: Boolean(row.checkin_enabled),
-        baseCoins: Number(row.checkin_base_coins),
-        milestoneStreakDays: Number(row.checkin_milestone_streak_days),
-        milestoneCoins: Number(row.checkin_milestone_coins),
+        baseCoins,
+        tierDays,
+        tierStepCoins,
+        milestoneStreakDays: tierDays,
+        milestoneCoins,
         scheduleDays: Number(row.checkin_schedule_days),
       },
       referral: {
@@ -14350,6 +16386,12 @@ export class WalletService {
       : 'FLAT';
 
     const version = Number(row.version ?? 1);
+    const allowPromoCashout = Boolean(
+      row.audit_metadata &&
+      typeof row.audit_metadata === 'object' &&
+      (row.audit_metadata as Record<string, unknown>).allowPromoCashout ===
+        true,
+    );
     return {
       id: Number(row.id),
       version,
@@ -14367,6 +16409,7 @@ export class WalletService {
       minNetVnd: Number(row.min_net_vnd ?? 0),
       quoteTtlSeconds: Number(row.quote_ttl_seconds ?? 300),
       withdrawablePolicyEnabled: Boolean(row.withdrawable_policy_enabled),
+      allowPromoCashout,
       allowedWithdrawableSources: this.parseStoredSourceList(
         row.allowed_withdrawable_sources,
       ),
@@ -14399,6 +16442,7 @@ export class WalletService {
       status: 'ACTIVE',
       enabled: true,
       withdrawablePolicyEnabled: false,
+      allowPromoCashout: false,
       allowedWithdrawableSources: [],
       nonCashoutPromoSources: [...FORBIDDEN_PROMO_WITHDRAWABLE_SOURCES],
       minCoinAmount: 50,
@@ -14460,16 +16504,26 @@ export class WalletService {
       status = 'ARCHIVED';
     }
 
+    const allowPromoCashout = Boolean(
+      row.audit_metadata &&
+      typeof row.audit_metadata === 'object' &&
+      (row.audit_metadata as Record<string, unknown>).allowPromoCashout ===
+        true,
+    );
+
     return {
       id: Number(row.id),
       version: Number(row.version),
       status,
       enabled: Boolean(row.enabled),
       withdrawablePolicyEnabled: Boolean(row.withdrawable_policy_enabled),
+      allowPromoCashout,
       allowedWithdrawableSources: this.parseStoredSourceList(
         row.allowed_withdrawable_sources,
       ),
-      nonCashoutPromoSources: [...FORBIDDEN_PROMO_WITHDRAWABLE_SOURCES],
+      nonCashoutPromoSources: allowPromoCashout
+        ? []
+        : [...FORBIDDEN_PROMO_WITHDRAWABLE_SOURCES],
       minCoinAmount: Number(row.min_coin_amount),
       maxCoinAmount: Number(row.max_coin_amount),
       dailyMaxCoin: Number(row.daily_max_coin),
@@ -14506,11 +16560,12 @@ export class WalletService {
     query: GetAdminLuckySpinConfigQueryDto = {},
   ): Promise<AdminLuckySpinConfigOverviewResponseDto> {
     const manager = this.dataSource.manager;
-    const allConfigs =
-      await this.walletRepository.findAllLuckySpinConfigs(manager);
+    const allConfigsIncludingDeleted =
+      await this.walletRepository.findAllLuckySpinConfigs(manager, false, true);
+    const allConfigs = allConfigsIncludingDeleted.filter((c) => !c.deleted_at);
 
     const history: AdminLuckySpinConfigVersionDto[] = [];
-    if (allConfigs.length === 0) {
+    if (allConfigs.length === 0 && allConfigsIncludingDeleted.length === 0) {
       const fallbackRewards =
         await this.walletRepository.findActiveLuckySpinRewards(manager, 1);
       const sourceRewards =
@@ -14555,7 +16610,8 @@ export class WalletService {
 
     const publishedConfig =
       history.find((item) => item.status === 'PUBLISHED') ?? null;
-    const draftConfig = history.find((item) => item.status === 'DRAFT') ?? null;
+    const draftConfigs = history.filter((item) => item.status === 'DRAFT');
+    const draftConfig = draftConfigs[0] ?? null;
 
     let selectedConfig: AdminLuckySpinConfigVersionDto | null;
     if (query.configVersion !== undefined) {
@@ -14579,6 +16635,9 @@ export class WalletService {
       draftConfig,
       selectedConfig,
       history,
+      draftConfigs,
+      maxDraftWheels: MAX_LUCKY_SPIN_DRAFT_WHEELS,
+      maxTotalProbabilityPct: MAX_LUCKY_SPIN_TOTAL_PROBABILITY_PCT,
     };
   }
 
@@ -14597,18 +16656,24 @@ export class WalletService {
 
     try {
       return await this.dataSource.transaction(async (manager) => {
-        const allConfigs = await this.walletRepository.findAllLuckySpinConfigs(
-          manager,
-          true,
+        const allConfigsIncludingDeleted =
+          await this.walletRepository.findAllLuckySpinConfigs(
+            manager,
+            true,
+            true,
+          );
+        const allConfigs = allConfigsIncludingDeleted.filter(
+          (c) => !c.deleted_at,
         );
-        const draftRow =
-          allConfigs.find((c) => String(c.status).toUpperCase() === 'DRAFT') ??
-          null;
+        const draftRows = allConfigs.filter(
+          (c) => String(c.status).toUpperCase() === 'DRAFT',
+        );
+        let draftRow: LuckySpinConfigRow | null = draftRows[0] ?? null;
         const publishedRow =
           allConfigs.find(
             (c) => String(c.status).toUpperCase() === 'PUBLISHED',
           ) ?? null;
-        const maxVersion = allConfigs.reduce(
+        const maxVersion = allConfigsIncludingDeleted.reduce(
           (max, c) => Math.max(max, Number(c.version ?? 1)),
           1,
         );
@@ -14635,22 +16700,22 @@ export class WalletService {
               status: existingTarget.status,
             });
           }
-          if (draftRow && Number(draftRow.version) !== targetVersion) {
-            throw new ConflictException({
-              errorCode: 'LUCKY_SPIN_VERSION_CONFLICT',
-              message: `Bản nháp DRAFT hiện tại là v${Number(draftRow.version)}, không khớp configVersion=v${targetVersion}.`,
-              currentDraftVersion: Number(draftRow.version),
-              requestedConfigVersion: targetVersion,
-            });
-          }
-          if (!draftRow && targetVersion !== maxVersion + 1) {
+          if (existingTarget) {
+            draftRow = existingTarget;
+          } else if (targetVersion !== maxVersion + 1) {
             throw new ConflictException({
               errorCode: 'LUCKY_SPIN_VERSION_CONFLICT',
               message: `Phiên bản bản nháp DRAFT kế tiếp phải là v${maxVersion + 1} (nhận v${targetVersion}).`,
               expectedNextDraftVersion: maxVersion + 1,
               requestedConfigVersion: targetVersion,
             });
+          } else {
+            draftRow = null;
           }
+        }
+
+        if (!draftRow) {
+          this.assertLuckySpinDraftWheelCapacity(draftRows.length);
         }
 
         if (dto.expectedVersion !== undefined && dto.expectedVersion !== null) {
@@ -14702,17 +16767,6 @@ export class WalletService {
             draftRow?.name ?? `Vòng quay may mắn GiftMatch v${nextVersion}`;
         }
 
-        const dailyFreeSpins =
-          dto.dailyFreeSpins !== undefined
-            ? this.requireBoundedSafeInteger(
-                dto.dailyFreeSpins,
-                'dailyFreeSpins',
-                0,
-                100,
-                'INVALID_LUCKY_SPIN_CONFIG_BOUNDS',
-              )
-            : Math.max(0, Number(base?.daily_free_spins ?? 1));
-
         const freeSpinEnabled =
           dto.freeSpinEnabled !== undefined
             ? this.requireExactBoolean(
@@ -14722,49 +16776,26 @@ export class WalletService {
               )
             : Boolean(base?.free_spin_enabled ?? true);
 
-        const paidSpinEnabled =
-          dto.paidSpinEnabled !== undefined
-            ? this.requireExactBoolean(
-                dto.paidSpinEnabled,
-                'paidSpinEnabled',
-                'INVALID_LUCKY_SPIN_CONFIG_BOUNDS',
-              )
-            : Boolean(base?.paid_spin_enabled ?? false);
-
-        if (
-          paidSpinEnabled &&
-          this.isProductionRuntime() &&
-          process.env.BILLING_PAID_SPIN_POLICY_APPROVED !== 'true' &&
-          process.env.BILLING_PAID_LUCKY_SPIN_POLICY_APPROVED !== 'true'
-        ) {
-          throw new ForbiddenException({
-            errorCode: 'PAID_SPIN_PRODUCTION_POLICY_NOT_APPROVED',
-            message:
-              'Chính sách lượt quay trả phí (paidSpinEnabled=true) trên môi trường Production bắt buộc được phê duyệt qua BILLING_PAID_SPIN_POLICY_APPROVED=true.',
-          });
+        if (dto.paidSpinEnabled !== undefined) {
+          const requestedPaidSpin = this.requireExactBoolean(
+            dto.paidSpinEnabled,
+            'paidSpinEnabled',
+            'INVALID_LUCKY_SPIN_CONFIG_BOUNDS',
+          );
+          if (requestedPaidSpin) {
+            throw new ForbiddenException({
+              errorCode: 'PAID_SPIN_POLICY_NOT_ENABLED',
+              message:
+                'Hệ thống không cho phép quay bằng xu; người dùng chỉ được quay bằng lượt miễn phí theo gói đăng ký.',
+            });
+          }
         }
 
-        const paidSpinCostCoin =
-          dto.paidSpinCostCoin !== undefined
-            ? this.requireBoundedSafeInteger(
-                dto.paidSpinCostCoin,
-                'paidSpinCostCoin',
-                1,
-                1_000_000,
-                'INVALID_LUCKY_SPIN_CONFIG_BOUNDS',
-              )
-            : Math.max(1, Number(base?.paid_spin_cost_coin ?? 20));
-
-        const dailyPaidSpinLimit =
-          dto.dailyPaidSpinLimit !== undefined
-            ? this.requireBoundedSafeInteger(
-                dto.dailyPaidSpinLimit,
-                'dailyPaidSpinLimit',
-                0,
-                1000,
-                'INVALID_LUCKY_SPIN_CONFIG_BOUNDS',
-              )
-            : Math.max(0, Number(base?.daily_paid_spin_limit ?? 10));
+        // Lượt quay miễn phí lấy theo Gói đăng ký (subscription_plan) và cấm quay bằng xu
+        const dailyFreeSpins = 1;
+        const paidSpinEnabled = false;
+        const paidSpinCostCoin = 20;
+        const dailyPaidSpinLimit = 0;
 
         const rawExposeWeights =
           dto.exposeWeightsPublicly !== undefined
@@ -14984,6 +17015,359 @@ export class WalletService {
   }
 
   /**
+   * M10: `POST /api/v1/admin/lucky-spin/wheels`
+   * Thêm trọn vẹn 1 vòng quay mới ở trạng thái `DRAFT` (phiên bản `maxVersion + 1`) kèm toàn bộ ô thưởng
+   * trong cùng 1 transaction. Tối đa `MAX_LUCKY_SPIN_DRAFT_WHEELS` vòng quay nháp song song và tổng
+   * tỉ lệ rơi (%) của các ô đang bật không được vượt quá 100%.
+   */
+  async createAdminLuckySpinWheel(
+    adminUserId: number,
+    dto: CreateAdminLuckySpinWheelDto,
+  ): Promise<AdminLuckySpinConfigVersionDto> {
+    const normalizedAdminId = this.validateAdminActorId(adminUserId);
+    const now = new Date();
+
+    if (
+      typeof dto.name !== 'string' ||
+      dto.name.trim().length === 0 ||
+      dto.name.trim().length > 150
+    ) {
+      throw new UnprocessableEntityException({
+        errorCode: 'INVALID_LUCKY_SPIN_CONFIG_BOUNDS',
+        message:
+          'Tên vòng quay (name) là bắt buộc, phải là chuỗi không rỗng và tối đa 150 ký tự.',
+        fieldName: 'name',
+      });
+    }
+    const name = dto.name.trim();
+
+    if (
+      !Array.isArray(dto.slots) ||
+      dto.slots.length === 0 ||
+      dto.slots.length > MAX_LUCKY_SPIN_WHEEL_SLOTS
+    ) {
+      throw new UnprocessableEntityException({
+        errorCode: 'INVALID_LUCKY_SPIN_WHEEL_SLOTS',
+        message: `Vòng quay mới phải khai báo đầy đủ danh sách ô thưởng (slots) gồm từ 1 đến ${MAX_LUCKY_SPIN_WHEEL_SLOTS} ô.`,
+        maxSlots: MAX_LUCKY_SPIN_WHEEL_SLOTS,
+      });
+    }
+    const rawSlots: unknown[] = dto.slots;
+
+    const freeSpinEnabled =
+      dto.freeSpinEnabled !== undefined
+        ? this.requireExactBoolean(
+            dto.freeSpinEnabled,
+            'freeSpinEnabled',
+            'INVALID_LUCKY_SPIN_CONFIG_BOUNDS',
+          )
+        : true;
+    if (dto.paidSpinEnabled !== undefined) {
+      const requestedPaidSpin = this.requireExactBoolean(
+        dto.paidSpinEnabled,
+        'paidSpinEnabled',
+        'INVALID_LUCKY_SPIN_CONFIG_BOUNDS',
+      );
+      if (requestedPaidSpin) {
+        throw new ForbiddenException({
+          errorCode: 'PAID_SPIN_POLICY_NOT_ENABLED',
+          message:
+            'Hệ thống không cho phép quay bằng xu; người dùng chỉ được quay bằng lượt miễn phí theo gói đăng ký.',
+        });
+      }
+    }
+    // Lượt quay miễn phí lấy theo Gói đăng ký (subscription_plan) và cấm quay bằng xu
+    const dailyFreeSpins = 1;
+    const paidSpinEnabled = false;
+    const paidSpinCostCoin = 20;
+    const dailyPaidSpinLimit = 0;
+    const exposeWeightsPublicly =
+      dto.exposeWeightsPublicly !== undefined
+        ? this.requireExactBoolean(
+            dto.exposeWeightsPublicly,
+            'exposeWeightsPublicly',
+            'INVALID_LUCKY_SPIN_CONFIG_BOUNDS',
+          )
+        : false;
+    const effectiveAt = this.parseOptionalEffectiveAt(dto.effectiveAt, now);
+    const changeReason =
+      typeof dto.changeReason === 'string' && dto.changeReason.trim().length > 0
+        ? dto.changeReason.trim()
+        : null;
+
+    try {
+      return await this.dataSource.transaction(async (manager) => {
+        const allConfigsIncludingDeleted =
+          await this.walletRepository.findAllLuckySpinConfigs(
+            manager,
+            true,
+            true,
+          );
+        const allConfigs = allConfigsIncludingDeleted.filter(
+          (c) => !c.deleted_at,
+        );
+        const draftCount = allConfigs.filter(
+          (c) => String(c.status).toUpperCase() === 'DRAFT',
+        ).length;
+        this.assertLuckySpinDraftWheelCapacity(draftCount);
+
+        const maxVersion = allConfigsIncludingDeleted.reduce(
+          (max, c) => Math.max(max, Number(c.version ?? 1)),
+          1,
+        );
+        const nextVersion = maxVersion + 1;
+        const effectiveCheckTime = new Date(
+          Math.max(now.getTime(), effectiveAt.getTime()),
+        );
+
+        const normalizedSlots: Array<{
+          name: string;
+          rewardType: AdminLuckySpinRewardType;
+          probabilityWeight: number;
+          coinAmount: number;
+          extraSpins: number;
+          voucherId: string | null;
+          voucherCampaignCode: string | null;
+          sortOrder: number;
+          isActive: boolean;
+        }> = [];
+        let totalActivePctBp = 0;
+        for (let idx = 0; idx < rawSlots.length; idx += 1) {
+          const rawSlot = rawSlots[idx];
+          if (
+            rawSlot === null ||
+            typeof rawSlot !== 'object' ||
+            Array.isArray(rawSlot)
+          ) {
+            throw new UnprocessableEntityException({
+              errorCode: 'INVALID_LUCKY_SPIN_WHEEL_SLOTS',
+              message: `Ô thưởng thứ ${idx + 1} không hợp lệ (phải là object).`,
+              slotIndex: idx,
+            });
+          }
+          const slot = rawSlot as Record<string, unknown>;
+          const rawPct =
+            slot.probabilityPct !== undefined
+              ? slot.probabilityPct
+              : slot.targetProbabilityPct;
+          const pctBp = this.parseOptionalTargetProbabilityPctBp(rawPct);
+          if (pctBp === null) {
+            throw new UnprocessableEntityException({
+              errorCode: 'INVALID_LUCKY_SPIN_WEIGHT',
+              message: `Ô thưởng thứ ${idx + 1} bắt buộc khai báo tỉ lệ rơi probabilityPct (> 0 đến <= 100).`,
+              slotIndex: idx,
+            });
+          }
+          const rawExtraSpins =
+            slot.extraSpins !== undefined
+              ? slot.extraSpins
+              : slot.extraSpinCount;
+          const normalized =
+            await this.validateAndNormalizeAdminLuckySpinSlotInput(
+              manager,
+              {
+                name: slot.name !== undefined ? slot.name : slot.label,
+                rewardType: slot.rewardType,
+                probabilityWeight: pctBp / 100,
+                coinAmount: slot.coinAmount,
+                extraSpins: rawExtraSpins,
+                voucherId: slot.voucherId,
+                voucherCampaignCode: slot.voucherCampaignCode,
+                sortOrder:
+                  slot.sortOrder !== undefined && slot.sortOrder !== null
+                    ? slot.sortOrder
+                    : idx,
+                isActive: slot.isActive,
+              },
+              effectiveCheckTime,
+            );
+          if (normalized.isActive) {
+            totalActivePctBp += pctBp;
+          }
+          normalizedSlots.push(normalized);
+        }
+
+        if (totalActivePctBp > MAX_LUCKY_SPIN_TOTAL_PROBABILITY_PCT * 100) {
+          throw this.buildLuckySpinTotalProbabilityExceededError(
+            totalActivePctBp,
+            nextVersion,
+          );
+        }
+
+        const auditTrail = this.appendLuckySpinAuditEntry([], {
+          action: 'CREATE_WHEEL',
+          adminUserId: normalizedAdminId,
+          configVersion: nextVersion,
+          slotsCount: normalizedSlots.length,
+          totalActiveProbabilityPct: totalActivePctBp / 100,
+          changeReason,
+          at: now.toISOString(),
+        });
+
+        const savedConfig =
+          await this.walletRepository.insertDraftLuckySpinConfig(manager, {
+            version: nextVersion,
+            name,
+            dailyFreeSpins,
+            freeSpinEnabled,
+            paidSpinEnabled,
+            paidSpinCostCoin,
+            dailyPaidSpinLimit,
+            exposeWeightsPublicly,
+            effectiveAt,
+            adminUserId: normalizedAdminId,
+            changeReason,
+            auditTrail,
+            now,
+          });
+
+        const insertedSlots: LuckySpinRewardRow[] = [];
+        for (const slot of normalizedSlots) {
+          const inserted =
+            await this.walletRepository.insertLuckySpinRewardSlot(manager, {
+              configVersion: nextVersion,
+              name: slot.name,
+              rewardType: slot.rewardType,
+              coinAmount: slot.coinAmount,
+              extraSpins: slot.extraSpins,
+              voucherId: slot.voucherId,
+              voucherCampaignCode: slot.voucherCampaignCode,
+              probabilityWeight: slot.probabilityWeight,
+              sortOrder: slot.sortOrder,
+              isActive: slot.isActive,
+              slotMetadata: {
+                createdByAdminId: normalizedAdminId,
+                createdAt: now.toISOString(),
+                createdWithWheel: true,
+              },
+              now,
+            });
+          insertedSlots.push(inserted);
+        }
+
+        const mappedCreated = this.buildAdminLuckySpinConfigVersionDto(
+          savedConfig,
+          insertedSlots,
+        );
+        await this.walletRepository.insertAdminGovernanceAuditLog(manager, {
+          adminUserId: normalizedAdminId,
+          action: 'CREATE_LUCKY_SPIN_WHEEL',
+          entityType: 'LUCKY_SPIN_CONFIG',
+          entityId: `v${nextVersion}`,
+          beforeData: null,
+          afterData: mappedCreated as unknown as Record<string, unknown>,
+          metadata: {
+            configVersion: nextVersion,
+            slotsCount: insertedSlots.length,
+            totalActiveProbabilityPct: totalActivePctBp / 100,
+            draftWheelsCount: draftCount + 1,
+            changeReason,
+          },
+          now,
+        });
+
+        return mappedCreated;
+      });
+    } catch (error: unknown) {
+      if (pgErrorCode(error) === '23505') {
+        throw new ConflictException({
+          errorCode: 'LUCKY_SPIN_VERSION_CONFLICT',
+          message:
+            'Xung đột phiên bản khi thêm vòng quay mới do thao tác đồng thời; vui lòng tải lại.',
+        });
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * M10: `DELETE /api/v1/admin/lucky-spin/wheels/:configVersion`
+   * Xóa 1 vòng quay may mắn (hỗ trợ cả bản nháp `DRAFT` lẫn vòng quay `PUBLISHED` / `ARCHIVED`).
+   * Khi vòng quay đã xuất bản hoặc đã có lịch sử `lucky_spin_log`, hệ thống tự động xóa mềm (`deleted_at`)
+   * để bảo toàn khóa ngoại `lucky_spin_log.reward_id` và lịch sử kiểm toán.
+   */
+  async deleteAdminLuckySpinWheel(
+    adminUserId: number,
+    configVersionParam: string,
+  ): Promise<DeleteAdminLuckySpinWheelResponseDto> {
+    const normalizedAdminId = this.validateAdminActorId(adminUserId);
+    const trimmed =
+      typeof configVersionParam === 'string' ? configVersionParam.trim() : '';
+    const configVersion = this.requireBoundedSafeInteger(
+      /^\d+$/.test(trimmed) ? Number(trimmed) : Number.NaN,
+      'configVersion',
+      1,
+      1_000_000,
+      'INVALID_LUCKY_SPIN_CONFIG_BOUNDS',
+    );
+    const now = new Date();
+
+    return this.dataSource.transaction(async (manager) => {
+      const target = await this.walletRepository.findLuckySpinConfigByVersion(
+        manager,
+        configVersion,
+        true,
+      );
+      if (!target) {
+        throw new NotFoundException({
+          errorCode: 'LUCKY_SPIN_CONFIG_NOT_FOUND',
+          message: `Không tìm thấy vòng quay v${configVersion}.`,
+          configVersion,
+        });
+      }
+      const targetStatus = String(target.status).toUpperCase();
+
+      const slotRows =
+        await this.walletRepository.findLuckySpinRewardsByVersion(
+          manager,
+          configVersion,
+          true,
+          true,
+        );
+      const beforeDto = this.buildAdminLuckySpinConfigVersionDto(
+        target,
+        slotRows,
+      );
+
+      const result = await this.walletRepository.deleteLuckySpinWheel(manager, {
+        configVersion,
+        status: targetStatus,
+        adminUserId: normalizedAdminId,
+        now,
+      });
+      if (!result.deletedConfig) {
+        throw new ConflictException({
+          errorCode: 'LUCKY_SPIN_VERSION_CONFLICT',
+          message: `Vòng quay v${configVersion} vừa thay đổi trạng thái đồng thời; vui lòng tải lại.`,
+          configVersion,
+        });
+      }
+
+      await this.walletRepository.insertAdminGovernanceAuditLog(manager, {
+        adminUserId: normalizedAdminId,
+        action: 'DELETE_LUCKY_SPIN_WHEEL',
+        entityType: 'LUCKY_SPIN_CONFIG',
+        entityId: `v${configVersion}`,
+        beforeData: beforeDto as unknown as Record<string, unknown>,
+        afterData: {
+          deleted: true,
+          configVersion,
+          previousStatus: targetStatus,
+          deletedSlotsCount: result.deletedSlotsCount,
+        },
+        metadata: { configVersion, previousStatus: targetStatus },
+        now,
+      });
+
+      return {
+        deleted: true,
+        configVersion,
+        deletedSlotsCount: result.deletedSlotsCount,
+      };
+    });
+  }
+
+  /**
    * M10 (P36): `GET /api/v1/admin/lucky-spin/rewards`
    * Trả danh sách các ô phần thưởng kèm trọng số và xác suất chuẩn hóa (%) của phiên bản mục tiêu
    * (mặc định ưu tiên `DRAFT` đang mở, nếu không có thì lấy `PUBLISHED`).
@@ -14993,8 +17377,9 @@ export class WalletService {
   ): Promise<AdminLuckySpinRewardListResponseDto> {
     const manager = this.dataSource.manager;
     const includeInactive = query.includeInactive ?? true;
-    const allConfigs =
-      await this.walletRepository.findAllLuckySpinConfigs(manager);
+    const allConfigsIncludingDeleted =
+      await this.walletRepository.findAllLuckySpinConfigs(manager, false, true);
+    const allConfigs = allConfigsIncludingDeleted.filter((c) => !c.deleted_at);
 
     let targetConfig: LuckySpinConfigRow | null = null;
     if (query.configVersion !== undefined) {
@@ -15017,6 +17402,16 @@ export class WalletService {
         ) ??
         allConfigs[0] ??
         null;
+      if (!targetConfig && allConfigsIncludingDeleted.length > 0) {
+        return {
+          configVersion: 1,
+          configStatus: 'ARCHIVED',
+          totalActiveWeight: 0,
+          totalNormalizedPct: 0,
+          items: [],
+          slots: [],
+        };
+      }
     }
 
     const configVersion = Number(targetConfig?.version ?? 1);
@@ -15032,15 +17427,14 @@ export class WalletService {
       configVersion,
       includeInactive,
     );
-    const { slots, totalActiveWeight } = this.mapAdminLuckySpinRewardSlots(
-      rows,
-      configVersion,
-    );
+    const { slots, totalActiveWeight, totalNormalizedPct } =
+      this.mapAdminLuckySpinRewardSlots(rows, configVersion);
 
     return {
       configVersion,
       configStatus,
       totalActiveWeight,
+      totalNormalizedPct,
       items: slots,
       slots,
     };
@@ -15048,14 +17442,22 @@ export class WalletService {
 
   /**
    * M10 (P36): `POST /api/v1/admin/lucky-spin/rewards`
-   * Thêm ô phần thưởng mới vào bản nháp `DRAFT`.
-   * Cấm tuyệt đối thêm vào bản `PUBLISHED` / `ARCHIVED` (`409 LUCKY_SPIN_PUBLISHED_IMMUTABLE`).
+   * Thêm ô phần thưởng mới vào bản nháp `DRAFT` (hỗ trợ `autoCreateDraft=true` và `targetProbabilityPct`),
+   * tự động tính lại toàn bộ % tỉ lệ rơi cho tất cả các ô đang bật.
    */
   async createAdminLuckySpinReward(
     adminUserId: number,
     dto: CreateAdminLuckySpinRewardDto,
-  ): Promise<AdminLuckySpinRewardSlotDto> {
+  ): Promise<AdminLuckySpinRewardMutationResponseDto> {
     const normalizedAdminId = this.validateAdminActorId(adminUserId);
+    const shouldAutoCreateDraft = this.parseAutoCreateDraftFlag(
+      dto.autoCreateDraft,
+    );
+    const targetPctBp = this.parseOptionalTargetProbabilityPctBp(
+      dto.targetProbabilityPct !== undefined
+        ? dto.targetProbabilityPct
+        : dto.probabilityPct,
+    );
     const now = new Date();
 
     return this.dataSource.transaction(async (manager) => {
@@ -15063,9 +17465,14 @@ export class WalletService {
         manager,
         true,
       );
-      const draftRow =
+      let draftRow =
         allConfigs.find((c) => String(c.status).toUpperCase() === 'DRAFT') ??
         null;
+      const publishedRow =
+        allConfigs.find(
+          (c) => String(c.status).toUpperCase() === 'PUBLISHED',
+        ) ?? null;
+      let autoCreatedDraft = false;
 
       if (dto.configVersion !== undefined && dto.configVersion !== null) {
         const targetVer = this.requireBoundedSafeInteger(
@@ -15078,9 +17485,15 @@ export class WalletService {
         const existingTarget = allConfigs.find(
           (c) => Number(c.version) === targetVer,
         );
+        const isCurrentPublishedAndAutoDraft =
+          shouldAutoCreateDraft &&
+          existingTarget &&
+          String(existingTarget.status).toUpperCase() === 'PUBLISHED';
+
         if (
           existingTarget &&
-          String(existingTarget.status).toUpperCase() !== 'DRAFT'
+          String(existingTarget.status).toUpperCase() !== 'DRAFT' &&
+          !isCurrentPublishedAndAutoDraft
         ) {
           throw new ConflictException({
             errorCode: 'LUCKY_SPIN_PUBLISHED_IMMUTABLE',
@@ -15089,10 +17502,15 @@ export class WalletService {
             status: existingTarget.status,
           });
         }
-        if (draftRow && Number(draftRow.version) !== targetVer) {
+        if (
+          existingTarget &&
+          String(existingTarget.status).toUpperCase() === 'DRAFT'
+        ) {
+          draftRow = existingTarget;
+        } else if (!existingTarget && draftRow) {
           throw new ConflictException({
             errorCode: 'LUCKY_SPIN_VERSION_CONFLICT',
-            message: `Bản nháp DRAFT hiện tại là v${Number(draftRow.version)}, không khớp configVersion=v${targetVer}.`,
+            message: `Không tìm thấy vòng quay bản nháp DRAFT v${targetVer} để thêm ô phần thưởng.`,
             currentDraftVersion: Number(draftRow.version),
             requestedConfigVersion: targetVer,
           });
@@ -15100,11 +17518,22 @@ export class WalletService {
       }
 
       if (!draftRow) {
-        throw new ConflictException({
-          errorCode: 'LUCKY_SPIN_PUBLISHED_IMMUTABLE',
-          message:
-            'Hiện không có bản nháp DRAFT nào đang mở; phiên bản PUBLISHED hiện tại là bất biến. Vui lòng tạo bản nháp DRAFT qua PUT /api/v1/admin/lucky-spin/config trước khi thêm ô thưởng.',
+        if (!shouldAutoCreateDraft) {
+          throw new ConflictException({
+            errorCode: 'LUCKY_SPIN_PUBLISHED_IMMUTABLE',
+            message:
+              'Hiện không có bản nháp DRAFT nào đang mở; phiên bản PUBLISHED hiện tại là bất biến. Vui lòng tạo bản nháp DRAFT qua PUT /api/v1/admin/lucky-spin/config (hoặc gửi autoCreateDraft=true) trước khi thêm ô thưởng.',
+          });
+        }
+        const ensured = await this.ensureDraftLuckySpinConfigInTx(manager, {
+          adminUserId: normalizedAdminId,
+          allConfigs,
+          publishedRow,
+          now,
+          changeReason: 'Tự động tạo bản nháp khi thêm ô phần thưởng mới',
         });
+        draftRow = ensured.draftRow;
+        autoCreatedDraft = ensured.autoCreatedDraft;
       }
 
       const draftVersion = Number(draftRow.version);
@@ -15114,16 +17543,22 @@ export class WalletService {
           )
         : now;
 
+      const rawInputWeight =
+        dto.probabilityWeight !== undefined
+          ? dto.probabilityWeight
+          : dto.weight !== undefined
+            ? dto.weight
+            : targetPctBp !== null
+              ? targetPctBp / 100
+              : undefined;
+
       const normalizedSlot =
         await this.validateAndNormalizeAdminLuckySpinSlotInput(
           manager,
           {
             name: dto.name !== undefined ? dto.name : dto.label,
             rewardType: dto.rewardType,
-            probabilityWeight:
-              dto.probabilityWeight !== undefined
-                ? dto.probabilityWeight
-                : dto.weight,
+            probabilityWeight: rawInputWeight,
             coinAmount: dto.coinAmount,
             extraSpins:
               dto.extraSpins !== undefined
@@ -15158,16 +17593,28 @@ export class WalletService {
         },
       );
 
+      if (targetPctBp !== null && normalizedSlot.isActive) {
+        await this.rebalanceActiveDraftSlotWeightsByTargetPctInTx(manager, {
+          draftVersion,
+          targetSlotId: Number(inserted.id),
+          targetPctBp,
+          adminUserId: normalizedAdminId,
+          now,
+        });
+      }
+
       const allDraftSlots =
         await this.walletRepository.findLuckySpinRewardsByVersion(
           manager,
           draftVersion,
           true,
         );
-      const { slots } = this.mapAdminLuckySpinRewardSlots(
+      this.assertLuckySpinTotalProbabilityWithinLimit(
         allDraftSlots,
         draftVersion,
       );
+      const { slots, totalActiveWeight, totalNormalizedPct } =
+        this.mapAdminLuckySpinRewardSlots(allDraftSlots, draftVersion);
       const mappedSlot =
         slots.find((s) => s.id === Number(inserted.id)) ??
         this.mapAdminLuckySpinRewardSlots([inserted], draftVersion).slots[0];
@@ -15181,61 +17628,117 @@ export class WalletService {
         afterData: mappedSlot as unknown as Record<string, unknown>,
         metadata: {
           configVersion: draftVersion,
+          autoCreatedDraft,
+          totalActiveWeight,
+          totalNormalizedPct,
         },
         now,
       });
 
-      return mappedSlot;
+      return {
+        ...mappedSlot,
+        totalActiveWeight,
+        totalNormalizedPct,
+        autoCreatedDraft,
+        slots,
+      };
     });
   }
 
   /**
    * M10 (P36): `PATCH /api/v1/admin/lucky-spin/rewards/:id`
-   * Chỉnh sửa ô phần thưởng thuộc bản nháp `DRAFT`.
-   * Nếu ô thưởng thuộc phiên bản `PUBLISHED` hoặc `ARCHIVED` -> `409 LUCKY_SPIN_PUBLISHED_IMMUTABLE`.
+   * Chỉnh sửa bất kỳ ô phần thưởng nào trên bản nháp `DRAFT` (hỗ trợ `autoCreateDraft=true` và `targetProbabilityPct`),
+   * tự động tính lại toàn bộ % tỉ lệ rơi cho tất cả các ô đang bật.
    */
   async updateAdminLuckySpinReward(
     adminUserId: number,
     idParam: string,
     dto: UpdateAdminLuckySpinRewardDto,
-  ): Promise<AdminLuckySpinRewardSlotDto> {
+  ): Promise<AdminLuckySpinRewardMutationResponseDto> {
     const normalizedAdminId = this.validateAdminActorId(adminUserId);
-    const rewardId = this.parsePositiveRewardSlotId(idParam);
+    const requestedRewardId = this.parsePositiveRewardSlotId(idParam);
+    const shouldAutoCreateDraft = this.parseAutoCreateDraftFlag(
+      dto.autoCreateDraft,
+    );
+    const targetPctBp = this.parseOptionalTargetProbabilityPctBp(
+      dto.targetProbabilityPct !== undefined
+        ? dto.targetProbabilityPct
+        : dto.probabilityPct,
+    );
     const now = new Date();
 
     return this.dataSource.transaction(async (manager) => {
-      const existingSlot =
+      let existingSlot =
         await this.walletRepository.findLuckySpinRewardByIdForUpdate(
           manager,
-          rewardId,
+          requestedRewardId,
         );
       if (!existingSlot) {
         throw new NotFoundException({
           errorCode: 'LUCKY_SPIN_REWARD_NOT_FOUND',
-          message: `Không tìm thấy ô phần thưởng Vòng quay may mắn #${rewardId}.`,
-          rewardId,
+          message: `Không tìm thấy ô phần thưởng Vòng quay may mắn #${requestedRewardId}.`,
+          rewardId: requestedRewardId,
         });
       }
 
-      const slotVersion = Number(existingSlot.config_version ?? 1);
-      const slotConfig =
-        await this.walletRepository.findLuckySpinConfigByVersion(
-          manager,
-          slotVersion,
-          true,
-        );
+      let rewardId = requestedRewardId;
+      let slotVersion = Number(existingSlot.config_version ?? 1);
+      let slotConfig = await this.walletRepository.findLuckySpinConfigByVersion(
+        manager,
+        slotVersion,
+        true,
+      );
+      let autoCreatedDraft = false;
 
       if (!slotConfig || String(slotConfig.status).toUpperCase() !== 'DRAFT') {
-        throw new ConflictException({
-          errorCode: 'LUCKY_SPIN_PUBLISHED_IMMUTABLE',
-          message: `Ô phần thưởng #${rewardId} thuộc phiên bản v${slotVersion} (${slotConfig?.status ?? 'PUBLISHED'}) là bất biến; không được chỉnh sửa sau khi đã phát hành.`,
-          rewardId,
-          configVersion: slotVersion,
-          status: slotConfig?.status ?? 'PUBLISHED',
-        });
+        const currentStatusUpper = String(
+          slotConfig?.status ?? 'PUBLISHED',
+        ).toUpperCase();
+        if (shouldAutoCreateDraft && currentStatusUpper === 'PUBLISHED') {
+          const allConfigs =
+            await this.walletRepository.findAllLuckySpinConfigs(manager, true);
+          const publishedRow =
+            allConfigs.find(
+              (c) => String(c.status).toUpperCase() === 'PUBLISHED',
+            ) ?? slotConfig;
+          const ensured = await this.ensureDraftLuckySpinConfigInTx(manager, {
+            adminUserId: normalizedAdminId,
+            allConfigs,
+            publishedRow: publishedRow ?? null,
+            now,
+            changeReason: `Tự động tạo bản nháp khi chỉnh sửa ô phần thưởng #${requestedRewardId}`,
+            sourceSlotId: requestedRewardId,
+          });
+          autoCreatedDraft = ensured.autoCreatedDraft;
+          const mappedDraftSlot =
+            ensured.clonedSlotMap.get(requestedRewardId) ?? null;
+          if (!mappedDraftSlot) {
+            throw new NotFoundException({
+              errorCode: 'LUCKY_SPIN_REWARD_NOT_FOUND',
+              message: `Ô phần thưởng #${requestedRewardId} đã bị xóa khỏi bản nháp v${Number(ensured.draftRow.version)}.`,
+              rewardId: requestedRewardId,
+            });
+          }
+          existingSlot = mappedDraftSlot;
+          rewardId = Number(mappedDraftSlot.id);
+          slotVersion = Number(ensured.draftRow.version);
+          slotConfig = ensured.draftRow;
+        } else {
+          throw new ConflictException({
+            errorCode: 'LUCKY_SPIN_PUBLISHED_IMMUTABLE',
+            message: `Ô phần thưởng #${rewardId} thuộc phiên bản v${slotVersion} (${slotConfig?.status ?? 'PUBLISHED'}) là bất biến; không được chỉnh sửa sau khi đã phát hành.`,
+            rewardId,
+            configVersion: slotVersion,
+            status: slotConfig?.status ?? 'PUBLISHED',
+          });
+        }
       }
 
-      if (dto.configVersion !== undefined && dto.configVersion !== null) {
+      if (
+        dto.configVersion !== undefined &&
+        dto.configVersion !== null &&
+        !shouldAutoCreateDraft
+      ) {
         const requestedVer = this.requireBoundedSafeInteger(
           dto.configVersion,
           'configVersion',
@@ -15317,6 +17820,15 @@ export class WalletService {
           )
         : now;
 
+      const mergedWeightInput =
+        dto.probabilityWeight !== undefined
+          ? dto.probabilityWeight
+          : dto.weight !== undefined
+            ? dto.weight
+            : targetPctBp !== null
+              ? targetPctBp / 100
+              : Number(existingSlot.probability_weight);
+
       const normalizedSlot =
         await this.validateAndNormalizeAdminLuckySpinSlotInput(
           manager,
@@ -15328,12 +17840,7 @@ export class WalletService {
                   ? dto.label
                   : existingSlot.name,
             rewardType: mergedRewardType,
-            probabilityWeight:
-              dto.probabilityWeight !== undefined
-                ? dto.probabilityWeight
-                : dto.weight !== undefined
-                  ? dto.weight
-                  : Number(existingSlot.probability_weight),
+            probabilityWeight: mergedWeightInput,
             coinAmount: mergedCoinAmount,
             extraSpins: mergedExtraSpins,
             voucherId: mergedVoucherId,
@@ -15379,16 +17886,28 @@ export class WalletService {
         });
       }
 
+      if (targetPctBp !== null && normalizedSlot.isActive) {
+        await this.rebalanceActiveDraftSlotWeightsByTargetPctInTx(manager, {
+          draftVersion: slotVersion,
+          targetSlotId: rewardId,
+          targetPctBp,
+          adminUserId: normalizedAdminId,
+          now,
+        });
+      }
+
       const allDraftSlots =
         await this.walletRepository.findLuckySpinRewardsByVersion(
           manager,
           slotVersion,
           true,
         );
-      const { slots } = this.mapAdminLuckySpinRewardSlots(
+      this.assertLuckySpinTotalProbabilityWithinLimit(
         allDraftSlots,
         slotVersion,
       );
+      const { slots, totalActiveWeight, totalNormalizedPct } =
+        this.mapAdminLuckySpinRewardSlots(allDraftSlots, slotVersion);
       const mappedUpdated =
         slots.find((s) => s.id === rewardId) ??
         this.mapAdminLuckySpinRewardSlots([updated], slotVersion).slots[0];
@@ -15414,57 +17933,103 @@ export class WalletService {
         afterData: mappedUpdated as unknown as Record<string, unknown>,
         metadata: {
           configVersion: slotVersion,
+          autoCreatedDraft,
+          totalActiveWeight,
+          totalNormalizedPct,
         },
         now,
       });
 
-      return mappedUpdated;
+      return {
+        ...mappedUpdated,
+        totalActiveWeight,
+        totalNormalizedPct,
+        autoCreatedDraft,
+        slots,
+      };
     });
   }
 
   /**
    * M10 (P36): `DELETE /api/v1/admin/lucky-spin/rewards/:id`
-   * Xóa ô phần thưởng khỏi bản nháp `DRAFT`.
-   * Nếu ô thưởng thuộc phiên bản `PUBLISHED` hoặc `ARCHIVED` -> `409 LUCKY_SPIN_PUBLISHED_IMMUTABLE`.
+   * Xóa bất kỳ ô phần thưởng nào khỏi bản nháp `DRAFT` (hỗ trợ `?autoCreateDraft=true`),
+   * tự động tính lại toàn bộ % tỉ lệ rơi cho tất cả các ô còn lại.
    */
   async deleteAdminLuckySpinReward(
     adminUserId: number,
     idParam: string,
+    query: DeleteAdminLuckySpinRewardQueryDto = {},
   ): Promise<DeleteAdminLuckySpinRewardResponseDto> {
     const normalizedAdminId = this.validateAdminActorId(adminUserId);
-    const rewardId = this.parsePositiveRewardSlotId(idParam);
+    const requestedRewardId = this.parsePositiveRewardSlotId(idParam);
+    const shouldAutoCreateDraft = Boolean(query?.autoCreateDraft);
     const now = new Date();
 
     return this.dataSource.transaction(async (manager) => {
-      const existingSlot =
+      let existingSlot =
         await this.walletRepository.findLuckySpinRewardByIdForUpdate(
           manager,
-          rewardId,
+          requestedRewardId,
         );
       if (!existingSlot) {
         throw new NotFoundException({
           errorCode: 'LUCKY_SPIN_REWARD_NOT_FOUND',
-          message: `Không tìm thấy ô phần thưởng Vòng quay may mắn #${rewardId}.`,
-          rewardId,
+          message: `Không tìm thấy ô phần thưởng Vòng quay may mắn #${requestedRewardId}.`,
+          rewardId: requestedRewardId,
         });
       }
 
-      const slotVersion = Number(existingSlot.config_version ?? 1);
+      let rewardId = requestedRewardId;
+      let slotVersion = Number(existingSlot.config_version ?? 1);
       const slotConfig =
         await this.walletRepository.findLuckySpinConfigByVersion(
           manager,
           slotVersion,
           true,
         );
+      let autoCreatedDraft = false;
 
       if (!slotConfig || String(slotConfig.status).toUpperCase() !== 'DRAFT') {
-        throw new ConflictException({
-          errorCode: 'LUCKY_SPIN_PUBLISHED_IMMUTABLE',
-          message: `Ô phần thưởng #${rewardId} thuộc phiên bản v${slotVersion} (${slotConfig?.status ?? 'PUBLISHED'}) là bất biến; không được xóa khỏi phiên bản đã phát hành.`,
-          rewardId,
-          configVersion: slotVersion,
-          status: slotConfig?.status ?? 'PUBLISHED',
-        });
+        const currentStatusUpper = String(
+          slotConfig?.status ?? 'PUBLISHED',
+        ).toUpperCase();
+        if (shouldAutoCreateDraft && currentStatusUpper === 'PUBLISHED') {
+          const allConfigs =
+            await this.walletRepository.findAllLuckySpinConfigs(manager, true);
+          const publishedRow =
+            allConfigs.find(
+              (c) => String(c.status).toUpperCase() === 'PUBLISHED',
+            ) ?? slotConfig;
+          const ensured = await this.ensureDraftLuckySpinConfigInTx(manager, {
+            adminUserId: normalizedAdminId,
+            allConfigs,
+            publishedRow: publishedRow ?? null,
+            now,
+            changeReason: `Tự động tạo bản nháp khi xóa ô phần thưởng #${requestedRewardId}`,
+            sourceSlotId: requestedRewardId,
+          });
+          autoCreatedDraft = ensured.autoCreatedDraft;
+          const mappedDraftSlot =
+            ensured.clonedSlotMap.get(requestedRewardId) ?? null;
+          if (!mappedDraftSlot) {
+            throw new NotFoundException({
+              errorCode: 'LUCKY_SPIN_REWARD_NOT_FOUND',
+              message: `Ô phần thưởng #${requestedRewardId} đã bị xóa khỏi bản nháp v${Number(ensured.draftRow.version)}.`,
+              rewardId: requestedRewardId,
+            });
+          }
+          existingSlot = mappedDraftSlot;
+          rewardId = Number(mappedDraftSlot.id);
+          slotVersion = Number(ensured.draftRow.version);
+        } else {
+          throw new ConflictException({
+            errorCode: 'LUCKY_SPIN_PUBLISHED_IMMUTABLE',
+            message: `Ô phần thưởng #${rewardId} thuộc phiên bản v${slotVersion} (${slotConfig?.status ?? 'PUBLISHED'}) là bất biến; không được xóa khỏi phiên bản đã phát hành.`,
+            rewardId,
+            configVersion: slotVersion,
+            status: slotConfig?.status ?? 'PUBLISHED',
+          });
+        }
       }
 
       const deleted = await this.walletRepository.deleteLuckySpinRewardSlot(
@@ -15485,10 +18050,8 @@ export class WalletService {
           slotVersion,
           true,
         );
-      const { totalActiveWeight } = this.mapAdminLuckySpinRewardSlots(
-        remainingRows,
-        slotVersion,
-      );
+      const { slots, totalActiveWeight, totalNormalizedPct } =
+        this.mapAdminLuckySpinRewardSlots(remainingRows, slotVersion);
 
       await this.walletRepository.insertAdminGovernanceAuditLog(manager, {
         adminUserId: normalizedAdminId,
@@ -15507,9 +18070,11 @@ export class WalletService {
           deletedRewardId: rewardId,
           configVersion: slotVersion,
           remainingActiveWeight: totalActiveWeight,
+          totalNormalizedPct,
         },
         metadata: {
           configVersion: slotVersion,
+          autoCreatedDraft,
         },
         now,
       });
@@ -15519,6 +18084,10 @@ export class WalletService {
         deletedRewardId: rewardId,
         configVersion: slotVersion,
         remainingActiveWeight: totalActiveWeight,
+        totalActiveWeight,
+        totalNormalizedPct,
+        autoCreatedDraft,
+        slots,
       };
     });
   }
@@ -15544,11 +18113,11 @@ export class WalletService {
           manager,
           true,
         );
-        const draftRow =
-          allConfigs.find((c) => String(c.status).toUpperCase() === 'DRAFT') ??
-          null;
+        const draftRows = allConfigs.filter(
+          (c) => String(c.status).toUpperCase() === 'DRAFT',
+        );
 
-        if (!draftRow) {
+        if (draftRows.length === 0) {
           throw new ConflictException({
             errorCode: 'LUCKY_SPIN_NO_DRAFT_TO_PUBLISH',
             message:
@@ -15556,11 +18125,11 @@ export class WalletService {
           });
         }
 
-        const draftVersion = Number(draftRow.version);
         const rawExpectedVer =
           dto.configVersion !== undefined
             ? dto.configVersion
             : dto.expectedDraftVersion;
+        let draftRow: LuckySpinConfigRow;
         if (rawExpectedVer !== undefined && rawExpectedVer !== null) {
           const expectedVer = this.requireBoundedSafeInteger(
             rawExpectedVer,
@@ -15569,15 +18138,29 @@ export class WalletService {
             1_000_000,
             'INVALID_LUCKY_SPIN_CONFIG_BOUNDS',
           );
-          if (expectedVer !== draftVersion) {
+          const matchedDraft = draftRows.find(
+            (c) => Number(c.version) === expectedVer,
+          );
+          if (!matchedDraft) {
             throw new ConflictException({
               errorCode: 'LUCKY_SPIN_VERSION_CONFLICT',
-              message: `Phiên bản DRAFT hiện tại là v${draftVersion}, không khớp phiên bản yêu cầu phát hành v${expectedVer}.`,
-              currentDraftVersion: draftVersion,
+              message: `Phiên bản v${expectedVer} không phải là vòng quay bản nháp DRAFT đang chờ phát hành.`,
+              draftVersions: draftRows.map((c) => Number(c.version)),
               expectedDraftVersion: expectedVer,
             });
           }
+          draftRow = matchedDraft;
+        } else if (draftRows.length === 1) {
+          draftRow = draftRows[0];
+        } else {
+          throw new ConflictException({
+            errorCode: 'LUCKY_SPIN_DRAFT_VERSION_REQUIRED',
+            message:
+              'Đang có nhiều vòng quay bản nháp DRAFT; vui lòng chỉ định configVersion của vòng quay cần xuất bản.',
+            draftVersions: draftRows.map((c) => Number(c.version)),
+          });
         }
+        const draftVersion = Number(draftRow.version);
 
         if (
           Boolean(draftRow.paid_spin_enabled) &&
@@ -15648,6 +18231,16 @@ export class WalletService {
             errorCode: 'INVALID_LUCKY_SPIN_WEIGHT',
             message:
               'Tổng trọng số xác suất của các ô thưởng đang kích hoạt phải > 0.',
+          });
+        }
+        const totalActivePctBp = this.sumActiveLuckySpinWeightBp(activeSlots);
+        if (totalActivePctBp !== MAX_LUCKY_SPIN_TOTAL_PROBABILITY_PCT * 100) {
+          throw new UnprocessableEntityException({
+            errorCode: 'LUCKY_SPIN_TOTAL_PROBABILITY_NOT_100',
+            message: `Tổng tỉ lệ rơi của các ô thưởng đang bật trong vòng quay v${draftVersion} đang là ${totalActivePctBp / 100}%; bắt buộc đúng ${MAX_LUCKY_SPIN_TOTAL_PROBABILITY_PCT}% trước khi xuất bản.`,
+            configVersion: draftVersion,
+            totalProbabilityPct: totalActivePctBp / 100,
+            requiredTotalProbabilityPct: MAX_LUCKY_SPIN_TOTAL_PROBABILITY_PCT,
           });
         }
 
@@ -15975,10 +18568,8 @@ export class WalletService {
             )
           : [];
 
-    const { slots, totalActiveWeight } = this.mapAdminLuckySpinRewardSlots(
-      hydratedRows,
-      configVersion,
-    );
+    const { slots, totalActiveWeight, totalNormalizedPct } =
+      this.mapAdminLuckySpinRewardSlots(hydratedRows, configVersion);
 
     const defaultIso = '2026-04-20T00:00:00.000Z';
     const createdAtIso = row.created_at
@@ -16005,9 +18596,9 @@ export class WalletService {
       status,
       dailyFreeSpins: Math.max(0, Number(row.daily_free_spins ?? 1)),
       freeSpinEnabled: Boolean(row.free_spin_enabled ?? true),
-      paidSpinEnabled: Boolean(row.paid_spin_enabled ?? false),
+      paidSpinEnabled: false,
       paidSpinCostCoin: Math.max(1, Number(row.paid_spin_cost_coin ?? 20)),
-      dailyPaidSpinLimit: Math.max(0, Number(row.daily_paid_spin_limit ?? 10)),
+      dailyPaidSpinLimit: 0,
       exposeWeightsPublicly: Boolean(row.expose_weights_publicly ?? false),
       effectiveAt: effectiveAtIso,
       publishedAt: publishedAtIso,
@@ -16028,41 +18619,82 @@ export class WalletService {
           : null,
       changeReason: row.change_reason ?? null,
       totalActiveWeight,
+      totalNormalizedPct,
       slots,
       createdAt: createdAtIso,
       updatedAt: updatedAtIso,
     };
   }
 
+  private computeNormalizedBasisPoints(
+    weights: number[],
+    targetTotalBp = 10_000,
+  ): number[] {
+    const totalWeight = weights.reduce(
+      (sum, w) => sum + (Number.isFinite(w) && w > 0 ? w : 0),
+      0,
+    );
+    if (totalWeight <= 0 || weights.length === 0 || targetTotalBp <= 0) {
+      return weights.map(() => 0);
+    }
+    const rawShares = weights.map((w) =>
+      Number.isFinite(w) && w > 0 ? (w / totalWeight) * targetTotalBp : 0,
+    );
+    const floored = rawShares.map((s) => Math.floor(s + 1e-9));
+    const remainder =
+      targetTotalBp - floored.reduce((sum, val) => sum + val, 0);
+    if (remainder > 0) {
+      const candidates = rawShares
+        .map((s, idx) => ({
+          idx,
+          frac: s - floored[idx],
+          weight: weights[idx],
+        }))
+        .filter((item) => item.weight > 0)
+        .sort((a, b) => b.frac - a.frac || a.idx - b.idx);
+      for (let i = 0; i < remainder && i < candidates.length; i += 1) {
+        floored[candidates[i].idx] += 1;
+      }
+    }
+    return floored;
+  }
+
   private mapAdminLuckySpinRewardSlots(
     rows: LuckySpinRewardRow[],
     fallbackConfigVersion: number,
-  ): { slots: AdminLuckySpinRewardSlotDto[]; totalActiveWeight: number } {
-    const totalActiveWeightRaw = rows.reduce(
-      (sum, r) =>
-        r.is_active
-          ? sum + Math.max(0, Number(r.probability_weight ?? 0))
-          : sum,
-      0,
+  ): {
+    slots: AdminLuckySpinRewardSlotDto[];
+    totalActiveWeight: number;
+    totalNormalizedPct: number;
+  } {
+    const activeWeights = rows.map((r) =>
+      Boolean(r.is_active)
+        ? Math.max(0, Math.round(Number(r.probability_weight ?? 0) * 100) / 100)
+        : 0,
     );
+    const totalActiveWeightRaw = activeWeights.reduce((sum, w) => sum + w, 0);
     const totalActiveWeight = Math.round(totalActiveWeightRaw * 100) / 100;
+    const basisPoints = this.computeNormalizedBasisPoints(activeWeights);
+    const totalNormalizedPct = totalActiveWeight > 0 ? 100 : 0;
 
-    const slots: AdminLuckySpinRewardSlotDto[] = rows.map((row) => {
+    const slots: AdminLuckySpinRewardSlotDto[] = rows.map((row, idx) => {
       const weight =
         Math.round(Number(row.probability_weight ?? 0) * 100) / 100;
       const isActive = Boolean(row.is_active);
       const normalizedProbabilityPct =
-        isActive && totalActiveWeight > 0
-          ? Math.round((weight / totalActiveWeight) * 10000) / 100
-          : 0;
+        isActive && totalActiveWeight > 0 ? basisPoints[idx] / 100 : 0;
       const name = String(row.name ?? row.label ?? 'Ô thưởng');
+      const rawRewardType = String(row.reward_type ?? 'COIN')
+        .trim()
+        .toUpperCase();
+      const rewardType = rawRewardType === 'EMPTY' ? 'NONE' : rawRewardType;
       return {
         id: Number(row.id),
         slotId: Number(row.id),
         configVersion: Number(row.config_version ?? fallbackConfigVersion),
         name,
         label: name,
-        rewardType: String(row.reward_type),
+        rewardType,
         coinAmount: Math.max(0, Number(row.coin_amount ?? 0)),
         extraSpins: Math.max(0, Number(row.extra_spins ?? 0)),
         voucherId: row.voucher_id ?? null,
@@ -16074,7 +18706,415 @@ export class WalletService {
       };
     });
 
-    return { slots, totalActiveWeight };
+    return { slots, totalActiveWeight, totalNormalizedPct };
+  }
+
+  /**
+   * Chặn khởi tạo thêm vòng quay bản nháp khi đã đạt giới hạn `MAX_LUCKY_SPIN_DRAFT_WHEELS`.
+   */
+  private assertLuckySpinDraftWheelCapacity(currentDraftCount: number): void {
+    if (currentDraftCount >= MAX_LUCKY_SPIN_DRAFT_WHEELS) {
+      throw new ConflictException({
+        errorCode: 'LUCKY_SPIN_DRAFT_WHEEL_LIMIT_REACHED',
+        message: `Đã có ${currentDraftCount}/${MAX_LUCKY_SPIN_DRAFT_WHEELS} vòng quay bản nháp; vui lòng xuất bản hoặc xóa bớt vòng quay nháp trước khi thêm vòng quay mới.`,
+        currentDraftWheels: currentDraftCount,
+        maxDraftWheels: MAX_LUCKY_SPIN_DRAFT_WHEELS,
+      });
+    }
+  }
+
+  /**
+   * Tổng tỉ lệ rơi (đơn vị basis point, 100% = 10.000) của các ô thưởng đang bật.
+   */
+  private sumActiveLuckySpinWeightBp(rows: LuckySpinRewardRow[]): number {
+    return rows.reduce(
+      (sum, row) =>
+        Boolean(row.is_active)
+          ? sum +
+            Math.max(0, Math.round(Number(row.probability_weight ?? 0) * 100))
+          : sum,
+      0,
+    );
+  }
+
+  private buildLuckySpinTotalProbabilityExceededError(
+    totalActivePctBp: number,
+    configVersion: number,
+  ): UnprocessableEntityException {
+    return new UnprocessableEntityException({
+      errorCode: 'LUCKY_SPIN_TOTAL_PROBABILITY_EXCEEDED',
+      message: `Tổng tỉ lệ rơi của các ô thưởng đang bật trong vòng quay v${configVersion} là ${totalActivePctBp / 100}%, vượt quá giới hạn ${MAX_LUCKY_SPIN_TOTAL_PROBABILITY_PCT}%.`,
+      configVersion,
+      totalProbabilityPct: totalActivePctBp / 100,
+      maxTotalProbabilityPct: MAX_LUCKY_SPIN_TOTAL_PROBABILITY_PCT,
+    });
+  }
+
+  /**
+   * Bảo đảm 1 vòng quay không có tổng tỉ lệ rơi của các ô đang bật vượt quá 100%.
+   */
+  private assertLuckySpinTotalProbabilityWithinLimit(
+    rows: LuckySpinRewardRow[],
+    configVersion: number,
+  ): void {
+    const totalActivePctBp = this.sumActiveLuckySpinWeightBp(rows);
+    if (totalActivePctBp > MAX_LUCKY_SPIN_TOTAL_PROBABILITY_PCT * 100) {
+      throw this.buildLuckySpinTotalProbabilityExceededError(
+        totalActivePctBp,
+        configVersion,
+      );
+    }
+  }
+
+  private parseAutoCreateDraftFlag(raw: unknown): boolean {
+    if (raw === undefined || raw === null) {
+      return false;
+    }
+    if (raw === true || raw === 'true' || raw === '1') {
+      return true;
+    }
+    if (raw === false || raw === 'false' || raw === '0') {
+      return false;
+    }
+    throw new UnprocessableEntityException({
+      errorCode: 'INVALID_LUCKY_SPIN_CONFIG_BOUNDS',
+      message: 'autoCreateDraft phải là kiểu boolean (true/false).',
+      fieldName: 'autoCreateDraft',
+    });
+  }
+
+  private parseOptionalTargetProbabilityPctBp(raw: unknown): number | null {
+    if (raw === undefined || raw === null) {
+      return null;
+    }
+    if (
+      typeof raw !== 'number' ||
+      !Number.isFinite(raw) ||
+      raw <= 0 ||
+      raw > 100 ||
+      Math.round(raw * 100) <= 0 ||
+      Math.abs(raw * 100 - Math.round(raw * 100)) > 1e-6
+    ) {
+      throw new UnprocessableEntityException({
+        errorCode: 'INVALID_LUCKY_SPIN_WEIGHT',
+        message:
+          'Tỉ lệ rơi mục tiêu (targetProbabilityPct / probabilityPct) bắt buộc là số dương > 0 đến <= 100 (tối đa 2 chữ số thập phân).',
+      });
+    }
+    return Math.round(raw * 100);
+  }
+
+  private async ensureDraftLuckySpinConfigInTx(
+    manager: EntityManager,
+    params: {
+      adminUserId: number;
+      allConfigs: LuckySpinConfigRow[];
+      publishedRow: LuckySpinConfigRow | null;
+      now: Date;
+      changeReason: string;
+      sourceSlotId?: number;
+    },
+  ): Promise<{
+    draftRow: LuckySpinConfigRow;
+    autoCreatedDraft: boolean;
+    clonedSlotMap: Map<number, LuckySpinRewardRow>;
+  }> {
+    const existingDrafts = params.allConfigs.filter(
+      (c) => String(c.status).toUpperCase() === 'DRAFT',
+    );
+    const publishedVersion = params.publishedRow
+      ? Number(params.publishedRow.version)
+      : null;
+
+    let fallbackDraft: {
+      draftRow: LuckySpinConfigRow;
+      clonedSlotMap: Map<number, LuckySpinRewardRow>;
+    } | null = null;
+    for (const existingDraft of existingDrafts) {
+      const draftVersion = Number(existingDraft.version);
+      const draftSlots =
+        await this.walletRepository.findLuckySpinRewardsByVersion(
+          manager,
+          draftVersion,
+          true,
+          true,
+        );
+      const clonedSlotMap = new Map<number, LuckySpinRewardRow>();
+      let clonedFromPublished = false;
+      for (const ds of draftSlots) {
+        const meta = ds.slot_metadata ?? {};
+        const clonedFrom = Number(meta.clonedFromSlotId);
+        if (Number.isInteger(clonedFrom) && clonedFrom > 0) {
+          clonedSlotMap.set(clonedFrom, ds);
+        }
+        if (
+          publishedVersion !== null &&
+          Number(meta.clonedFromVersion) === publishedVersion
+        ) {
+          clonedFromPublished = true;
+        }
+      }
+
+      // Không chỉ định ô nguồn (thêm ô mới): dùng vòng quay nháp mới nhất như hành vi cũ.
+      if (params.sourceSlotId === undefined) {
+        return {
+          draftRow: existingDraft,
+          autoCreatedDraft: false,
+          clonedSlotMap,
+        };
+      }
+      // Ưu tiên vòng quay nháp đã sao chép đúng ô nguồn của bản PUBLISHED.
+      if (clonedSlotMap.has(params.sourceSlotId)) {
+        return {
+          draftRow: existingDraft,
+          autoCreatedDraft: false,
+          clonedSlotMap,
+        };
+      }
+      if (clonedFromPublished && !fallbackDraft) {
+        fallbackDraft = { draftRow: existingDraft, clonedSlotMap };
+      }
+    }
+
+    if (fallbackDraft) {
+      return { ...fallbackDraft, autoCreatedDraft: false };
+    }
+
+    this.assertLuckySpinDraftWheelCapacity(existingDrafts.length);
+
+    const allConfigsIncludingDeleted =
+      await this.walletRepository.findAllLuckySpinConfigs(manager, true, true);
+    const maxVersion = allConfigsIncludingDeleted.reduce(
+      (max, c) => Math.max(max, Number(c.version ?? 1)),
+      1,
+    );
+    const nextVersion = maxVersion + 1;
+    const base = params.publishedRow;
+
+    const auditTrail = this.appendLuckySpinAuditEntry([], {
+      action: 'CREATE_DRAFT_CONFIG',
+      adminUserId: params.adminUserId,
+      configVersion: nextVersion,
+      clonedFromPublishedVersion: base ? Number(base.version) : null,
+      changeReason: params.changeReason,
+      at: params.now.toISOString(),
+    });
+
+    const createdDraft = await this.walletRepository.insertDraftLuckySpinConfig(
+      manager,
+      {
+        version: nextVersion,
+        name: base?.name
+          ? String(base.name)
+          : `Vòng quay may mắn GiftMatch v${nextVersion}`,
+        dailyFreeSpins: 1,
+        freeSpinEnabled: Boolean(base?.free_spin_enabled ?? true),
+        paidSpinEnabled: false,
+        paidSpinCostCoin: 20,
+        dailyPaidSpinLimit: 0,
+        exposeWeightsPublicly: Boolean(base?.expose_weights_publicly ?? false),
+        effectiveAt: params.now,
+        adminUserId: params.adminUserId,
+        changeReason: params.changeReason,
+        auditTrail,
+        now: params.now,
+      },
+    );
+
+    const clonedSlotMap = new Map<number, LuckySpinRewardRow>();
+    const insertedSlots: LuckySpinRewardRow[] = [];
+
+    if (base) {
+      const sourceSlots =
+        await this.walletRepository.findLuckySpinRewardsByVersion(
+          manager,
+          Number(base.version),
+          false,
+        );
+      for (let idx = 0; idx < sourceSlots.length; idx += 1) {
+        const src = sourceSlots[idx];
+        const srcTypeUpper = String(src.reward_type ?? 'COIN')
+          .trim()
+          .toUpperCase();
+        const normalizedClonedType =
+          srcTypeUpper === 'EMPTY' ? 'NONE' : srcTypeUpper;
+        const clonedSlot =
+          await this.walletRepository.insertLuckySpinRewardSlot(manager, {
+            configVersion: nextVersion,
+            name: String(src.name),
+            rewardType: normalizedClonedType,
+            coinAmount: Math.max(0, Number(src.coin_amount ?? 0)),
+            extraSpins: Math.max(0, Number(src.extra_spins ?? 0)),
+            voucherId: src.voucher_id ?? null,
+            voucherCampaignCode: src.voucher_campaign_code ?? null,
+            probabilityWeight: Number(src.probability_weight),
+            sortOrder:
+              src.sort_order !== undefined ? Number(src.sort_order) : idx,
+            isActive: true,
+            slotMetadata: {
+              ...(src.slot_metadata ?? {}),
+              clonedFromSlotId: Number(src.id),
+              clonedFromVersion: Number(base.version),
+            },
+            now: params.now,
+          });
+        insertedSlots.push(clonedSlot);
+        clonedSlotMap.set(Number(src.id), clonedSlot);
+      }
+    }
+
+    const mappedCreated = this.buildAdminLuckySpinConfigVersionDto(
+      createdDraft,
+      insertedSlots,
+    );
+    await this.walletRepository.insertAdminGovernanceAuditLog(manager, {
+      adminUserId: params.adminUserId,
+      action: 'CREATE_LUCKY_SPIN_DRAFT_CONFIG',
+      entityType: 'LUCKY_SPIN_CONFIG',
+      entityId: `v${nextVersion}`,
+      beforeData: base
+        ? {
+            publishedConfigVersion: Number(base.version),
+            status: base.status,
+          }
+        : null,
+      afterData: mappedCreated as unknown as Record<string, unknown>,
+      metadata: {
+        configVersion: nextVersion,
+        clonePublishedSlots: true,
+        clonedSlotsCount: insertedSlots.length,
+        changeReason: params.changeReason,
+        autoCreatedDraft: true,
+      },
+      now: params.now,
+    });
+
+    return {
+      draftRow: createdDraft,
+      autoCreatedDraft: true,
+      clonedSlotMap,
+    };
+  }
+
+  private async rebalanceActiveDraftSlotWeightsByTargetPctInTx(
+    manager: EntityManager,
+    params: {
+      draftVersion: number;
+      targetSlotId: number;
+      targetPctBp: number;
+      adminUserId: number;
+      now: Date;
+    },
+  ): Promise<void> {
+    const allSlots = await this.walletRepository.findLuckySpinRewardsByVersion(
+      manager,
+      params.draftVersion,
+      true,
+      true,
+    );
+    const activeSlots = allSlots.filter((s) => Boolean(s.is_active));
+    const targetSlot = activeSlots.find(
+      (s) => Number(s.id) === params.targetSlotId,
+    );
+    if (!targetSlot) {
+      return;
+    }
+
+    const otherActive = activeSlots.filter(
+      (s) => Number(s.id) !== params.targetSlotId,
+    );
+    if (otherActive.length === 0) {
+      await this.walletRepository.updateLuckySpinRewardSlot(manager, {
+        id: Number(targetSlot.id),
+        configVersion: params.draftVersion,
+        name: String(targetSlot.name),
+        rewardType: String(targetSlot.reward_type),
+        coinAmount: Math.max(0, Number(targetSlot.coin_amount ?? 0)),
+        extraSpins: Math.max(0, Number(targetSlot.extra_spins ?? 0)),
+        voucherId: targetSlot.voucher_id ?? null,
+        voucherCampaignCode: targetSlot.voucher_campaign_code ?? null,
+        probabilityWeight: 100,
+        sortOrder: Number(targetSlot.sort_order ?? 0),
+        isActive: true,
+        slotMetadata: {
+          ...(targetSlot.slot_metadata ?? {}),
+          updatedByAdminId: params.adminUserId,
+          updatedAt: params.now.toISOString(),
+        },
+        now: params.now,
+      });
+      return;
+    }
+
+    const remainingBp = 10_000 - params.targetPctBp;
+    if (remainingBp < otherActive.length) {
+      throw new UnprocessableEntityException({
+        errorCode: 'INVALID_LUCKY_SPIN_WEIGHT',
+        message: `Tỉ lệ rơi mục tiêu (${params.targetPctBp / 100}%) không đủ phần trăm tối thiểu (0.01%/ô) cho ${otherActive.length} ô quà đang bật còn lại; vui lòng nhập nhỏ hơn ${(10_000 - otherActive.length) / 100}% hoặc tắt/xóa bớt ô khác.`,
+      });
+    }
+
+    const otherWeights = otherActive.map((s) =>
+      Math.max(0.01, Number(s.probability_weight ?? 1)),
+    );
+    const allocatedBp = this.computeNormalizedBasisPoints(
+      otherWeights,
+      remainingBp,
+    );
+
+    // Đảm bảo mọi ô đang bật đều có ít nhất 1 bp (0.01%) để thỏa CHECK (probability_weight > 0)
+    for (let idx = 0; idx < allocatedBp.length; idx += 1) {
+      if (allocatedBp[idx] < 1) {
+        const donorIdx = allocatedBp.findIndex((bp) => bp > 1);
+        if (donorIdx >= 0) {
+          allocatedBp[donorIdx] -= 1;
+          allocatedBp[idx] = 1;
+        }
+      }
+    }
+
+    await this.walletRepository.updateLuckySpinRewardSlot(manager, {
+      id: Number(targetSlot.id),
+      configVersion: params.draftVersion,
+      name: String(targetSlot.name),
+      rewardType: String(targetSlot.reward_type),
+      coinAmount: Math.max(0, Number(targetSlot.coin_amount ?? 0)),
+      extraSpins: Math.max(0, Number(targetSlot.extra_spins ?? 0)),
+      voucherId: targetSlot.voucher_id ?? null,
+      voucherCampaignCode: targetSlot.voucher_campaign_code ?? null,
+      probabilityWeight: params.targetPctBp / 100,
+      sortOrder: Number(targetSlot.sort_order ?? 0),
+      isActive: true,
+      slotMetadata: {
+        ...(targetSlot.slot_metadata ?? {}),
+        updatedByAdminId: params.adminUserId,
+        updatedAt: params.now.toISOString(),
+      },
+      now: params.now,
+    });
+
+    for (let idx = 0; idx < otherActive.length; idx += 1) {
+      const other = otherActive[idx];
+      await this.walletRepository.updateLuckySpinRewardSlot(manager, {
+        id: Number(other.id),
+        configVersion: params.draftVersion,
+        name: String(other.name),
+        rewardType: String(other.reward_type),
+        coinAmount: Math.max(0, Number(other.coin_amount ?? 0)),
+        extraSpins: Math.max(0, Number(other.extra_spins ?? 0)),
+        voucherId: other.voucher_id ?? null,
+        voucherCampaignCode: other.voucher_campaign_code ?? null,
+        probabilityWeight: allocatedBp[idx] / 100,
+        sortOrder: Number(other.sort_order ?? 0),
+        isActive: true,
+        slotMetadata: {
+          ...(other.slot_metadata ?? {}),
+          rebalancedByAdminId: params.adminUserId,
+          rebalancedAt: params.now.toISOString(),
+        },
+        now: params.now,
+      });
+    }
   }
 
   private async validateAndNormalizeAdminLuckySpinSlotInput(
@@ -16414,11 +19454,15 @@ export class WalletService {
       0,
       Number(voucher.available_quantity ?? 0),
     );
-    const availableCodesCount =
-      await this.walletRepository.countAvailableVoucherCodes(
-        manager,
-        voucher.id,
-      );
+    const isSingleCodeVoucher =
+      this.extractVoucherCodePolicy(voucher.conditions).policy.codeMode ===
+      'SINGLE_CODE';
+    const availableCodesCount = isSingleCodeVoucher
+      ? availableQuantity
+      : await this.walletRepository.countAvailableVoucherCodes(
+          manager,
+          voucher.id,
+        );
     if (availableQuantity <= 0 || availableCodesCount <= 0) {
       throw new UnprocessableEntityException({
         errorCode: 'LUCKY_SPIN_VOUCHER_OUT_OF_STOCK',

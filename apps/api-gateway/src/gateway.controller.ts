@@ -45,6 +45,10 @@ const DISALLOWED_RAW_PATH_PATTERN = /\\|%2f|%5c|%2e|%00/i;
 const RAW_DOT_SEGMENT_PATTERN = /(?:^|\/)\.\.?(?:\/|$)/;
 
 const SAFE_PASSTHROUGH_HEADERS = [
+  'content-type',
+  'range',
+  'if-none-match',
+  'if-modified-since',
   'idempotency-key',
   'x-idempotency-key',
   'accept-language',
@@ -58,6 +62,18 @@ const WEBHOOK_PASSTHROUGH_HEADERS = [
   'x-request-timestamp',
   'x-client-id',
 ] as const;
+
+const BINARY_RESPONSE_PASSTHROUGH_HEADERS = [
+  'content-type',
+  'content-length',
+  'content-range',
+  'accept-ranges',
+  'cache-control',
+  'etag',
+  'last-modified',
+] as const;
+
+const MAX_GATEWAY_MULTIPART_BYTES = 110 * 1024 * 1024;
 
 function parseCanonicalGatewayUrl(originalUrl: string): {
   fullPath: string;
@@ -516,6 +532,7 @@ export class GatewayController {
     const isWebhookRoute =
       fullPath === '/api/v1/payments/webhook' ||
       fullPath.startsWith('/api/v1/payments/webhook/') ||
+      fullPath.startsWith('/api/v1/payments/payos/') ||
       fullPath.startsWith('/api/v1/payments/tingee/') ||
       fullPath.startsWith('/api/v1/wallet/tingee/');
     const allowWebhookHeaders =
@@ -613,25 +630,96 @@ export class GatewayController {
     const targetUrl = `${targetBaseUrl}${downstreamPath}${search}`;
 
     try {
-      const hasBody = ['POST', 'PUT', 'PATCH'].includes(method);
-      const rawWebhookBody =
+      const contentTypeHeader = (
+        forwardHeaders['content-type'] ?? ''
+      ).toLowerCase();
+      const isMultipart = contentTypeHeader.startsWith('multipart/form-data');
+      const isBinaryMediaStream =
+        method === 'GET' &&
+        (fullPath.startsWith('/api/v1/videos/media/') ||
+          (fullPath.startsWith('/api/v1/files/') &&
+            fullPath !== '/api/v1/files/upload'));
+
+      if (isBinaryMediaStream) {
+        const binaryResult = await this.resilientHttp.requestBinary({
+          serviceName: matched.serviceName,
+          url: targetUrl,
+          method: 'GET',
+          headers: forwardHeaders,
+          timeoutMs: Number(process.env.HTTP_MEDIA_TIMEOUT_MS ?? 30000),
+          maxRetries: 1,
+        });
+
+        for (const h of BINARY_RESPONSE_PASSTHROUGH_HEADERS) {
+          const val = binaryResult.headers[h];
+          if (val !== undefined) {
+            res.setHeader(h, val);
+          }
+        }
+        res.setHeader('x-routed-service', matched.serviceName);
+        res.setHeader(
+          'x-gateway-attempts',
+          String(binaryResult.telemetry.attempts),
+        );
+        res.setHeader(
+          'x-gateway-duration-ms',
+          String(binaryResult.telemetry.durationMs),
+        );
+        res.status(binaryResult.status).send(binaryResult.body);
+        return;
+      }
+
+      const hasBody = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
+      let rawBody: Buffer | string | undefined;
+      if (hasBody && isMultipart) {
+        rawBody = await this.readMultipartRawBody(
+          req,
+          MAX_GATEWAY_MULTIPART_BYTES,
+        );
+      } else if (
         hasBody &&
         isWebhookRoute &&
         (Buffer.isBuffer(req.rawBody) || typeof req.rawBody === 'string') &&
         req.rawBody.length > 0
-          ? req.rawBody
-          : undefined;
+      ) {
+        rawBody = req.rawBody;
+      }
+
+      const defaultTimeoutMs = Number(process.env.HTTP_TIMEOUT_MS ?? 3000);
+      const uploadTimeoutMs = Math.max(
+        Number(process.env.HTTP_UPLOAD_TIMEOUT_MS ?? 120000),
+        60000,
+      );
+      const externalProviderTimeoutMs = Math.max(
+        Number(process.env.HTTP_EXTERNAL_PROVIDER_TIMEOUT_MS ?? 15000),
+        defaultTimeoutMs,
+      );
+      const isExternalProviderRoute =
+        /^\/api\/v\d+\/wallet\/bank-accounts\/(?:lookup|supported-banks|[^/]+\/verify)$/i.test(
+          fullPath,
+        ) ||
+        /^\/api\/v\d+\/subscriptions\/checkout(?:\/[^/]+)?$/i.test(fullPath) ||
+        /^\/api\/v\d+\/admin\/withdrawals\/[^/]+\/(?:approve|start-payout)$/i.test(
+          fullPath,
+        );
 
       const result = await this.resilientHttp.request({
         serviceName: matched.serviceName,
         url: targetUrl,
         method,
-        body: hasBody && rawWebhookBody === undefined ? req.body : undefined,
-        rawBody: rawWebhookBody,
+        body:
+          hasBody && !isMultipart && rawBody === undefined
+            ? req.body
+            : undefined,
+        rawBody,
         headers: forwardHeaders,
-        timeoutMs: targetUrl.includes('/ai/')
-          ? 10000
-          : Number(process.env.HTTP_TIMEOUT_MS ?? 3000),
+        timeoutMs: isMultipart
+          ? uploadTimeoutMs
+          : isExternalProviderRoute
+            ? externalProviderTimeoutMs
+            : targetUrl.includes('/ai/')
+              ? 10000
+              : defaultTimeoutMs,
         maxRetries: method === 'GET' ? 2 : 0,
       });
 
@@ -661,6 +749,46 @@ export class GatewayController {
         message: 'Lỗi chuyển tiếp yêu cầu từ API Gateway',
       });
     }
+  }
+
+  private async readMultipartRawBody(
+    req: GatewayRequest,
+    maxBytes: number,
+  ): Promise<Buffer> {
+    if (Buffer.isBuffer(req.rawBody)) {
+      if (req.rawBody.length > maxBytes) {
+        throw new HttpException(
+          {
+            errorCode: 'GATEWAY_PAYLOAD_TOO_LARGE',
+            message: `Dung lượng tệp tải lên vượt quá giới hạn cho phép (${maxBytes} bytes).`,
+          },
+          HttpStatus.PAYLOAD_TOO_LARGE,
+        );
+      }
+      return req.rawBody;
+    }
+
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+
+    for await (const chunk of req) {
+      const buf = Buffer.isBuffer(chunk)
+        ? chunk
+        : Buffer.from(String(chunk), 'utf8');
+      totalBytes += buf.length;
+      if (totalBytes > maxBytes) {
+        throw new HttpException(
+          {
+            errorCode: 'GATEWAY_PAYLOAD_TOO_LARGE',
+            message: `Dung lượng tệp tải lên vượt quá giới hạn cho phép (${maxBytes} bytes).`,
+          },
+          HttpStatus.PAYLOAD_TOO_LARGE,
+        );
+      }
+      chunks.push(buf);
+    }
+
+    return Buffer.concat(chunks);
   }
 
   private enforceRateLimitPolicy(clientIp: string): void {

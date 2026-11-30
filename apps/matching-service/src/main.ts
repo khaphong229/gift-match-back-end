@@ -13,6 +13,10 @@ void bootstrapMicroservice(MatchingModule, {
       name: 'Gift Matching & Saga (M04)',
       description: 'Phiên gợi ý quà, chấm điểm và lưu gợi ý',
     },
+    {
+      name: 'Gift Matching Admin (ADM05)',
+      description: 'Quản trị viên xem/xóa phiên gợi ý và thống kê',
+    },
     { name: 'Health', description: 'Kiểm tra trạng thái hoạt động SVC-3' },
   ],
 });

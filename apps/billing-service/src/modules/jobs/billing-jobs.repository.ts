@@ -2,7 +2,6 @@ import { Injectable } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 import { redactAdminSensitiveData } from '../../common/utils/admin-redaction.util';
 import { getCurrentAuditRequestId } from '../../common/utils/audit-request-context.util';
-import { unwrapReturningRows } from '../../common/utils/typeorm-query.util';
 
 export interface BillingJobLockRow {
   job_name: string;
@@ -22,11 +21,6 @@ export interface PendingPaymentCandidateRow {
   status: string;
   expires_at: Date | string | null;
   created_at: Date | string;
-}
-
-export interface ExpiredStuckMandateRow {
-  id: string;
-  user_id: number | string;
 }
 
 export interface UncertainPayoutWithdrawalRow {
@@ -237,25 +231,6 @@ export class BillingJobsRepository {
         params.limit,
       ],
     );
-  }
-
-  async expireStuckPendingMandates(
-    manager: EntityManager,
-    now: Date,
-  ): Promise<ExpiredStuckMandateRow[]> {
-    const rawResult: unknown = await manager.query(
-      `/* BILLING_OPS_EXPIRE_STUCK_PENDING_MANDATES */
-       UPDATE direct_debit_mandate
-          SET status = 'EXPIRED',
-              last_reconciliation_error = COALESCE(last_reconciliation_error, 'EXPIRED_BY_STUCK_PENDING_JOB'),
-              updated_at = $1
-        WHERE status = 'PENDING'
-          AND expires_at IS NOT NULL
-          AND expires_at <= $1
-        RETURNING id, user_id`,
-      [now],
-    );
-    return unwrapReturningRows<ExpiredStuckMandateRow>(rawResult);
   }
 
   async findUncertainPayoutWithdrawalsForAlert(

@@ -6,6 +6,11 @@ import {
   Logger,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import {
+  DOWNSTREAM_ERROR_PASSTHROUGH_HEADER,
+  isPassthroughHttpException,
+  markPassthroughHttpException,
+} from './business-exception.helper';
 
 export type CircuitState = 'CLOSED' | 'OPEN' | 'HALF_OPEN';
 
@@ -33,6 +38,18 @@ export interface ResilientRequestOptions {
 export interface ResilientCallResult<T> {
   status?: number;
   data: T;
+  telemetry: {
+    serviceName: string;
+    attempts: number;
+    durationMs: number;
+    circuitState: CircuitState;
+  };
+}
+
+export interface ResilientBinaryCallResult {
+  status: number;
+  headers: Record<string, string>;
+  body: Buffer;
   telemetry: {
     serviceName: string;
     attempts: number;
@@ -135,12 +152,16 @@ export class ResilientHttpService {
               ? JSON.stringify(body)
               : undefined;
 
+        const hasExplicitContentType = Object.keys(headers).some(
+          (k) => k.toLowerCase() === 'content-type',
+        );
+        const mergedHeaders: Record<string, string> = hasExplicitContentType
+          ? { ...headers }
+          : { 'content-type': 'application/json', ...headers };
+
         const response = await fetch(url, {
           method,
-          headers: {
-            'content-type': 'application/json',
-            ...headers,
-          },
+          headers: mergedHeaders,
           body: wireBody,
           signal: AbortSignal.timeout(timeoutMs),
         });
@@ -155,15 +176,29 @@ export class ResilientHttpService {
           }
         }
 
-        // Lỗi nghiệp vụ 4xx: KHÔNG retry và KHÔNG tính là lỗi sập hạ tầng của Circuit Breaker
-        if (response.status >= 400 && response.status < 500) {
-          throw new HttpException(
+        const isPassthroughError =
+          response.status >= 500 &&
+          response.headers
+            ?.get?.(DOWNSTREAM_ERROR_PASSTHROUGH_HEADER)
+            ?.toLowerCase() === 'true';
+
+        // Lỗi nghiệp vụ 4xx hoặc lỗi phụ thuộc bên ngoài 5xx được service đích đánh dấu passthrough:
+        // KHÔNG retry và KHÔNG tính là lỗi sập hạ tầng của Circuit Breaker
+        if (
+          (response.status >= 400 && response.status < 500) ||
+          isPassthroughError
+        ) {
+          const httpError = new HttpException(
             (parsedBody as Record<string, unknown>) ?? {
               errorCode: 'DOWNSTREAM_BUSINESS_ERROR',
               message: `Lỗi nghiệp vụ từ ${serviceName}`,
             },
             response.status,
           );
+          if (isPassthroughError) {
+            markPassthroughHttpException(httpError);
+          }
+          throw httpError;
         }
 
         // Lỗi hạ tầng 5xx từ service đích: kích hoạt retry & tính điểm Circuit Breaker
@@ -189,10 +224,13 @@ export class ResilientHttpService {
           },
         };
       } catch (error: unknown) {
-        // Nếu là lỗi nghiệp vụ 4xx (HttpException 400..499): ném trả ngay lập tức, không retry
+        // Nếu là lỗi nghiệp vụ 4xx hoặc lỗi passthrough từ service đích: ném trả ngay lập tức, không retry
         if (error instanceof HttpException) {
           const status = error.getStatus();
-          if (status >= 400 && status < 500) {
+          if (
+            (status >= 400 && status < 500) ||
+            isPassthroughHttpException(error)
+          ) {
             throw error;
           }
         }
@@ -239,6 +277,121 @@ export class ResilientHttpService {
           attempts: attempt,
           durationMs,
           circuitState: currentState,
+        });
+      }
+    }
+
+    throw new ServiceUnavailableException({
+      errorCode: 'DOWNSTREAM_UNAVAILABLE',
+      serviceName,
+    });
+  }
+
+  /**
+   * Chuyển tiếp yêu cầu nhị phân (video/ảnh/stream HTTP Range 200/206) qua Circuit Breaker & Timeout.
+   */
+  async requestBinary(
+    options: ResilientRequestOptions,
+  ): Promise<ResilientBinaryCallResult> {
+    const {
+      serviceName,
+      url,
+      method = 'GET',
+      headers = {},
+      timeoutMs = Number(process.env.HTTP_TIMEOUT_MS ?? 30000),
+      maxRetries = 1,
+      retryDelayMs = Number(process.env.HTTP_RETRY_DELAY_MS ?? 150),
+    } = options;
+
+    const startTime = Date.now();
+    const circuit = this.getOrCreateCircuit(serviceName);
+    this.refreshHalfOpenIfReady(circuit);
+
+    if (circuit.state === 'OPEN') {
+      throw new ServiceUnavailableException({
+        errorCode: 'CIRCUIT_BREAKER_OPEN',
+        message: `Service đích (${serviceName}) đang tạm ngưng phục vụ do lỗi liên tiếp (Circuit Breaker OPEN).`,
+        serviceName,
+        circuitState: circuit.state,
+        durationMs: Date.now() - startTime,
+      });
+    }
+
+    let attempt = 0;
+    const totalAllowedAttempts = Math.max(1, maxRetries + 1);
+
+    while (attempt < totalAllowedAttempts) {
+      attempt += 1;
+      try {
+        const response = await fetch(url, {
+          method,
+          headers,
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+
+        if (response.status >= 400 && response.status < 500) {
+          const text = await response.text();
+          let parsedBody: Record<string, unknown> = {
+            errorCode: 'DOWNSTREAM_BUSINESS_ERROR',
+            message: `Lỗi nghiệp vụ từ ${serviceName}`,
+          };
+          if (text) {
+            try {
+              const candidate: unknown = JSON.parse(text);
+              if (typeof candidate === 'object' && candidate !== null) {
+                parsedBody = candidate as Record<string, unknown>;
+              }
+            } catch {
+              parsedBody = { raw: text };
+            }
+          }
+          throw new HttpException(parsedBody, response.status);
+        }
+
+        if (response.status >= 500) {
+          throw new ServiceUnavailableException({
+            errorCode: 'DOWNSTREAM_5XX_ERROR',
+            message: `${serviceName} trả lỗi hạ tầng HTTP ${response.status}`,
+            status: response.status,
+          });
+        }
+
+        const arrayBuffer = await response.arrayBuffer();
+        const responseHeaders: Record<string, string> = {};
+        response.headers.forEach((value, key) => {
+          responseHeaders[key.toLowerCase()] = value;
+        });
+
+        this.recordSuccess(serviceName);
+        return {
+          status: response.status,
+          headers: responseHeaders,
+          body: Buffer.from(arrayBuffer),
+          telemetry: {
+            serviceName,
+            attempts: attempt,
+            durationMs: Date.now() - startTime,
+            circuitState: this.getOrCreateCircuit(serviceName).state,
+          },
+        };
+      } catch (error: unknown) {
+        if (error instanceof HttpException) {
+          const status = error.getStatus();
+          if (status >= 400 && status < 500) {
+            throw error;
+          }
+        }
+
+        if (attempt < totalAllowedAttempts) {
+          await delay(retryDelayMs * attempt);
+          continue;
+        }
+
+        this.recordFailure(serviceName);
+        throw new ServiceUnavailableException({
+          errorCode: 'DOWNSTREAM_UNAVAILABLE',
+          message: `Không thể tải tài nguyên media từ ${serviceName} sau ${attempt} lần thử.`,
+          serviceName,
         });
       }
     }

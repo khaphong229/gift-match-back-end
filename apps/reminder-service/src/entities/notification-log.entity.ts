@@ -15,6 +15,14 @@ export class NotificationLog {
   @Index('idx_notification_user_id')
   userId: number;
 
+  @Column({
+    name: 'target_email',
+    type: 'varchar',
+    length: 150,
+    nullable: true,
+  })
+  targetEmail?: string | null;
+
   @Column({ name: 'event_id', type: 'int', nullable: true })
   eventId?: number | null;
 
@@ -25,7 +33,7 @@ export class NotificationLog {
   daysBefore?: number | null;
 
   @Column({ type: 'varchar', length: 20 })
-  channel: string;
+  channel: string; // 'WEB_PUSH' | 'EMAIL' | 'IN_APP'
 
   @Column({ type: 'varchar', length: 30, default: 'REMINDER' })
   category: string;
@@ -71,7 +79,21 @@ export class NotificationLog {
     length: 20,
     default: 'PENDING',
   })
-  sendStatus: string;
+  sendStatus: string; // 'PENDING' | 'SENT' | 'SENT_WITH_FALLBACK' | 'FAILED'
+
+  @Column({ name: 'retry_count', type: 'int', default: 0 })
+  retryCount: number;
+
+  @Column({ name: 'last_error', type: 'text', nullable: true })
+  lastError?: string | null;
+
+  @Column({
+    name: 'fallback_reason',
+    type: 'varchar',
+    length: 255,
+    nullable: true,
+  })
+  fallbackReason?: string | null;
 
   @Column({ name: 'is_read', type: 'boolean', default: false })
   isRead: boolean;

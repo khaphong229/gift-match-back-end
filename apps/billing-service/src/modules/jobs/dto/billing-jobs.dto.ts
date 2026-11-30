@@ -14,7 +14,9 @@ import {
 import { SubscriptionReconciliationDiscrepancy } from '../../subscription/subscription.service';
 
 export const BILLING_BACKGROUND_JOB_NAMES = [
-  'RENEWAL',
+  'SUBSCRIPTION_RENEWAL_REMINDER',
+  'SUBSCRIPTION_EXPIRY_DOWNGRADE',
+  'SUBSCRIPTION_LIFECYCLE',
   'WITHDRAWAL_AUTO_REJECT',
   'PAYMENT_RECONCILIATION',
   'PAYOUT_RECONCILIATION',

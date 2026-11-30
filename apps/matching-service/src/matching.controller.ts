@@ -6,91 +6,42 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Inject,
   NotFoundException,
+  Optional,
   Param,
   Post,
   Query,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { ApiOperation, ApiProperty, ApiTags } from '@nestjs/swagger';
-import {
-  IsArray,
-  IsBoolean,
-  IsInt,
-  IsNotEmpty,
-  IsNumber,
-  IsOptional,
-  IsString,
-} from 'class-validator';
+import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { ResilientHttpService } from '@app/common';
+import { CreateMatchingSessionDto } from './modules/matching/dto/create-matching-session.dto';
+import {
+  FilterRecommendationsDto,
+  RecommendationSortBy,
+} from './modules/matching/dto/filter-recommendations.dto';
+import { QueryMatchingSessionsDto } from './modules/matching/dto/query-matching-sessions.dto';
+import { SaveRecommendationDto } from './modules/matching/dto/save-recommendation.dto';
+import { ParseAiIntentDto } from './modules/matching/dto/parse-ai-intent.dto';
+import {
+  CandidateProduct,
+  MatchingEngineService,
+  RecipientProfileData,
+  ScoredRecommendation,
+} from './modules/matching/services/matching-engine.service';
+import { MatchingService } from './modules/matching/services/matching.service';
+import { GigiAiService } from './modules/matching/services/gigi-ai.service';
 
-export class CreateMatchingSessionDto {
-  @ApiProperty({ example: 1 })
-  @IsInt()
-  userId: number;
-
-  @ApiProperty({ example: 1 })
-  @IsInt()
-  recipientId: number;
-
-  @ApiProperty({ example: 'MOTHER' })
-  @IsString()
-  @IsNotEmpty()
-  relationship: string;
-
-  @ApiProperty({ example: 'sinh-nhat', required: false })
-  @IsOptional()
-  @IsString()
-  occasionSlug?: string;
-
-  @ApiProperty({ example: ['suc-khoe', 'biet-on'], required: false })
-  @IsOptional()
-  @IsArray()
-  meaningSlugs?: string[];
-
-  @ApiProperty({ example: 200000 })
-  @IsNumber()
-  budgetMin: number;
-
-  @ApiProperty({ example: 1200000 })
-  @IsNumber()
-  budgetMax: number;
-
-  @ApiProperty({
-    example: true,
-    required: false,
-    description:
-      'Bật luồng nhiều bước (Saga): Trừ 10 Coin tại SVC-5 trước khi gọi SVC-1 và SVC-2; tự động hoàn Coin nếu SVC-2 lỗi',
-  })
-  @IsOptional()
-  @IsBoolean()
-  useCoinBoost?: boolean;
-
-  @ApiProperty({
-    example: false,
-    required: false,
-    description:
-      'Cờ kiểm thử lỗi (Chaos Testing): giả lập SVC-2 bị sập để kiểm chứng Saga hoàn tác Coin tự động',
-  })
-  @IsOptional()
-  @IsBoolean()
-  simulateCatalogFailure?: boolean;
-
-  @ApiProperty({
-    example: 0,
-    required: false,
-    description:
-      'Cờ kiểm thử lỗi (Chaos Testing): giả lập SVC-2 phản hồi chậm (ms) để kiểm chứng Timeout & Retry',
-  })
-  @IsOptional()
-  @IsNumber()
-  simulateCatalogDelayMs?: number;
-}
+export { CreateMatchingSessionDto, ParseAiIntentDto };
+export { MatchingHealthController } from './modules/health/matching-health.controller';
 
 export interface MatchingRecommendationItem {
   productId: number;
   productName: string;
   price: number;
+  thumbnailUrl?: string | null;
+  affiliateUrl?: string | null;
   matchScore: number;
   tierMatched: number;
   matchReasons: string[];
@@ -100,7 +51,7 @@ export interface MatchingRecommendationItem {
 export interface MatchingSessionRecord {
   id: string;
   userId: number;
-  recipientId: number;
+  recipientId?: number | null;
   relationship: string;
   occasionSlug: string;
   budgetMin: number;
@@ -113,33 +64,15 @@ export interface MatchingSessionRecord {
   createdAt: string;
 }
 
-@Controller()
-export class MatchingHealthController {
-  constructor(private readonly resilientHttp: ResilientHttpService) {}
-
-  @Get('health')
-  @ApiTags('Health')
-  @ApiOperation({
-    summary:
-      'Healthcheck chuẩn cho SVC-3 (Matching Service) kèm trạng thái Circuit Breaker',
-  })
-  health() {
-    return {
-      status: 'ok',
-      service: 'matching-service (SVC-3)',
-      owner: 'Minh',
-      database: process.env.MATCHING_DATABASE_NAME ?? 'matching_db',
-      circuitBreakers: this.resilientHttp.getAllCircuitStatuses(),
-      timestamp: new Date().toISOString(),
-    };
-  }
-}
-
 @ApiTags('Gift Matching & Saga (M04)')
 @Controller({ path: 'matching', version: '1' })
 export class MatchingController {
-  private readonly sessions: MatchingSessionRecord[] = [];
-  private readonly savedRecommendations: Array<{
+  private readonly matchingService?: MatchingService;
+  private readonly resilientHttp?: ResilientHttpService;
+  private readonly gigiAiService?: GigiAiService;
+  private readonly engine: MatchingEngineService = new MatchingEngineService();
+  private readonly standaloneSessions: MatchingSessionRecord[] = [];
+  private readonly standaloneSaved: Array<{
     id: number;
     userId: number;
     recipientId: number;
@@ -151,7 +84,54 @@ export class MatchingController {
     createdAt: string;
   }> = [];
 
-  constructor(private readonly resilientHttp: ResilientHttpService) {}
+  constructor(resilientHttp?: ResilientHttpService);
+  constructor(
+    matchingService?: MatchingService,
+    resilientHttp?: ResilientHttpService,
+    gigiAiService?: GigiAiService,
+  );
+  constructor(
+    @Optional()
+    @Inject(MatchingService)
+    serviceOrHttp?: MatchingService | ResilientHttpService,
+    @Optional()
+    @Inject(ResilientHttpService)
+    httpService?: ResilientHttpService,
+    @Optional()
+    @Inject(GigiAiService)
+    gigiAiService?: GigiAiService,
+  ) {
+    if (
+      serviceOrHttp &&
+      'request' in (serviceOrHttp as unknown as Record<string, unknown>)
+    ) {
+      this.resilientHttp = serviceOrHttp as unknown as ResilientHttpService;
+    } else if (serviceOrHttp) {
+      this.matchingService = serviceOrHttp as unknown as MatchingService;
+    }
+    if (httpService) {
+      this.resilientHttp = httpService;
+    }
+    if (gigiAiService) {
+      this.gigiAiService = gigiAiService;
+    }
+  }
+
+  @Post('ai/parse-intent')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'GiGi AI: Bóc tách tiêu chí tìm quà từ ngôn ngữ tự nhiên (Semantic Extractor & Guardrails)',
+  })
+  async parseAiIntent(@Body() dto: ParseAiIntentDto) {
+    if (this.gigiAiService) {
+      return this.gigiAiService.parseUserIntent(dto.message);
+    }
+    const fallbackService = new GigiAiService({
+      get: () => undefined,
+    } as any);
+    return fallbackService.parseUserIntent(dto.message);
+  }
 
   @Post('sessions')
   @HttpCode(HttpStatus.CREATED)
@@ -160,7 +140,7 @@ export class MatchingController {
       'M04: Tạo phiên gợi ý quà 2 tầng (Luồng nhiều bước Saga: SVC-3 -> SVC-5 -> SVC-1 -> SVC-2, có hoàn tác khi lỗi)',
   })
   async createMatchingSession(@Body() dto: CreateMatchingSessionDto) {
-    // 1. Kiểm tra quy tắc nghiệp vụ trả 4xx có ý nghĩa (Yêu cầu #3)
+    // 1. Kiểm tra quy tắc nghiệp vụ 4xx (Rule #3)
     if (
       dto.budgetMax < 50000 ||
       dto.budgetMin < 0 ||
@@ -175,6 +155,13 @@ export class MatchingController {
       });
     }
 
+    // Nếu có MatchingService (môi trường runtime kết nối matching_db)
+    if (this.matchingService) {
+      return this.matchingService.createSession(dto);
+    }
+
+    // Standalone fallback: Dùng khi chạy unit test mà không khởi tạo DB
+    const resilient = this.resilientHttp ?? new ResilientHttpService();
     const sessionId = `ms-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
     const session: MatchingSessionRecord = {
       id: sessionId,
@@ -188,7 +175,7 @@ export class MatchingController {
       recommendations: [],
       createdAt: new Date().toISOString(),
     };
-    this.sessions.push(session);
+    this.standaloneSessions.push(session);
 
     const userServiceUrl =
       process.env.USER_SERVICE_URL ?? 'http://localhost:3001';
@@ -197,18 +184,24 @@ export class MatchingController {
     const billingServiceUrl =
       process.env.BILLING_SERVICE_URL ?? 'http://localhost:3005';
 
-    // Bước 1 của Saga: Nếu dùng Coin Boost, gọi SVC-5 (Billing Service) trừ 10 Coin
     let walletDeducted = false;
     const idempotencyKey = `saga-match-${sessionId}`;
+    const internalHeaders: Record<string, string> = {
+      'x-internal-service-name': 'matching-service',
+      ...(process.env.INTERNAL_SERVICE_TOKEN
+        ? { 'x-internal-service-token': process.env.INTERNAL_SERVICE_TOKEN }
+        : {}),
+    };
 
     if (dto.useCoinBoost) {
-      const deductRes = await this.resilientHttp.request<{
+      const deductRes = await resilient.request<{
         ledgerId: number;
         balanceAfter: number;
       }>({
         serviceName: 'billing-service',
         url: `${billingServiceUrl}/api/v1/wallet/deduct`,
         method: 'POST',
+        headers: internalHeaders,
         body: {
           userId: dto.userId,
           amount: 10,
@@ -224,34 +217,108 @@ export class MatchingController {
     }
 
     try {
-      // Bước 2 của Saga: Gọi SVC-1 (User Service) lấy hồ sơ sở thích & lịch sử quà của người nhận
-      const recipientRes = await this.resilientHttp.request<{
-        id: number;
-        name: string;
-        interestSlugs: string[];
-        avoidSlugs: string[];
-        giftedProductIds: number[];
-      }>({
-        serviceName: 'user-service',
-        url: `${userServiceUrl}/api/v1/recipients/${dto.recipientId}`,
-        method: 'GET',
-        timeoutMs: 2000,
-        maxRetries: 2,
-      });
+      // Bước 2: Lấy thông tin người nhận
+      let recipient: RecipientProfileData;
+      let userServiceTelemetry: Record<string, unknown> | undefined;
 
-      const recipient = recipientRes.data;
+      const RELATIONSHIP_NAME_MAP: Record<string, string> = {
+        LOVER: 'Người yêu',
+        MOTHER: 'Mẹ',
+        FATHER: 'Bố',
+        PARENT: 'Bố mẹ',
+        FRIEND: 'Bạn bè',
+        COLLEAGUE: 'Đồng nghiệp',
+        BOSS: 'Sếp',
+        PARTNER: 'Đối tác',
+        CHILD: 'Bé yêu',
+        OTHER: 'Người nhận',
+      };
 
-      // Bước 3 của Saga: Gọi SVC-2 (Catalog Service) lấy ứng viên sản phẩm
-      const candidatesRes = await this.resilientHttp.request<{
-        items: Array<{
-          id: number;
-          name: string;
-          price: number;
-          customMeaningText: string;
-          tagSlugs: string[];
-          meaningSlugs: string[];
-          clickCount: number;
-        }>;
+      const DEFAULT_REL_INTERESTS: Record<string, string[]> = {
+        LOVER: ['my-pham', 'nen-thom', 'trang-suc', 'thoi-trang'],
+        MOTHER: ['cham-soc-suc-khoe', 'tra-thao-moc', 'khan-lua'],
+        FATHER: ['tra-thao-moc', 'cham-soc-suc-khoe', 'do-da'],
+        BOSS: ['do-cong-so', 'do-da', 'but-ky', 'tra-thao-moc'],
+        PARTNER: ['do-cong-so', 'tra-thao-moc', 'thu-cong'],
+        FRIEND: ['do-an-vat', 'do-gia-dung', 'thoi-trang'],
+        CHILD: ['me-va-be', 'do-an-vat'],
+      };
+
+      if (!dto.recipientId) {
+        recipient = {
+          id: 0,
+          name:
+            dto.recipientName ??
+            RELATIONSHIP_NAME_MAP[dto.relationship.toUpperCase()] ??
+            'Người nhận',
+          relationship: dto.relationship,
+          interestSlugs:
+            dto.interestSlugs && dto.interestSlugs.length > 0
+              ? dto.interestSlugs
+              : (DEFAULT_REL_INTERESTS[dto.relationship.toUpperCase()] ?? []),
+          avoidSlugs: [],
+        };
+        userServiceTelemetry = { status: 'AD_HOC_PROFILE' };
+      } else {
+        try {
+          const recipientRes = await resilient.request<RecipientProfileData>({
+            serviceName: 'user-service',
+            url: `${userServiceUrl}/api/v1/recipients/${dto.recipientId}`,
+            method: 'GET',
+            timeoutMs: 2000,
+            maxRetries: 2,
+          });
+          recipient = recipientRes.data;
+          userServiceTelemetry = recipientRes.telemetry;
+
+          const isSameRel =
+            recipient.relationship?.toUpperCase() ===
+            dto.relationship?.toUpperCase();
+
+          if (!isSameRel || dto.recipientName) {
+            recipient.name =
+              dto.recipientName ??
+              (isSameRel
+                ? recipient.name
+                : (RELATIONSHIP_NAME_MAP[dto.relationship.toUpperCase()] ??
+                  dto.relationship));
+            recipient.relationship = dto.relationship;
+            recipient.interestSlugs =
+              dto.interestSlugs && dto.interestSlugs.length > 0
+                ? dto.interestSlugs
+                : (DEFAULT_REL_INTERESTS[dto.relationship.toUpperCase()] ?? []);
+          } else if (dto.interestSlugs && dto.interestSlugs.length > 0) {
+            recipient.interestSlugs = Array.from(
+              new Set([
+                ...(recipient.interestSlugs ?? []),
+                ...dto.interestSlugs,
+              ]),
+            );
+          }
+        } catch (err: unknown) {
+          recipient = {
+            id: dto.recipientId,
+            name:
+              dto.recipientName ??
+              RELATIONSHIP_NAME_MAP[dto.relationship.toUpperCase()] ??
+              'Người nhận',
+            relationship: dto.relationship,
+            interestSlugs:
+              dto.interestSlugs && dto.interestSlugs.length > 0
+                ? dto.interestSlugs
+                : (DEFAULT_REL_INTERESTS[dto.relationship.toUpperCase()] ?? []),
+            avoidSlugs: [],
+          };
+          userServiceTelemetry = {
+            status: 'FALLBACK_SPARSE_PROFILE',
+            error: err instanceof Error ? err.message : String(err),
+          };
+        }
+      }
+
+      // Bước 3: Lấy danh sách sản phẩm ứng viên từ catalog
+      const candidatesRes = await resilient.request<{
+        items: CandidateProduct[];
       }>({
         serviceName: 'catalog-service',
         url: `${catalogServiceUrl}/api/v1/internal/products/candidates`,
@@ -267,90 +334,51 @@ export class MatchingController {
         maxRetries: 2,
       });
 
-      // Bước 4: Chấm điểm Rule-based Scoring 2 tầng + Fallback
-      const interestSet = new Set(recipient.interestSlugs ?? []);
-      const desiredMeanings = new Set(dto.meaningSlugs ?? []);
-      const giftedSet = new Set(recipient.giftedProductIds ?? []);
+      const candidateItems: CandidateProduct[] =
+        (candidatesRes.data as any)?.items ??
+        (candidatesRes.data as any)?.data?.items ??
+        [];
 
-      const scored: MatchingRecommendationItem[] = candidatesRes.data.items
-        .map((product) => {
-          let score = 5.0;
-          const reasons: string[] = [];
-
-          // Tầng 1: Khớp sở thích người nhận
-          const matchedInterests = product.tagSlugs.filter((t) =>
-            interestSet.has(t),
-          );
-          if (matchedInterests.length > 0) {
-            score += Math.min(3.0, matchedInterests.length * 1.5);
-            reasons.push(
-              `Khớp sở thích của ${recipient.name}: ${matchedInterests.join(', ')}`,
-            );
-          }
-
-          // Tầng 2: Khớp ý nghĩa món quà & ngân sách tối ưu
-          const matchedMeanings = product.meaningSlugs.filter((m) =>
-            desiredMeanings.has(m),
-          );
-          if (matchedMeanings.length > 0) {
-            score += 1.2;
-            reasons.push(
-              `Truyền tải đúng thông điệp: ${matchedMeanings.join(', ')}`,
-            );
-          }
-
-          if (
-            product.price >= dto.budgetMin &&
-            product.price <= dto.budgetMax
-          ) {
-            score += 0.8;
-            reasons.push(
-              `Nằm trong khoảng ngân sách mong muốn (${product.price.toLocaleString('vi-VN')}đ)`,
-            );
-          }
-
-          // Trừ điểm nếu đã từng tặng trong lịch sử
-          if (giftedSet.has(product.id)) {
-            score -= 2.5;
-            reasons.push('Lưu ý: Món quà này đã từng tặng trước đây');
-          }
-
-          if (reasons.length === 0) {
-            reasons.push(
-              'Sản phẩm được nhiều người lựa chọn cho dịp tặng tương tự',
-            );
-          }
-
-          return {
-            productId: product.id,
-            productName: product.name,
-            price: product.price,
-            matchScore: Number(Math.min(10, Math.max(1, score)).toFixed(1)),
-            tierMatched: matchedInterests.length > 0 ? 1 : 2,
-            matchReasons: reasons,
-            meaningStatement: product.customMeaningText,
-          };
-        })
-        .sort((a, b) => b.matchScore - a.matchScore);
+      // Bước 4: Chấm điểm bằng MatchingEngineService
+      const scored: ScoredRecommendation[] = this.engine.scoreAndRank(
+        candidateItems,
+        recipient,
+        {
+          occasionSlug: dto.occasionSlug,
+          relationship: dto.relationship,
+          meaningSlugs: dto.meaningSlugs,
+          budgetMin: dto.budgetMin,
+          budgetMax: dto.budgetMax,
+        },
+      );
 
       session.status = 'COMPLETED';
-      session.recommendations = scored;
+      session.recommendations = scored.map((s) => ({
+        productId: s.productId,
+        productName: s.productName,
+        price: s.price,
+        thumbnailUrl: s.thumbnailUrl,
+        affiliateUrl: s.affiliateUrl,
+        matchScore: s.matchScore,
+        tierMatched: s.tierMatched,
+        matchReasons: s.matchReasons,
+        meaningStatement: s.meaningStatement,
+      }));
       session.telemetry = {
-        userServiceTelemetry: recipientRes.telemetry,
+        userServiceTelemetry,
         catalogServiceTelemetry: candidatesRes.telemetry,
       };
 
       return session;
     } catch (error: unknown) {
-      // XỬ LÝ LỖI GIỮA CHỪNG (SAGA COMPENSATION — YÊU CẦU #6):
-      // Hoàn tác theo thứ tự ngược: gọi SVC-5 hoàn trả lại 10 Coin đã trừ
       let compensationStatus = 'NOT_REQUIRED';
       if (walletDeducted) {
         try {
-          await this.resilientHttp.request({
+          await resilient.request({
             serviceName: 'billing-service',
             url: `${billingServiceUrl}/api/v1/wallet/refund`,
             method: 'POST',
+            headers: internalHeaders,
             body: {
               userId: dto.userId,
               amount: 10,
@@ -385,19 +413,46 @@ export class MatchingController {
     }
   }
 
+  listSessions(userIdParam: string): MatchingSessionRecord[];
+  listSessions(
+    userIdParam?: string,
+    queryDto?: QueryMatchingSessionsDto,
+  ): Promise<unknown> | MatchingSessionRecord[];
   @Get('sessions')
   @ApiOperation({
     summary: 'M04: Xem lịch sử các phiên gợi ý quà của người dùng',
   })
-  listSessions(@Query('userId') userId?: string) {
-    if (!userId) return this.sessions;
-    return this.sessions.filter((s) => s.userId === Number(userId));
+  listSessions(
+    @Query('userId') userIdParam?: string,
+    @Query() queryDto?: QueryMatchingSessionsDto,
+  ): Promise<unknown> | MatchingSessionRecord[] {
+    if (this.matchingService) {
+      const q: QueryMatchingSessionsDto = queryDto ? { ...queryDto } : {};
+      if (userIdParam && !q.userId) {
+        q.userId = Number(userIdParam);
+      }
+      return this.matchingService.listSessions(q);
+    }
+
+    const uid =
+      userIdParam ??
+      (queryDto && typeof queryDto === 'object' && queryDto.userId
+        ? String(queryDto.userId)
+        : typeof queryDto === 'string'
+          ? queryDto
+          : undefined);
+
+    if (!uid) return this.standaloneSessions;
+    return this.standaloneSessions.filter((s) => s.userId === Number(uid));
   }
 
   @Get('sessions/:id')
   @ApiOperation({ summary: 'M04: Xem chi tiết kết quả 1 phiên gợi ý quà' })
   getSession(@Param('id') id: string) {
-    const found = this.sessions.find((s) => s.id === id);
+    if (this.matchingService) {
+      return this.matchingService.getSession(id);
+    }
+    const found = this.standaloneSessions.find((s) => s.id === id);
     if (!found) {
       throw new NotFoundException({
         errorCode: 'MATCHING_SESSION_NOT_FOUND',
@@ -407,49 +462,87 @@ export class MatchingController {
     return found;
   }
 
+  @Get('sessions/:id/recommendations')
+  @ApiOperation({
+    summary: 'M04: Lọc và sắp xếp lại kết quả gợi ý theo giá và mức độ phù hợp',
+  })
+  filterRecommendations(
+    @Param('id') id: string,
+    @Query() filterDto: FilterRecommendationsDto,
+  ) {
+    if (this.matchingService) {
+      return this.matchingService.filterRecommendations(id, filterDto);
+    }
+
+    const session = this.standaloneSessions.find((s) => s.id === id);
+    if (!session) {
+      throw new NotFoundException({
+        errorCode: 'MATCHING_SESSION_NOT_FOUND',
+        message: `Không tìm thấy phiên gợi ý '${id}'`,
+      });
+    }
+
+    let recs = [...session.recommendations];
+    if (filterDto?.minPrice !== undefined) {
+      recs = recs.filter((r) => r.price >= filterDto.minPrice!);
+    }
+    if (filterDto?.maxPrice !== undefined) {
+      recs = recs.filter((r) => r.price <= filterDto.maxPrice!);
+    }
+    if (filterDto?.tier !== undefined) {
+      recs = recs.filter((r) => r.tierMatched === filterDto.tier);
+    }
+
+    if (filterDto?.sortBy === RecommendationSortBy.PRICE_ASC) {
+      recs.sort((a, b) => a.price - b.price);
+    } else if (filterDto?.sortBy === RecommendationSortBy.PRICE_DESC) {
+      recs.sort((a, b) => b.price - a.price);
+    } else {
+      recs.sort((a, b) => b.matchScore - a.matchScore);
+    }
+    return recs;
+  }
+
   @Post('saved-products')
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
     summary: 'M04/M02: Lưu món quà được gợi ý vào hồ sơ người nhận',
   })
-  saveRecommendation(
-    @Body()
-    body: {
-      userId: number;
-      recipientId: number;
-      sessionId?: string;
-      productId: number;
-      productName: string;
-      price: number;
-      matchScore: number;
-    },
-  ) {
+  saveRecommendation(@Body() body: SaveRecommendationDto) {
+    if (this.matchingService) {
+      return this.matchingService.saveRecommendation(body);
+    }
+
     const record = {
-      id: this.savedRecommendations.length + 1,
+      id: this.standaloneSaved.length + 1,
       userId: body.userId,
       recipientId: body.recipientId,
       sessionId: body.sessionId,
       productId: body.productId,
       productName: body.productName,
       price: body.price,
-      matchScore: body.matchScore,
+      matchScore: body.matchScore ?? 0,
       createdAt: new Date().toISOString(),
     };
-    this.savedRecommendations.push(record);
+    this.standaloneSaved.push(record);
     return record;
   }
 
   @Delete('sessions/:id')
   @ApiOperation({ summary: 'M04: Xóa phiên gợi ý quà' })
   deleteSession(@Param('id') id: string) {
-    const idx = this.sessions.findIndex((s) => s.id === id);
+    if (this.matchingService) {
+      return this.matchingService.deleteSession(id);
+    }
+
+    const idx = this.standaloneSessions.findIndex((s) => s.id === id);
     if (idx === -1) {
       throw new NotFoundException({
         errorCode: 'MATCHING_SESSION_NOT_FOUND',
         message: `Không tìm thấy phiên gợi ý '${id}'`,
       });
     }
-    const [removed] = this.sessions.splice(idx, 1);
+    const [removed] = this.standaloneSessions.splice(idx, 1);
     return { deleted: true, id: removed.id };
   }
 }

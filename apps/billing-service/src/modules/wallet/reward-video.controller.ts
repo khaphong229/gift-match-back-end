@@ -1,3 +1,4 @@
+import { createReadStream } from 'node:fs';
 import {
   Body,
   Controller,
@@ -9,6 +10,7 @@ import {
   Post,
   Query,
   Req,
+  Res,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
@@ -19,7 +21,7 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import { UserAuth } from '../../common/decorators/auth.decorators';
 import { EffectiveUserId } from '../../common/decorators/principal.decorator';
 import { authError, readHeader } from '../../common/guards/guard.util';
@@ -68,6 +70,61 @@ export class RewardVideoController {
   ): Promise<VideoFeedResponseDto> {
     const optionalUserId = this.resolveOptionalAuthenticatedUserId(req);
     return this.walletService.getVideoFeed(query, optionalUserId);
+  }
+
+  @Get('media/:assetName')
+  @ApiParam({
+    name: 'assetName',
+    description:
+      'Tên tệp video hoặc ảnh bìa local fallback (rv_vid_* hoặc rv_thumb_*)',
+  })
+  @ApiOperation({
+    summary:
+      'M10: Phát trực tuyến tệp video / ảnh bìa local fallback (hỗ trợ HTTP Range 206 Partial Content)',
+  })
+  @ApiResponse({ status: 200, description: 'Luồng dữ liệu media đầy đủ' })
+  @ApiResponse({ status: 206, description: 'Luồng dữ liệu media theo Range' })
+  @ApiResponse({ status: 400, description: 'INVALID_MEDIA_ASSET_NAME' })
+  @ApiResponse({ status: 404, description: 'MEDIA_ASSET_NOT_FOUND' })
+  async streamLocalMediaAsset(
+    @Param('assetName') assetName: string,
+    @Req() req: Request,
+    @Res() res: Response,
+  ): Promise<void> {
+    const asset = await this.walletService.resolveLocalRewardMedia(assetName);
+    const total = asset.sizeBytes;
+    const rangeHeader =
+      typeof req.headers.range === 'string' ? req.headers.range.trim() : '';
+
+    res.setHeader('Content-Type', asset.contentType);
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+
+    if (rangeHeader.startsWith('bytes=') && total > 0) {
+      const [rawStart, rawEnd] = rangeHeader.slice('bytes='.length).split('-');
+      const parsedStart = rawStart ? Number.parseInt(rawStart, 10) : 0;
+      const parsedEnd = rawEnd ? Number.parseInt(rawEnd, 10) : total - 1;
+      const start =
+        Number.isFinite(parsedStart) && parsedStart >= 0 ? parsedStart : 0;
+      const end =
+        Number.isFinite(parsedEnd) && parsedEnd >= start
+          ? Math.min(parsedEnd, total - 1)
+          : total - 1;
+
+      if (start < total) {
+        const chunkSize = end - start + 1;
+        res.status(HttpStatus.PARTIAL_CONTENT);
+        res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+        res.setHeader('Content-Length', String(chunkSize));
+        createReadStream(asset.filePath, { start, end }).pipe(res);
+        return;
+      }
+    }
+
+    res.status(HttpStatus.OK);
+    res.setHeader('Content-Length', String(total));
+    createReadStream(asset.filePath).pipe(res);
   }
 
   @Post(':videoId/view-sessions')

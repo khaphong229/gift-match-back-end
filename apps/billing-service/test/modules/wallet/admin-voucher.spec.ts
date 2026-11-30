@@ -721,4 +721,235 @@ describe('AdminVoucherController (Prompt 31: Voucher Admin Inventory, Code Impor
     expect(listBody.items[0].availableQuantity).toBe(2);
     expect(listBody.items[0].auditTrail).toHaveLength(3);
   });
+
+  it('should support SINGLE_CODE vouchers without pool import and auto-generate codes on MULTI_CODE import', async () => {
+    const httpServer = ctx.app.getHttpServer() as Parameters<typeof request>[0];
+
+    // 1. SINGLE_CODE thiếu singleCode -> 400 VOUCHER_SINGLE_CODE_REQUIRED
+    const missingCodeRes = await request(httpServer)
+      .post('/api/v1/admin/vouchers')
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        codePrefix: 'GMV',
+        title: 'Ưu Đãi Một Mã Thiếu Code',
+        codeMode: 'SINGLE_CODE',
+        costCoin: 100,
+        quantity: 50,
+        validFrom: '2026-04-01T00:00:00.000Z',
+        validUntil: '2026-12-31T23:59:59.000Z',
+      });
+    expect(missingCodeRes.status).toBe(400);
+    expect((missingCodeRes.body as ErrorEnvelope).errorCode).toBe(
+      'VOUCHER_SINGLE_CODE_REQUIRED',
+    );
+
+    // 2. Tạo ưu đãi SINGLE_CODE hợp lệ -> availableQuantity ngay lập tức bằng quantity (50), không cần nhập kho
+    const singleCreateRes = await request(httpServer)
+      .post('/api/v1/admin/vouchers')
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        codePrefix: 'GMV',
+        title: 'Ưu Đãi Chào Mừng 1 Mã Chung',
+        codeMode: 'SINGLE_CODE',
+        singleCode: 'gmv-chaomung-2026',
+        costCoin: 200,
+        quantity: 50,
+        maxPerUser: 1,
+        validFrom: '2026-04-01T00:00:00.000Z',
+        validUntil: '2026-12-31T23:59:59.000Z',
+        conditions: { minOrderVnd: 100000 },
+        status: 'ACTIVE',
+      });
+    expect(singleCreateRes.status).toBe(200);
+    const singleCreated = singleCreateRes.body as AdminVoucherItemResponse & {
+      codeMode: string;
+      singleCodeMasked: string | null;
+    };
+    expect(singleCreated.codeMode).toBe('SINGLE_CODE');
+    expect(singleCreated.singleCodeMasked).toBe('********2026');
+    expect(singleCreated.availableQuantity).toBe(50);
+    expect(singleCreated.totalQuantity).toBe(50);
+    expect(singleCreated.conditions).toEqual({ minOrderVnd: 100000 });
+    expect(JSON.stringify(singleCreated)).not.toContain('GMV-CHAOMUNG-2026');
+
+    // 3. Chi tiết SINGLE_CODE & danh sách Admin trả về singleCode đã giải mã để hiển thị và sao chép
+    const detailRes = await request(httpServer)
+      .get(`/api/v1/admin/vouchers/${singleCreated.id}`)
+      .set('Authorization', bearer(ADMIN_1));
+    expect(detailRes.status).toBe(200);
+    const detailBody = detailRes.body as {
+      singleCode: string | null;
+      codeStockStats: {
+        availablePoolCodes: number;
+        totalPoolCodes: number;
+        remainingQuota: number;
+      };
+    };
+    expect(detailBody.singleCode).toBe('GMV-CHAOMUNG-2026');
+    expect(detailBody.codeStockStats).toMatchObject({
+      availablePoolCodes: 50,
+      totalPoolCodes: 50,
+      remainingQuota: 50,
+    });
+
+    const singleListRes = await request(httpServer)
+      .get('/api/v1/admin/vouchers')
+      .set('Authorization', bearer(ADMIN_1));
+    expect(singleListRes.status).toBe(200);
+    const listedSingle = (
+      singleListRes.body as {
+        items: Array<{ id: string; singleCode?: string | null }>;
+      }
+    ).items.find((item) => item.id === singleCreated.id);
+    expect(listedSingle?.singleCode).toBe('GMV-CHAOMUNG-2026');
+
+    // 4. Chặn gọi nhập kho mã rời trên voucher SINGLE_CODE -> 422 VOUCHER_SINGLE_CODE_IMPORT_NOT_ALLOWED
+    const importOnSingleRes = await request(httpServer)
+      .post(`/api/v1/admin/vouchers/${singleCreated.id}/codes/import`)
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        codes: ['GMV-EXTRA-8899'],
+      });
+    expect(importOnSingleRes.status).toBe(422);
+    expect((importOnSingleRes.body as ErrorEnvelope).errorCode).toBe(
+      'VOUCHER_SINGLE_CODE_IMPORT_NOT_ALLOWED',
+    );
+
+    // 5. Cập nhật tăng hạn ngạch quantity trên SINGLE_CODE -> tự động cập nhật availableQuantity
+    const updateSingleRes = await request(httpServer)
+      .patch(`/api/v1/admin/vouchers/${singleCreated.id}`)
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        quantity: 80,
+        expectedVersion: 1,
+      });
+    expect(updateSingleRes.status).toBe(200);
+    expect(
+      (updateSingleRes.body as AdminVoucherItemResponse).availableQuantity,
+    ).toBe(80);
+
+    // 6. Voucher MULTI_CODE hỗ trợ autoGenerateCount theo quy tắc <CODE_PREFIX>-XXXX-XXXX khi nhập kho
+    const multiCreateRes = await request(httpServer)
+      .post('/api/v1/admin/vouchers')
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        codePrefix: 'GMAUTO',
+        title: 'Ưu Đãi Nhiều Mã Sinh Tự Động',
+        codeMode: 'MULTI_CODE',
+        sourceType: 'INTERNAL',
+        costCoin: 150,
+        quantity: 20,
+        validFrom: '2026-04-01T00:00:00.000Z',
+        validUntil: '2026-12-31T23:59:59.000Z',
+        status: 'ACTIVE',
+      });
+    expect(multiCreateRes.status).toBe(200);
+    const multiCreated = multiCreateRes.body as AdminVoucherItemResponse & {
+      codeMode: string;
+    };
+    expect(multiCreated.codeMode).toBe('MULTI_CODE');
+    expect(multiCreated.availableQuantity).toBe(0);
+
+    const autoImportRes = await request(httpServer)
+      .post(`/api/v1/admin/vouchers/${multiCreated.id}/codes/import`)
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        autoGenerateCount: 15,
+        sourceBatchRef: 'AUTO-GEN-BATCH-01',
+        reason: 'Sinh tự động 15 mã theo quy tắc tiền tố GMAUTO',
+      });
+    expect(autoImportRes.status).toBe(200);
+    const autoImportBody = autoImportRes.body as AdminVoucherCodeImportResponse;
+    expect(autoImportBody.importedCount).toBe(15);
+    expect(autoImportBody.availableQuantity).toBe(15);
+    expect(autoImportBody.totalQuantity).toBe(20);
+    expect(autoImportBody.maskedPreviewCodes).toHaveLength(10);
+
+    // 7. Khi Admin Portal FE gửi đồng thời cả mảng codes (100 mã đã sinh trên UI), csvContent trùng gương và autoGenerateCount=100
+    // -> không báo lỗi giả DUPLICATE_VOUCHER_CODE_IN_PAYLOAD và chỉ nhập đúng 100 mã
+    const gmvCreateRes = await request(httpServer)
+      .post('/api/v1/admin/vouchers')
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        codePrefix: 'GMV',
+        title: 'Chào mừng',
+        codeMode: 'MULTI_CODE',
+        sourceType: 'INTERNAL',
+        costCoin: 100,
+        quantity: 100,
+        validFrom: '2026-04-01T00:00:00.000Z',
+        validUntil: '2026-12-31T23:59:59.000Z',
+        status: 'ACTIVE',
+      });
+    expect(gmvCreateRes.status).toBe(200);
+    const gmvId = (gmvCreateRes.body as AdminVoucherItemResponse).id;
+
+    const mirrored100Codes = Array.from(
+      { length: 100 },
+      (_, idx) =>
+        `GMV-${String(idx + 1).padStart(4, '0')}-XL${String((idx % 89) + 10)}`,
+    );
+    const mirroredImportRes = await request(httpServer)
+      .post(`/api/v1/admin/vouchers/${gmvId}/codes/import`)
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        codes: mirrored100Codes,
+        csvContent: mirrored100Codes.join('\n'),
+        autoGenerateCount: 100,
+      });
+    expect(mirroredImportRes.status).toBe(200);
+    const mirroredBody =
+      mirroredImportRes.body as AdminVoucherCodeImportResponse;
+    expect(mirroredBody.importedCount).toBe(100);
+    expect(mirroredBody.availableQuantity).toBe(100);
+    expect(mirroredBody.totalQuantity).toBe(100);
+  });
+
+  it('should accept null description, partnerName, and partnerLicenseRef on PATCH /admin/vouchers/:id without throwing 500', async () => {
+    const httpServer = ctx.app.getHttpServer() as Parameters<typeof request>[0];
+
+    const createdRes = await request(httpServer)
+      .post('/api/v1/admin/vouchers')
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        codePrefix: 'GMNULL',
+        title: 'Voucher Nội Bộ Có Mô Tả',
+        description: 'Mô tả ban đầu',
+        sourceType: 'INTERNAL',
+        codeMode: 'SINGLE_CODE',
+        singleCode: 'GMNULL-2026',
+        costCoin: 100,
+        quantity: 20,
+        maxPerUser: 1,
+        validFrom: '2026-04-01T00:00:00.000Z',
+        validUntil: '2026-12-31T23:59:59.000Z',
+        status: 'ACTIVE',
+      });
+    expect(createdRes.status).toBe(200);
+    const created = createdRes.body as AdminVoucherItemResponse;
+
+    const patchNullRes = await request(httpServer)
+      .patch(`/api/v1/admin/vouchers/${created.id}`)
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        expectedVersion: created.version,
+        title: 'Voucher Nội Bộ Đã Xóa Mô Tả',
+        description: null,
+        partnerName: null,
+        partnerLicenseRef: null,
+        quantity: 30,
+        status: 'ACTIVE',
+      });
+    expect(patchNullRes.status).toBe(200);
+    const patched = patchNullRes.body as AdminVoucherItemResponse & {
+      description: string | null;
+      partnerName: string | null;
+      partnerLicenseRef: string | null;
+    };
+    expect(patched.title).toBe('Voucher Nội Bộ Đã Xóa Mô Tả');
+    expect(patched.description).toBeNull();
+    expect(patched.partnerName).toBeNull();
+    expect(patched.partnerLicenseRef).toBeNull();
+    expect(patched.totalQuantity).toBe(30);
+  });
 });

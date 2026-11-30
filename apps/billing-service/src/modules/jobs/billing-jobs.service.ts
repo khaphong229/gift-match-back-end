@@ -88,10 +88,21 @@ export class BillingJobsService implements OnModuleInit, OnApplicationShutdown {
         ),
       },
       {
-        jobName: 'RENEWAL',
+        jobName: 'SUBSCRIPTION_RENEWAL_REMINDER',
+        intervalMs: Math.max(
+          60_000,
+          Number(
+            process.env.BILLING_RENEWAL_REMINDER_POLL_INTERVAL_MS ?? 3_600_000,
+          ),
+        ),
+      },
+      {
+        jobName: 'SUBSCRIPTION_EXPIRY_DOWNGRADE',
         intervalMs: Math.max(
           30_000,
-          Number(process.env.BILLING_RENEWAL_POLL_INTERVAL_MS ?? 300_000),
+          Number(
+            process.env.BILLING_EXPIRY_DOWNGRADE_POLL_INTERVAL_MS ?? 300_000,
+          ),
         ),
       },
       {
@@ -389,20 +400,52 @@ export class BillingJobsService implements OnModuleInit, OnApplicationShutdown {
     fenceToken: number;
   }): Promise<Record<string, unknown>> {
     switch (params.jobName) {
-      case 'RENEWAL': {
-        const res = await this.subscriptionService.runAutoRenewCycle({
-          workerId: params.workerId,
-          nowIso: params.effectiveNow.toISOString(),
-          limit: params.limit,
-        });
+      case 'SUBSCRIPTION_RENEWAL_REMINDER': {
+        const res =
+          await this.subscriptionService.runSubscriptionRenewalReminderCycle({
+            nowIso: params.effectiveNow.toISOString(),
+            limit: params.limit,
+          });
         return {
+          executedAt: res.executedAt,
+          reminderDaysBefore: res.reminderDaysBefore,
           scannedCount: res.scannedCount,
-          renewedCount: res.renewedCount,
-          reconciledSuccessCount: res.reconciledSuccessCount,
-          uncertainCount: res.uncertainCount,
-          failedRetryableCount: res.failedRetryableCount,
-          failedTerminalCount: res.failedTerminalCount,
+          sentCount: res.sentCount,
           skippedCount: res.skippedCount,
+          failedCount: res.failedCount,
+        };
+      }
+
+      case 'SUBSCRIPTION_EXPIRY_DOWNGRADE': {
+        const res =
+          await this.subscriptionService.runSubscriptionExpiryDowngradeCycle({
+            nowIso: params.effectiveNow.toISOString(),
+            limit: params.limit,
+          });
+        return {
+          executedAt: res.executedAt,
+          scannedCount: res.scannedCount,
+          downgradedCount: res.downgradedCount,
+          pendingSyncCount: res.pendingSyncCount,
+          skippedCount: res.skippedCount,
+          failedCount: res.failedCount,
+        };
+      }
+
+      case 'SUBSCRIPTION_LIFECYCLE': {
+        const res =
+          await this.subscriptionService.runSubscriptionLifecycleCycle({
+            nowIso: params.effectiveNow.toISOString(),
+            limit: params.limit,
+          });
+        return {
+          executedAt: res.executedAt,
+          remindersSentCount: res.reminders.sentCount,
+          remindersSkippedCount: res.reminders.skippedCount,
+          remindersFailedCount: res.reminders.failedCount,
+          expiredDowngradedCount: res.expirations.downgradedCount,
+          expiredPendingSyncCount: res.expirations.pendingSyncCount,
+          expiredFailedCount: res.expirations.failedCount,
         };
       }
 
@@ -437,7 +480,7 @@ export class BillingJobsService implements OnModuleInit, OnApplicationShutdown {
       }
 
       case 'PAYOUT_RECONCILIATION': {
-        const res = await this.walletService.reconcilePendingTingeePayouts({
+        const res = await this.walletService.reconcilePendingPayosPayouts({
           workerId: params.workerId,
           batchSize: params.limit,
           leaseDurationSeconds: params.leaseDurationSeconds,
@@ -447,7 +490,7 @@ export class BillingJobsService implements OnModuleInit, OnApplicationShutdown {
           configured: res.configured,
           inquiredCount: res.inquiredCount,
           settledPaidCount: res.settledPaidCount,
-          revertedApprovedCount: res.revertedApprovedCount,
+          failedRefundedCount: res.failedRefundedCount,
           stillProcessingCount: res.stillProcessingCount,
           dispatchedApprovedCount: res.dispatchedApprovedCount,
           errorCount: res.errorCount,
@@ -463,11 +506,6 @@ export class BillingJobsService implements OnModuleInit, OnApplicationShutdown {
           allowExpirePastDeadline: true,
           sourceJob: 'STUCK_PENDING_JOB',
         });
-
-        const expiredMandates = await this.jobsRepo.expireStuckPendingMandates(
-          this.dataSource.manager,
-          params.effectiveNow,
-        );
 
         const uncertainCutoff = new Date(
           params.effectiveNow.getTime() - 30 * 60 * 1000,
@@ -487,15 +525,13 @@ export class BillingJobsService implements OnModuleInit, OnApplicationShutdown {
             {
               count: uncertainWithdrawals.length,
               withdrawalIds: uncertainWithdrawals.map((w) => w.id),
-              note: 'PROCESSING_PAYOUT withdrawals are NEVER auto-unlocked; manual bank reconciliation required.',
+              note: 'PROCESSING_PAYOUT withdrawals are NEVER auto-unlocked until payOS confirms FAILED/CANCELLED.',
             },
           );
         }
 
         return {
           ...paymentSweep,
-          expiredMandatesCount: expiredMandates.length,
-          expiredMandateIds: expiredMandates.map((m) => m.id),
           uncertainProcessingPayoutAlertsCount: uncertainWithdrawals.length,
           uncertainProcessingPayoutIds: uncertainWithdrawals.map((w) => w.id),
         };

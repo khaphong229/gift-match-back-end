@@ -17,6 +17,7 @@ services:
     volumes:
       - giftmatch-postgres-data:/var/lib/postgresql/data
       - ./docker/postgres/init-multi-db.sql:/docker-entrypoint-initdb.d/init-multi-db.sql:ro
+      - ./docker/postgres/seed-catalog-450.sql:/docker-entrypoint-initdb.d/seed-catalog-450.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${DATABASE_USERNAME:-postgres}"]
       interval: 5s
@@ -81,7 +82,18 @@ services:
       DATABASE_NAME: user_db
       CATALOG_SERVICE_URL: http://catalog-service:3002
       BILLING_SERVICE_URL: http://billing-service:3005
+      BILLING_INTERNAL_SERVICE_TOKEN: ${BILLING_INTERNAL_SERVICE_TOKEN:-giftmatch-local-user-service-internal-token-32chars}
       RABBITMQ_URL: amqp://rabbitmq:5672
+      FRONTEND_DOMAIN: ${FRONTEND_DOMAIN:-http://localhost:3000}
+      MAIL_HOST: ${MAIL_HOST:-maildev}
+      MAIL_PORT: ${MAIL_PORT:-1025}
+      MAIL_USER: ${MAIL_USER:-}
+      MAIL_PASSWORD: ${MAIL_PASSWORD:-}
+      MAIL_IGNORE_TLS: ${MAIL_IGNORE_TLS:-true}
+      MAIL_SECURE: ${MAIL_SECURE:-false}
+      MAIL_REQUIRE_TLS: ${MAIL_REQUIRE_TLS:-false}
+      MAIL_DEFAULT_EMAIL: ${MAIL_DEFAULT_EMAIL:-noreply@giftmatch.vn}
+      MAIL_DEFAULT_NAME: ${MAIL_DEFAULT_NAME:-GiftMatch}
     depends_on:
       postgres:
         condition: service_healthy
@@ -129,6 +141,8 @@ services:
       BILLING_SERVICE_URL: http://billing-service:3005
       HTTP_TIMEOUT_MS: 2000
       HTTP_MAX_RETRIES: 2
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3-flash-preview}
     depends_on:
       - user-service
       - catalog-service
@@ -173,10 +187,39 @@ services:
       SERVICE_ENTRY: billing-service
       BILLING_SERVICE_PORT: 3005
       BILLING_DATABASE_NAME: billing_db
+      BILLING_DATABASE_MIGRATIONS_RUN: ${BILLING_DATABASE_MIGRATIONS_RUN:-true}
       DATABASE_HOST: postgres
       DATABASE_PORT: 5432
       USER_SERVICE_URL: http://user-service:3001
+      FRONTEND_DOMAIN: ${FRONTEND_DOMAIN:-http://localhost:3000}
+      BILLING_INTERNAL_SERVICE_TOKENS: ${BILLING_INTERNAL_SERVICE_TOKENS:-user-service:giftmatch-local-user-service-internal-token-32chars}
       RABBITMQ_URL: amqp://rabbitmq:5672
+      BILLING_RENEWAL_REMINDER_DAYS_BEFORE: ${BILLING_RENEWAL_REMINDER_DAYS_BEFORE:-3}
+      BILLING_SUBSCRIPTION_VAT_RATE: ${BILLING_SUBSCRIPTION_VAT_RATE:-0.1}
+      BILLING_RENEWAL_REMINDER_POLL_INTERVAL_MS: ${BILLING_RENEWAL_REMINDER_POLL_INTERVAL_MS:-3600000}
+      BILLING_EXPIRY_DOWNGRADE_POLL_INTERVAL_MS: ${BILLING_EXPIRY_DOWNGRADE_POLL_INTERVAL_MS:-300000}
+      PAYOS_BASE_URL: ${PAYOS_BASE_URL:-https://api-merchant.payos.vn}
+      PAYOS_CLIENT_ID: ${PAYOS_CLIENT_ID:-}
+      PAYOS_API_KEY: ${PAYOS_API_KEY:-}
+      PAYOS_CHECKSUM_KEY: ${PAYOS_CHECKSUM_KEY:-}
+      PAYOS_TRANSFER_CONTENT_PREFIX: ${PAYOS_TRANSFER_CONTENT_PREFIX:-GM}
+      PAYOS_RETURN_URL: ${PAYOS_RETURN_URL:-http://localhost:3000/thanh-toan/ket-qua}
+      PAYOS_CANCEL_URL: ${PAYOS_CANCEL_URL:-http://localhost:3000/thanh-toan}
+      PAYOS_PAYOUT_ENABLED: ${PAYOS_PAYOUT_ENABLED:-false}
+      PAYOS_PAYOUT_AUTO_ON_APPROVE: ${PAYOS_PAYOUT_AUTO_ON_APPROVE:-true}
+      PAYOS_PAYOUT_CLIENT_ID: ${PAYOS_PAYOUT_CLIENT_ID:-}
+      PAYOS_PAYOUT_API_KEY: ${PAYOS_PAYOUT_API_KEY:-}
+      PAYOS_PAYOUT_CHECKSUM_KEY: ${PAYOS_PAYOUT_CHECKSUM_KEY:-}
+      PAYOS_PAYOUT_CATEGORY: ${PAYOS_PAYOUT_CATEGORY:-withdrawal}
+      VIETQR_CLIENT_ID: ${VIETQR_CLIENT_ID:-}
+      VIETQR_API_KEY: ${VIETQR_API_KEY:-}
+      VIETQR_LOOKUP_TIMEOUT_MS: ${VIETQR_LOOKUP_TIMEOUT_MS:-10000}
+      CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-}
+      CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY:-}
+      CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET:-}
+      CLOUDINARY_REWARD_VIDEO_FOLDER: ${CLOUDINARY_REWARD_VIDEO_FOLDER:-giftmatch/reward-videos}
+      CLOUDINARY_MAX_VIDEO_BYTES: ${CLOUDINARY_MAX_VIDEO_BYTES:-104857600}
+      CLOUDINARY_TIMEOUT_MS: ${CLOUDINARY_TIMEOUT_MS:-60000}
     depends_on:
       postgres:
         condition: service_healthy

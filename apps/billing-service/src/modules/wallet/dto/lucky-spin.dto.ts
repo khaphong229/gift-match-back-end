@@ -67,6 +67,13 @@ export class LuckySpinPublicSlotDto {
       'Trọng số xác suất của ô quay (chỉ trả về khi chính sách công khai trọng số được bật)',
   })
   probabilityWeight?: number;
+
+  @ApiPropertyOptional({
+    example: 45,
+    description:
+      'Tỉ lệ rơi chuẩn hóa (%) của ô quay trên tổng trọng số các ô đang bật (chỉ trả về khi công khai trọng số)',
+  })
+  normalizedProbabilityPct?: number;
 }
 
 export class LuckySpinConfigResponseDto {

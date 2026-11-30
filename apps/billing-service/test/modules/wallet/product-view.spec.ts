@@ -72,10 +72,10 @@ describe('WalletController — Product View Start & Complete Reward', () => {
       userId: 1,
       productId: 101,
       minDurationSeconds: 30,
-      rewardCoin: 5,
-      dailyRewardCap: 3,
+      rewardCoin: 10,
+      dailyRewardCap: 5,
       rewardedTodayCount: 0,
-      remainingDailyRewards: 3,
+      remainingDailyRewards: 5,
       alreadyRewardedForProductToday: false,
       isProvisionalPolicy: true,
     });
@@ -164,158 +164,171 @@ describe('WalletController — Product View Start & Complete Reward', () => {
       .expect(403);
   });
 
-  it('should enforce daily quota and replay', async () => {
-    // 1. Sản phẩm #101: hoàn thành hợp lệ sau 35s + kiểm tra Replay idempotent
-    const start101 = await request(ctx.app.getHttpServer())
+  it('should enforce 5 progressive daily turns (+10 coins and +10s per turn), allow same product across turns, and support replay', async () => {
+    // Lượt 1/5 (30s -> +10 xu, số dư 120 -> 130) + kiểm tra Replay idempotent
+    const startTurn1 = await request(ctx.app.getHttpServer())
       .post('/api/v1/wallet/product-views/start')
       .set('Authorization', bearer(USER_1))
       .send({ userId: 1, productId: 101 })
       .expect(200);
-    const session101 = String(start101.body.sessionId);
+    expect(startTurn1.body).toMatchObject({
+      minDurationSeconds: 30,
+      rewardCoin: 10,
+      dailyRewardCap: 5,
+      rewardedTodayCount: 0,
+      remainingDailyRewards: 5,
+    });
+    const sessionTurn1 = String(startTurn1.body.sessionId);
 
     await ctx.dataSource.manager.query(
       'UPDATE product_view_session SET started_at = $1 WHERE id = $2',
-      [new Date(Date.now() - 35 * 1000), session101],
+      [new Date(Date.now() - 35 * 1000), sessionTurn1],
     );
 
-    const complete101 = await request(ctx.app.getHttpServer())
-      .post(`/api/v1/wallet/product-views/${session101}/complete`)
+    const completeTurn1 = await request(ctx.app.getHttpServer())
+      .post(`/api/v1/wallet/product-views/${sessionTurn1}/complete`)
       .set('Authorization', bearer(USER_1))
       .send({ userId: 1 })
       .expect(200);
 
-    expect(complete101.body).toMatchObject({
-      sessionId: session101,
+    expect(completeTurn1.body).toMatchObject({
+      sessionId: sessionTurn1,
       userId: 1,
       productId: 101,
-      rewardCoin: 5,
-      balanceAfter: 125,
+      rewardCoin: 10,
+      balanceAfter: 130,
       rewardedTodayCount: 1,
-      remainingDailyRewards: 2,
+      remainingDailyRewards: 4,
       idempotentReplay: false,
     });
-    expect(typeof complete101.body.ledgerId).toBe('number');
+    expect(typeof completeTurn1.body.ledgerId).toBe('number');
 
-    // Gọi lại complete trên cùng session101 -> Replay trả đúng ledgerId, balanceAfter=125, không cộng trùng
-    const replay101 = await request(ctx.app.getHttpServer())
-      .post(`/api/v1/wallet/product-views/${session101}/complete`)
-      .set('Authorization', bearer(USER_1))
-      .send({ userId: 1 })
-      .expect(200);
-
-    expect(replay101.body).toMatchObject({
-      sessionId: session101,
-      userId: 1,
-      productId: 101,
-      rewardCoin: 5,
-      ledgerId: complete101.body.ledgerId,
-      balanceAfter: 125,
-      rewardedTodayCount: 1,
-      remainingDailyRewards: 2,
-      idempotentReplay: true,
-    });
-
-    // 2. Tạo phiên thứ 2 cho CÙNG sản phẩm #101 trong cùng ngày -> bị từ chối 409 VIEW_ALREADY_REWARDED
-    const dupStart101 = await request(ctx.app.getHttpServer())
+    // Lượt 2/5 trên CÙNG sản phẩm #101: yêu cầu tăng lên 40s & thưởng 20 xu
+    const startTurn2 = await request(ctx.app.getHttpServer())
       .post('/api/v1/wallet/product-views/start')
       .set('Authorization', bearer(USER_1))
       .send({ userId: 1, productId: 101 })
       .expect(200);
-    expect(dupStart101.body.alreadyRewardedForProductToday).toBe(true);
-    const dupSession101 = String(dupStart101.body.sessionId);
+    expect(startTurn2.body).toMatchObject({
+      minDurationSeconds: 40,
+      rewardCoin: 20,
+      rewardedTodayCount: 1,
+      remainingDailyRewards: 4,
+      alreadyRewardedForProductToday: true,
+    });
+    const sessionTurn2 = String(startTurn2.body.sessionId);
 
+    // Mới xem 35s (< 40s của lượt 2) -> bị từ chối 422 VIEW_DURATION_TOO_SHORT
     await ctx.dataSource.manager.query(
       'UPDATE product_view_session SET started_at = $1 WHERE id = $2',
-      [new Date(Date.now() - 40 * 1000), dupSession101],
+      [new Date(Date.now() - 35 * 1000), sessionTurn2],
     );
-
-    const dupComplete101 = await request(ctx.app.getHttpServer())
-      .post(`/api/v1/wallet/product-views/${dupSession101}/complete`)
+    const shortTurn2 = await request(ctx.app.getHttpServer())
+      .post(`/api/v1/wallet/product-views/${sessionTurn2}/complete`)
       .set('Authorization', bearer(USER_1))
       .send({ userId: 1 })
-      .expect(409);
-    expect(dupComplete101.body.errorCode).toBe('VIEW_ALREADY_REWARDED');
+      .expect(422);
+    expect(shortTurn2.body).toMatchObject({
+      errorCode: 'VIEW_DURATION_TOO_SHORT',
+      minDurationSeconds: 40,
+    });
 
-    // 3. Sản phẩm #102: gọi complete 2 lần SONG SONG (concurrent) -> chỉ cộng +5 Coin đúng 1 lần (125 -> 130)
-    const start102 = await request(ctx.app.getHttpServer())
-      .post('/api/v1/wallet/product-views/start')
-      .set('Authorization', bearer(USER_1))
-      .send({ userId: 1, productId: 102 })
-      .expect(200);
-    const session102 = String(start102.body.sessionId);
-
+    // Đủ 45s + gọi complete 2 lần SONG SONG (concurrent) -> chỉ cộng +20 xu đúng 1 lần (130 -> 150)
     await ctx.dataSource.manager.query(
       'UPDATE product_view_session SET started_at = $1 WHERE id = $2',
-      [new Date(Date.now() - 35 * 1000), session102],
+      [new Date(Date.now() - 45 * 1000), sessionTurn2],
     );
-
     const [conc1, conc2] = await Promise.all([
       request(ctx.app.getHttpServer())
-        .post(`/api/v1/wallet/product-views/${session102}/complete`)
+        .post(`/api/v1/wallet/product-views/${sessionTurn2}/complete`)
         .set('Authorization', bearer(USER_1))
         .send({ userId: 1 }),
       request(ctx.app.getHttpServer())
-        .post(`/api/v1/wallet/product-views/${session102}/complete`)
+        .post(`/api/v1/wallet/product-views/${sessionTurn2}/complete`)
         .set('Authorization', bearer(USER_1))
         .send({ userId: 1 }),
     ]);
-
     expect(conc1.status).toBe(200);
     expect(conc2.status).toBe(200);
-    expect(conc1.body.balanceAfter).toBe(130);
-    expect(conc2.body.balanceAfter).toBe(130);
+    expect(conc1.body.balanceAfter).toBe(150);
+    expect(conc2.body.balanceAfter).toBe(150);
     expect([conc1.body.idempotentReplay, conc2.body.idempotentReplay]).toEqual(
       expect.arrayContaining([false, true]),
     );
 
-    // 4. Sản phẩm #103: lần thưởng thứ 3 trong ngày (đạt trần dailyRewardCap = 3, số dư 130 -> 135)
-    const start103 = await request(ctx.app.getHttpServer())
+    // Replay lại sessionTurn1 sau khi đã hoàn thành lượt 2 -> vẫn trả đúng 10 xu & balanceAfter=130 của bút toán gốc
+    const replayTurn1 = await request(ctx.app.getHttpServer())
+      .post(`/api/v1/wallet/product-views/${sessionTurn1}/complete`)
+      .set('Authorization', bearer(USER_1))
+      .send({ userId: 1 })
+      .expect(200);
+    expect(replayTurn1.body).toMatchObject({
+      sessionId: sessionTurn1,
+      rewardCoin: 10,
+      ledgerId: completeTurn1.body.ledgerId,
+      balanceAfter: 130,
+      rewardedTodayCount: 2,
+      remainingDailyRewards: 3,
+      idempotentReplay: true,
+    });
+
+    // Lượt 3/5 (50s -> +30 xu, 150 -> 180), Lượt 4/5 (60s -> +40 xu, 180 -> 220), Lượt 5/5 (70s -> +50 xu, 220 -> 270)
+    const expectedTiers = [
+      { turn: 3, minSeconds: 50, coin: 30, balanceAfter: 180, remaining: 2 },
+      { turn: 4, minSeconds: 60, coin: 40, balanceAfter: 220, remaining: 1 },
+      { turn: 5, minSeconds: 70, coin: 50, balanceAfter: 270, remaining: 0 },
+    ];
+    for (const tier of expectedTiers) {
+      const sRes = await request(ctx.app.getHttpServer())
+        .post('/api/v1/wallet/product-views/start')
+        .set('Authorization', bearer(USER_1))
+        .send({ userId: 1, productId: 102 })
+        .expect(200);
+      expect(sRes.body).toMatchObject({
+        minDurationSeconds: tier.minSeconds,
+        rewardCoin: tier.coin,
+      });
+      const sid = String(sRes.body.sessionId);
+      await ctx.dataSource.manager.query(
+        'UPDATE product_view_session SET started_at = $1 WHERE id = $2',
+        [new Date(Date.now() - (tier.minSeconds + 5) * 1000), sid],
+      );
+      const cRes = await request(ctx.app.getHttpServer())
+        .post(`/api/v1/wallet/product-views/${sid}/complete`)
+        .set('Authorization', bearer(USER_1))
+        .send({ userId: 1 })
+        .expect(200);
+      expect(cRes.body).toMatchObject({
+        rewardCoin: tier.coin,
+        balanceAfter: tier.balanceAfter,
+        rewardedTodayCount: tier.turn,
+        remainingDailyRewards: tier.remaining,
+      });
+    }
+
+    // Lượt thứ 6 trong ngày -> vượt trần 5 lần/ngày -> 403 DAILY_PRODUCT_VIEW_QUOTA_EXCEEDED
+    const startTurn6 = await request(ctx.app.getHttpServer())
       .post('/api/v1/wallet/product-views/start')
       .set('Authorization', bearer(USER_1))
       .send({ userId: 1, productId: 103 })
       .expect(200);
-    const session103 = String(start103.body.sessionId);
+    const sessionTurn6 = String(startTurn6.body.sessionId);
 
     await ctx.dataSource.manager.query(
       'UPDATE product_view_session SET started_at = $1 WHERE id = $2',
-      [new Date(Date.now() - 35 * 1000), session103],
-    );
-
-    const complete103 = await request(ctx.app.getHttpServer())
-      .post(`/api/v1/wallet/product-views/${session103}/complete`)
-      .set('Authorization', bearer(USER_1))
-      .send({ userId: 1 })
-      .expect(200);
-
-    expect(complete103.body).toMatchObject({
-      balanceAfter: 135,
-      rewardedTodayCount: 3,
-      remainingDailyRewards: 0,
-    });
-
-    // 5. Sản phẩm #104: vượt trần 3 lần/ngày -> bị từ chối 403 DAILY_PRODUCT_VIEW_QUOTA_EXCEEDED
-    const start104 = await request(ctx.app.getHttpServer())
-      .post('/api/v1/wallet/product-views/start')
-      .set('Authorization', bearer(USER_1))
-      .send({ userId: 1, productId: 104 })
-      .expect(200);
-    const session104 = String(start104.body.sessionId);
-
-    await ctx.dataSource.manager.query(
-      'UPDATE product_view_session SET started_at = $1 WHERE id = $2',
-      [new Date(Date.now() - 35 * 1000), session104],
+      [new Date(Date.now() - 80 * 1000), sessionTurn6],
     );
 
     const overCapRes = await request(ctx.app.getHttpServer())
-      .post(`/api/v1/wallet/product-views/${session104}/complete`)
+      .post(`/api/v1/wallet/product-views/${sessionTurn6}/complete`)
       .set('Authorization', bearer(USER_1))
       .send({ userId: 1 })
       .expect(403);
 
     expect(overCapRes.body).toMatchObject({
       errorCode: 'DAILY_PRODUCT_VIEW_QUOTA_EXCEEDED',
-      dailyRewardCap: 3,
-      rewardedTodayCount: 3,
+      dailyRewardCap: 5,
+      rewardedTodayCount: 5,
       remainingDailyRewards: 0,
     });
   });
@@ -340,15 +353,16 @@ describe('WalletController — Product View Start & Complete Reward', () => {
       .send({ userId: 1 })
       .expect(200);
     expect(completeYesterday.body.viewDate).toBe('2026-11-09');
-    expect(completeYesterday.body.balanceAfter).toBe(125);
+    expect(completeYesterday.body.balanceAfter).toBe(130);
 
-    // Sang ngày mới (hôm nay), cùng productId=301 vẫn được nhận thưởng bình thường
+    // Sang ngày mới (hôm nay), cùng productId=301 bắt đầu lại ở bậc lượt 1 (+10 xu, 30s)
     const startToday = await request(ctx.app.getHttpServer())
       .post('/api/v1/wallet/product-views/start')
       .set('Authorization', bearer(USER_1))
       .send({ userId: 1, productId: 301 })
       .expect(200);
     expect(startToday.body.alreadyRewardedForProductToday).toBe(false);
+    expect(startToday.body.rewardCoin).toBe(10);
     const todaySessionId = String(startToday.body.sessionId);
 
     await ctx.dataSource.manager.query(
@@ -361,7 +375,7 @@ describe('WalletController — Product View Start & Complete Reward', () => {
       .set('Authorization', bearer(USER_1))
       .send({ userId: 1 })
       .expect(200);
-    expect(completeToday.body.balanceAfter).toBe(130);
+    expect(completeToday.body.balanceAfter).toBe(140);
 
     // 2. Bật chính sách xác minh sản phẩm với Catalog Service qua ResilientHttpService
     process.env.BILLING_PRODUCT_VIEW_VERIFY_CATALOG = 'true';

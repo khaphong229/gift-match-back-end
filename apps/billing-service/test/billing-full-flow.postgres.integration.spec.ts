@@ -16,14 +16,21 @@ import { IntegrationModule } from '../src/modules/integration/integration.module
 import { BillingJobsRepository } from '../src/modules/jobs/billing-jobs.repository';
 import { BillingJobsService } from '../src/modules/jobs/billing-jobs.service';
 import { JobsModule } from '../src/modules/jobs/jobs.module';
-import { TingeePayoutAdapter } from '../src/modules/payments/adapters/tingee-payout.adapter';
+import { PayosPayoutAdapter } from '../src/modules/payments/adapters/payos-payout.adapter';
+import { PAYOS_CLIENT, PayosClient } from '../src/modules/payos/payos.client';
 import { SubscriptionModule } from '../src/modules/subscription/subscription.module';
 import { WalletModule } from '../src/modules/wallet/wallet.module';
 import {
   bearer,
   createBillingTestApp,
   MATCHING_SERVICE_HEADERS,
-  signTingeeWebhookRequest,
+  signPayosPaymentWebhookRequest,
+  TEST_PAYOS_API_KEY,
+  TEST_PAYOS_CHECKSUM_KEY,
+  TEST_PAYOS_CLIENT_ID,
+  TEST_PAYOS_PAYOUT_API_KEY,
+  TEST_PAYOS_PAYOUT_CHECKSUM_KEY,
+  TEST_PAYOS_PAYOUT_CLIENT_ID,
   USER_7,
 } from './billing-test-app';
 
@@ -260,8 +267,31 @@ describePgFullE2E(
           JobsModule,
         ],
         dataSource: testDs,
-        env: { BILLING_DATABASE_NAME: tempDbName },
+        env: {
+          BILLING_DATABASE_NAME: tempDbName,
+          PAYOS_CLIENT_ID: TEST_PAYOS_CLIENT_ID,
+          PAYOS_API_KEY: TEST_PAYOS_API_KEY,
+          PAYOS_CHECKSUM_KEY: TEST_PAYOS_CHECKSUM_KEY,
+        },
       });
+      const payosClient1 = app1.app.get<PayosClient>(PAYOS_CLIENT);
+      jest
+        .spyOn(payosClient1, 'createPaymentRequest')
+        .mockImplementation((req) =>
+          Promise.resolve({
+            bin: '970422',
+            accountNumber: '0000123456789',
+            accountName: 'GIFTMATCH PAYOS',
+            amount: req.amount,
+            description: req.description,
+            orderCode: req.orderCode,
+            currency: 'VND',
+            paymentLinkId: `payos-pg-link-${req.orderCode}`,
+            status: 'PENDING',
+            checkoutUrl: `https://pay.payos.vn/web/payos-pg-link-${req.orderCode}`,
+            qrCode: `000201010212${req.orderCode}`,
+          }),
+        );
       jest
         .spyOn(app1.http, 'request')
         .mockRejectedValue(new Error('SVC-1 down during app1'));
@@ -272,26 +302,27 @@ describePgFullE2E(
         .set('Authorization', bearer(USER_7))
         .send({
           planCode: 'PLUS_MONTHLY',
-          provider: 'TINGEE',
+          provider: 'PAYOS',
           paymentMethod: 'BANK_TRANSFER',
         })
         .expect(201);
       const orderCode = String(checkout.body.orderCode);
+      const payosOrderCode = Number(checkout.body.payosOrderCode);
 
-      const signedPgWebhook = signTingeeWebhookRequest(
-        {
-          orderCode,
-          amountPaid: 49000,
-          providerTxId: 'PG-FT-88001',
-          currency: 'VND',
-          paymentStatus: 'SUCCESS',
-          code: '00',
-        },
-        { eventId: 'evt-pg-88001' },
-      );
+      const signedPgWebhook = signPayosPaymentWebhookRequest({
+        orderCode: payosOrderCode,
+        amount: 53900,
+        description: `GIFTMATCH PLUS ${orderCode}`,
+        accountNumber: '0000123456789',
+        reference: 'PG-FT-88001',
+        transactionDateTime: '2026-11-27 10:30:00',
+        currency: 'VND',
+        paymentLinkId: `payos-pg-link-${payosOrderCode}`,
+        code: '00',
+        desc: 'success',
+      });
       await request(server1)
-        .post('/api/v1/payments/webhook')
-        .set('Content-Type', 'application/json')
+        .post('/api/v1/payments/payos/webhook')
         .set(signedPgWebhook.headers)
         .send(signedPgWebhook.rawBody)
         .expect(200);
@@ -307,7 +338,12 @@ describePgFullE2E(
           JobsModule,
         ],
         dataSource: testDs,
-        env: { BILLING_DATABASE_NAME: tempDbName },
+        env: {
+          BILLING_DATABASE_NAME: tempDbName,
+          PAYOS_CLIENT_ID: TEST_PAYOS_CLIENT_ID,
+          PAYOS_API_KEY: TEST_PAYOS_API_KEY,
+          PAYOS_CHECKSUM_KEY: TEST_PAYOS_CHECKSUM_KEY,
+        },
       });
       try {
         const server2 = app2.app.getHttpServer() as Parameters<
@@ -336,35 +372,40 @@ describePgFullE2E(
         dataSource: testDs,
         env: {
           BILLING_DATABASE_NAME: tempDbName,
-          TINGEE_ENV: 'uat',
-          TINGEE_CLIENT_ID: 'billing-pg-test-client-id',
-          TINGEE_SECRET_TOKEN: 'billing-pg-test-secret-token-2026-safe!!',
-          TINGEE_PAYOUT_ENABLED: 'true',
-          TINGEE_PAYOUT_BANK_BIN: '970422',
-          TINGEE_PAYOUT_DEBIT_ACCOUNT_NUMBER: '000011112222',
-          TINGEE_PAYOUT_AUTO_ON_APPROVE: 'true',
+          PAYOS_CLIENT_ID: TEST_PAYOS_CLIENT_ID,
+          PAYOS_API_KEY: TEST_PAYOS_API_KEY,
+          PAYOS_CHECKSUM_KEY: TEST_PAYOS_CHECKSUM_KEY,
+          PAYOS_PAYOUT_ENABLED: 'true',
+          PAYOS_PAYOUT_CLIENT_ID: TEST_PAYOS_PAYOUT_CLIENT_ID,
+          PAYOS_PAYOUT_API_KEY: TEST_PAYOS_PAYOUT_API_KEY,
+          PAYOS_PAYOUT_CHECKSUM_KEY: TEST_PAYOS_PAYOUT_CHECKSUM_KEY,
+          PAYOS_PAYOUT_AUTO_ON_APPROVE: 'true',
         },
       });
 
       try {
         const jobsService = harness.app.get(BillingJobsService);
-        const payoutAdapter = harness.app.get(TingeePayoutAdapter);
+        const payoutAdapter = harness.app.get(PayosPayoutAdapter);
 
         jest.spyOn(payoutAdapter, 'isConfigured', 'get').mockReturnValue(true);
         const initiateSpy = jest
-          .spyOn(payoutAdapter, 'initiateTransferSafely')
+          .spyOn(payoutAdapter, 'createPayout')
           .mockRejectedValue(
             new Error('Should never initiate real or duplicate bank transfer'),
           );
         const inquireSpy = jest
-          .spyOn(payoutAdapter, 'inquireTransferStatus')
+          .spyOn(payoutAdapter, 'inquirePayout')
           .mockResolvedValue({
-            requestId: 'inq_pg_test_1',
-            transactionId: 'TINGEE-PG-PAYOUT-9901',
+            found: true,
             status: 'SUCCEEDED',
-            providerStatus: 'SUCCESS',
+            payoutId: 'payos-pg-payout-9901',
+            referenceId: 'wd_payout_pg_91',
+            providerTxId: 'PAYOS-PG-PAYOUT-9901',
             amount: 50000,
-            rawCode: '00',
+            errorCode: null,
+            errorMessage: null,
+            completedAt: new Date(),
+            rawPayload: { status: 'COMPLETED' },
           });
 
         // 1. Tạo dữ liệu rút tiền đang PROCESSING_PAYOUT + coin_payout_transaction PROCESSING trên DB tạm
@@ -405,13 +446,13 @@ describePgFullE2E(
 
         await testDs.query(
           `INSERT INTO coin_payout_transaction (
-             withdrawal_id, user_id, provider, amount_vnd, status,
+             withdrawal_id, user_id, provider, provider_tx_id, amount_vnd, status,
              beneficiary_snapshot, provider_payload, idempotency_key, initiated_at
            )
            VALUES (
-             $1, 91, 'TINGEE', 50000, 'PROCESSING',
+             $1, 91, 'PAYOS', 'payos-pg-payout-9901', 50000, 'PROCESSING',
              '{"bankBIN":"970422","maskedAccount":"****8888"}'::jsonb,
-             '{"providerRequestId":"wd_payout_pg_91","payoutReferenceCode":"WDPG9101"}'::jsonb,
+             '{"payoutId":"payos-pg-payout-9901","referenceId":"wd_payout_pg_91"}'::jsonb,
              'wd_payout_pg_91',
              now()
            )`,
@@ -472,25 +513,25 @@ describePgFullE2E(
         expect(Number(ledgerAfter1[0].amount)).toBe(-50);
         expect(ledgerAfter1[0].metadata).toMatchObject({
           withdrawalId,
-          bankTransferReference: 'TINGEE-PG-PAYOUT-9901',
+          bankTransferReference: 'PAYOS-PG-PAYOUT-9901',
         });
 
         const auditRows: Array<{
           actor_type: string;
           action: string;
         }> = await testDs.query(
-          "SELECT actor_type, action FROM billing_audit_log WHERE action = 'SETTLE_TINGEE_AUTO_PAYOUT_PAID'",
+          "SELECT actor_type, action FROM billing_audit_log WHERE action = 'SETTLE_PAYOS_AUTO_PAYOUT_PAID'",
         );
         expect(auditRows).toEqual([
           {
             actor_type: 'SYSTEM_JOB',
-            action: 'SETTLE_TINGEE_AUTO_PAYOUT_PAID',
+            action: 'SETTLE_PAYOS_AUTO_PAYOUT_PAID',
           },
         ]);
 
         // 3. Cho hết hạn lease nội bộ rồi chạy lại PAYOUT_RECONCILIATION lần 2 -> idempotent tuyệt đối
         await testDs.query(
-          "UPDATE withdrawal_auto_reject_job_lease SET lease_until = now() - interval '1 minute' WHERE job_name = 'TINGEE_PAYOUT_RECONCILIATION'",
+          "UPDATE withdrawal_auto_reject_job_lease SET lease_until = now() - interval '1 minute' WHERE job_name = 'PAYOS_PAYOUT_RECONCILIATION'",
         );
         const payoutJob2 = await jobsService.runJob({
           jobName: 'PAYOUT_RECONCILIATION',

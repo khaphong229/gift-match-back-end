@@ -8,26 +8,75 @@ import {
 import { isEncryptedMandateSecret } from '../../common/utils/mandate-crypto.util';
 import { unwrapReturningRows } from '../../common/utils/typeorm-query.util';
 import { pgErrorCode } from '../wallet/coin-ledger.service';
-import {
-  CheckoutPaymentLinkDto,
-  DirectDebitAttemptDto,
-} from './dto/checkout-subscription.dto';
-import {
-  DirectDebitActivationSource,
-  DirectDebitChargeConfirmationState,
-  DirectDebitMandateStatus,
-} from './dto/direct-debit-mandate.dto';
-import { SubscriptionRenewalAttemptStatus } from './dto/subscription-renewal.dto';
+import { CheckoutPaymentLinkDto } from './dto/checkout-subscription.dto';
 import { CheckoutPaymentMethod } from './payment-provider.adapter';
+
+export type DirectDebitMandateStatus =
+  | 'PENDING'
+  | 'ACTIVE'
+  | 'REVOKED'
+  | 'EXPIRED'
+  | 'FAILED'
+  | 'UNLINK_UNKNOWN';
+
+export type DirectDebitActivationSource =
+  | 'TINGEE_REGISTER_WEBHOOK'
+  | 'ADMIN_SYNC'
+  | 'MIGRATED';
+
+export type DirectDebitChargeConfirmationState =
+  | 'NONE'
+  | 'PENDING_CONFIRMATION'
+  | 'CONFIRMED'
+  | 'DECLINED'
+  | 'AWAITING_ACCOUNT_CONFIRMATION'
+  | 'PROVIDER_MANAGED'
+  | 'CONFIRMED_FOR_CURRENT_CYCLE'
+  | 'NOT_APPLICABLE';
+
+export type SubscriptionRenewalAttemptStatus =
+  | 'IN_PROGRESS'
+  | 'UNCERTAIN_PENDING_RECONCILE'
+  | 'SUCCEEDED'
+  | 'FAILED_RETRYABLE'
+  | 'FAILED_TERMINAL'
+  | 'SKIPPED';
 import {
   buildPlanEntitlementSnapshot,
   DEFAULT_FREE_PLAN_CATALOG_ITEM,
   mapPlanCodeToTier,
   mapPlanFeaturesToCamelCase,
-  MaskedMandateView,
   SubscriptionEntitlementSnapshot,
   SubscriptionPlanCatalogItem,
 } from './subscription-entitlement.policy';
+import { CheckoutAppliedVoucherSnapshot } from './voucher-discount.policy';
+
+export interface OwnedVoucherCheckoutRow {
+  user_voucher_id: string;
+  user_id: number | string;
+  voucher_id: string;
+  voucher_code_id: string;
+  masked_code: string;
+  committed_title: string;
+  committed_benefit: Record<string, unknown> | null;
+  committed_conditions: Record<string, unknown> | null;
+  valid_from: Date | string;
+  valid_until: Date | string;
+  status: string;
+  created_at: Date | string;
+  code_fingerprint: string;
+  code_encrypted: string;
+  voucher_source_type: string;
+  voucher_conditions: Record<string, unknown> | null;
+}
+
+export interface VoucherCampaignLookupRow {
+  voucher_id: string;
+  voucher_status: string;
+  voucher_valid_from: Date | string;
+  voucher_valid_until: Date | string;
+  code_owner_user_id: number | string | null;
+}
 
 export interface PlanRow {
   id: number | string;
@@ -62,6 +111,8 @@ export interface UserSubscriptionJoinedRow {
   preferred_provider: string | null;
   renewal_metadata: Record<string, unknown> | null;
   cancelled_at: Date | string | null;
+  renewal_reminder_sent_at?: Date | string | null;
+  renewal_reminder_for_expires_at?: Date | string | null;
   created_at: Date | string;
   updated_at: Date | string;
   plan_code: string;
@@ -78,6 +129,7 @@ export interface PaymentTransactionJoinedRow {
   subscription_id: number | string | null;
   plan_id: number | string;
   order_code: string;
+  payos_order_code?: number | string | null;
   transaction_type: string;
   amount: number | string;
   amount_paid: number | string;
@@ -905,27 +957,34 @@ export class SubscriptionRepository {
       userId: number;
       plan: SubscriptionPlanCatalogItem;
       planVersion?: number;
+      amount?: number;
+      originalAmount?: number;
+      discountAmount?: number;
+      subtotalAmount?: number;
+      vatRate?: number;
+      vatAmount?: number;
+      appliedVoucher?: CheckoutAppliedVoucherSnapshot | null;
       orderCode: string;
+      payosOrderCode?: number | null;
+      transactionType?: 'INITIAL' | 'RENEWAL';
       provider: string;
       paymentMethod?: CheckoutPaymentMethod;
       qrCodeUrl: string;
       qrCode?: string | null;
       qrCodeImage?: string | null;
       qrAccount?: string | null;
+      accountName?: string | null;
       bankName?: string | null;
+      bankBin?: string | null;
       referenceLabelCode?: string | null;
       transferContent?: string | null;
       checkoutUrl?: string | null;
       returnUrl?: string | null;
       cancelUrl?: string | null;
-      autoRenewConsent?: boolean;
       idempotencyKey?: string | null;
       requestFingerprint?: string | null;
       expiresAt?: Date | null;
       paymentLink?: CheckoutPaymentLinkDto | null;
-      directDebitAttempt?: DirectDebitAttemptDto | null;
-      mandate?: MaskedMandateView | null;
-      mandateId?: string | null;
       createdAt: Date;
     },
   ): Promise<{ id: string; snapshot: SubscriptionEntitlementSnapshot }> {
@@ -933,48 +992,91 @@ export class SubscriptionRepository {
       1,
       Math.trunc(params.planVersion ?? params.plan.version ?? 1),
     );
+    const payableAmount =
+      typeof params.amount === 'number' && Number.isFinite(params.amount)
+        ? Math.max(0, Math.round(params.amount))
+        : params.plan.price;
+    const originalAmount =
+      typeof params.originalAmount === 'number' &&
+      Number.isFinite(params.originalAmount)
+        ? Math.max(0, Math.round(params.originalAmount))
+        : params.plan.price;
+    const discountAmount =
+      typeof params.discountAmount === 'number' &&
+      Number.isFinite(params.discountAmount)
+        ? Math.max(0, Math.round(params.discountAmount))
+        : Math.max(0, originalAmount - payableAmount);
+    const subtotalAmount =
+      typeof params.subtotalAmount === 'number' &&
+      Number.isFinite(params.subtotalAmount)
+        ? Math.max(0, Math.round(params.subtotalAmount))
+        : Math.max(0, originalAmount - discountAmount);
+    const vatRate =
+      typeof params.vatRate === 'number' &&
+      Number.isFinite(params.vatRate) &&
+      params.vatRate >= 0 &&
+      params.vatRate <= 1
+        ? params.vatRate
+        : 0;
+    const vatAmount =
+      typeof params.vatAmount === 'number' && Number.isFinite(params.vatAmount)
+        ? Math.max(0, Math.round(params.vatAmount))
+        : 0;
     const snapshot = buildPlanEntitlementSnapshot(
       params.plan,
       params.createdAt,
       version,
     );
+    snapshot.amount = payableAmount;
     const paymentMethod: CheckoutPaymentMethod =
       params.paymentMethod ?? 'BANK_TRANSFER';
-    const autoRenewConsent = Boolean(params.autoRenewConsent);
+    const transactionType = params.transactionType ?? 'INITIAL';
+    const payosOrderCode =
+      typeof params.payosOrderCode === 'number' &&
+      Number.isSafeInteger(params.payosOrderCode) &&
+      params.payosOrderCode > 0
+        ? params.payosOrderCode
+        : null;
     const paymentData: Record<string, unknown> = {
+      payosOrderCode,
       qrCodeUrl: params.qrCodeUrl,
       qrCode: params.qrCode ?? null,
       qrCodeImage: params.qrCodeImage ?? null,
       qrAccount: params.qrAccount ?? null,
+      accountName: params.accountName ?? null,
       bankName: params.bankName ?? null,
+      bankBin: params.bankBin ?? null,
       referenceLabelCode: params.referenceLabelCode ?? null,
       transferContent: params.transferContent ?? null,
       checkoutUrl: params.checkoutUrl ?? params.qrCodeUrl,
       paymentMethod,
-      autoRenewConsent,
+      autoRenewConsent: false,
       returnUrl: params.returnUrl ?? null,
       cancelUrl: params.cancelUrl ?? null,
       idempotencyKey: params.idempotencyKey ?? null,
       requestFingerprint: params.requestFingerprint ?? null,
       expiresAt: params.expiresAt ? params.expiresAt.toISOString() : null,
       paymentLink: params.paymentLink ?? null,
-      directDebitAttempt: params.directDebitAttempt ?? null,
-      mandate: params.mandate ?? null,
-      mandateId: params.mandateId ?? null,
+      originalAmount,
+      discountAmount,
+      subtotalAmount,
+      vatRate,
+      vatAmount,
+      appliedVoucher: params.appliedVoucher ?? null,
       planSnapshot: snapshot,
     };
 
     try {
       const inserted: Array<{ id: string }> = await manager.query(
         `INSERT INTO payment_transaction
-           (user_id, plan_id, order_code, transaction_type, amount, amount_paid, provider, payment_data, plan_snapshot, idempotency_key, request_fingerprint, expires_at, version, status, created_at, updated_at)
-         VALUES ($1, $2, $3, 'INITIAL', $4, 0, $5, $6::jsonb, $7::jsonb, $8, $9, $10, $11, 'PENDING', $12, $12)
+           (user_id, plan_id, order_code, payos_order_code, transaction_type, amount, amount_paid, provider, payment_data, plan_snapshot, idempotency_key, request_fingerprint, expires_at, version, status, created_at, updated_at)
+         VALUES ($1, $2, $3, $13, $14, $4, 0, $5, $6::jsonb, $7::jsonb, $8, $9, $10, $11, 'PENDING', $12, $12)
          RETURNING id`,
         [
           params.userId,
           params.plan.id,
           params.orderCode,
-          params.plan.price,
+          payableAmount,
           params.provider,
           JSON.stringify(paymentData),
           JSON.stringify(snapshot),
@@ -983,6 +1085,8 @@ export class SubscriptionRepository {
           params.expiresAt ?? null,
           version,
           params.createdAt,
+          payosOrderCode,
+          transactionType,
         ],
       );
       return {
@@ -993,25 +1097,57 @@ export class SubscriptionRepository {
       if (pgErrorCode(error) !== '42703') {
         throw error;
       }
-      const inserted: Array<{ id: string }> = await manager.query(
-        `INSERT INTO payment_transaction
-           (user_id, plan_id, order_code, transaction_type, amount, amount_paid, provider, payment_data, status, created_at, updated_at)
-         VALUES ($1, $2, $3, 'INITIAL', $4, 0, $5, $6::jsonb, 'PENDING', $7, $7)
-         RETURNING id`,
-        [
-          params.userId,
-          params.plan.id,
-          params.orderCode,
-          params.plan.price,
-          params.provider,
-          JSON.stringify(paymentData),
-          params.createdAt,
-        ],
-      );
-      return {
-        id: inserted[0]?.id ?? params.orderCode,
-        snapshot,
-      };
+      try {
+        const inserted: Array<{ id: string }> = await manager.query(
+          `INSERT INTO payment_transaction
+             (user_id, plan_id, order_code, transaction_type, amount, amount_paid, provider, payment_data, plan_snapshot, idempotency_key, request_fingerprint, expires_at, version, status, created_at, updated_at)
+           VALUES ($1, $2, $3, $13, $4, 0, $5, $6::jsonb, $7::jsonb, $8, $9, $10, $11, 'PENDING', $12, $12)
+           RETURNING id`,
+          [
+            params.userId,
+            params.plan.id,
+            params.orderCode,
+            payableAmount,
+            params.provider,
+            JSON.stringify(paymentData),
+            JSON.stringify(snapshot),
+            params.idempotencyKey ?? null,
+            params.requestFingerprint ?? null,
+            params.expiresAt ?? null,
+            version,
+            params.createdAt,
+            transactionType,
+          ],
+        );
+        return {
+          id: inserted[0]?.id ?? params.orderCode,
+          snapshot,
+        };
+      } catch (innerError: unknown) {
+        if (pgErrorCode(innerError) !== '42703') {
+          throw innerError;
+        }
+        const inserted: Array<{ id: string }> = await manager.query(
+          `INSERT INTO payment_transaction
+             (user_id, plan_id, order_code, transaction_type, amount, amount_paid, provider, payment_data, status, created_at, updated_at)
+           VALUES ($1, $2, $3, $8, $4, 0, $5, $6::jsonb, 'PENDING', $7, $7)
+           RETURNING id`,
+          [
+            params.userId,
+            params.plan.id,
+            params.orderCode,
+            payableAmount,
+            params.provider,
+            JSON.stringify(paymentData),
+            params.createdAt,
+            transactionType,
+          ],
+        );
+        return {
+          id: inserted[0]?.id ?? params.orderCode,
+          snapshot,
+        };
+      }
     }
   }
 
@@ -1205,59 +1341,105 @@ export class SubscriptionRepository {
       paymentId: string;
       userId: number;
       planId: number;
+      existingSubscriptionId?: number | null;
       provider: string;
       providerTxId: string | null;
       amountPaid: number;
       paymentStatus: 'PAID' | 'PAID_PENDING_SYNC';
       syncStatus: 'SYNCED' | 'PENDING_SYNC';
-      autoRenew?: boolean;
       billingAnchorDay?: number | null;
-      mandateId?: string | null;
       startedAt: Date;
       expiresAt: Date;
       rawWebhookPayload: Record<string, unknown>;
       entitlementSnapshot: SubscriptionEntitlementSnapshot;
     },
   ): Promise<number> {
-    const autoRenew = params.autoRenew ?? true;
-    const nextBillingAt = autoRenew ? params.expiresAt : null;
     const renewalMetadata: Record<string, unknown> = {
       syncStatus: params.syncStatus,
       entitlementSnapshot: params.entitlementSnapshot,
       lastPaymentId: params.paymentId,
       lastProviderTxId: params.providerTxId,
+      renewalMode: 'MANUAL_QR_EMAIL_REMINDER',
       ...(typeof params.billingAnchorDay === 'number'
         ? { billingAnchorDay: params.billingAnchorDay }
         : {}),
-      ...(params.mandateId
-        ? {
-            mandateId: params.mandateId,
-            mandate: {
-              mandateId: params.mandateId,
-              provider: 'TINGEE',
-              status: 'ACTIVE',
-            },
-          }
-        : {}),
     };
 
-    const insertedSubs: Array<{ id: number | string }> = await manager.query(
-      `INSERT INTO user_subscription
-         (user_id, plan_id, status, started_at, expires_at, auto_renew, next_billing_at, preferred_provider, renewal_metadata, created_at, updated_at)
-       VALUES ($1, $2, 'ACTIVE', $3, $4, $7, $8, $5, $6::jsonb, $3, $3)
-       RETURNING id`,
-      [
-        params.userId,
-        params.planId,
-        params.startedAt,
-        params.expiresAt,
-        params.provider,
-        JSON.stringify(renewalMetadata),
-        autoRenew,
-        nextBillingAt,
-      ],
-    );
-    const subscriptionId = Number(insertedSubs[0]?.id ?? 0);
+    let subscriptionId = 0;
+    if (
+      typeof params.existingSubscriptionId === 'number' &&
+      params.existingSubscriptionId > 0
+    ) {
+      try {
+        await manager.query(
+          `UPDATE user_subscription
+              SET plan_id = $2,
+                  status = 'ACTIVE',
+                  expires_at = $3,
+                  auto_renew = false,
+                  next_billing_at = NULL,
+                  preferred_provider = $4,
+                  cancelled_at = NULL,
+                  renewal_reminder_sent_at = NULL,
+                  renewal_reminder_for_expires_at = NULL,
+                  renewal_metadata = COALESCE(renewal_metadata, '{}'::jsonb) || $5::jsonb,
+                  updated_at = $6
+            WHERE id = $1 AND user_id = $7`,
+          [
+            params.existingSubscriptionId,
+            params.planId,
+            params.expiresAt,
+            params.provider,
+            JSON.stringify(renewalMetadata),
+            params.startedAt,
+            params.userId,
+          ],
+        );
+      } catch (error: unknown) {
+        if (pgErrorCode(error) !== '42703') {
+          throw error;
+        }
+        await manager.query(
+          `UPDATE user_subscription
+              SET plan_id = $2,
+                  status = 'ACTIVE',
+                  expires_at = $3,
+                  auto_renew = false,
+                  next_billing_at = NULL,
+                  preferred_provider = $4,
+                  cancelled_at = NULL,
+                  renewal_metadata = COALESCE(renewal_metadata, '{}'::jsonb) || $5::jsonb,
+                  updated_at = $6
+            WHERE id = $1 AND user_id = $7`,
+          [
+            params.existingSubscriptionId,
+            params.planId,
+            params.expiresAt,
+            params.provider,
+            JSON.stringify(renewalMetadata),
+            params.startedAt,
+            params.userId,
+          ],
+        );
+      }
+      subscriptionId = params.existingSubscriptionId;
+    } else {
+      const insertedSubs: Array<{ id: number | string }> = await manager.query(
+        `INSERT INTO user_subscription
+           (user_id, plan_id, status, started_at, expires_at, auto_renew, next_billing_at, preferred_provider, renewal_metadata, created_at, updated_at)
+         VALUES ($1, $2, 'ACTIVE', $3, $4, false, NULL, $5, $6::jsonb, $3, $3)
+         RETURNING id`,
+        [
+          params.userId,
+          params.planId,
+          params.startedAt,
+          params.expiresAt,
+          params.provider,
+          JSON.stringify(renewalMetadata),
+        ],
+      );
+      subscriptionId = Number(insertedSubs[0]?.id ?? 0);
+    }
 
     await manager.query(
       `UPDATE payment_transaction
@@ -2393,57 +2575,68 @@ export class SubscriptionRepository {
     linkedWithdrawalCount: number;
   }> {
     const normalizedCode = bankCode.trim().toUpperCase();
-    let linkedMandateCount = 0;
-    let linkedUserBankAccountCount = 0;
-    let linkedWithdrawalCount = 0;
+    const inActiveTransaction = Boolean(
+      manager.queryRunner?.isTransactionActive,
+    );
 
-    try {
-      const mandateRows: Array<{ cnt: number | string }> = await manager.query(
-        `SELECT COUNT(*)::int AS cnt
-           FROM direct_debit_mandate
-          WHERE bank_bin = $1`,
-        [bankBin],
-      );
-      linkedMandateCount = Number(mandateRows[0]?.cnt ?? 0);
-    } catch (error: unknown) {
-      if (pgErrorCode(error) !== '42P01') {
+    const runSavepointSafeCount = async (
+      savepointName: string,
+      sql: string,
+      params: unknown[],
+      onMissingRelation?: () => number,
+    ): Promise<number> => {
+      if (inActiveTransaction) {
+        await manager.query(`SAVEPOINT ${savepointName}`);
+      }
+      try {
+        const rows: Array<{ cnt: number | string }> = await manager.query(
+          sql,
+          params,
+        );
+        if (inActiveTransaction) {
+          await manager.query(`RELEASE SAVEPOINT ${savepointName}`);
+        }
+        return Number(rows[0]?.cnt ?? 0);
+      } catch (error: unknown) {
+        if (inActiveTransaction) {
+          await manager.query(`ROLLBACK TO SAVEPOINT ${savepointName}`);
+          await manager.query(`RELEASE SAVEPOINT ${savepointName}`);
+        }
+        if (pgErrorCode(error) === '42P01') {
+          return onMissingRelation ? onMissingRelation() : 0;
+        }
         throw error;
       }
-      linkedMandateCount = [
-        ...this.fallbackDirectDebitMandates.values(),
-      ].filter((m) => String(m.bank_bin) === bankBin).length;
-    }
+    };
 
-    try {
-      const accountRows: Array<{ cnt: number | string }> = await manager.query(
-        `SELECT COUNT(*)::int AS cnt
-           FROM user_bank_account
-          WHERE bank_bin = $1 OR UPPER(btrim(bank_code)) = $2`,
-        [bankBin, normalizedCode],
-      );
-      linkedUserBankAccountCount = Number(accountRows[0]?.cnt ?? 0);
-    } catch (error: unknown) {
-      const code = pgErrorCode(error);
-      if (code !== '42P01' && code !== '42703') {
-        throw error;
-      }
-    }
+    const linkedMandateCount = await runSavepointSafeCount(
+      'sp_count_bank_mandates',
+      `SELECT COUNT(*)::int AS cnt
+         FROM direct_debit_mandate
+        WHERE bank_bin = $1`,
+      [bankBin],
+      () =>
+        [...this.fallbackDirectDebitMandates.values()].filter(
+          (m) => String(m.bank_bin) === bankBin,
+        ).length,
+    );
 
-    try {
-      const wdRows: Array<{ cnt: number | string }> = await manager.query(
-        `SELECT COUNT(*)::int AS cnt
-           FROM coin_withdrawal_request
-          WHERE bank_account_snapshot->>'bankBin' = $1
-             OR UPPER(COALESCE(bank_account_snapshot->>'bankCode', '')) = $2`,
-        [bankBin, normalizedCode],
-      );
-      linkedWithdrawalCount = Number(wdRows[0]?.cnt ?? 0);
-    } catch (error: unknown) {
-      const code = pgErrorCode(error);
-      if (code !== '42P01' && code !== '42703') {
-        throw error;
-      }
-    }
+    const linkedUserBankAccountCount = await runSavepointSafeCount(
+      'sp_count_bank_user_accounts',
+      `SELECT COUNT(*)::int AS cnt
+         FROM user_bank_account
+        WHERE bank_bin = $1`,
+      [bankBin],
+    );
+
+    const linkedWithdrawalCount = await runSavepointSafeCount(
+      'sp_count_bank_withdrawals',
+      `SELECT COUNT(*)::int AS cnt
+         FROM coin_withdrawal_request
+        WHERE COALESCE(bank_account_snapshot->>'bankBin', bank_account_snapshot->>'bankBIN', '') = $1
+           OR UPPER(COALESCE(bank_account_snapshot->>'bankCode', '')) = $2`,
+      [bankBin, normalizedCode],
+    );
 
     return {
       linkedMandateCount,
@@ -3929,5 +4122,500 @@ export class SubscriptionRepository {
       }
       throw error;
     }
+  }
+
+  /**
+   * Lấy toàn bộ voucher thuộc sở hữu của `userId` (kèm `voucher_code` & `voucher`) để kiểm tra
+   * hoặc khóa `FOR UPDATE` khi áp dụng mã giảm giá vào luồng checkout Subscription.
+   */
+  async findUserOwnedVouchersForCheckout(
+    manager: EntityManager,
+    userId: number,
+    forUpdate = false,
+  ): Promise<OwnedVoucherCheckoutRow[]> {
+    const lockClause = forUpdate ? ' FOR UPDATE OF uv, vc' : '';
+    try {
+      const rows: OwnedVoucherCheckoutRow[] = await manager.query(
+        `/* CHECKOUT_OWNED_VOUCHERS */
+         SELECT uv.id AS user_voucher_id,
+                uv.user_id,
+                uv.voucher_id,
+                uv.voucher_code_id,
+                uv.masked_code,
+                uv.committed_title,
+                uv.committed_benefit,
+                uv.committed_conditions,
+                uv.valid_from,
+                uv.valid_until,
+                uv.status,
+                uv.created_at,
+                vc.code_fingerprint,
+                vc.code_encrypted,
+                v.source_type AS voucher_source_type,
+                v.conditions AS voucher_conditions
+           FROM user_voucher uv
+           JOIN voucher_code vc ON vc.id = uv.voucher_code_id
+           JOIN voucher v ON v.id = uv.voucher_id
+          WHERE uv.user_id = $1
+          ORDER BY uv.valid_until ASC, uv.created_at ASC${lockClause}`,
+        [userId],
+      );
+      return rows;
+    } catch (error: unknown) {
+      const code = pgErrorCode(error);
+      if (code === '42P01' || code === '42703') {
+        return [];
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Tra cứu metadata chiến dịch/mã theo HMAC fingerprint (không lộ mã gốc) để phân biệt lỗi
+   * `VOUCHER_NOT_ACTIVE` vs `VOUCHER_NOT_OWNED` vs `VOUCHER_NOT_FOUND` khi user chưa sở hữu voucher.
+   */
+  async findVoucherCampaignOrCodeByFingerprint(
+    manager: EntityManager,
+    codeFingerprint: string,
+  ): Promise<VoucherCampaignLookupRow | null> {
+    try {
+      const rows: VoucherCampaignLookupRow[] = await manager.query(
+        `/* CHECKOUT_VOUCHER_CAMPAIGN_LOOKUP */
+         SELECT v.id AS voucher_id,
+                v.status AS voucher_status,
+                v.valid_from AS voucher_valid_from,
+                v.valid_until AS voucher_valid_until,
+                vc.issued_to_user_id AS code_owner_user_id
+           FROM voucher_code vc
+           JOIN voucher v ON v.id = vc.voucher_id
+          WHERE vc.code_fingerprint = $1
+         UNION ALL
+         SELECT v.id AS voucher_id,
+                v.status AS voucher_status,
+                v.valid_from AS voucher_valid_from,
+                v.valid_until AS voucher_valid_until,
+                NULL::int AS code_owner_user_id
+           FROM voucher v
+          WHERE v.conditions -> '__voucherCodePolicy' ->> 'singleCodeFingerprint' = $1
+          LIMIT 1`,
+        [codeFingerprint],
+      );
+      return rows[0] ?? null;
+    } catch (error: unknown) {
+      const code = pgErrorCode(error);
+      if (code === '42P01' || code === '42703') {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Đánh dấu voucher đã sử dụng nguyên tử (idempotent) ngay khi thanh toán đơn Subscription được xác minh.
+   * Chỉ cập nhật nếu `user_voucher.status = 'ISSUED'` để tránh cộng trùng `voucher.redeemed_count`.
+   */
+  async markOwnedVoucherRedeemedForCheckout(
+    manager: EntityManager,
+    params: {
+      userVoucherId: string;
+      voucherId: string;
+      voucherCodeId: string;
+      orderCode: string;
+      now: Date;
+    },
+  ): Promise<boolean> {
+    try {
+      const rawUpdated: unknown = await manager.query(
+        `/* CHECKOUT_MARK_USER_VOUCHER_REDEEMED */
+         UPDATE user_voucher
+            SET status = 'REDEEMED',
+                redeemed_at = $2,
+                version = version + 1,
+                updated_at = $2
+          WHERE id = $1
+            AND status = 'ISSUED'
+         RETURNING id`,
+        [params.userVoucherId, params.now],
+      );
+      const updatedRows = unwrapReturningRows<{ id: string }>(rawUpdated);
+      if (updatedRows.length === 0) {
+        return false;
+      }
+
+      await manager.query(
+        `/* CHECKOUT_MARK_VOUCHER_CODE_REDEEMED */
+         UPDATE voucher_code
+            SET status = 'REDEEMED',
+                redeemed_at = $2,
+                version = version + 1,
+                updated_at = $2
+          WHERE id = $1
+            AND status = 'ISSUED'`,
+        [params.voucherCodeId, params.now],
+      );
+
+      await manager.query(
+        `/* CHECKOUT_MARK_VOUCHER_REDEMPTION_USED */
+         UPDATE voucher_redemption
+            SET status = 'USED',
+                used_at = $2,
+                order_or_usage_ref = $3,
+                version = version + 1,
+                updated_at = $2
+          WHERE user_voucher_id = $1
+            AND status = 'ISSUED'`,
+        [params.userVoucherId, params.now, params.orderCode],
+      );
+
+      await manager.query(
+        `/* CHECKOUT_INCREMENT_VOUCHER_REDEEMED_COUNT */
+         UPDATE voucher
+            SET redeemed_count = LEAST(issued_count, redeemed_count + 1),
+                version = version + 1,
+                updated_at = $2
+          WHERE id = $1`,
+        [params.voucherId, params.now],
+      );
+
+      return true;
+    } catch (error: unknown) {
+      const code = pgErrorCode(error);
+      if (code === '42P01' || code === '42703') {
+        return false;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Tìm giao dịch theo mã đơn số nguyên payOS (`payos_order_code` hoặc fallback `payment_data->>'payosOrderCode'`).
+   */
+  async findPaymentByPayosOrderCode(
+    manager: EntityManager,
+    payosOrderCode: number,
+  ): Promise<PaymentTransactionJoinedRow | null> {
+    try {
+      const rows: PaymentTransactionJoinedRow[] = await manager.query(
+        `SELECT pt.id,
+                pt.user_id,
+                pt.subscription_id,
+                pt.plan_id,
+                pt.order_code,
+                pt.payos_order_code,
+                pt.transaction_type,
+                pt.amount,
+                pt.amount_paid,
+                pt.provider,
+                pt.provider_tx_id,
+                pt.payment_data,
+                pt.plan_snapshot,
+                pt.idempotency_key,
+                pt.request_fingerprint,
+                pt.version,
+                pt.expires_at,
+                pt.status,
+                pt.paid_at,
+                pt.created_at,
+                sp.code AS plan_code,
+                sp.name AS plan_name,
+                sp.price AS plan_price,
+                sp.billing_cycle_days AS plan_billing_cycle_days,
+                sp.features AS plan_features
+           FROM payment_transaction pt
+           JOIN subscription_plan sp ON sp.id = pt.plan_id
+          WHERE (pt.payos_order_code = $1 OR (pt.payment_data->>'payosOrderCode') = $2)
+            AND pt.deleted_at IS NULL
+          LIMIT 1`,
+        [payosOrderCode, String(payosOrderCode)],
+      );
+      return rows[0] ?? null;
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      const rows: PaymentTransactionJoinedRow[] = await manager.query(
+        `SELECT pt.id,
+                pt.user_id,
+                pt.subscription_id,
+                pt.plan_id,
+                pt.order_code,
+                pt.transaction_type,
+                pt.amount,
+                pt.amount_paid,
+                pt.provider,
+                pt.provider_tx_id,
+                pt.payment_data,
+                pt.status,
+                pt.paid_at,
+                pt.created_at,
+                sp.code AS plan_code,
+                sp.name AS plan_name,
+                sp.price AS plan_price,
+                sp.billing_cycle_days AS plan_billing_cycle_days,
+                sp.features AS plan_features
+           FROM payment_transaction pt
+           JOIN subscription_plan sp ON sp.id = pt.plan_id
+          WHERE (pt.payment_data->>'payosOrderCode') = $1
+          LIMIT 1`,
+        [String(payosOrderCode)],
+      );
+      return rows[0] ?? null;
+    }
+  }
+
+  /**
+   * Tìm và khoá dòng `payment_transaction` (`FOR UPDATE`) theo `payos_order_code`.
+   */
+  async findPaymentByPayosOrderCodeForUpdate(
+    manager: EntityManager,
+    payosOrderCode: number,
+  ): Promise<PaymentTransactionJoinedRow | null> {
+    try {
+      const rows: PaymentTransactionJoinedRow[] = await manager.query(
+        `SELECT pt.id,
+                pt.user_id,
+                pt.subscription_id,
+                pt.plan_id,
+                pt.order_code,
+                pt.payos_order_code,
+                pt.transaction_type,
+                pt.amount,
+                pt.amount_paid,
+                pt.provider,
+                pt.provider_tx_id,
+                pt.payment_data,
+                pt.plan_snapshot,
+                pt.idempotency_key,
+                pt.request_fingerprint,
+                pt.version,
+                pt.expires_at,
+                pt.status,
+                pt.paid_at,
+                pt.created_at,
+                sp.code AS plan_code,
+                sp.name AS plan_name,
+                sp.price AS plan_price,
+                sp.billing_cycle_days AS plan_billing_cycle_days,
+                sp.features AS plan_features
+           FROM payment_transaction pt
+           JOIN subscription_plan sp ON sp.id = pt.plan_id
+          WHERE (pt.payos_order_code = $1 OR (pt.payment_data->>'payosOrderCode') = $2)
+            AND pt.deleted_at IS NULL
+          LIMIT 1
+          FOR UPDATE OF pt`,
+        [payosOrderCode, String(payosOrderCode)],
+      );
+      return rows[0] ?? null;
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      const rows: PaymentTransactionJoinedRow[] = await manager.query(
+        `SELECT pt.id,
+                pt.user_id,
+                pt.subscription_id,
+                pt.plan_id,
+                pt.order_code,
+                pt.transaction_type,
+                pt.amount,
+                pt.amount_paid,
+                pt.provider,
+                pt.provider_tx_id,
+                pt.payment_data,
+                pt.status,
+                pt.paid_at,
+                pt.created_at,
+                sp.code AS plan_code,
+                sp.name AS plan_name,
+                sp.price AS plan_price,
+                sp.billing_cycle_days AS plan_billing_cycle_days,
+                sp.features AS plan_features
+           FROM payment_transaction pt
+           JOIN subscription_plan sp ON sp.id = pt.plan_id
+          WHERE (pt.payment_data->>'payosOrderCode') = $1
+          LIMIT 1
+          FOR UPDATE OF pt`,
+        [String(payosOrderCode)],
+      );
+      return rows[0] ?? null;
+    }
+  }
+
+  /**
+   * Tìm các gói trả phí đang hiệu lực sắp hết hạn trong cửa sổ nhắc nhở (mặc định 3 ngày) và chưa gửi nhắc cho chu kỳ `expires_at` này.
+   */
+  async findActivePaidSubscriptionsExpiringWithinWindow(
+    manager: EntityManager,
+    params: {
+      now: Date;
+      windowEnd: Date;
+      userId?: number | null;
+      subscriptionId?: number | null;
+      limit: number;
+    },
+  ): Promise<UserSubscriptionJoinedRow[]> {
+    const allSubs =
+      await this.findAllUserSubscriptionsForReconciliation(manager);
+    const filtered = allSubs.filter((row) => {
+      const status = String(row.status ?? '')
+        .trim()
+        .toUpperCase();
+      if (status !== 'ACTIVE' && status !== 'PAID_PENDING_SYNC') {
+        return false;
+      }
+      const planCode = String(row.plan_code ?? '')
+        .trim()
+        .toUpperCase();
+      if (planCode === 'FREE') {
+        return false;
+      }
+      if (params.userId && Number(row.user_id) !== params.userId) {
+        return false;
+      }
+      if (params.subscriptionId && Number(row.id) !== params.subscriptionId) {
+        return false;
+      }
+      if (!row.expires_at) {
+        return false;
+      }
+      const expiresDate =
+        row.expires_at instanceof Date
+          ? row.expires_at
+          : new Date(row.expires_at);
+      if (Number.isNaN(expiresDate.getTime())) {
+        return false;
+      }
+      return (
+        expiresDate.getTime() > params.now.getTime() &&
+        expiresDate.getTime() <= params.windowEnd.getTime()
+      );
+    });
+    return filtered.slice(0, Math.max(1, params.limit));
+  }
+
+  /**
+   * Ghi nhận đã gửi email nhắc gia hạn cho đúng chu kỳ `expiresAt` (chống gửi email trùng lặp).
+   */
+  async markSubscriptionRenewalReminderSent(
+    manager: EntityManager,
+    params: {
+      subscriptionId: number;
+      expiresAt: Date;
+      sentAt: Date;
+      renewalMetadata: Record<string, unknown>;
+    },
+  ): Promise<void> {
+    try {
+      await manager.query(
+        `UPDATE user_subscription
+            SET renewal_reminder_sent_at = $2,
+                renewal_reminder_for_expires_at = $3,
+                renewal_metadata = $4::jsonb,
+                updated_at = $2
+          WHERE id = $1`,
+        [
+          params.subscriptionId,
+          params.sentAt,
+          params.expiresAt,
+          JSON.stringify(params.renewalMetadata),
+        ],
+      );
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      await manager.query(
+        `UPDATE user_subscription
+            SET renewal_metadata = $3::jsonb,
+                updated_at = $2
+          WHERE id = $1`,
+        [
+          params.subscriptionId,
+          params.sentAt,
+          JSON.stringify(params.renewalMetadata),
+        ],
+      );
+    }
+  }
+
+  /**
+   * Tìm các gói trả phí đang hiệu lực nhưng đã quá hạn `expires_at <= now` để tự động chuyển về gói FREE.
+   */
+  async findExpiredActivePaidSubscriptions(
+    manager: EntityManager,
+    params: {
+      now: Date;
+      userId?: number | null;
+      subscriptionId?: number | null;
+      limit: number;
+    },
+  ): Promise<UserSubscriptionJoinedRow[]> {
+    const allSubs =
+      await this.findAllUserSubscriptionsForReconciliation(manager);
+    const filtered = allSubs.filter((row) => {
+      const status = String(row.status ?? '')
+        .trim()
+        .toUpperCase();
+      if (status !== 'ACTIVE' && status !== 'PAID_PENDING_SYNC') {
+        return false;
+      }
+      const planCode = String(row.plan_code ?? '')
+        .trim()
+        .toUpperCase();
+      if (planCode === 'FREE') {
+        return false;
+      }
+      if (params.userId && Number(row.user_id) !== params.userId) {
+        return false;
+      }
+      if (params.subscriptionId && Number(row.id) !== params.subscriptionId) {
+        return false;
+      }
+      if (!row.expires_at) {
+        return false;
+      }
+      const expiresDate =
+        row.expires_at instanceof Date
+          ? row.expires_at
+          : new Date(row.expires_at);
+      if (Number.isNaN(expiresDate.getTime())) {
+        return false;
+      }
+      return expiresDate.getTime() <= params.now.getTime();
+    });
+    return filtered.slice(0, Math.max(1, params.limit));
+  }
+
+  /**
+   * Đánh dấu gói đã hết hạn (`EXPIRED`), tắt mọi trường gia hạn tự động và lưu dấu vết hạ về FREE.
+   */
+  async markSubscriptionExpiredAndDowngraded(
+    manager: EntityManager,
+    params: {
+      subscriptionId: number;
+      now: Date;
+      renewalMetadata: Record<string, unknown>;
+    },
+  ): Promise<boolean> {
+    const rawResult: unknown = await manager.query(
+      `UPDATE user_subscription
+          SET status = 'EXPIRED',
+              auto_renew = false,
+              next_billing_at = NULL,
+              renewal_metadata = $3::jsonb,
+              updated_at = $2
+        WHERE id = $1
+          AND status IN ('ACTIVE', 'PAID_PENDING_SYNC')
+          AND expires_at IS NOT NULL
+          AND expires_at <= $2
+       RETURNING id`,
+      [
+        params.subscriptionId,
+        params.now,
+        JSON.stringify(params.renewalMetadata),
+      ],
+    );
+    const rows = unwrapReturningRows<{ id: number | string }>(rawResult);
+    return rows.length > 0;
   }
 }

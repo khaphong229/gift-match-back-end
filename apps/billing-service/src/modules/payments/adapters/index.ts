@@ -1,4 +1,4 @@
 export * from './payment-adapters.module';
-export * from './tingee-direct-debit.adapter';
-export * from './tingee-error.mapper';
-export * from './tingee-payment-gateway.adapter';
+export * from './payos-error.mapper';
+export * from './payos-payment-gateway.adapter';
+export * from './payos-payout.adapter';

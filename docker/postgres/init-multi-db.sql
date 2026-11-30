@@ -56,6 +56,9 @@ CREATE TABLE IF NOT EXISTS "user" (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   deleted_at TIMESTAMPTZ
 );
+ALTER TABLE "user"
+  ADD COLUMN IF NOT EXISTS full_name VARCHAR(200);
+CREATE INDEX IF NOT EXISTS idx_user_full_name ON "user"(full_name);
 
 CREATE TABLE IF NOT EXISTS "session" (
   id SERIAL PRIMARY KEY,
@@ -156,7 +159,13 @@ INSERT INTO "user" (id, email, password, provider, first_name, last_name, full_n
 VALUES
   (1, 'tu.user@giftmatch.vn', '$2b$10$vmNoQWbw6dsML9YI5cvfUe7JhPkCsNiQmxSR2N93jWPuFsD2t4VDO', 'email', 'Tú', 'Dương Văn', 'Dương Văn Tú', 2, 1, true, 'FREE', 3),
   (2, 'admin@giftmatch.vn', '$2b$10$vmNoQWbw6dsML9YI5cvfUe7JhPkCsNiQmxSR2N93jWPuFsD2t4VDO', 'email', 'Phong', 'Admin', 'Admin Phong', 1, 1, true, 'PRO', 100)
-ON CONFLICT (id) DO UPDATE SET password = EXCLUDED.password;
+ON CONFLICT (id) DO UPDATE SET
+  password = EXCLUDED.password,
+  full_name = COALESCE("user".full_name, EXCLUDED.full_name);
+UPDATE "user"
+SET full_name = NULLIF(TRIM(CONCAT_WS(' ', first_name, last_name)), '')
+WHERE full_name IS NULL
+  AND (first_name IS NOT NULL OR last_name IS NOT NULL);
 SELECT setval(pg_get_serial_sequence('"user"', 'id'), GREATEST((SELECT MAX(id) FROM "user"), 2));
 
 INSERT INTO recipient (id, user_id, name, relationship, gender, age_group, birth_date, is_lunar_birth_date, favorite_brands, sizes, budget_min, budget_max, avoid_notes, completeness_score, is_completion_rewarded)

@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import request from 'supertest';
 import { WalletModule } from '../../../src/modules/wallet/wallet.module';
+import { WalletService } from '../../../src/modules/wallet/wallet.service';
 import {
   ADMIN_1,
   bearer,
@@ -148,8 +149,8 @@ describe('RewardVideoUser (Prompt 24 — M10 Video User Feed, Start, Heartbeat, 
       isRewarded: true,
       coinsEarned: 10,
       earnedToday: 10,
-      dailyLimit: 50,
-      remaining: 40,
+      dailyLimit: 5,
+      remaining: 4,
       balance: 10,
       coinBalance: 10,
     });
@@ -181,8 +182,8 @@ describe('RewardVideoUser (Prompt 24 — M10 Video User Feed, Start, Heartbeat, 
     expect(statusRes.body).toMatchObject({
       userId,
       earnedToday: 10,
-      dailyLimit: 50,
-      remaining: 40,
+      dailyLimit: 5,
+      remaining: 4,
       balance: 10,
       rewardedSessionsToday: 1,
     });
@@ -233,15 +234,46 @@ describe('RewardVideoUser (Prompt 24 — M10 Video User Feed, Start, Heartbeat, 
     expect(claim1.body).toMatchObject({
       coinsEarned: 10,
       earnedToday: 10,
-      remaining: 40,
+      remaining: 4,
       balance: 10,
     });
 
-    // Giả lập phiên 1 đã diễn ra từ ngày hôm qua (watch_date khác ngày hôm nay) -> vẫn chặn cứng trọn đời 1 lần/video!
+    // Xem lại cùng video1 ngay trong CÙNG NGÀY -> bị chặn 409 VIDEO_REPEAT_REWARD_NOT_ALLOWED (1 lần / tài khoản / ngày)
+    const startSameDayDup = await request(ctx.app.getHttpServer())
+      .post(`/api/v1/videos/${video1Id}/view-sessions`)
+      .set(userHeaders)
+      .send({ userId })
+      .expect(200);
+    const sameDayDupSessionId = startSameDayDup.body.sessionId as string;
+    await backdateSessionStart(sameDayDupSessionId, 15);
+    await completeValidHeartbeats(sameDayDupSessionId, userId, 10);
+
+    const sameDayDupClaim = await request(ctx.app.getHttpServer())
+      .post(`/api/v1/videos/view-sessions/${sameDayDupSessionId}/claim`)
+      .set(userHeaders)
+      .send({ userId })
+      .expect(409);
+    expect(sameDayDupClaim.body.errorCode).toBe(
+      'VIDEO_REPEAT_REWARD_NOT_ALLOWED',
+    );
+
+    // Giả lập phiên 1 đã diễn ra từ ngày hôm qua (`watch_date = 2026-01-01`) -> sang ngày mới xem lại video1 được mở khóa và cộng xu bình thường!
     await ctx.dataSource.manager.query(
       `UPDATE reward_video_session SET watch_date = $1 WHERE id = $2`,
       ['2026-01-01', session1Id],
     );
+
+    const feedNewDay = await request(ctx.app.getHttpServer())
+      .get('/api/v1/videos/feed')
+      .set(userHeaders)
+      .expect(200);
+    const feedItem1 = (
+      feedNewDay.body.items as Array<{
+        videoId: string;
+        alreadyRewarded: boolean;
+      }>
+    ).find((v) => v.videoId === video1Id);
+    expect(feedItem1?.alreadyRewarded).toBe(false);
 
     const start2 = await request(ctx.app.getHttpServer())
       .post(`/api/v1/videos/${video1Id}/view-sessions`)
@@ -257,8 +289,13 @@ describe('RewardVideoUser (Prompt 24 — M10 Video User Feed, Start, Heartbeat, 
       .post(`/api/v1/videos/view-sessions/${session2Id}/claim`)
       .set(userHeaders)
       .send({ userId })
-      .expect(409);
-    expect(claim2.body.errorCode).toBe('VIDEO_REPEAT_REWARD_NOT_ALLOWED');
+      .expect(200);
+    expect(claim2.body).toMatchObject({
+      coinsEarned: 10,
+      earnedToday: 10,
+      remaining: 4,
+      balance: 20,
+    });
 
     // Xem sang video2 khác (có rewardCoin riêng = 18, durationSeconds = 15) -> xem đủ 15s nhận đúng 18 xu!
     const start3 = await request(ctx.app.getHttpServer())
@@ -277,9 +314,9 @@ describe('RewardVideoUser (Prompt 24 — M10 Video User Feed, Start, Heartbeat, 
       .expect(200);
     expect(claim3.body).toMatchObject({
       coinsEarned: 18,
-      earnedToday: 18,
-      remaining: 32,
-      balance: 28,
+      earnedToday: 28,
+      remaining: 3,
+      balance: 38,
     });
   });
 
@@ -408,7 +445,7 @@ describe('RewardVideoUser (Prompt 24 — M10 Video User Feed, Start, Heartbeat, 
       );
     }
 
-    // Cấu hình mỗi lượt +10 Coin, tối đa 20 Coin/ngày (chỉ tối đa 2 phiên được nhận thưởng)
+    // Cấu hình tối đa 2 lượt nhận xu miễn phí/ngày (chỉ tối đa 2 phiên được nhận thưởng)
     await request(ctx.app.getHttpServer())
       .put('/api/v1/admin/video-reward-settings')
       .set(adminHeaders)
@@ -416,7 +453,7 @@ describe('RewardVideoUser (Prompt 24 — M10 Video User Feed, Start, Heartbeat, 
         enabled: true,
         coinPerView: 10,
         minWatchSeconds: 10,
-        maxCoinPerDay: 20,
+        maxViewsPerDay: 2,
         repeatRewardAllowed: false,
       })
       .expect(200);
@@ -463,7 +500,7 @@ describe('RewardVideoUser (Prompt 24 — M10 Video User Feed, Start, Heartbeat, 
     expect(statusRes.body).toMatchObject({
       userId,
       earnedToday: 20,
-      dailyLimit: 20,
+      dailyLimit: 2,
       remaining: 0,
       balance: 20,
       rewardedSessionsToday: 2,
@@ -540,5 +577,106 @@ describe('RewardVideoUser (Prompt 24 — M10 Video User Feed, Start, Heartbeat, 
     expect(attackerHeartbeat.body.errorCode).toBe(
       'FORBIDDEN_VIDEO_SESSION_OWNER',
     );
+  });
+
+  it('should enforce maxViewsPerDay free daily reward limit, forbid paying coins to watch videos, and keep feed watchable without rewards', async () => {
+    const userId = 4199;
+    const userHeaders = userAuthHeaders(userId);
+    const v1 = await createPublishedVideo('Video Miễn Phí #1', 1, 10);
+    const v2 = await createPublishedVideo('Video Miễn Phí #2', 2, 10);
+
+    // Cấu hình tối đa 1 lượt nhận xu miễn phí / ngày (dù trần xu maxCoinPerDay = 100 vẫn còn dư)
+    await request(ctx.app.getHttpServer())
+      .put('/api/v1/admin/video-reward-settings')
+      .set(adminHeaders)
+      .send({
+        enabled: true,
+        coinPerView: 10,
+        minWatchSeconds: 10,
+        maxCoinPerDay: 100,
+        maxViewsPerDay: 1,
+        repeatRewardAllowed: false,
+      })
+      .expect(200);
+
+    // Xem và nhận xu thành công ở lượt miễn phí thứ 1
+    const s1 = await request(ctx.app.getHttpServer())
+      .post(`/api/v1/videos/${v1}/view-sessions`)
+      .set(userHeaders)
+      .send({ userId })
+      .expect(200);
+    await backdateSessionStart(s1.body.sessionId as string, 15);
+    await completeValidHeartbeats(s1.body.sessionId as string, userId, 10);
+    await request(ctx.app.getHttpServer())
+      .post(`/api/v1/videos/view-sessions/${s1.body.sessionId as string}/claim`)
+      .set(userHeaders)
+      .send({ userId })
+      .expect(200);
+
+    const statusAfter1 = await request(ctx.app.getHttpServer())
+      .get(`/api/v1/wallet/video-rewards/status?userId=${userId}`)
+      .set(userHeaders)
+      .expect(200);
+    expect(statusAfter1.body).toMatchObject({
+      maxViewsPerDay: 1,
+      rewardedSessionsToday: 1,
+      remainingFreeViewsToday: 0,
+      dailyCapReached: true,
+    });
+
+    // Sang video 2: đã hết lượt nhận xu miễn phí hôm nay -> claim bị từ chối 403, nhưng feed vẫn trả đầy đủ video để xem miễn phí
+    const s2 = await request(ctx.app.getHttpServer())
+      .post(`/api/v1/videos/${v2}/view-sessions`)
+      .set(userHeaders)
+      .send({ userId })
+      .expect(200);
+    await backdateSessionStart(s2.body.sessionId as string, 15);
+    await completeValidHeartbeats(s2.body.sessionId as string, userId, 10);
+    const overLimitClaim = await request(ctx.app.getHttpServer())
+      .post(`/api/v1/videos/view-sessions/${s2.body.sessionId as string}/claim`)
+      .set(userHeaders)
+      .send({ userId })
+      .expect(403);
+    expect(overLimitClaim.body.errorCode).toBe(
+      'DAILY_VIDEO_REWARD_QUOTA_EXCEEDED',
+    );
+
+    // Kể cả khi tắt chương trình cộng xu (enabled=false), feed vẫn hiển thị video để xem miễn phí (0 xu)
+    await request(ctx.app.getHttpServer())
+      .put('/api/v1/admin/video-reward-settings')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 2,
+        enabled: false,
+        coinPerView: 10,
+        minWatchSeconds: 10,
+        maxCoinPerDay: 100,
+        maxViewsPerDay: 1,
+        repeatRewardAllowed: false,
+      })
+      .expect(200);
+
+    const freeFeedRes = await request(ctx.app.getHttpServer())
+      .get('/api/v1/videos/feed')
+      .set(userHeaders)
+      .expect(200);
+    expect(freeFeedRes.body.enabled).toBe(false);
+    expect(freeFeedRes.body.items).toHaveLength(2);
+
+    // Nghiêm cấm trừ Gift Coin để xem video hoặc mua thêm lượt xem
+    const walletSvc = ctx.app.get(WalletService);
+    await expect(
+      walletSvc.deductCoins({
+        userId,
+        amount: 5,
+        reasonCode: 'VIDEO_WATCH_UNLOCK',
+        refId: v2,
+        idempotencyKey: 'forbid-paid-video-1',
+      }),
+    ).rejects.toMatchObject({
+      response: {
+        errorCode: 'PAID_VIDEO_WATCH_FORBIDDEN',
+      },
+    });
   });
 });

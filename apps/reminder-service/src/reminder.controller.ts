@@ -14,6 +14,8 @@ import {
   Query,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import * as webpush from 'web-push';
+import * as nodemailer from 'nodemailer';
 import { ResilientHttpService } from '@app/common';
 import { CreateEventDto } from './dto/create-event.dto';
 import { UpdateEventDto } from './dto/update-event.dto';
@@ -23,10 +25,20 @@ import {
 } from './dto/query-notification.dto';
 import { UpdateNotificationSettingDto } from './dto/update-notification-setting.dto';
 import {
+  SubscribePushDto,
+  UnsubscribePushDto,
+} from './dto/push-subscription.dto';
+import {
+  QueryAdminNotificationLogDto,
+  ResendNotificationDto,
+  TestDispatchNotificationDto,
+} from './dto/admin-notification-log.dto';
+import {
   calculateNextOccurrenceSolar,
   isValidSolarDate,
   validateLunarDate,
 } from './utils/vietnamese-lunar.util';
+import { generateReminderEmailHtml } from './utils/email-template.util';
 
 export interface ReminderEventRecord {
   id: number;
@@ -57,6 +69,7 @@ export interface NotificationRecord {
   id: number;
   userId: number;
   eventId?: number | null;
+  targetEmail?: string | null;
   title: string;
   body: string;
   category: 'REMINDER' | 'COIN' | 'SYSTEM';
@@ -70,11 +83,26 @@ export interface NotificationRecord {
   actionLabel?: string | null;
   isMandatory: boolean;
   suggestedProducts?: Array<{ id: number; name: string; price: number }>;
-  sendStatus: 'SENT' | 'SENT_WITH_FALLBACK' | 'FAILED';
+  sendStatus: 'PENDING' | 'SENT' | 'SENT_WITH_FALLBACK' | 'FAILED';
   channel: string;
+  retryCount?: number;
+  lastError?: string | null;
+  fallbackReason?: string | null;
   isRead: boolean;
   readAt?: string | null;
   createdAt: string;
+}
+
+export interface PushSubscriptionRecord {
+  id: number;
+  userId: number;
+  endpoint: string;
+  p256dhKey: string;
+  authKey: string;
+  userAgent?: string | null;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
 }
 
 @Controller()
@@ -193,6 +221,7 @@ export class ReminderController {
       id: 1,
       userId: 1,
       eventId: 1,
+      targetEmail: 'tranghz@giftmatch.vn',
       title: 'Còn 3 ngày: sinh nhật chị Lan',
       body: 'GiGi đã chọn sẵn 5 món hợp gu chị ấy.',
       category: 'REMINDER',
@@ -206,6 +235,7 @@ export class ReminderController {
       ],
       sendStatus: 'SENT',
       channel: 'WEB_PUSH',
+      retryCount: 0,
       isRead: false,
       createdAt: new Date(Date.now() - 2 * 60 * 1000).toISOString(),
     },
@@ -213,6 +243,7 @@ export class ReminderController {
       id: 2,
       userId: 1,
       eventId: 2,
+      targetEmail: 'tranghz@giftmatch.vn',
       title: 'Flash sale hợp gu Mẹ: khăn lụa -20%',
       body: 'Còn 2 giờ · dựa trên hồ sơ "Mẹ yêu".',
       category: 'REMINDER',
@@ -222,12 +253,14 @@ export class ReminderController {
       isMandatory: false,
       sendStatus: 'SENT',
       channel: 'WEB_PUSH',
+      retryCount: 0,
       isRead: false,
       createdAt: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
     },
     {
       id: 3,
       userId: 1,
+      targetEmail: 'tranghz@giftmatch.vn',
       title: '+15 Gift Coin',
       body: 'Bạn đã hoàn thiện hồ sơ Hà đạt 90%.',
       category: 'COIN',
@@ -237,6 +270,7 @@ export class ReminderController {
       isMandatory: false,
       sendStatus: 'SENT',
       channel: 'IN_APP',
+      retryCount: 0,
       isRead: true,
       readAt: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
       createdAt: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
@@ -244,6 +278,7 @@ export class ReminderController {
     {
       id: 4,
       userId: 1,
+      targetEmail: 'tranghz@giftmatch.vn',
       title: 'Chuỗi điểm danh sắp mất!',
       body: 'Điểm danh trước 23:59 để giữ chuỗi 4 ngày.',
       category: 'COIN',
@@ -253,6 +288,7 @@ export class ReminderController {
       isMandatory: false,
       sendStatus: 'SENT',
       channel: 'WEB_PUSH',
+      retryCount: 0,
       isRead: true,
       readAt: new Date(Date.now() - 26 * 60 * 60 * 1000).toISOString(),
       createdAt: new Date(Date.now() - 26 * 60 * 60 * 1000).toISOString(),
@@ -260,6 +296,7 @@ export class ReminderController {
     {
       id: 5,
       userId: 1,
+      targetEmail: 'tranghz@giftmatch.vn',
       title: 'Cảnh báo bảo mật: Đăng nhập mới',
       body: 'Tài khoản của bạn vừa đăng nhập từ thiết bị Windows Chrome tại Hà Nội.',
       category: 'SYSTEM',
@@ -269,11 +306,44 @@ export class ReminderController {
       isMandatory: true,
       sendStatus: 'SENT',
       channel: 'EMAIL',
+      retryCount: 0,
       isRead: true,
       readAt: new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString(),
       createdAt: new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString(),
     },
+    {
+      id: 6,
+      userId: 1,
+      eventId: 1,
+      targetEmail: 'tranghz@giftmatch.vn',
+      title: 'Còn 7 ngày: sinh nhật chị Lan',
+      body: 'GiGi nhắc bạn chuẩn bị quà cho Chị Lan trước 7 ngày.',
+      category: 'REMINDER',
+      iconType: 'GIGI_REMINDER',
+      actionUrl: '/trang-chu?recipientId=1',
+      actionLabel: 'Xem gợi ý',
+      isMandatory: false,
+      sendStatus: 'FAILED',
+      channel: 'EMAIL',
+      retryCount: 1,
+      lastError: 'SMTP Connection timeout to mx.giftmatch.vn',
+      fallbackReason: null,
+      isRead: false,
+      createdAt: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString(),
+    },
   ];
+
+  private readonly pushSubscriptions: PushSubscriptionRecord[] = [];
+  private readonly mailTransporter: nodemailer.Transporter;
+
+  private readonly vapidPublicKey =
+    process.env.VAPID_PUBLIC_KEY ||
+    'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZElOOrCs4WUxBIQ9b6kV8ps0v-gE52Umsn5_kw';
+  private readonly vapidPrivateKey =
+    process.env.VAPID_PRIVATE_KEY ||
+    'UUxI4O8v8aNf8e5x6aK3v8d7b3c2d1e0f9a8b7c6d5e';
+  private readonly vapidSubject =
+    process.env.VAPID_SUBJECT || 'mailto:admin@giftmatch.vn';
 
   private readonly userSettings = new Map<
     number,
@@ -316,6 +386,32 @@ export class ReminderController {
   ]);
 
   constructor(private readonly resilientHttp: ResilientHttpService) {
+    try {
+      webpush.setVapidDetails(
+        this.vapidSubject,
+        this.vapidPublicKey,
+        this.vapidPrivateKey,
+      );
+    } catch {
+      // Bỏ qua lỗi VAPID nếu dùng khóa thử nghiệm
+    }
+
+    if (process.env.SMTP_HOST) {
+      this.mailTransporter = nodemailer.createTransport({
+        host: process.env.SMTP_HOST,
+        port: Number(process.env.SMTP_PORT ?? 587),
+        secure: process.env.SMTP_SECURE === 'true',
+        auth: {
+          user: process.env.SMTP_USER,
+          pass: process.env.SMTP_PASS,
+        },
+      });
+    } else {
+      this.mailTransporter = nodemailer.createTransport({
+        jsonTransport: true,
+      } as unknown as nodemailer.TransportOptions);
+    }
+
     for (const event of this.events) {
       event.nextOccurrenceSolar = calculateNextOccurrenceSolar(
         event.calendarType,
@@ -897,6 +993,437 @@ export class ReminderController {
     return {
       userId: uid,
       ...updated,
+    };
+  }
+
+  /**
+   * Helper: Gửi thông báo Web Push tới các subscription đang hoạt động của người dùng
+   */
+  private async dispatchWebPush(
+    userId: number,
+    payload: { title: string; body: string; url?: string; icon?: string },
+  ) {
+    const subs = this.pushSubscriptions.filter(
+      (s) => s.userId === userId && s.isActive,
+    );
+    if (subs.length === 0) {
+      return { sent: 0, failed: 0 };
+    }
+
+    let sent = 0;
+    let failed = 0;
+    for (const sub of subs) {
+      try {
+        await webpush.sendNotification(
+          {
+            endpoint: sub.endpoint,
+            keys: {
+              p256dh: sub.p256dhKey,
+              auth: sub.authKey,
+            },
+          },
+          JSON.stringify(payload),
+        );
+        sent += 1;
+      } catch (err: unknown) {
+        failed += 1;
+        const webErr = err as { statusCode?: number };
+        if (webErr?.statusCode === 410 || webErr?.statusCode === 404) {
+          sub.isActive = false;
+        }
+      }
+    }
+    return { sent, failed };
+  }
+
+  /**
+   * Helper: Gửi email với HTML template GiftMatch chuẩn thương hiệu
+   */
+  private async dispatchEmail(params: {
+    to: string;
+    subject: string;
+    html: string;
+  }) {
+    try {
+      const info = await this.mailTransporter.sendMail({
+        from: process.env.MAIL_FROM || '"GiftMatch" <no-reply@giftmatch.vn>',
+        to: params.to,
+        subject: params.subject,
+        html: params.html,
+      });
+      return {
+        success: true,
+        messageId: (info as { messageId?: string })?.messageId ?? 'mock-msg-id',
+      };
+    } catch (err: unknown) {
+      const errorMsg =
+        (err as Error)?.message ?? 'Lỗi gửi email không xác định';
+      return { success: false, error: errorMsg };
+    }
+  }
+
+  // -------------------------------------------------------------
+  // Web Push Endpoints (M06)
+  // -------------------------------------------------------------
+
+  @Get('notifications/push/public-key')
+  @ApiOperation({
+    summary: 'M06: Lấy VAPID Public Key để Frontend đăng ký Web Push',
+  })
+  getVapidPublicKey() {
+    return {
+      publicKey: this.vapidPublicKey,
+    };
+  }
+
+  @Post('notifications/push/subscribe')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({
+    summary: 'M06: Lưu Web Push Subscription của trình duyệt người dùng',
+  })
+  subscribePush(
+    @Body() dto: SubscribePushDto,
+    @Query('userId') userId?: string,
+  ) {
+    const uid = userId ? Number(userId) : 1;
+    const existingIndex = this.pushSubscriptions.findIndex(
+      (s) => s.endpoint === dto.endpoint,
+    );
+
+    if (existingIndex >= 0) {
+      this.pushSubscriptions[existingIndex] = {
+        ...this.pushSubscriptions[existingIndex],
+        userId: uid,
+        p256dhKey: dto.keys.p256dh,
+        authKey: dto.keys.auth,
+        userAgent:
+          dto.userAgent ?? this.pushSubscriptions[existingIndex].userAgent,
+        isActive: true,
+        updatedAt: new Date().toISOString(),
+      };
+      return {
+        success: true,
+        message: 'Cập nhật đăng ký Web Push thành công',
+        subscription: this.pushSubscriptions[existingIndex],
+      };
+    }
+
+    const newSub: PushSubscriptionRecord = {
+      id: this.pushSubscriptions.length + 1,
+      userId: uid,
+      endpoint: dto.endpoint,
+      p256dhKey: dto.keys.p256dh,
+      authKey: dto.keys.auth,
+      userAgent: dto.userAgent ?? null,
+      isActive: true,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    this.pushSubscriptions.push(newSub);
+
+    return {
+      success: true,
+      message: 'Đăng ký nhận Web Push thành công',
+      subscription: newSub,
+    };
+  }
+
+  @Post('notifications/push/unsubscribe')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'M06: Hủy đăng ký Web Push của thiết bị' })
+  unsubscribePush(@Body() dto: UnsubscribePushDto) {
+    const sub = this.pushSubscriptions.find((s) => s.endpoint === dto.endpoint);
+    if (sub) {
+      sub.isActive = false;
+      sub.updatedAt = new Date().toISOString();
+    }
+    return {
+      success: true,
+      message: 'Hủy đăng ký Web Push thành công',
+    };
+  }
+
+  // -------------------------------------------------------------
+  // Admin Notification Logs & Re-send Endpoints (M06)
+  // -------------------------------------------------------------
+
+  @Get('admin/notification-logs')
+  @ApiOperation({
+    summary:
+      'M06 (Admin): Lấy danh sách nhật ký thông báo đa kênh, lọc theo kênh, trạng thái và tìm kiếm email/tiêu đề',
+  })
+  listAdminNotificationLogs(@Query() query: QueryAdminNotificationLogDto) {
+    let list = [...this.notificationLogs];
+
+    if (query.channel && query.channel !== 'ALL') {
+      list = list.filter((n) => n.channel === query.channel);
+    }
+
+    if (query.sendStatus && query.sendStatus !== 'ALL') {
+      list = list.filter((n) => n.sendStatus === query.sendStatus);
+    }
+
+    if (query.search && query.search.trim() !== '') {
+      const term = query.search.toLowerCase().trim();
+      list = list.filter(
+        (n) =>
+          n.title.toLowerCase().includes(term) ||
+          n.body.toLowerCase().includes(term) ||
+          (n.targetEmail && n.targetEmail.toLowerCase().includes(term)),
+      );
+    }
+
+    const page = query.page ? Number(query.page) : 1;
+    const limit = query.limit ? Number(query.limit) : 20;
+    const startIndex = (page - 1) * limit;
+    const items = list.slice(startIndex, startIndex + limit);
+
+    return {
+      items,
+      total: list.length,
+      page,
+      limit,
+    };
+  }
+
+  @Post('admin/notification-logs/:id/resend')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'M06 (Admin): Gửi lại thông báo bị lỗi (Re-send Failed Notification) tới email của người dùng',
+  })
+  async resendNotification(
+    @Param('id') id: string,
+    @Body() body?: ResendNotificationDto,
+  ) {
+    const notif = this.notificationLogs.find((n) => n.id === Number(id));
+    if (!notif) {
+      throw new NotFoundException({
+        errorCode: 'NOTIFICATION_LOG_NOT_FOUND',
+        message: `Không tìm thấy nhật ký thông báo #${id}`,
+      });
+    }
+
+    const targetEmail =
+      body?.customTargetEmail || notif.targetEmail || 'tranghz@giftmatch.vn';
+    notif.targetEmail = targetEmail;
+    notif.retryCount = (notif.retryCount || 0) + 1;
+
+    let sendSuccess = true;
+    let errorMessage: string | null = null;
+
+    if (notif.channel === 'EMAIL') {
+      const emailResult = await this.dispatchEmail({
+        to: targetEmail,
+        subject: `[GiftMatch Re-send] ${notif.title}`,
+        html: generateReminderEmailHtml({
+          recipientName: notif.title,
+          eventTitle: notif.title,
+          daysLeft: 3,
+          eventDate: new Date().toISOString().slice(0, 10),
+          suggestedProducts: notif.suggestedProducts,
+          actionUrl: notif.actionUrl ?? undefined,
+        }),
+      });
+      if (!emailResult.success) {
+        sendSuccess = false;
+        errorMessage = emailResult.error ?? 'Lỗi gửi email';
+      }
+    } else if (notif.channel === 'WEB_PUSH') {
+      const pushRes = await this.dispatchWebPush(notif.userId, {
+        title: notif.title,
+        body: notif.body,
+        url: notif.actionUrl ?? undefined,
+      });
+      if (pushRes.sent === 0 && pushRes.failed > 0) {
+        sendSuccess = false;
+        errorMessage = 'Web Push subscription hết hạn hoặc không phản hồi';
+      }
+    }
+
+    if (sendSuccess) {
+      notif.sendStatus = 'SENT';
+      notif.lastError = null;
+    } else {
+      notif.sendStatus = 'FAILED';
+      notif.lastError = errorMessage;
+    }
+
+    return {
+      success: sendSuccess,
+      message: sendSuccess
+        ? `Gửi lại thông báo thành công tới ${targetEmail}`
+        : `Gửi lại thông báo thất bại: ${errorMessage}`,
+      log: notif,
+    };
+  }
+
+  @Post('admin/notification-logs/test-dispatch')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({
+    summary:
+      'M06 (Admin): Gửi thông báo thử nghiệm (Test Dispatch) tới email hoặc Web Push',
+  })
+  async testDispatchNotification(@Body() dto: TestDispatchNotificationDto) {
+    const targetEmail = dto.targetEmail || 'tranghz@giftmatch.vn';
+    let sendStatus: 'SENT' | 'FAILED' = 'SENT';
+    let lastError: string | null = null;
+
+    if (dto.channel === 'EMAIL') {
+      const emailRes = await this.dispatchEmail({
+        to: targetEmail,
+        subject: `[GiftMatch Test] ${dto.title}`,
+        html: generateReminderEmailHtml({
+          recipientName: 'Bạn (Tài khoản kiểm thử)',
+          eventTitle: dto.title,
+          daysLeft: 3,
+          eventDate: new Date().toISOString().slice(0, 10),
+          suggestedProducts: [
+            { id: 101, name: 'Bộ quà Trà Thảo Mộc Thượng Hạng', price: 650000 },
+            { id: 102, name: 'Khăn Lụa Tơ Tằm Bảo Lộc Cao Cấp', price: 890000 },
+            { id: 103, name: 'Hộp Bánh Thơm Macaron Pháp', price: 320000 },
+          ],
+          actionUrl: dto.actionUrl || 'https://giftmatch.vn/trang-chu',
+        }),
+      });
+      if (!emailRes.success) {
+        sendStatus = 'FAILED';
+        lastError = emailRes.error ?? 'Gửi email test thất bại';
+      }
+    } else if (dto.channel === 'WEB_PUSH') {
+      const pushRes = await this.dispatchWebPush(1, {
+        title: dto.title,
+        body: dto.body,
+        url: dto.actionUrl,
+      });
+      if (pushRes.sent === 0 && pushRes.failed > 0) {
+        sendStatus = 'FAILED';
+        lastError = 'Web push subscription không sẵn sàng';
+      }
+    }
+
+    const newLog: NotificationRecord = {
+      id: this.notificationLogs.length + 1,
+      userId: 1,
+      targetEmail,
+      title: dto.title,
+      body: dto.body,
+      category: 'REMINDER',
+      iconType: 'GIGI_REMINDER',
+      actionUrl: dto.actionUrl || '/trang-chu',
+      actionLabel: dto.actionLabel || 'Xem ngay',
+      isMandatory: false,
+      sendStatus,
+      channel: dto.channel,
+      retryCount: 0,
+      lastError,
+      isRead: false,
+      createdAt: new Date().toISOString(),
+    };
+
+    this.notificationLogs.unshift(newLog);
+
+    return {
+      success: sendStatus === 'SENT',
+      message:
+        sendStatus === 'SENT'
+          ? `Gửi thử nghiệm thành công tới ${targetEmail}`
+          : `Gửi thử nghiệm thất bại: ${lastError}`,
+      log: newLog,
+    };
+  }
+
+  @Post('admin/notification-logs/trigger-cron')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'M06: Kích hoạt quét lịch định kỳ nhắc quà 7/3/1 ngày (Cron Job Scheduler)',
+  })
+  async triggerCronScan(
+    @Body() body?: { forceAll?: boolean; simulateCatalogFail?: boolean },
+  ) {
+    let triggeredCount = 0;
+    const createdLogs: NotificationRecord[] = [];
+    const catalogServiceUrl =
+      process.env.CATALOG_SERVICE_URL ?? 'http://localhost:3002';
+
+    for (const event of this.events) {
+      if (!event.isActive) continue;
+
+      const daysLeft = this.computeDaysRemaining(event.nextOccurrenceSolar);
+      const isDue = event.remindDaysBefore.includes(daysLeft) || body?.forceAll;
+
+      if (!isDue) continue;
+
+      // Lấy 3-5 gợi ý quà từ SVC-2
+      let suggestedProducts: Array<{
+        id: number;
+        name: string;
+        price: number;
+      }> = [];
+      let sendStatus: 'SENT' | 'SENT_WITH_FALLBACK' = 'SENT';
+
+      try {
+        const res = await this.resilientHttp.request<{
+          items: Array<{ id: number; name: string; price: number }>;
+        }>({
+          serviceName: 'catalog-service',
+          url: `${catalogServiceUrl}/api/v1/internal/products/candidates`,
+          method: 'POST',
+          body: {
+            budgetMax: 1500000,
+            simulateFail: body?.simulateCatalogFail,
+          },
+          timeoutMs: 1500,
+          maxRetries: 1,
+        });
+        suggestedProducts = res.data.items.slice(0, 3).map((item) => ({
+          id: item.id,
+          name: item.name,
+          price: item.price,
+        }));
+      } catch {
+        sendStatus = 'SENT_WITH_FALLBACK';
+        suggestedProducts = [];
+      }
+
+      // Tạo bản ghi thông báo đa kênh theo event.notifyChannels
+      for (const channel of event.notifyChannels) {
+        const logRecord: NotificationRecord = {
+          id: this.notificationLogs.length + 1,
+          userId: event.userId,
+          eventId: event.id,
+          targetEmail: 'tranghz@giftmatch.vn',
+          title: `Còn ${daysLeft > 0 ? daysLeft : 0} ngày: ${event.title}`,
+          body:
+            suggestedProducts.length > 0
+              ? `Đừng quên chuẩn bị món quà ý nghĩa cho ${event.recipientNameSnapshot}. GiGi đã chọn sẵn ${suggestedProducts.length} gợi ý phù hợp!`
+              : `Đừng quên chuẩn bị món quà ý nghĩa cho ${event.recipientNameSnapshot} vào ngày ${event.nextOccurrenceSolar}.`,
+          suggestedProducts,
+          sendStatus,
+          channel,
+          category: 'REMINDER',
+          iconType: 'GIGI_REMINDER',
+          actionUrl: `/trang-chu?recipientId=${event.recipientId}`,
+          actionLabel: 'Xem gợi ý',
+          isMandatory: false,
+          isRead: false,
+          retryCount: 0,
+          createdAt: new Date().toISOString(),
+        };
+
+        this.notificationLogs.unshift(logRecord);
+        createdLogs.push(logRecord);
+        triggeredCount += 1;
+      }
+    }
+
+    return {
+      success: true,
+      message: `Đã quét ${this.events.length} sự kiện, kích hoạt ${triggeredCount} thông báo nhắc lịch`,
+      scannedEventsCount: this.events.length,
+      triggeredCount,
+      logsCreated: createdLogs.length,
     };
   }
 }

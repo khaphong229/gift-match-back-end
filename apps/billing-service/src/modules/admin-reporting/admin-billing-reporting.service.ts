@@ -395,9 +395,7 @@ export class AdminBillingReportingService {
       const rawMethod =
         typeof paymentData.paymentMethod === 'string'
           ? paymentData.paymentMethod.trim().toUpperCase()
-          : txType === 'RENEWAL'
-            ? 'DIRECT_DEBIT'
-            : 'BANK_TRANSFER';
+          : 'BANK_TRANSFER';
       const paymentMethod: 'BANK_TRANSFER' | 'DIRECT_DEBIT' =
         rawMethod === 'DIRECT_DEBIT' ? 'DIRECT_DEBIT' : 'BANK_TRANSFER';
       const normalizedStatus = String(row.status ?? 'PENDING')
@@ -419,7 +417,7 @@ export class AdminBillingReportingService {
         planName: String(row.plan_name),
         transactionType: txType,
         paymentMethod,
-        provider: String(row.provider ?? 'TINGEE')
+        provider: String(row.provider ?? 'PAYOS')
           .trim()
           .toUpperCase(),
         providerTxId: row.provider_tx_id ?? null,

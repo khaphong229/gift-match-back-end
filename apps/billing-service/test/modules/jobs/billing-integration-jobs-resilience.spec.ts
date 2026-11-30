@@ -463,18 +463,18 @@ describe('Prompt 38 — Durable Inbox/Outbox, Background Jobs, Reconciliation, M
 
     // 1) Lost webhook order verified paid at provider with exact amount (49,000 VND)
     providerAdapter.setMockOrderVerification(orderPaidLostWebhook, {
-      provider: 'TINGEE',
+      provider: 'PAYOS',
       orderCode: orderPaidLostWebhook,
       status: 'SUCCESS',
       verified: true,
       providerTxId: 'PROV-TX-RECON-001',
-      amountPaid: 49000,
+      amountPaid: 53900,
       paidAt: new Date().toISOString(),
     });
 
     // 2) Provider reports SUCCESS but underpaid (10,000 != 49,000) -> MUST NOT activate subscription!
     providerAdapter.setMockOrderVerification(orderAmountMismatch, {
-      provider: 'TINGEE',
+      provider: 'PAYOS',
       orderCode: orderAmountMismatch,
       status: 'SUCCESS',
       verified: true,
@@ -485,7 +485,7 @@ describe('Prompt 38 — Durable Inbox/Outbox, Background Jobs, Reconciliation, M
 
     // 3) Provider times out / 5xx -> UNAVAILABLE -> MUST keep PENDING even past deadline!
     providerAdapter.setMockOrderVerification(orderProviderUnavailable, {
-      provider: 'TINGEE',
+      provider: 'PAYOS',
       orderCode: orderProviderUnavailable,
       status: 'UNAVAILABLE',
       verified: false,
@@ -496,7 +496,7 @@ describe('Prompt 38 — Durable Inbox/Outbox, Background Jobs, Reconciliation, M
 
     // 4) Provider positively confirms order is still unpaid PENDING -> STUCK_PENDING expires it after deadline
     providerAdapter.setMockOrderVerification(orderStuckUnpaidExpired, {
-      provider: 'TINGEE',
+      provider: 'PAYOS',
       orderCode: orderStuckUnpaidExpired,
       status: 'PENDING',
       verified: true,
@@ -626,7 +626,7 @@ describe('Prompt 38 — Durable Inbox/Outbox, Background Jobs, Reconciliation, M
       .expect(503);
 
     const skippedDuringShutdown = await jobsService.runJob({
-      jobName: 'RENEWAL',
+      jobName: 'SUBSCRIPTION_LIFECYCLE',
     });
     expect(skippedDuringShutdown.executionStatus).toBe('SKIPPED_SHUTTING_DOWN');
 

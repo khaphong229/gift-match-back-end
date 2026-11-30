@@ -1,4 +1,8 @@
 import request from 'supertest';
+import {
+  PAYOS_CLIENT,
+  PayosClient,
+} from '../../../src/modules/payos/payos.client';
 import { WalletModule } from '../../../src/modules/wallet/wallet.module';
 import {
   ADMIN_1,
@@ -6,6 +10,10 @@ import {
   BillingTestApp,
   createBillingTestApp,
   createInMemoryWalletDataSource,
+  signPayosPayoutWebhookRequest,
+  TEST_PAYOS_PAYOUT_API_KEY,
+  TEST_PAYOS_PAYOUT_CHECKSUM_KEY,
+  TEST_PAYOS_PAYOUT_CLIENT_ID,
   USER_7,
 } from '../../billing-test-app';
 
@@ -210,18 +218,18 @@ describe('AdminWithdrawalController (Prompt 29: Admin Withdrawal Approve/Reject/
       'INVALID_WITHDRAWAL_STATE_TRANSITION',
     );
 
-    // 4. Fail-closed khi chưa cấu hình Tingee Payout mà gọi approve mặc định (không truyền skipAutoPayout=true)
+    // 4. Fail-closed khi chưa cấu hình payOS Payout mà gọi approve mặc định (không truyền skipAutoPayout=true)
     const unconfiguredAutoPayout = await request(httpServer)
       .post(`/api/v1/admin/withdrawals/${withdrawalId}/approve`)
       .set('Authorization', bearer(ADMIN_1))
       .send({
-        reason: 'Duyệt chi hộ tự động khi chưa cấu hình Tingee Payout',
+        reason: 'Duyệt chi hộ tự động khi chưa cấu hình payOS Payout',
         expectedStatus: 'PENDING',
         expectedVersion: 1,
       })
       .expect(503);
     expect(unconfiguredAutoPayout.body.errorCode).toBe(
-      'TINGEE_PAYOUT_NOT_CONFIGURED',
+      'PAYOS_PAYOUT_NOT_CONFIGURED',
     );
 
     const stillPendingAfter503 = await request(httpServer)
@@ -601,5 +609,233 @@ describe('AdminWithdrawalController (Prompt 29: Admin Withdrawal Approve/Reject/
     expect(detail2.body.coinLocked).toBe(true);
     expect(detail2.body.walletBalance.lockedCoin).toBe(90);
     expect(detail2.body.walletBalance.totalCoin).toBe(200);
+  });
+
+  it('should execute payOS auto-payout on admin approval and atomically refund locked coins when payOS confirms payout FAILED via webhook', async () => {
+    await ctx.app.close();
+    const dataSource = createInMemoryWalletDataSource(
+      [
+        {
+          user_id: USER_7.id,
+          coin_balance: 300,
+          locked_coin: 0,
+          available_coin: 300,
+          current_streak: 3,
+          last_checkin_date: '2026-04-19',
+        },
+        {
+          user_id: USER_8.id,
+          coin_balance: 200,
+          locked_coin: 0,
+          available_coin: 200,
+          current_streak: 1,
+          last_checkin_date: '2026-04-19',
+        },
+      ],
+      [
+        {
+          id: '101',
+          user_id: USER_7.id,
+          amount: 300,
+          balance_after: 300,
+          reason_code: 'VIDEO_VIEW_REWARD',
+          ref_type: 'VIDEO_REWARD',
+          ref_id: 'vid-session-101',
+          idempotency_key: 'seed-vid-101',
+          description: 'Thưởng xem video #101',
+          created_at: new Date('2026-04-18T10:00:00.000Z'),
+        },
+        {
+          id: '201',
+          user_id: USER_8.id,
+          amount: 200,
+          balance_after: 200,
+          reason_code: 'VIDEO_VIEW_REWARD',
+          ref_type: 'VIDEO_REWARD',
+          ref_id: 'vid-session-201',
+          idempotency_key: 'seed-vid-201',
+          description: 'Thưởng xem video #201',
+          created_at: new Date('2026-04-19T11:00:00.000Z'),
+        },
+      ],
+    );
+    ctx = await createBillingTestApp({
+      imports: [WalletModule],
+      dataSource,
+      env: {
+        BILLING_MANDATE_ENCRYPTION_KEY: TEST_AES_KEY_HEX,
+        BILLING_CONVERSION_ENABLED: 'true',
+        BILLING_WITHDRAWABLE_POLICY_ENABLED: 'true',
+        BILLING_WITHDRAWABLE_ALLOWED_SOURCES: 'VIDEO_VIEW_REWARD',
+        BILLING_CONVERSION_COIN_UNIT: '1',
+        BILLING_CONVERSION_VND_UNIT: '1000',
+        BILLING_CONVERSION_MIN_COIN: '50',
+        BILLING_CONVERSION_MAX_COIN: '10000',
+        BILLING_CONVERSION_MIN_NET_VND: '10000',
+        BILLING_WITHDRAWAL_COOLDOWN_SECONDS: '0',
+        PAYOS_PAYOUT_CLIENT_ID: TEST_PAYOS_PAYOUT_CLIENT_ID,
+        PAYOS_PAYOUT_API_KEY: TEST_PAYOS_PAYOUT_API_KEY,
+        PAYOS_PAYOUT_CHECKSUM_KEY: TEST_PAYOS_PAYOUT_CHECKSUM_KEY,
+      },
+    });
+    await ctx.dataSource.manager.query(
+      `UPDATE coin_conversion_rule
+          SET withdrawable_policy_enabled = $1, allowed_withdrawable_sources = $2`,
+      [true, JSON.stringify(['VIDEO_VIEW_REWARD'])],
+    );
+
+    const payosClient = ctx.app.get<PayosClient>(PAYOS_CLIENT);
+    const createPayoutSpy = jest.spyOn(payosClient, 'createPayout');
+
+    const httpServer = ctx.app.getHttpServer();
+
+    // Case 1: payOS returns immediate SUCCEEDED -> withdrawal transitions directly to PAID and captures locked coins
+    const wdSuccessId = await createPendingWithdrawalForUser(
+      USER_7,
+      100,
+      '19036889900777',
+    );
+    createPayoutSpy.mockResolvedValueOnce({
+      id: 'payos_po_ok_1',
+      referenceId: `wd_${wdSuccessId.replace(/-/g, '').slice(0, 20)}`,
+      approvalState: 'COMPLETED',
+      transactions: [
+        {
+          id: 'payos_potx_ok_1',
+          referenceId: `wd_${wdSuccessId.replace(/-/g, '').slice(0, 20)}`,
+          amount: 100000,
+          description: 'GIFTMATCH RUTCOIN',
+          toBin: '970407',
+          toAccountNumber: '19036889900777',
+          reference: 'FT-PAYOS-OK-001',
+          state: 'SUCCEEDED',
+        },
+      ],
+    });
+
+    const approvedPaidRes = await request(httpServer)
+      .post(`/api/v1/admin/withdrawals/${wdSuccessId}/approve`)
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        reason: 'Duyệt chi hộ tự động payOS',
+        expectedStatus: 'PENDING',
+        expectedVersion: 1,
+      })
+      .expect(200);
+
+    expect(approvedPaidRes.body.status).toBe('PAID');
+    expect(approvedPaidRes.body.payoutExecuted).toBe(true);
+    expect(approvedPaidRes.body.coinLocked).toBe(false);
+    expect(approvedPaidRes.body.walletBalance).toEqual({
+      availableCoin: 200,
+      lockedCoin: 0,
+      totalCoin: 200,
+    });
+
+    // Case 2: payOS returns PROCESSING -> withdrawal stays PROCESSING_PAYOUT with locked coins,
+    // then signed payOS payout webhook reports FAILED -> atomically marks FAILED and refunds locked coins back to availableCoin!
+    const wdFailId = await createPendingWithdrawalForUser(
+      USER_8,
+      80,
+      '19036889900888',
+    );
+    const payoutRefId = `wd_${wdFailId.replace(/-/g, '').slice(0, 20)}`;
+    createPayoutSpy.mockResolvedValueOnce({
+      id: 'payos_po_proc_2',
+      referenceId: payoutRefId,
+      approvalState: 'PROCESSING',
+      transactions: [
+        {
+          id: 'payos_potx_proc_2',
+          referenceId: payoutRefId,
+          amount: 80000,
+          description: 'GIFTMATCH RUTCOIN',
+          toBin: '970407',
+          toAccountNumber: '19036889900888',
+          state: 'PROCESSING',
+        },
+      ],
+    });
+
+    const approvedProcRes = await request(httpServer)
+      .post(`/api/v1/admin/withdrawals/${wdFailId}/approve`)
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        reason: 'Duyệt chi hộ payOS (đang xử lý)',
+        expectedStatus: 'PENDING',
+        expectedVersion: 1,
+      })
+      .expect(200);
+
+    expect(approvedProcRes.body.status).toBe('PROCESSING_PAYOUT');
+    expect(approvedProcRes.body.coinLocked).toBe(true);
+    expect(approvedProcRes.body.walletBalance).toEqual({
+      availableCoin: 120,
+      lockedCoin: 80,
+      totalCoin: 200,
+    });
+
+    const failedWebhook = signPayosPayoutWebhookRequest({
+      id: 'payos_po_proc_2',
+      referenceId: payoutRefId,
+      approvalState: 'FAILED',
+      transactions: [
+        {
+          id: 'payos_potx_proc_2',
+          referenceId: payoutRefId,
+          amount: 80000,
+          state: 'FAILED',
+          errorCode: 'BENEFICIARY_ACCOUNT_CLOSED',
+          errorMessage: 'Tài khoản thụ hưởng đã đóng',
+        },
+      ],
+    });
+
+    // Reject forged signature
+    await request(httpServer)
+      .post('/api/v1/payments/payos/payout-webhook')
+      .set('Content-Type', 'application/json')
+      .send({ ...failedWebhook.body, signature: '0'.repeat(64) })
+      .expect(401);
+
+    // Valid signed FAILED webhook atomically refunds 80 locked coins back to availableCoin
+    const webhookRes = await request(httpServer)
+      .post('/api/v1/payments/payos/payout-webhook')
+      .set(failedWebhook.headers)
+      .send(failedWebhook.rawBody)
+      .expect(200);
+    expect(webhookRes.body).toMatchObject({
+      code: '00',
+      withdrawalId: wdFailId,
+      withdrawalStatus: 'FAILED',
+    });
+
+    const walletAfterRefund = await request(httpServer)
+      .get('/api/v1/wallet')
+      .set('Authorization', bearer(USER_8))
+      .expect(200);
+    expect(walletAfterRefund.body).toMatchObject({
+      availableCoin: 200,
+      lockedCoin: 0,
+      totalCoin: 200,
+    });
+
+    // Duplicate replay of same FAILED webhook must be idempotent and never double-credit
+    const replayRes = await request(httpServer)
+      .post('/api/v1/payments/payos/payout-webhook')
+      .set(failedWebhook.headers)
+      .send(failedWebhook.rawBody)
+      .expect(200);
+    expect(replayRes.body.code).toBe('00');
+
+    const walletAfterReplay = await request(httpServer)
+      .get('/api/v1/wallet')
+      .set('Authorization', bearer(USER_8))
+      .expect(200);
+    expect(walletAfterReplay.body).toMatchObject({
+      availableCoin: 200,
+      lockedCoin: 0,
+      totalCoin: 200,
+    });
   });
 });
