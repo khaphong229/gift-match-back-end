@@ -131,10 +131,13 @@ export class MailService {
     const text4 =
       'Nếu bạn không yêu cầu đặt lại mật khẩu, vui lòng bỏ qua email này.';
 
+    const resetPath =
+      process.env.FRONTEND_RESET_PASSWORD_PATH ?? '/password-change';
+    const frontendDomain = this.configService.getOrThrow('app.frontendDomain', {
+      infer: true,
+    });
     const url = new URL(
-      this.configService.getOrThrow('app.frontendDomain', {
-        infer: true,
-      }) + '/password-change',
+      `${frontendDomain}${resetPath.startsWith('/') ? resetPath : `/${resetPath}`}`,
     );
     url.searchParams.set('hash', mailData.data.hash);
     url.searchParams.set('expires', mailData.data.tokenExpires.toString());

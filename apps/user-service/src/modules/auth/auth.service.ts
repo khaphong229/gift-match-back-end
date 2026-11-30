@@ -381,7 +381,7 @@ export class AuthService {
       }
       throw new UnprocessableEntityException({
         status: HttpStatus.UNPROCESSABLE_ENTITY,
-        errors: { email: 'emailNotExists' },
+        errors: { email: 'Email không tồn tại trong hệ thống' },
       });
     }
 
@@ -398,10 +398,18 @@ export class AuthService {
       },
     );
 
-    await this.mailService.forgotPassword({
-      to: email,
-      data: { hash, tokenExpires },
-    });
+    // Gửi email khôi phục mật khẩu bất đồng bộ (non-blocking)
+    void this.mailService
+      .forgotPassword({
+        to: email,
+        data: { hash, tokenExpires },
+      })
+      .catch((error: unknown) => {
+        const errorMsg = error instanceof Error ? error.stack : String(error);
+        this.logger.error(
+          `[Background Email Error] Không thể gửi liên kết đặt lại mật khẩu tới ${email}: ${errorMsg}`,
+        );
+      });
   }
 
   /**
@@ -431,7 +439,9 @@ export class AuthService {
     if (!user) {
       throw new UnprocessableEntityException({
         status: HttpStatus.UNPROCESSABLE_ENTITY,
-        errors: { hash: 'invalidHash' },
+        errors: {
+          hash: 'Liên kết đặt lại mật khẩu không hợp lệ hoặc đã hết hạn',
+        },
       });
     }
 
@@ -443,7 +453,9 @@ export class AuthService {
     } catch {
       throw new UnprocessableEntityException({
         status: HttpStatus.UNPROCESSABLE_ENTITY,
-        errors: { hash: 'invalidHash' },
+        errors: {
+          hash: 'Liên kết đặt lại mật khẩu không hợp lệ hoặc đã hết hạn',
+        },
       });
     }
 
