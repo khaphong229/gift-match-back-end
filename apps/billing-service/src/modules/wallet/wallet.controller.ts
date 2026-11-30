@@ -72,6 +72,8 @@ import {
   CheckinResponseDto,
   CheckinStatusQueryDto,
   CheckinStatusResponseDto,
+  CheckinTodayStatusBatchDto,
+  CheckinTodayStatusBatchResponseDto,
   RecipientCompletedEventDto,
   RecipientCompletedResponseDto,
   WalletCheckinDto,
@@ -129,6 +131,20 @@ export class WalletController {
     @EffectiveUserId() userId: number,
   ): Promise<WalletLedgerPageResponseDto> {
     return this.walletService.getWalletLedger(userId, query);
+  }
+
+  @Post('checkin/today-status')
+  @HttpCode(HttpStatus.OK)
+  @ServiceAuth(['reminder-service'], { allowLegacyLocal: true })
+  @ApiOperation({
+    summary:
+      'M10 [SERVICE]: Kiểm tra theo lô những userId đã điểm danh hôm nay (Asia/Ho_Chi_Minh) để SVC-4 chỉ nhắc người chưa điểm danh (chỉ service nội bộ)',
+  })
+  @ApiOkResponse({ type: CheckinTodayStatusBatchResponseDto })
+  getCheckinTodayStatusBatch(
+    @Body() dto: CheckinTodayStatusBatchDto,
+  ): Promise<CheckinTodayStatusBatchResponseDto> {
+    return this.walletService.getCheckedInUserIdsToday(dto.userIds);
   }
 
   @Get('checkin/status')

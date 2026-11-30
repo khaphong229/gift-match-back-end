@@ -729,6 +729,24 @@ export class WalletService {
   }
 
   /**
+   * [SERVICE] Trong danh sách userId, những ai đã điểm danh hôm nay (Asia/Ho_Chi_Minh).
+   * Dùng cho SVC-4 chỉ nhắc điểm danh người dùng chưa điểm danh. Thuần đọc.
+   */
+  async getCheckedInUserIdsToday(
+    userIds: number[],
+    now: Date = new Date(),
+  ): Promise<{ date: string; checkedInUserIds: number[] }> {
+    const date = toCalendarDate(now);
+    const uniqueIds = [...new Set(userIds)];
+    const checkedInUserIds = await this.walletRepository.findCheckedInUserIds(
+      this.dataSource.manager,
+      uniqueIds,
+      date,
+    );
+    return { date, checkedInUserIds };
+  }
+
+  /**
    * Xem trạng thái điểm danh hôm nay, chuỗi Streak hiệu lực (có xét đứt chuỗi khi bỏ lỡ ngày),
    * cấu hình thưởng versioned hiện hành và lịch điểm danh theo tháng (Asia/Ho_Chi_Minh).
    * Thuần đọc (SELECT), không tự tạo ví hay biến đổi trạng thái.
