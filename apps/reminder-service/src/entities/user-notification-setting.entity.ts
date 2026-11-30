@@ -48,8 +48,31 @@ export class UserNotificationSetting {
   @Column({ name: 'daily_checkin_reminder', type: 'boolean', default: true })
   dailyCheckinReminder: boolean;
 
+  @Column({
+    name: 'daily_checkin_remind_time',
+    type: 'varchar',
+    length: 5,
+    default: '21:00',
+  })
+  dailyCheckinRemindTime: string;
+
   @Column({ name: 'lucky_spin_reminder', type: 'boolean', default: true })
   luckySpinReminder: boolean;
+
+  // Tùy chọn: Ngày lễ & sự kiện đặc biệt cả nước (20/11, 20/10, 8/3, Tết...)
+  @Column({ name: 'remind_special_holidays', type: 'boolean', default: true })
+  remindSpecialHolidays: boolean;
+
+  @Column({
+    name: 'special_holiday_remind_time',
+    type: 'varchar',
+    length: 5,
+    default: '08:00',
+  })
+  specialHolidayRemindTime: string;
+
+  @Column({ name: 'special_holiday_days_before', type: 'smallint', default: 3 })
+  specialHolidayDaysBefore: number;
 
   // Kênh nhận thông báo
   @Column({ name: 'channel_web_push', type: 'boolean', default: true })

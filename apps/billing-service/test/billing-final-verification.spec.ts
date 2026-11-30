@@ -260,6 +260,11 @@ const EXPECTED_BILLING_ENDPOINTS: ReadonlyArray<{
   { reqId: 'D5-DEDUCT', method: 'POST', openApiPath: '/api/v1/wallet/deduct' },
   { reqId: 'D5-REFUND', method: 'POST', openApiPath: '/api/v1/wallet/refund' },
   {
+    reqId: 'D5-CHECKIN-STATUS',
+    method: 'POST',
+    openApiPath: '/api/v1/wallet/checkin/today-status',
+  },
+  {
     reqId: 'D5-RECIP',
     method: 'POST',
     openApiPath: '/api/v1/wallet/events/recipient-completed',
@@ -550,8 +555,8 @@ describe('[FINAL VERIFICATION — PROMPT 40] API Catalog, OpenAPI Swagger, Scope
     }
   });
 
-  it('should register all 115 expected REST endpoints across S01-S16, W01-W07, V01-V05, R01-R03, C01-C02, B01-B05, X01-X03, Q01-Q04, A01-A42, D5 and Ops addenda without duplicate routes', () => {
-    expect(EXPECTED_BILLING_ENDPOINTS).toHaveLength(115);
+  it('should register all 123 expected REST endpoints across S01-S16, W01-W07, V01-V05, R01-R03, C01-C02, B01-B05, X01-X03, Q01-Q04, A01-A42, D5 and Ops addenda without duplicate routes', () => {
+    expect(EXPECTED_BILLING_ENDPOINTS).toHaveLength(123);
 
     const verbs: readonly HttpVerb[] = [
       'get',
@@ -795,7 +800,7 @@ describe('[FINAL VERIFICATION — PROMPT 40] API Catalog, OpenAPI Swagger, Scope
     }
 
     expect(healthRoutes).toBe(1);
-    expect(routedByGatewayPrefix).toBe(110);
+    expect(routedByGatewayPrefix).toBe(120);
     expect(missingClientRoutes).toBe(0);
     expect(missingAdminRoutes).toBe(0);
     expect(internalOnlyRoutes).toBe(4); // /internal/subscriptions/{renewal-reminders,expire-downgrade,process-lifecycle} + /internal/referrals/eligible-event
@@ -805,6 +810,6 @@ describe('[FINAL VERIFICATION — PROMPT 40] API Catalog, OpenAPI Swagger, Scope
         missingClientRoutes +
         missingAdminRoutes +
         internalOnlyRoutes,
-    ).toBe(115);
+    ).toBe(123);
   });
 });

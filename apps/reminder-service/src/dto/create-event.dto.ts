@@ -17,6 +17,15 @@ export class CreateEventDto {
   userId: number;
 
   @ApiProperty({
+    example: 'tranghz2003@gmail.com',
+    required: false,
+    description: 'Email người dùng nhận thông báo',
+  })
+  @IsOptional()
+  @IsString()
+  userEmail?: string;
+
+  @ApiProperty({
     example: 1,
     required: false,
     description:
