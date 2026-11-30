@@ -147,27 +147,25 @@ Cấu hình bên Billing: `BILLING_INTERNAL_SERVICE_TOKENS="matching-service:<to
 
 Mỗi lần dùng cờ đều ghi cảnh báo vào log. Không được dùng cờ này trên môi trường chia sẻ.
 
-## 4. Webhook provider (`Tingee` độc quyền)
+## 4. Webhook provider (`payOS`)
 
-- **Tingee (`TINGEE`)**: `x-signature` = `HMAC-SHA512(TINGEE_WEBHOOK_SECRET_TOKEN || TINGEE_SECRET_TOKEN, "${x-request-timestamp}:${rawBody}")`, so sánh hằng thời gian (`crypto.timingSafeEqual`). Nếu có cấu hình `TINGEE_WEBHOOK_CLIENT_ID` (hoặc `TINGEE_CLIENT_ID`), header `x-client-id` (nếu gửi) phải khớp chính xác (`WEBHOOK_MERCHANT_MISMATCH`).
-- Đã gỡ bỏ hoàn toàn `SePay` và `PayOS` khỏi runtime guard/verifier; mọi biến/payload legacy bị từ chối fail-closed.
-- Mọi endpoint webhook đều được kiểm tra:
-  - Giới hạn body `BILLING_WEBHOOK_MAX_BODY_BYTES` (mặc định 64KB).
-  - Cửa sổ thời gian `BILLING_WEBHOOK_MAX_AGE_SECONDS` (mặc định 86400 giây).
-  - Độ lệch thời gian tương lai tối đa `BILLING_WEBHOOK_MAX_FUTURE_SKEW_SECONDS` (mặc định 300 giây).
-- Chưa cấu hình khoá thì từ chối (`WEBHOOK_PROVIDER_NOT_CONFIGURED`).
-- Webhook nên trỏ trực tiếp vào Billing hoặc đi qua proxy bảo toàn nguyên vẹn `rawBody` cùng các header `x-signature`, `x-request-timestamp`, `x-client-id` (xem chi tiết tại [TINGEE_FULL_MIGRATION_HANDOFF.md](./TINGEE_FULL_MIGRATION_HANDOFF.md)).
+- **payOS Pay-in (`PAYOS`)**: xác thực chữ ký `HMAC-SHA256(PAYOS_CHECKSUM_KEY)` trên payload `data` đã sắp xếp key theo alphabet, so sánh hằng thời gian (`crypto.timingSafeEqual`). Hỗ trợ ping kiểm tra URL (`orderCode = 123`).
+- **payOS Payout (`PAYOS_PAYOUT`)**: xác thực chữ ký `HMAC-SHA256(PAYOS_PAYOUT_CHECKSUM_KEY || PAYOS_CHECKSUM_KEY)`, hỗ trợ cập nhật trạng thái `PAID` hoặc xác nhận `FAILED`/`CANCELLED` kèm hoàn Coin nguyên tử đúng 1 lần.
+- Đã gỡ bỏ hoàn toàn `Tingee` và `SePay` khỏi runtime guard/verifier; mọi biến/payload legacy bị từ chối fail-closed.
+- Cấm tuyệt đối Bearer JWT trên các đường dẫn webhook (`401 WEBHOOK_JWT_FORBIDDEN`).
+- Chưa cấu hình khoá checksum thì từ chối (`WEBHOOK_PROVIDER_NOT_CONFIGURED`).
+- Xem chi tiết tại [PAYOS_VIETQR_MIGRATION_HANDOFF.md](./PAYOS_VIETQR_MIGRATION_HANDOFF.md).
 
 ## 5. Log và URL
 
 - `log-mask.util`: che token/JWT/Bearer/Apikey, secret và số tài khoản ngân hàng (chỉ giữ 4 số cuối).
 - `structured-logger.util` (`BillingStructuredLogger`): ghi log JSON có gắn `requestId` / `traceId` từ `AsyncLocalStorage`, tự động loại bỏ/che sâu `tokenRef`, `encrypted_token_ref`, secret/header xác thực, số tài khoản ngân hàng đầy đủ, số điện thoại và email PII trước khi xuất ra stdout hoặc lưu vào `billing_failed_event_queue`.
 - `return-url.util`:
-  - `validateReturnUrl` chỉ chấp nhận https, host khớp chính xác `BILLING_RETURN_URL_ALLOWED_HOSTS`, không có thông tin đăng nhập, không dùng IP literal. Allowlist rỗng thì từ chối tất cả.
+  - `validateReturnUrl` chỉ chấp nhận https (hoặc `http://localhost` ngoài Production), host khớp chính xác `BILLING_RETURN_URL_ALLOWED_HOSTS`, không có thông tin đăng nhập, không dùng IP literal. Allowlist rỗng thì từ chối tất cả.
   - `assertSafeOutboundUrl` chặn SSRF: bắt buộc https, chặn IP nội bộ/metadata, yêu cầu host nằm trong allowlist.
 
 ## 6. Vận hành Tác vụ nền & Hàng đợi Sự kiện lỗi
 
-- Mọi tác vụ nền (`RENEWAL`, `WITHDRAWAL_AUTO_REJECT`, `PAYMENT_RECONCILIATION`, `PAYOUT_RECONCILIATION`, `STUCK_PENDING`, `OUTBOX_RETRY_SYNC`) đều bắt buộc đi qua khóa phân tán `billing_job_lock` (`fence_token`) kết hợp khóa trong tiến trình và cơ chế chờ thoát an toàn (`OnApplicationShutdown`).
+- Mọi tác vụ nền (`SUBSCRIPTION_RENEWAL_REMINDER`, `SUBSCRIPTION_EXPIRY_DOWNGRADE`, `SUBSCRIPTION_LIFECYCLE`, `WITHDRAWAL_AUTO_REJECT`, `PAYMENT_RECONCILIATION`, `PAYOUT_RECONCILIATION`, `STUCK_PENDING`, `OUTBOX_RETRY_SYNC`) đều bắt buộc đi qua khóa phân tán `billing_job_lock` (`fence_token`) kết hợp khóa trong tiến trình và cơ chế chờ thoát an toàn (`OnApplicationShutdown`).
 - Đối soát dữ liệu liên dịch vụ (`GET /api/v1/admin/billing/reconciliation/report`) hoàn toàn chỉ đọc (`mutatedDatabase: false`), không tự động sửa dữ liệu lệch seed và không JOIN SQL chéo sang DB khác. Xem chi tiết tại [OPERATIONS_RESILIENCE.md](./OPERATIONS_RESILIENCE.md).
 

@@ -298,8 +298,7 @@ export class GatewayController {
       matched.requiresJwt || process.env.GATEWAY_ENFORCE_JWT === 'true';
     const isWebhookPath =
       fullPath === '/api/v1/payments/webhook' ||
-      fullPath.startsWith('/api/v1/payments/tingee/') ||
-      fullPath.startsWith('/api/v1/wallet/tingee/');
+      fullPath.startsWith('/api/v1/payments/payos/');
 
     if (authHeader?.startsWith('Bearer ')) {
       const token = authHeader.slice(7).trim();
@@ -405,6 +404,18 @@ export class GatewayController {
         Number(process.env.HTTP_UPLOAD_TIMEOUT_MS ?? 120000),
         60000,
       );
+      const externalProviderTimeoutMs = Math.max(
+        Number(process.env.HTTP_EXTERNAL_PROVIDER_TIMEOUT_MS ?? 15000),
+        defaultTimeoutMs,
+      );
+      const isExternalProviderRoute =
+        /^\/api\/v\d+\/wallet\/bank-accounts\/(?:lookup|supported-banks|[^/]+\/verify)$/i.test(
+          fullPath,
+        ) ||
+        /^\/api\/v\d+\/subscriptions\/checkout(?:\/[^/]+)?$/i.test(fullPath) ||
+        /^\/api\/v\d+\/admin\/withdrawals\/[^/]+\/(?:approve|start-payout)$/i.test(
+          fullPath,
+        );
 
       const result = await this.resilientHttp.request({
         serviceName: matched.serviceName,
@@ -415,10 +426,13 @@ export class GatewayController {
         headers: forwardHeaders,
         timeoutMs: isMultipart
           ? uploadTimeoutMs
-          : targetUrl.includes('/ai/')
-            ? 10000
-            : defaultTimeoutMs,
-        maxRetries: isMultipart ? 0 : method === 'GET' ? 2 : 1,
+          : isExternalProviderRoute
+            ? externalProviderTimeoutMs
+            : targetUrl.includes('/ai/')
+              ? 10000
+              : defaultTimeoutMs,
+        maxRetries:
+          isMultipart || isExternalProviderRoute ? 0 : method === 'GET' ? 2 : 1,
       });
 
       res.setHeader('x-routed-service', matched.serviceName);

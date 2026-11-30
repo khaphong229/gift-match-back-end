@@ -16,12 +16,6 @@ import {
   BankAccountLookupHttpResponse,
   BankAccountLookupHttpTransport,
 } from '../../../src/modules/wallet/bank-account-verification.service';
-import {
-  TINGEE_HTTP_TRANSPORT,
-  TingeeHttpRequest,
-  TingeeHttpResponse,
-  TingeeHttpTransport,
-} from '../../../src/modules/tingee/tingee-http.transport';
 
 function userAuthHeaders(userId: number): Record<string, string> {
   return {
@@ -428,9 +422,146 @@ describe('Wallet User Bank Accounts Encrypted At Rest (Prompt 27)', () => {
       }),
     });
   });
+
+  it('should permanently delete both disabled and active bank accounts when permanent=true while blocking active withdrawals', async () => {
+    const ownerId = 7205;
+    const otherUserId = 7206;
+
+    // 1. Tạo tài khoản A -> soft-disable -> xóa vĩnh viễn bằng ?permanent=true
+    const createARes = await request(ctx.app.getHttpServer())
+      .post('/api/v1/wallet/bank-accounts')
+      .set(userAuthHeaders(ownerId))
+      .send({
+        bankBIN: '970422',
+        bankName: 'Ngân hàng TMCP Quân Đội',
+        accountName: 'MAI DINH PHUC',
+        accountNumber: '0011227777',
+      })
+      .expect(200);
+    const bankAId = createARes.body.id as string;
+
+    await request(ctx.app.getHttpServer())
+      .delete(`/api/v1/wallet/bank-accounts/${bankAId}`)
+      .set(userAuthHeaders(ownerId))
+      .send({})
+      .expect(200);
+
+    // Chặn IDOR khi user khác gọi permanent=true -> 403 FORBIDDEN_BANK_ACCOUNT_OWNER
+    const idorPermanentRes = await request(ctx.app.getHttpServer())
+      .delete(`/api/v1/wallet/bank-accounts/${bankAId}?permanent=true`)
+      .set(userAuthHeaders(otherUserId))
+      .send({ permanent: true })
+      .expect(403);
+    expect(idorPermanentRes.body.errorCode).toBe(
+      'FORBIDDEN_BANK_ACCOUNT_OWNER',
+    );
+
+    const hardDeleteARes = await request(ctx.app.getHttpServer())
+      .delete(`/api/v1/wallet/bank-accounts/${bankAId}?permanent=true`)
+      .set(userAuthHeaders(ownerId))
+      .send({})
+      .expect(200);
+    expect(hardDeleteARes.body).toMatchObject({
+      id: bankAId,
+      deletionMode: 'HARD_DELETED',
+      deleted: true,
+      historicalSnapshotsPreserved: true,
+      idempotentReplay: false,
+    });
+
+    // Kiểm tra đã xóa hẳn khỏi DB ngay cả khi includeDisabled=true
+    const listAfterHardDeleteA = await request(ctx.app.getHttpServer())
+      .get('/api/v1/wallet/bank-accounts?includeDisabled=true')
+      .set(userAuthHeaders(ownerId))
+      .expect(200);
+    expect(listAfterHardDeleteA.body.items).toHaveLength(0);
+
+    // 2. Tạo tài khoản B (ACTIVE) -> xóa vĩnh viễn trực tiếp bằng body { permanent: true }
+    const createBRes = await request(ctx.app.getHttpServer())
+      .post('/api/v1/wallet/bank-accounts')
+      .set(userAuthHeaders(ownerId))
+      .send({
+        bankBIN: '970422',
+        bankName: 'Ngân hàng TMCP Quân Đội',
+        accountName: 'MAI DINH PHUC',
+        accountNumber: '0011221376',
+      })
+      .expect(200);
+    const bankBId = createBRes.body.id as string;
+
+    const hardDeleteBRes = await request(ctx.app.getHttpServer())
+      .delete(`/api/v1/wallet/bank-accounts/${bankBId}`)
+      .set(userAuthHeaders(ownerId))
+      .send({ permanent: true })
+      .expect(200);
+    expect(hardDeleteBRes.body).toMatchObject({
+      id: bankBId,
+      deletionMode: 'HARD_DELETED',
+      deleted: true,
+    });
+
+    const listAfterHardDeleteB = await request(ctx.app.getHttpServer())
+      .get('/api/v1/wallet/bank-accounts?includeDisabled=true')
+      .set(userAuthHeaders(ownerId))
+      .expect(200);
+    expect(listAfterHardDeleteB.body.activeCount).toBe(0);
+    expect(listAfterHardDeleteB.body.items).toHaveLength(0);
+
+    // 3. Tạo tài khoản C + đơn rút tiền đang PENDING -> chặn xóa vĩnh viễn với 409 BANK_ACCOUNT_HAS_ACTIVE_WITHDRAWAL
+    const createCRes = await request(ctx.app.getHttpServer())
+      .post('/api/v1/wallet/bank-accounts')
+      .set(userAuthHeaders(ownerId))
+      .send({
+        bankBIN: '970436',
+        bankName: 'Vietcombank',
+        accountName: 'MAI DINH PHUC',
+        accountNumber: '9988112233',
+      })
+      .expect(200);
+    const bankCId = createCRes.body.id as string;
+
+    await ctx.dataSource.manager.query(
+      `INSERT INTO coin_withdrawal_request (
+         id, user_id, quote_id, bank_account_id, reservation_id,
+         coin_amount, rate_version, coin_unit, vnd_unit,
+         gross_vnd, fee_vnd, net_vnd,
+         bank_account_snapshot, quote_snapshot, timeline,
+         pending_expire_at, idempotency_key, request_fingerprint
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+      [
+        '33333333-3333-4333-8333-333333333333',
+        ownerId,
+        '11111111-1111-4111-8111-111111111111',
+        bankCId,
+        '22222222-2222-4222-8222-222222222222',
+        100,
+        1,
+        1,
+        1000,
+        100000,
+        0,
+        100000,
+        JSON.stringify({ bankAccountId: bankCId, maskedAccount: '****2233' }),
+        JSON.stringify({}),
+        JSON.stringify([]),
+        new Date(Date.now() + 86_400_000),
+        'test-pending-wd-bank-c',
+        'fp-bank-c',
+      ],
+    );
+
+    const blockedRes = await request(ctx.app.getHttpServer())
+      .delete(`/api/v1/wallet/bank-accounts/${bankCId}?permanent=true`)
+      .set(userAuthHeaders(ownerId))
+      .send({ permanent: true })
+      .expect(409);
+    expect(blockedRes.body.errorCode).toBe(
+      'BANK_ACCOUNT_HAS_ACTIVE_WITHDRAWAL',
+    );
+  });
 });
 
-describe('Wallet User Bank Account Provider Verification (VietQR NAPAS & Tingee)', () => {
+describe('Wallet User Bank Account Provider Verification & VietQR Directory/Lookup', () => {
   let ctx: BillingTestApp | undefined;
 
   const clearVerificationEnv = (): void => {
@@ -645,34 +776,57 @@ describe('Wallet User Bank Account Provider Verification (VietQR NAPAS & Tingee)
     });
   });
 
-  it('should verify via Tingee Direct Link validate-charge-account and fail closed 503 when feature is paused', async () => {
+  it('should fetch supported bank list from VietQR /v2/banks and lookup account holder via VietQR /v2/lookup', async () => {
     process.env.BILLING_BANK_ACCOUNT_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY_32;
-    process.env.BANK_ACCOUNT_VERIFICATION_PROVIDER = 'TINGEE';
+    process.env.VIETQR_LOOKUP_CLIENT_ID = 'test-vietqr-client-id';
+    process.env.VIETQR_LOOKUP_API_KEY = 'test-vietqr-api-key';
 
-    let attempt = 0;
-    const tingeeCalls: TingeeHttpRequest[] = [];
-    const mockTingeeTransport: TingeeHttpTransport = {
-      send: (req: TingeeHttpRequest): Promise<TingeeHttpResponse> => {
-        tingeeCalls.push(req);
-        attempt += 1;
-        if (attempt === 1) {
-          return Promise.resolve({
-            status: 200,
-            bodyText: JSON.stringify({
-              code: '400',
-              message: 'Tính năng này tạm thời bị dừng hoạt động',
-              data: null,
-            }),
-          });
-        }
+    const getUrls: string[] = [];
+    const postReqs: BankAccountLookupHttpRequest[] = [];
+    const mockTransport: BankAccountLookupHttpTransport = {
+      getJson: (req) => {
+        getUrls.push(req.url);
         return Promise.resolve({
           status: 200,
           bodyText: JSON.stringify({
             code: '00',
-            message: 'Success',
+            desc: 'Get Bank list successful! Total 2 banks',
+            data: [
+              {
+                id: 17,
+                name: 'Ngân hàng TMCP Công thương Việt Nam',
+                code: 'ICB',
+                bin: '970415',
+                shortName: 'VietinBank',
+                logo: 'https://api.vietqr.io/img/ICB.png',
+                transferSupported: 1,
+                lookupSupported: 1,
+              },
+              {
+                id: 21,
+                name: 'Ngân hàng TMCP Quân đội',
+                code: 'MB',
+                bin: '970422',
+                shortName: 'MBBank',
+                logo: 'https://api.vietqr.io/img/MB.png',
+                transferSupported: 1,
+                lookupSupported: 1,
+              },
+            ],
+          }),
+        });
+      },
+      postJson: (
+        req: BankAccountLookupHttpRequest,
+      ): Promise<BankAccountLookupHttpResponse> => {
+        postReqs.push(req);
+        return Promise.resolve({
+          status: 200,
+          bodyText: JSON.stringify({
+            code: '00',
+            desc: 'Success',
             data: {
-              bankBin: '970422',
-              accountName: 'MAI DINH PHUC',
+              accountName: 'NGUYEN VAN PHUC',
             },
           }),
         });
@@ -681,60 +835,42 @@ describe('Wallet User Bank Account Provider Verification (VietQR NAPAS & Tingee)
 
     ctx = await createBillingTestApp({
       imports: [WalletModule],
-      env: {
-        TINGEE_ENV: 'uat',
-        TINGEE_CLIENT_ID: 'test-tingee-client-01',
-        TINGEE_SECRET_TOKEN: 'test-tingee-secret-token-minimum-32-chars',
-      },
-      overrides: [{ token: TINGEE_HTTP_TRANSPORT, value: mockTingeeTransport }],
+      overrides: [
+        {
+          token: BANK_ACCOUNT_LOOKUP_HTTP_TRANSPORT,
+          value: mockTransport,
+        },
+      ],
     });
 
     const userId = 7303;
-    const createRes = await request(ctx.app.getHttpServer())
-      .post('/api/v1/wallet/bank-accounts')
+    const banksRes = await request(ctx.app.getHttpServer())
+      .get('/api/v1/wallet/bank-accounts/supported-banks')
+      .set(userAuthHeaders(userId))
+      .expect(200);
+
+    expect(getUrls[0]).toBe('https://api.vietqr.io/v2/banks');
+    expect(banksRes.body.items.length).toBeGreaterThanOrEqual(2);
+    expect(
+      (
+        banksRes.body.items as Array<{ bankBin: string; bankCode: string }>
+      ).some((b) => b.bankBin === '970422' && b.bankCode === 'MB'),
+    ).toBe(true);
+
+    const lookupRes = await request(ctx.app.getHttpServer())
+      .post('/api/v1/wallet/bank-accounts/lookup')
       .set(userAuthHeaders(userId))
       .send({
-        bankBIN: '970422',
-        bankName: 'MB Bank',
-        accountName: 'MAI DINH PHUC',
+        bankBin: '970422',
         accountNumber: '1234567777',
       })
       .expect(200);
-    const bankAccountId = createRes.body.id as string;
 
-    // 1. Khi Tingee trả "Tính năng này tạm thời bị dừng hoạt động" -> fail-closed 503, giữ UNVERIFIED (không fake VERIFIED, không đánh sai thành FAILED)
-    const pausedRes = await request(ctx.app.getHttpServer())
-      .post(`/api/v1/wallet/bank-accounts/${bankAccountId}/verify`)
-      .set(userAuthHeaders(userId))
-      .send({})
-      .expect(503);
-    expect(pausedRes.body.errorCode).toBe(
-      'BANK_VERIFICATION_PROVIDER_UNAVAILABLE',
-    );
-    expect(tingeeCalls[0].url).toContain(
-      '/v1/direct-link/financial-utility/validate-charge-account',
-    );
-
-    const listAfterPause = await request(ctx.app.getHttpServer())
-      .get('/api/v1/wallet/bank-accounts')
-      .set(userAuthHeaders(userId))
-      .expect(200);
-    expect(listAfterPause.body.items[0].verificationStatus).toBe('UNVERIFIED');
-    expect(listAfterPause.body.items[0].isVerified).toBe(false);
-
-    // 2. Khi Tingee mở tính năng và trả tên khớp -> cập nhật VERIFIED
-    const verifiedRes = await request(ctx.app.getHttpServer())
-      .post(`/api/v1/wallet/bank-accounts/${bankAccountId}/verify`)
-      .set(userAuthHeaders(userId))
-      .send({})
-      .expect(200);
-    expect(verifiedRes.body).toMatchObject({
-      id: bankAccountId,
-      isVerified: true,
-      verified: true,
-      verificationStatus: 'VERIFIED',
-      verificationProvider: 'TINGEE_DIRECT_LINK',
-      verificationReasonCode: 'MATCHED',
+    expect(postReqs[0].url).toBe('https://api.vietqr.io/v2/lookup');
+    expect(lookupRes.body).toMatchObject({
+      found: true,
+      bankBin: '970422',
+      accountName: 'NGUYEN VAN PHUC',
     });
   });
 

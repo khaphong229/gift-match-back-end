@@ -1,4 +1,3 @@
-import { createHmac } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import {
   INestApplication,
@@ -8,28 +7,25 @@ import {
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { BillingAuthModule } from '../../billing-service/src/common/auth/billing-auth.module';
+import {
+  PAYOS_CLIENT,
+  PayosClient,
+} from '../../billing-service/src/modules/payos/payos.client';
+import { computePayosWebhookSignature } from '../../billing-service/src/modules/payos/payos-signer';
 import { SubscriptionModule } from '../../billing-service/src/modules/subscription/subscription.module';
-import {
-  computeTingeeSignature,
-  formatTingeeRequestTimestamp,
-} from '../../billing-service/src/modules/tingee/tingee-signer';
-import {
-  TINGEE_CLIENT,
-  TingeeClient,
-} from '../../billing-service/src/modules/tingee/tingee.client';
 import {
   bearer,
   createBillingTestApp,
   createInMemoryWalletDataSource,
   DEFAULT_SIM_PLANS,
+  TEST_PAYOS_API_KEY,
+  TEST_PAYOS_CHECKSUM_KEY,
+  TEST_PAYOS_CLIENT_ID,
   USER_7,
 } from '../../billing-service/test/billing-test-app';
 import { GatewayModule } from './gateway.module';
 
-const TEST_TINGEE_CLIENT_ID = 'tingee-gateway-e2e-client-01';
-const TEST_TINGEE_SECRET = 'tingee-gateway-e2e-webhook-secret-0123456789';
-
-describe('API Gateway -> Billing Service Tingee Webhook Routing & Verification', () => {
+describe('API Gateway -> Billing Service payOS Webhook Routing & Verification', () => {
   jest.setTimeout(30000);
 
   let billingApp: INestApplication;
@@ -52,22 +48,27 @@ describe('API Gateway -> Billing Service Tingee Webhook Routing & Verification',
       env: {
         BILLING_RETURN_URL_ALLOWED_HOSTS: 'app.giftmatch.vn,localhost:3000',
         BILLING_ALLOW_LEGACY_MOCK_WEBHOOK: 'true',
-        TINGEE_ENV: 'uat',
-        TINGEE_BASE_URL: 'https://uat-open-api.tingee.vn',
-        TINGEE_CLIENT_ID: TEST_TINGEE_CLIENT_ID,
-        TINGEE_SECRET_TOKEN: TEST_TINGEE_SECRET,
-        TINGEE_WEBHOOK_SECRET_TOKEN: TEST_TINGEE_SECRET,
+        PAYOS_CLIENT_ID: TEST_PAYOS_CLIENT_ID,
+        PAYOS_API_KEY: TEST_PAYOS_API_KEY,
+        PAYOS_CHECKSUM_KEY: TEST_PAYOS_CHECKSUM_KEY,
       },
     });
     billingApp = billingHarness.app;
 
-    const tingeeClient = billingApp.get<TingeeClient>(TINGEE_CLIENT);
-    jest.spyOn(tingeeClient, 'createPaymentLink').mockImplementation((req) =>
+    const payosClient = billingApp.get<PayosClient>(PAYOS_CLIENT);
+    jest.spyOn(payosClient, 'createPaymentRequest').mockImplementation((req) =>
       Promise.resolve({
-        checkoutUrl: `https://uat-pay.tingee.vn/checkout/${req.orderId}`,
-        qrCodeUrl: `https://uat-pay.tingee.vn/qr/${req.orderId}.png`,
-        providerRef: req.orderId,
-        rawCode: '00',
+        bin: '970422',
+        accountNumber: '0000123456789',
+        accountName: 'GIFTMATCH PAYOS',
+        amount: req.amount,
+        description: req.description,
+        orderCode: req.orderCode,
+        currency: 'VND',
+        paymentLinkId: `payos-link-${req.orderCode}`,
+        status: 'PENDING',
+        checkoutUrl: `https://pay.payos.vn/web/payos-link-${req.orderCode}`,
+        qrCode: `000201010212${req.orderCode}`,
       }),
     );
     jest.spyOn(billingHarness.http, 'request').mockResolvedValue({
@@ -115,38 +116,47 @@ describe('API Gateway -> Billing Service Tingee Webhook Routing & Verification',
     }
   });
 
-  it('should forward Tingee url-validation challenge through API Gateway /api/v1/payments/webhook and return HTTP 200 with encryptedToken', async () => {
+  it('should forward payOS webhook verification ping (orderCode=123) through API Gateway and return HTTP 200', async () => {
     const gatewayServer = gatewayApp.getHttpServer() as Parameters<
       typeof request
     >[0];
-    const plainToken =
-      '9f2c4e1a7b3d5f60c8e2a4b6d8f0e1c3a5b7d9f1e3c5a7b9d1f3e5c7a9b1d3f5';
-    const expectedEncryptedToken = createHmac('sha256', TEST_TINGEE_SECRET)
-      .update(plainToken, 'utf8')
-      .digest('hex');
+    const pingData = {
+      orderCode: 123,
+      amount: 3000,
+      description: 'VQRIO123',
+      accountNumber: '12345678',
+      reference: 'TF230204212323',
+      transactionDateTime: '2026-11-27 10:00:00',
+      currency: 'VND',
+      paymentLinkId: '124c33293c43417ab7879e14c8d9eb18',
+      code: '00',
+      desc: 'Thành công',
+    };
+    const signature = computePayosWebhookSignature(
+      TEST_PAYOS_CHECKSUM_KEY,
+      pingData,
+    );
 
     const res = await request(gatewayServer)
-      .post('/api/v1/payments/webhook')
+      .post('/api/v1/payments/payos/webhook')
       .set('content-type', 'application/json')
-      .set('webhook-type', 'url-validation')
-      .set('x-request-id', '550e8400-e29b-41d4-a716-446655440099')
-      .set('x-request-timestamp', formatTingeeRequestTimestamp(new Date()))
       .send({
-        event: 'url-validation',
-        plainToken,
-        timestamp: 1793246260789,
-        clientId: '63b7eefd1bd3f003a2c3950857d2fd90',
+        code: '00',
+        desc: 'success',
+        success: true,
+        data: pingData,
+        signature,
       });
 
     expect(res.status).toBe(200);
     expect(res.headers['x-routed-service']).toBe('billing-service');
-    expect(res.body).toEqual({
-      plainToken,
-      encryptedToken: expectedEncryptedToken,
+    expect(res.body).toMatchObject({
+      code: '00',
+      status: 'WEBHOOK_PING_ACKNOWLEDGED',
     });
   });
 
-  it('should preserve rawBody formatting and x-signature headers when forwarding signed HMAC-SHA512 POST webhooks through API Gateway', async () => {
+  it('should forward signed payOS payment webhook through API Gateway and activate subscription', async () => {
     const billingServer = billingApp.getHttpServer() as Parameters<
       typeof request
     >[0];
@@ -159,30 +169,46 @@ describe('API Gateway -> Billing Service Tingee Webhook Routing & Verification',
       .set('Authorization', bearer(USER_7))
       .send({
         planCode: 'PLUS_MONTHLY',
-        provider: 'TINGEE',
+        provider: 'PAYOS',
         paymentMethod: 'BANK_TRANSFER',
       })
       .expect(201);
 
-    const orderCode = (checkoutRes.body as { orderCode: string }).orderCode;
+    const { orderCode, payosOrderCode, amount } = checkoutRes.body as {
+      orderCode: string;
+      payosOrderCode: number;
+      amount: number;
+    };
+    expect(payosOrderCode).toBeGreaterThan(0);
+    expect(amount).toBe(53900);
 
-    // Pretty-printed JSON with spaces/newlines: HMAC-SHA512 only succeeds if Gateway forwards exact rawBody
-    const prettyRawBody = `{\n  "clientId": "${TEST_TINGEE_CLIENT_ID}",\n  "orderCode": "${orderCode}",\n  "amountPaid": 49000,\n  "providerTxId": "TG-GW-PRETTY-01",\n  "currency": "VND",\n  "paymentStatus": "SUCCESS",\n  "code": "00"\n}`;
-    const timestamp = formatTingeeRequestTimestamp(new Date());
-    const signature = computeTingeeSignature(
-      TEST_TINGEE_SECRET,
-      timestamp,
-      prettyRawBody,
+    const webhookData = {
+      orderCode: payosOrderCode,
+      amount,
+      description: `GIFTMATCH ${orderCode}`,
+      accountNumber: '0000123456789',
+      reference: 'FT-PAYOS-GW-001',
+      transactionDateTime: '2026-11-27 10:15:00',
+      currency: 'VND',
+      paymentLinkId: `payos-link-${payosOrderCode}`,
+      code: '00',
+      desc: 'success',
+    };
+    const signature = computePayosWebhookSignature(
+      TEST_PAYOS_CHECKSUM_KEY,
+      webhookData,
     );
 
     const webhookRes = await request(gatewayServer)
-      .post('/api/v1/payments/webhook')
+      .post('/api/v1/payments/payos/webhook')
       .set('content-type', 'application/json')
-      .set('x-request-id', 'evt-gw-pretty-01')
-      .set('x-request-timestamp', timestamp)
-      .set('x-client-id', TEST_TINGEE_CLIENT_ID)
-      .set('x-signature', signature)
-      .send(prettyRawBody);
+      .send({
+        code: '00',
+        desc: 'success',
+        success: true,
+        data: webhookData,
+        signature,
+      });
 
     expect(webhookRes.status).toBe(200);
     expect(webhookRes.body).toMatchObject({
@@ -198,14 +224,17 @@ describe('API Gateway -> Billing Service Tingee Webhook Routing & Verification',
       typeof request
     >[0];
 
-    // Even when Billing has BILLING_ALLOW_LEGACY_MOCK_WEBHOOK=true locally, external callers via Gateway MUST NOT bypass signature
     const spoofAttempt = await request(gatewayServer)
-      .post('/api/v1/payments/webhook')
+      .post('/api/v1/payments/payos/webhook')
       .set('x-legacy-mock-webhook', 'true')
       .send({
-        orderCode: 'GM00000001',
-        amountPaid: 49000,
-        providerTxId: 'SPOOF-TX-1',
+        code: '00',
+        desc: 'success',
+        data: {
+          orderCode: 99999999,
+          amount: 49000,
+          reference: 'SPOOF-TX-1',
+        },
       });
 
     expect(spoofAttempt.status).toBe(401);

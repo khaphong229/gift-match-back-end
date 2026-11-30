@@ -1236,4 +1236,249 @@ describe('AdminCoinGovernance (Prompt 35 — Admin Coin Settings, Conversion Rul
       .expect(200);
     expect(wdAfterConvRes.body.status).toBe('PENDING');
   });
+
+  it('should allow admin to toggle allowPromoCashout on and off for promo coin sources end-to-end', async () => {
+    const server = ctx.app.getHttpServer();
+
+    // 1. Seed user 72 with only promo/gamification coins
+    await seedUserCoins(72, 100, 'DAILY_CHECKIN');
+    await seedUserCoins(72, 200, 'LUCKY_SPIN_REWARD');
+    await seedUserCoins(72, 70, 'VIDEO_REWARD');
+    await seedUserCoins(72, 30, 'PRODUCT_VIEW_REWARD');
+
+    const bank72Res = await request(server)
+      .post('/api/v1/wallet/bank-accounts')
+      .set(userAuthHeaders(72))
+      .send({
+        bankBin: '970436',
+        bankName: 'Vietcombank',
+        accountNumber: '0911223344',
+        accountName: 'NGUYEN VAN PROMO',
+      })
+      .expect(200);
+
+    // 2. Enable withdrawal policy WITH allowPromoCashout = true via Admin withdrawal-settings
+    const enablePromoRes = await request(server)
+      .put('/api/v1/admin/withdrawal-settings')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 1,
+        enabled: true,
+        minCoinAmount: 50,
+        maxCoinAmount: 10000,
+        dailyMaxCoin: 50000,
+        dailyMaxCount: 10,
+        cooldownSeconds: 0,
+        autoRejectEnabled: false,
+        withdrawablePolicyEnabled: true,
+        allowPromoCashout: true,
+        changeReason: 'Mở rút xu khuyến mãi từ trang quản trị',
+      })
+      .expect(200);
+
+    expect(enablePromoRes.body.activeSettings.allowPromoCashout).toBe(true);
+    expect(enablePromoRes.body.activeSettings.nonCashoutPromoSources).toEqual(
+      [],
+    );
+    expect(
+      enablePromoRes.body.activeSettings.allowedWithdrawableSources,
+    ).toEqual(
+      expect.arrayContaining([
+        'DAILY_CHECKIN',
+        'LUCKY_SPIN_REWARD',
+        'VIDEO_REWARD',
+        'PRODUCT_VIEW_REWARD',
+        'REFERRAL_REWARD',
+      ]),
+    );
+
+    // 3. User 72 sees full 400 promo coins as withdrawable and succeeds creating quote + withdrawal
+    const rateOnRes = await request(server)
+      .get('/api/v1/wallet/conversion-rate')
+      .set(userAuthHeaders(72))
+      .expect(200);
+    expect(rateOnRes.body.allowPromoCashout).toBe(true);
+    expect(rateOnRes.body.nonCashoutPromoSources).toEqual([]);
+    expect(rateOnRes.body.withdrawableCoinBalance).toBe(400);
+    expect(rateOnRes.body.withdrawalEligible).toBe(true);
+
+    const quoteRes = await request(server)
+      .post('/api/v1/wallet/conversion/quote')
+      .set(userAuthHeaders(72))
+      .send({ coinAmount: 100 })
+      .expect(200);
+    expect(quoteRes.body.withdrawalEligible).toBe(true);
+    expect(quoteRes.body.withdrawableCoinBalance).toBe(400);
+
+    const wdRes = await request(server)
+      .post('/api/v1/wallet/withdrawals')
+      .set(userAuthHeaders(72))
+      .send({
+        quoteId: quoteRes.body.quoteId,
+        bankAccountId: String(bank72Res.body.id),
+      })
+      .expect(200);
+    expect(wdRes.body.status).toBe('PENDING');
+
+    // 4. Admin toggles allowPromoCashout back to false -> promo sources are stripped and blocked
+    const disablePromoRes = await request(server)
+      .put('/api/v1/admin/withdrawal-settings')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 2,
+        enabled: true,
+        minCoinAmount: 50,
+        maxCoinAmount: 10000,
+        dailyMaxCoin: 50000,
+        dailyMaxCount: 10,
+        cooldownSeconds: 0,
+        autoRejectEnabled: false,
+        withdrawablePolicyEnabled: true,
+        allowPromoCashout: false,
+        changeReason: 'Tắt rút xu khuyến mãi',
+      })
+      .expect(200);
+
+    expect(disablePromoRes.body.activeSettings.allowPromoCashout).toBe(false);
+    expect(
+      disablePromoRes.body.activeSettings.allowedWithdrawableSources,
+    ).not.toContain('DAILY_CHECKIN');
+    expect(
+      disablePromoRes.body.activeSettings.allowedWithdrawableSources,
+    ).not.toContain('LUCKY_SPIN_REWARD');
+
+    const rateOffRes = await request(server)
+      .get('/api/v1/wallet/conversion-rate')
+      .set(userAuthHeaders(72))
+      .expect(200);
+    expect(rateOffRes.body.allowPromoCashout).toBe(false);
+    expect(rateOffRes.body.withdrawableCoinBalance).toBe(0);
+    expect(rateOffRes.body.withdrawalEligible).toBe(false);
+
+    // 5. Admin can also toggle allowPromoCashout = true via POST /admin/coin-conversion-rules
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const convPromoRes = await request(server)
+      .post('/api/v1/admin/coin-conversion-rules')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 1,
+        enabled: true,
+        coinUnit: 1,
+        vndUnit: 1000,
+        roundingMode: 'FLOOR',
+        minCoinAmount: 50,
+        maxCoinAmount: 10000,
+        feeType: 'FLAT',
+        flatFeeVnd: 0,
+        feeBps: 0,
+        minNetVnd: 10000,
+        quoteTtlSeconds: 180,
+        withdrawablePolicyEnabled: true,
+        allowPromoCashout: true,
+        supersedeOpenEndedActive: true,
+      })
+      .expect(201);
+
+    expect(convPromoRes.body.activeRule.allowPromoCashout).toBe(true);
+    expect(convPromoRes.body.activeRule.allowedWithdrawableSources).toEqual(
+      expect.arrayContaining(['DAILY_CHECKIN', 'LUCKY_SPIN_REWARD']),
+    );
+
+    const rateConvOnRes = await request(server)
+      .get('/api/v1/wallet/conversion-rate')
+      .set(userAuthHeaders(72))
+      .expect(200);
+    expect(rateConvOnRes.body.allowPromoCashout).toBe(true);
+    expect(rateConvOnRes.body.withdrawableCoinBalance).toBe(300);
+    expect(rateConvOnRes.body.withdrawalEligible).toBe(true);
+  });
+
+  it('should reflect updated withdrawal-settings minCoinAmount and maxCoinAmount on conversion-rate and quote APIs', async () => {
+    const server = ctx.app.getHttpServer();
+
+    // 1. Seed user 73 with 120,000 promo coins and a bank account
+    await seedUserCoins(73, 120_000, 'LUCKY_SPIN_REWARD');
+    const bank73Res = await request(server)
+      .post('/api/v1/wallet/bank-accounts')
+      .set(userAuthHeaders(73))
+      .send({
+        bankBin: '970436',
+        bankName: 'Vietcombank',
+        accountNumber: '0977889900',
+        accountName: 'TRAN THI HAN MUC',
+      })
+      .expect(200);
+
+    // 2. Conversion rule has default maxCoinAmount = 10,000, then Admin raises withdrawal-settings maxCoinAmount to 100,000
+    await request(server)
+      .post('/api/v1/admin/coin-conversion-rules')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 1,
+        enabled: true,
+        coinUnit: 1,
+        vndUnit: 1,
+        roundingMode: 'FLOOR',
+        minCoinAmount: 50,
+        maxCoinAmount: 10_000,
+        feeType: 'FLAT',
+        flatFeeVnd: 0,
+        feeBps: 0,
+        minNetVnd: 1000,
+        quoteTtlSeconds: 180,
+        withdrawablePolicyEnabled: true,
+        allowPromoCashout: true,
+        supersedeOpenEndedActive: true,
+      })
+      .expect(201);
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    await request(server)
+      .put('/api/v1/admin/withdrawal-settings')
+      .set(adminHeaders)
+      .send({
+        expectedVersion: 1,
+        enabled: true,
+        minCoinAmount: 50,
+        maxCoinAmount: 100_000,
+        dailyMaxCoin: 500_000,
+        dailyMaxCount: 10,
+        cooldownSeconds: 0,
+        autoRejectEnabled: true,
+        pendingAutoRejectAfterHours: 72,
+        withdrawablePolicyEnabled: true,
+        allowPromoCashout: true,
+      })
+      .expect(200);
+
+    // 3. GET /wallet/conversion-rate returns maxCoinAmount = 100,000 (not stale 10,000)
+    const rateRes = await request(server)
+      .get('/api/v1/wallet/conversion-rate')
+      .set(userAuthHeaders(73))
+      .expect(200);
+    expect(rateRes.body.minCoinAmount).toBe(50);
+    expect(rateRes.body.maxCoinAmount).toBe(100_000);
+    expect(rateRes.body.rule.maxCoinAmount).toBe(100_000);
+
+    // 4. POST /wallet/conversion/quote & POST /wallet/withdrawals accept 50,000 coins cleanly
+    const quoteRes = await request(server)
+      .post('/api/v1/wallet/conversion/quote')
+      .set(userAuthHeaders(73))
+      .send({ coinAmount: 50_000 })
+      .expect(200);
+    expect(quoteRes.body.coinAmount).toBe(50_000);
+    expect(quoteRes.body.netVnd).toBe(50_000);
+    expect(quoteRes.body.withdrawalEligible).toBe(true);
+
+    const wdRes = await request(server)
+      .post('/api/v1/wallet/withdrawals')
+      .set(userAuthHeaders(73))
+      .send({
+        quoteId: quoteRes.body.quoteId,
+        bankAccountId: String(bank73Res.body.id),
+      })
+      .expect(200);
+    expect(wdRes.body.status).toBe('PENDING');
+  });
 });

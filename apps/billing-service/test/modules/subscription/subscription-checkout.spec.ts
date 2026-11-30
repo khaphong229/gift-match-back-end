@@ -8,12 +8,19 @@ import {
   createBillingTestApp,
   createInMemoryWalletDataSource,
   DEFAULT_SIM_PLANS,
-  signTingeeWebhookRequest,
+  signPayosPaymentWebhookRequest,
   SimPaymentTransactionRow,
   SimPlanRow,
   SimUserSubscriptionRow,
+  TEST_PAYOS_API_KEY,
+  TEST_PAYOS_CHECKSUM_KEY,
+  TEST_PAYOS_CLIENT_ID,
   USER_7,
 } from '../../billing-test-app';
+import {
+  PAYOS_CLIENT,
+  PayosClient,
+} from '../../../src/modules/payos/payos.client';
 import { BillingPaymentProviderAdapter } from '../../../src/modules/subscription/payment-provider.adapter';
 import { SubscriptionModule } from '../../../src/modules/subscription/subscription.module';
 import { SubscriptionRepository } from '../../../src/modules/subscription/subscription.repository';
@@ -21,7 +28,7 @@ import { SubscriptionRepository } from '../../../src/modules/subscription/subscr
 const USER_1 = { id: 1, role: { id: 2 }, sessionId: 21 };
 const USER_2 = { id: 2, role: { id: 2 }, sessionId: 22 };
 
-describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
+describe('Subscription Checkout & Order Verification (M09 payOS QR)', () => {
   jest.setTimeout(120000);
   let app: INestApplication;
   let dataSource: DataSource;
@@ -34,6 +41,7 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
     payments?: SimPaymentTransactionRow[];
     env?: Record<string, string>;
     svc1Down?: boolean;
+    unconfiguredPayos?: boolean;
   }): Promise<void> {
     if (app) {
       await app.close();
@@ -46,17 +54,50 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
       options?.subscriptions ?? [],
       options?.payments ?? [],
     );
+    const payosEnv = options?.unconfiguredPayos
+      ? {
+          PAYOS_CLIENT_ID: '',
+          PAYOS_API_KEY: '',
+          PAYOS_CHECKSUM_KEY: '',
+        }
+      : {
+          PAYOS_CLIENT_ID: TEST_PAYOS_CLIENT_ID,
+          PAYOS_API_KEY: TEST_PAYOS_API_KEY,
+          PAYOS_CHECKSUM_KEY: TEST_PAYOS_CHECKSUM_KEY,
+        };
     const testApp = await createBillingTestApp({
       imports: [BillingAuthModule, SubscriptionModule],
       dataSource,
       env: {
         BILLING_RETURN_URL_ALLOWED_HOSTS: 'app.giftmatch.vn,localhost:3000',
+        ...payosEnv,
         ...(options?.env ?? {}),
       },
     });
     app = testApp.app;
     subscriptionRepo = app.get(SubscriptionRepository);
     providerAdapter = app.get(BillingPaymentProviderAdapter);
+
+    if (!options?.unconfiguredPayos) {
+      const payosClient = app.get<PayosClient>(PAYOS_CLIENT);
+      jest
+        .spyOn(payosClient, 'createPaymentRequest')
+        .mockImplementation((req) =>
+          Promise.resolve({
+            bin: '970422',
+            accountNumber: '0000123456789',
+            accountName: 'GIFTMATCH PAYOS',
+            amount: req.amount,
+            description: req.description,
+            orderCode: req.orderCode,
+            currency: 'VND',
+            paymentLinkId: `payos-link-${req.orderCode}`,
+            status: 'PENDING',
+            checkoutUrl: `https://pay.payos.vn/web/payos-link-${req.orderCode}`,
+            qrCode: `000201010212${req.orderCode}`,
+          }),
+        );
+    }
 
     jest.spyOn(testApp.http, 'request').mockImplementation(() => {
       if (options?.svc1Down) {
@@ -84,28 +125,16 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
     }
   });
 
-  it('should allow exactly two methods (accept only BANK_TRANSFER and DIRECT_DEBIT; reject all other payment methods or unsupported providers with 400)', async () => {
+  it('should accept only BANK_TRANSFER via PAYOS and reject DIRECT_DEBIT, legacy providers, and other methods with 400', async () => {
     const server = app.getHttpServer();
 
-    // Đăng ký mandate ACTIVE cho User 7 để kiểm thử DIRECT_DEBIT hợp lệ
-    subscriptionRepo.registerMandateFixture({
-      mandateId: 'MDT-ACTIVE-USER7-01',
-      userId: 7,
-      provider: 'TINGEE',
-      status: 'ACTIVE',
-      authorizedAt: '2026-11-01T00:00:00.000Z',
-      bankCode: 'MB',
-      accountNumber: '0987654321',
-      accountHolder: 'NGUYEN VAN PHUC',
-    });
-
-    // 1. Phương thức 1: BANK_TRANSFER -> 201 Created, trạng thái PENDING, có paymentLink & qrCodeUrl
+    // 1. Phương thức duy nhất hỗ trợ: BANK_TRANSFER qua PAYOS -> 201 Created, trạng thái PENDING, có paymentLink & qrCodeUrl & payosOrderCode
     const bankTransferRes = await request(server)
       .post('/api/v1/subscriptions/checkout')
       .set('Authorization', bearer(USER_7))
       .send({
         planCode: 'PLUS_MONTHLY',
-        provider: 'TINGEE',
+        provider: 'PAYOS',
         paymentMethod: 'BANK_TRANSFER',
       })
       .expect(201);
@@ -113,63 +142,28 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
     expect(bankTransferRes.body).toMatchObject({
       userId: 7,
       planCode: 'PLUS_MONTHLY',
-      amount: 49000,
+      originalAmount: 49000,
+      discountAmount: 0,
+      subtotalAmount: 49000,
+      vatRate: 0.1,
+      vatAmount: 4900,
+      amount: 53900,
       currency: 'VND',
-      provider: 'TINGEE',
+      provider: 'PAYOS',
       paymentMethod: 'BANK_TRANSFER',
       status: 'PENDING',
       autoRenew: false,
-      autoRenewConsent: false,
+      payosOrderCode: expect.any(Number),
       paymentLink: {
-        provider: 'TINGEE',
-        qrCodeUrl: expect.stringContaining('amount=49000'),
-        checkoutUrl: expect.stringContaining('amount=49000'),
-      },
-      directDebitAttempt: null,
-    });
-
-    // 2. Phương thức 2: DIRECT_DEBIT (trên mandate ACTIVE của chính User 7, chưa có autoRenewConsent) -> 201 Created, PENDING, autoRenew=false
-    const directDebitRes = await request(server)
-      .post('/api/v1/subscriptions/checkout')
-      .set('Authorization', bearer(USER_7))
-      .send({
-        planCode: 'PRO_YEARLY',
-        provider: 'TINGEE',
-        paymentMethod: 'DIRECT_DEBIT',
-        mandateId: 'MDT-ACTIVE-USER7-01',
-      })
-      .expect(201);
-
-    expect(directDebitRes.body).toMatchObject({
-      userId: 7,
-      planCode: 'PRO_YEARLY',
-      amount: 399000,
-      currency: 'VND',
-      provider: 'TINGEE',
-      paymentMethod: 'DIRECT_DEBIT',
-      status: 'PENDING',
-      autoRenew: false,
-      autoRenewConsent: false,
-      paymentLink: null,
-      directDebitAttempt: {
-        attemptNumber: 1,
-        status: 'PENDING',
-        autoRenew: false,
-        mandateIdMasked: expect.stringMatching(/^\*+7-01$/),
-      },
-      mandate: {
-        provider: 'TINGEE',
-        status: 'ACTIVE',
-        mandateIdMasked: expect.stringMatching(/^\*+7-01$/),
+        provider: 'PAYOS',
+        qrCodeUrl: expect.stringContaining('amount=53900'),
+        checkoutUrl: expect.stringContaining('https://pay.payos.vn/web/'),
       },
     });
-    // Không bao giờ lộ raw mandateId
-    expect(JSON.stringify(directDebitRes.body)).not.toContain(
-      'MDT-ACTIVE-USER7-01',
-    );
 
-    // 3. Từ chối mọi phương thức thứ 3 (CREDIT_CARD, EWALLET, MOMO, CASH, COIN...) với 400 UNSUPPORTED_PAYMENT_METHOD
+    // 2. Từ chối DIRECT_DEBIT và mọi phương thức khác với 400 UNSUPPORTED_PAYMENT_METHOD
     for (const invalidMethod of [
+      'DIRECT_DEBIT',
       'CREDIT_CARD',
       'EWALLET',
       'MOMO',
@@ -182,7 +176,7 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
         .set('Authorization', bearer(USER_7))
         .send({
           planCode: 'PLUS_MONTHLY',
-          provider: 'TINGEE',
+          provider: 'PAYOS',
           paymentMethod: invalidMethod,
         })
         .expect(400);
@@ -190,146 +184,19 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
       expect(rejected.body.errorCode).toBe('UNSUPPORTED_PAYMENT_METHOD');
     }
 
-    // 4. Từ chối provider không hỗ trợ với 400 UNSUPPORTED_PAYMENT_PROVIDER
-    const badProvider = await request(server)
-      .post('/api/v1/subscriptions/checkout')
-      .set('Authorization', bearer(USER_7))
-      .send({
-        planCode: 'PLUS_MONTHLY',
-        provider: 'STRIPE',
-        paymentMethod: 'BANK_TRANSFER',
-      })
-      .expect(400);
-    expect(badProvider.body.errorCode).toBe('UNSUPPORTED_PAYMENT_PROVIDER');
-  });
-
-  it('should reject inactive mandate (reject missing, INACTIVE/REVOKED/EXPIRED, or cross-user mandates on DIRECT_DEBIT; do not default auto-renew without explicit consent)', async () => {
-    const expiredDate = new Date('2026-09-01T00:00:00.000Z');
-    await setupApp({
-      subscriptions: [
-        {
-          id: 101,
-          user_id: 7,
-          plan_id: 2,
-          status: 'EXPIRED',
-          started_at: new Date('2026-08-01T00:00:00.000Z'),
-          expires_at: expiredDate,
-          auto_renew: false,
-          next_billing_at: null,
-          preferred_provider: 'TINGEE',
-          renewal_metadata: {
-            mandate: {
-              mandateId: 'MDT-REVOKED-7777',
-              provider: 'TINGEE',
-              status: 'REVOKED',
-              authorizedAt: '2026-08-01T00:00:00.000Z',
-            },
-          },
-          cancelled_at: null,
-          created_at: expiredDate,
-          updated_at: expiredDate,
-        },
-        {
-          id: 102,
-          user_id: 2,
-          plan_id: 2,
-          status: 'EXPIRED',
-          started_at: new Date('2026-08-01T00:00:00.000Z'),
-          expires_at: expiredDate,
-          auto_renew: false,
-          next_billing_at: null,
-          preferred_provider: 'TINGEE',
-          renewal_metadata: {
-            mandate: {
-              mandateId: 'MDT-OTHER-USER2-8888',
-              provider: 'TINGEE',
-              status: 'ACTIVE',
-              authorizedAt: '2026-08-01T00:00:00.000Z',
-            },
-          },
-          cancelled_at: null,
-          created_at: expiredDate,
-          updated_at: expiredDate,
-        },
-      ],
-    });
-    const server = app.getHttpServer();
-
-    // 1. Mandate ở trạng thái REVOKED -> 400 INACTIVE_MANDATE
-    const revokedRes = await request(server)
-      .post('/api/v1/subscriptions/checkout')
-      .set('Authorization', bearer(USER_7))
-      .send({
-        planCode: 'PLUS_MONTHLY',
-        provider: 'TINGEE',
-        paymentMethod: 'DIRECT_DEBIT',
-        mandateId: 'MDT-REVOKED-7777',
-      })
-      .expect(400);
-    expect(revokedRes.body.errorCode).toBe('INACTIVE_MANDATE');
-
-    // 2. Không truyền mandateId khi user chỉ có mandate REVOKED -> 400 INACTIVE_MANDATE
-    const noActiveRes = await request(server)
-      .post('/api/v1/subscriptions/checkout')
-      .set('Authorization', bearer(USER_7))
-      .send({
-        planCode: 'PLUS_MONTHLY',
-        provider: 'TINGEE',
-        paymentMethod: 'DIRECT_DEBIT',
-      })
-      .expect(400);
-    expect(noActiveRes.body.errorCode).toBe('INACTIVE_MANDATE');
-
-    // 3. Mandate không tồn tại -> 400 INACTIVE_MANDATE
-    const unknownRes = await request(server)
-      .post('/api/v1/subscriptions/checkout')
-      .set('Authorization', bearer(USER_7))
-      .send({
-        planCode: 'PLUS_MONTHLY',
-        provider: 'TINGEE',
-        paymentMethod: 'DIRECT_DEBIT',
-        mandateId: 'MDT-DOES-NOT-EXIST',
-      })
-      .expect(400);
-    expect(unknownRes.body.errorCode).toBe('INACTIVE_MANDATE');
-
-    // 4. Dùng mandate ACTIVE nhưng thuộc User 2 khi đang đăng nhập User 7 -> 403 FORBIDDEN_MANDATE_OWNER
-    const crossOwnerRes = await request(server)
-      .post('/api/v1/subscriptions/checkout')
-      .set('Authorization', bearer(USER_7))
-      .send({
-        planCode: 'PLUS_MONTHLY',
-        provider: 'TINGEE',
-        paymentMethod: 'DIRECT_DEBIT',
-        mandateId: 'MDT-OTHER-USER2-8888',
-      })
-      .expect(403);
-    expect(crossOwnerRes.body.errorCode).toBe('FORBIDDEN_MANDATE_OWNER');
-
-    // 5. Khi User 7 có mandate ACTIVE và truyền autoRenewConsent: true -> cho phép và ghi nhận autoRenew = true
-    subscriptionRepo.registerMandateFixture({
-      mandateId: 'MDT-ACTIVE-7999',
-      userId: 7,
-      provider: 'TINGEE',
-      status: 'ACTIVE',
-      authorizedAt: '2026-11-08T00:00:00.000Z',
-    });
-
-    const consentedRes = await request(server)
-      .post('/api/v1/subscriptions/checkout')
-      .set('Authorization', bearer(USER_7))
-      .send({
-        planCode: 'PLUS_MONTHLY',
-        provider: 'TINGEE',
-        paymentMethod: 'DIRECT_DEBIT',
-        mandateId: 'MDT-ACTIVE-7999',
-        autoRenewConsent: true,
-      })
-      .expect(201);
-
-    expect(consentedRes.body.autoRenew).toBe(true);
-    expect(consentedRes.body.autoRenewConsent).toBe(true);
-    expect(consentedRes.body.directDebitAttempt.autoRenew).toBe(true);
+    // 3. Từ chối provider cũ TINGEE và các provider không hỗ trợ với 400 UNSUPPORTED_PAYMENT_PROVIDER
+    for (const invalidProvider of ['TINGEE', 'STRIPE', 'SEPAY']) {
+      const badProvider = await request(server)
+        .post('/api/v1/subscriptions/checkout')
+        .set('Authorization', bearer(USER_7))
+        .send({
+          planCode: 'PLUS_MONTHLY',
+          provider: invalidProvider,
+          paymentMethod: 'BANK_TRANSFER',
+        })
+        .expect(400);
+      expect(badProvider.body.errorCode).toBe('UNSUPPORTED_PAYMENT_PROVIDER');
+    }
   });
 
   it('should use DB price (ignore any client-sent amount/price and snapshot DB amount, plan, period, and version)', async () => {
@@ -363,22 +230,26 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
       .set('Authorization', bearer(USER_7))
       .send({
         planCode: 'PLUS_MONTHLY',
-        provider: 'TINGEE',
+        provider: 'PAYOS',
         paymentMethod: 'BANK_TRANSFER',
         amount: 1000,
         price: 1000,
       })
       .expect(201);
 
-    expect(res.body.amount).toBe(69000);
-    expect(res.body.qrCodeUrl).toContain('amount=69000');
+    expect(res.body.originalAmount).toBe(69000);
+    expect(res.body.subtotalAmount).toBe(69000);
+    expect(res.body.vatRate).toBe(0.1);
+    expect(res.body.vatAmount).toBe(6900);
+    expect(res.body.amount).toBe(75900);
+    expect(res.body.qrCodeUrl).toContain('amount=75900');
     expect(res.body.planSnapshot).toMatchObject({
       planId: 2,
       planCode: 'PLUS_MONTHLY',
       planName: 'Gói Plus Giá Mới Từ DB',
       tier: 'PLUS',
       price: 69000,
-      amount: 69000,
+      amount: 75900,
       currency: 'VND',
       billingCycleDays: 45,
       version: 3,
@@ -398,8 +269,11 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
       .set('Authorization', bearer(USER_7))
       .expect(200);
 
-    expect(detail.body.amount).toBe(69000);
-    expect(detail.body.planSnapshot.amount).toBe(69000);
+    expect(detail.body.originalAmount).toBe(69000);
+    expect(detail.body.vatRate).toBe(0.1);
+    expect(detail.body.vatAmount).toBe(6900);
+    expect(detail.body.amount).toBe(75900);
+    expect(detail.body.planSnapshot.amount).toBe(75900);
     expect(detail.body.planSnapshot.version).toBe(3);
     expect(detail.body.planSnapshot.period.billingCycleDays).toBe(45);
   });
@@ -415,7 +289,7 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
       .set('Idempotency-Key', idemKey)
       .send({
         planCode: 'PLUS_MONTHLY',
-        provider: 'TINGEE',
+        provider: 'PAYOS',
         paymentMethod: 'BANK_TRANSFER',
         returnUrl: 'https://app.giftmatch.vn/billing/return',
       })
@@ -432,7 +306,7 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
       .set('Idempotency-Key', idemKey)
       .send({
         planCode: 'PLUS_MONTHLY',
-        provider: 'TINGEE',
+        provider: 'PAYOS',
         paymentMethod: 'BANK_TRANSFER',
         returnUrl: 'https://app.giftmatch.vn/billing/return',
       })
@@ -457,7 +331,7 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
       .set('Idempotency-Key', idemKey)
       .send({
         planCode: 'PRO_YEARLY',
-        provider: 'TINGEE',
+        provider: 'PAYOS',
         paymentMethod: 'BANK_TRANSFER',
         returnUrl: 'https://app.giftmatch.vn/billing/return',
       })
@@ -475,7 +349,7 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
       .set('Authorization', bearer(USER_7))
       .send({
         planCode: 'PLUS_MONTHLY',
-        provider: 'TINGEE',
+        provider: 'PAYOS',
         paymentMethod: 'BANK_TRANSFER',
         returnUrl: 'https://evil-phishing.example.com/steal',
       })
@@ -488,7 +362,7 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
       .set('Authorization', bearer(USER_7))
       .send({
         planCode: 'PLUS_MONTHLY',
-        provider: 'TINGEE',
+        provider: 'PAYOS',
         paymentMethod: 'BANK_TRANSFER',
         returnUrl: 'https://app.giftmatch.vn/payment/callback',
       })
@@ -558,12 +432,13 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
       .set('Authorization', bearer(USER_2))
       .send({
         planCode: 'PLUS_MONTHLY',
-        provider: 'TINGEE',
+        provider: 'PAYOS',
         paymentMethod: 'BANK_TRANSFER',
       })
       .expect(201);
 
     const orderCode = created.body.orderCode as string;
+    const payosOrderCode = Number(created.body.payosOrderCode);
 
     // 1. FE redirect cố tình truyền ?status=PAID&paid=true&code=00 trên GET /checkout/:orderId
     const feSpoofAttempt = await request(server)
@@ -577,14 +452,14 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
     expect(feSpoofAttempt.body.isVerifiedPaid).toBe(false);
     expect(feSpoofAttempt.body.subscriptionActivated).toBe(false);
 
-    // 2. Provider trả về status='SUCCESS' nhưng verified=false (chưa xác minh chữ ký/số tiền) -> KHÔNG kích hoạt
+    // 2. Provider trả về status='SUCCESS' nhưng verified=false -> KHÔNG kích hoạt
     providerAdapter.setMockOrderVerification(orderCode, {
-      provider: 'TINGEE',
+      provider: 'PAYOS',
       orderCode,
       status: 'SUCCESS',
       verified: false,
       providerTxId: 'UNVERIFIED-TX-1',
-      amountPaid: 49000,
+      amountPaid: 53900,
       paidAt: new Date().toISOString(),
     });
 
@@ -597,14 +472,14 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
     expect(unverifiedCheck.body.isVerifiedPaid).toBe(false);
     expect(unverifiedCheck.body.subscriptionActivated).toBe(false);
 
-    // 3. Provider xác nhận verified=true, status='SUCCESS', amountPaid=49000 -> đối soát kích hoạt gói an toàn
+    // 3. Provider xác nhận verified=true, status='SUCCESS', amountPaid=53900 (49.000 + 10% VAT) -> đối soát kích hoạt gói an toàn
     providerAdapter.setMockOrderVerification(orderCode, {
-      provider: 'TINGEE',
+      provider: 'PAYOS',
       orderCode,
       status: 'SUCCESS',
       verified: true,
-      providerTxId: 'VERIFIED-TINGEE-TX-202',
-      amountPaid: 49000,
+      providerTxId: 'VERIFIED-PAYOS-TX-202',
+      amountPaid: 53900,
       paidAt: new Date().toISOString(),
     });
 
@@ -623,28 +498,26 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
       verified: true,
     });
 
-    // 4. Nếu sau đó webhook đến trễ cho cùng orderCode -> không kích hoạt trùng lặp (paid order không nhân đôi)
-    const signedLate = signTingeeWebhookRequest(
-      {
-        orderCode,
-        amountPaid: 49000,
-        currency: 'VND',
-        providerTxId: 'VERIFIED-TINGEE-TX-202',
-        paymentStatus: 'SUCCESS',
-        code: '00',
-      },
-      { eventId: 'evt-late-9500' },
-    );
+    // 4. Nếu sau đó webhook payOS đến trễ cho cùng orderCode -> không kích hoạt trùng lặp (paid order không nhân đôi)
+    const signedLate = signPayosPaymentWebhookRequest({
+      orderCode: payosOrderCode,
+      amount: 53900,
+      description: `GIFTMATCH ${orderCode}`,
+      reference: 'VERIFIED-PAYOS-TX-202',
+      transactionDateTime: '2026-11-27 10:30:00',
+      currency: 'VND',
+      code: '00',
+      desc: 'success',
+    });
     const lateWebhook = await request(server)
-      .post('/api/v1/payments/webhook')
+      .post('/api/v1/payments/payos/webhook')
       .set(signedLate.headers)
       .send(signedLate.rawBody)
       .expect(200);
 
     expect(lateWebhook.body).toMatchObject({
       code: '02',
-      status: 'ALREADY_PROCESSED_IDEMPOTENT',
-      providerTxId: 'VERIFIED-TINGEE-TX-202',
+      success: true,
       idempotentReplay: true,
     });
 
@@ -655,8 +528,9 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
     expect(user2Subs).toHaveLength(1);
   });
 
-  it('should fail closed in production when payment provider credentials are missing', async () => {
+  it('should fail closed in production when payOS credentials are missing', async () => {
     await setupApp({
+      unconfiguredPayos: true,
       env: {
         NODE_ENV: 'production',
         BILLING_RETURN_URL_ALLOWED_HOSTS: 'app.giftmatch.vn',
@@ -669,11 +543,56 @@ describe('Subscription Checkout & Order Verification (M09 Prompt 12)', () => {
       .set('Authorization', bearer(USER_7))
       .send({
         planCode: 'PLUS_MONTHLY',
-        provider: 'TINGEE',
+        provider: 'PAYOS',
         paymentMethod: 'BANK_TRANSFER',
       })
       .expect(503);
 
     expect(res.body.errorCode).toBe('PAYMENT_PROVIDER_NOT_CONFIGURED');
+  });
+
+  it('should reject pre-VAT underpayment webhook (49000 instead of 53900 with 10% VAT)', async () => {
+    const server = app.getHttpServer();
+    const created = await request(server)
+      .post('/api/v1/subscriptions/checkout')
+      .set('Authorization', bearer(USER_7))
+      .send({
+        planCode: 'PLUS_MONTHLY',
+        provider: 'PAYOS',
+        paymentMethod: 'BANK_TRANSFER',
+      })
+      .expect(201);
+
+    expect(created.body).toMatchObject({
+      originalAmount: 49000,
+      discountAmount: 0,
+      subtotalAmount: 49000,
+      vatRate: 0.1,
+      vatAmount: 4900,
+      amount: 53900,
+    });
+
+    const signedPreVatOnly = signPayosPaymentWebhookRequest({
+      orderCode: Number(created.body.payosOrderCode),
+      amount: 49000,
+      description: `GIFTMATCH ${String(created.body.orderCode)}`,
+      reference: 'FT-PRE-VAT-UNDERPAID-01',
+      transactionDateTime: '2026-11-28 10:00:00',
+      currency: 'VND',
+      code: '00',
+      desc: 'success',
+    });
+
+    const webhookRes = await request(server)
+      .post('/api/v1/payments/payos/webhook')
+      .set(signedPreVatOnly.headers)
+      .send(signedPreVatOnly.rawBody);
+
+    expect([200, 400]).toContain(webhookRes.status);
+    if (webhookRes.status === 400) {
+      expect(webhookRes.body.errorCode).toBe('WEBHOOK_AMOUNT_MISMATCH');
+    } else {
+      expect(webhookRes.body.status).toBe('AMOUNT_MISMATCH');
+    }
   });
 });

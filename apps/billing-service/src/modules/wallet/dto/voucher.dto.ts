@@ -320,30 +320,36 @@ export class AdminUpdateVoucherDto {
 
   @ApiPropertyOptional({
     example: 'Mô tả bổ sung cho chương trình voucher.',
-    description: 'Mô tả chi tiết chương trình voucher',
+    description:
+      'Mô tả chi tiết chương trình voucher (có thể truyền null để xóa)',
+    nullable: true,
   })
   @IsOptional()
   @IsString()
   @MaxLength(2000)
-  description?: string;
+  description?: string | null;
 
   @ApiPropertyOptional({
     example: 'UrBox / Highlands Coffee',
-    description: 'Tên đối tác phát hành',
+    description:
+      'Tên đối tác phát hành (có thể truyền null khi là voucher INTERNAL)',
+    nullable: true,
   })
   @IsOptional()
   @IsString()
   @MaxLength(120)
-  partnerName?: string;
+  partnerName?: string | null;
 
   @ApiPropertyOptional({
     example: 'LIC-PARTNER-2026-00981',
-    description: 'Mã hợp đồng/cấp phép thực tế của đối tác bên thứ ba',
+    description:
+      'Mã hợp đồng/cấp phép thực tế của đối tác bên thứ ba (có thể truyền null khi là voucher INTERNAL)',
+    nullable: true,
   })
   @IsOptional()
   @IsString()
   @MaxLength(160)
-  partnerLicenseRef?: string;
+  partnerLicenseRef?: string | null;
 
   @ApiPropertyOptional({
     enum: VOUCHER_CODE_MODES,
@@ -1466,6 +1472,25 @@ export class AdminDeleteVoucherDto {
   @IsString()
   @MaxLength(500)
   reason?: string;
+
+  @ApiPropertyOptional({
+    example: false,
+    default: false,
+    description:
+      'Đặt true để xóa vĩnh viễn voucher cùng kho mã và lịch sử phát hành/đổi (chặn nếu voucher đang gắn ô thưởng Vòng quay may mắn)',
+  })
+  @IsOptional()
+  @Transform(({ value }) => {
+    if (value === true || value === 'true' || value === '1') {
+      return true;
+    }
+    if (value === false || value === 'false' || value === '0') {
+      return false;
+    }
+    return value as unknown;
+  })
+  @IsBoolean()
+  permanent?: boolean;
 }
 
 export class AdminDeleteVoucherResponseDto {

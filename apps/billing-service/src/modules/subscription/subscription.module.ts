@@ -3,12 +3,10 @@ import { HttpAdapterHost } from '@nestjs/core';
 import { BillingAuthModule } from '../../common/auth/billing-auth.module';
 import { enableExpressRawBodyCapture } from '../../common/http/raw-body.util';
 import { PaymentAdaptersModule } from '../payments/adapters/payment-adapters.module';
-import { TingeeModule } from '../tingee/tingee.module';
 import { CoinLedgerService } from '../wallet/coin-ledger.service';
 import { BillingPaymentProviderAdapter } from './payment-provider.adapter';
 import {
   AdminBankController,
-  AdminDirectDebitBankController,
   AdminPaymentController,
   AdminSubscriptionPlanController,
   InternalSubscriptionController,
@@ -18,16 +16,15 @@ import {
 import { SubscriptionRepository } from './subscription.repository';
 import { SubscriptionService } from './subscription.service';
 
-/** M09: gói dịch vụ, gói của tôi & entitlement snapshot, checkout (BANK_TRANSFER / DIRECT_DEBIT), webhook thanh toán & auto-renew nội bộ. */
+/** M09: gói dịch vụ, gói của tôi & entitlement snapshot, checkout QR payOS (BANK_TRANSFER), webhook thanh toán payOS, nhắc gia hạn email trước 3 ngày & tự động hạ gói FREE khi hết hạn. */
 @Module({
-  imports: [BillingAuthModule, TingeeModule, PaymentAdaptersModule],
+  imports: [BillingAuthModule, PaymentAdaptersModule],
   controllers: [
     SubscriptionController,
     PaymentWebhookController,
     InternalSubscriptionController,
     AdminPaymentController,
     AdminSubscriptionPlanController,
-    AdminDirectDebitBankController,
     AdminBankController,
   ],
   providers: [

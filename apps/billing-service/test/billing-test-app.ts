@@ -24,15 +24,15 @@ import { BillingConfig } from '../src/config/billing-config.type';
 import { buildAppConfig } from '../src/config/app.config';
 import { buildCloudinaryConfig } from '../src/config/cloudinary.config';
 import { buildDatabaseConfig } from '../src/config/database.config';
+import { buildPayosConfig } from '../src/config/payos.config';
 import { buildSecurityConfig } from '../src/config/security.config';
-import { buildTingeeConfig } from '../src/config/tingee.config';
 import {
-  computeTingeeSignature,
-  formatTingeeRequestTimestamp,
-} from '../src/modules/tingee/tingee-signer';
+  computePayosPayoutSignature,
+  computePayosWebhookSignature,
+} from '../src/modules/payos/payos-signer';
 
 /**
- * Cô lập môi trường Jest khỏi các biến `BILLING_*` / `TINGEE_*` / `CLOUDINARY_*` nạp tự động từ `.env`
+ * Cô lập môi trường Jest khỏi các biến `BILLING_*` / `PAYOS_*` / `CLOUDINARY_*` / `VIETQR_*` nạp tự động từ `.env`
  * qua `@app/common` (`dotenv/config`), giữ nguyên các cờ opt-in chạy integration test.
  */
 const PRESERVED_TEST_ENV_FLAGS = new Set([
@@ -43,7 +43,7 @@ const PRESERVED_TEST_ENV_FLAGS = new Set([
 for (const key of Object.keys(process.env)) {
   if (
     (key.startsWith('BILLING_') ||
-      key.startsWith('TINGEE_') ||
+      key.startsWith('PAYOS_') ||
       key.startsWith('CLOUDINARY_') ||
       key.startsWith('VIETQR_') ||
       key.startsWith('BANK_ACCOUNT_VERIFICATION_')) &&
@@ -67,40 +67,90 @@ export const TEST_CATALOG_SVC_TOKEN =
   'billing-test-only-catalog-svc-token-0123456789';
 export const TEST_REMINDER_SVC_TOKEN =
   'billing-test-only-reminder-svc-token-0123456789';
-export const TEST_TINGEE_CLIENT_ID = 'billing-test-only-tingee-client-01';
-export const TEST_TINGEE_SECRET =
-  'billing-test-only-tingee-webhook-secret-012345';
+export const TEST_PAYOS_CLIENT_ID = 'billing-test-only-payos-client-01';
+export const TEST_PAYOS_API_KEY = 'billing-test-only-payos-api-key-01';
+export const TEST_PAYOS_CHECKSUM_KEY =
+  'billing-test-only-payos-checksum-key-012345';
+export const TEST_PAYOS_PAYOUT_CLIENT_ID =
+  'billing-test-only-payos-payout-client-01';
+export const TEST_PAYOS_PAYOUT_API_KEY =
+  'billing-test-only-payos-payout-api-key-01';
+export const TEST_PAYOS_PAYOUT_CHECKSUM_KEY =
+  'billing-test-only-payos-payout-checksum-key-012345';
 
-export function signTingeeWebhookRequest(
-  payload: Record<string, unknown> | string,
+export function signPayosPaymentWebhookRequest(
+  data: Record<string, unknown>,
   options?: {
-    secretToken?: string;
-    at?: Date;
-    eventId?: string;
+    checksumKey?: string;
+    code?: string;
+    desc?: string;
+    success?: boolean;
   },
 ): {
+  body: Record<string, unknown>;
   rawBody: string;
-  timestamp: string;
   signature: string;
   headers: Record<string, string>;
 } {
-  const rawBody =
-    typeof payload === 'string' ? payload : JSON.stringify(payload);
-  const timestamp = formatTingeeRequestTimestamp(options?.at ?? new Date());
-  const signature = computeTingeeSignature(
-    options?.secretToken ?? TEST_TINGEE_SECRET,
-    timestamp,
-    rawBody,
+  const signature = computePayosWebhookSignature(
+    options?.checksumKey ?? TEST_PAYOS_CHECKSUM_KEY,
+    data,
   );
+  const body: Record<string, unknown> = {
+    code: options?.code ?? '00',
+    desc: options?.desc ?? 'success',
+    success: options?.success ?? true,
+    data,
+    signature,
+  };
+  const rawBody = JSON.stringify(body);
+  return {
+    body,
+    rawBody,
+    signature,
+    headers: {
+      'Content-Type': 'application/json',
+    },
+  };
+}
+
+export function signPayosPayoutWebhookRequest(
+  data: Record<string, unknown>,
+  options?: {
+    checksumKey?: string;
+    code?: string;
+    desc?: string;
+    success?: boolean;
+    asHeader?: boolean;
+  },
+): {
+  body: Record<string, unknown>;
+  rawBody: string;
+  signature: string;
+  headers: Record<string, string>;
+} {
+  const checksumKey = options?.checksumKey ?? TEST_PAYOS_PAYOUT_CHECKSUM_KEY;
+  const signature = computePayosPayoutSignature(checksumKey, data);
+  const body: Record<string, unknown> = options?.asHeader
+    ? {
+        code: options?.code ?? '00',
+        desc: options?.desc ?? 'success',
+        success: options?.success ?? true,
+        data,
+      }
+    : {
+        code: options?.code ?? '00',
+        desc: options?.desc ?? 'success',
+        success: options?.success ?? true,
+        data,
+        signature,
+      };
+  const rawBody = JSON.stringify(body);
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    'x-request-timestamp': timestamp,
-    'x-signature': signature,
+    ...(options?.asHeader ? { 'x-signature': signature } : {}),
   };
-  if (options?.eventId) {
-    headers['x-request-id'] = options.eventId;
-  }
-  return { rawBody, timestamp, signature, headers };
+  return { body, rawBody, signature, headers };
 }
 
 export const MATCHING_SERVICE_HEADERS = {
@@ -135,25 +185,21 @@ export function buildTestConfig(
       `catalog-service:${TEST_CATALOG_SVC_TOKEN}`,
       `reminder-service:${TEST_REMINDER_SVC_TOKEN}`,
     ].join(','),
-    TINGEE_WEBHOOK_CLIENT_ID:
-      'TINGEE_WEBHOOK_CLIENT_ID' in extraEnv
-        ? extraEnv.TINGEE_WEBHOOK_CLIENT_ID
-        : 'TINGEE_CLIENT_ID' in extraEnv
-          ? extraEnv.TINGEE_CLIENT_ID
-          : TEST_TINGEE_CLIENT_ID,
-    TINGEE_WEBHOOK_SECRET_TOKEN:
-      'TINGEE_WEBHOOK_SECRET_TOKEN' in extraEnv
-        ? extraEnv.TINGEE_WEBHOOK_SECRET_TOKEN
-        : 'TINGEE_SECRET_TOKEN' in extraEnv
-          ? extraEnv.TINGEE_SECRET_TOKEN
-          : TEST_TINGEE_SECRET,
+    PAYOS_CHECKSUM_KEY:
+      'PAYOS_CHECKSUM_KEY' in extraEnv
+        ? extraEnv.PAYOS_CHECKSUM_KEY
+        : TEST_PAYOS_CHECKSUM_KEY,
+    PAYOS_PAYOUT_CHECKSUM_KEY:
+      'PAYOS_PAYOUT_CHECKSUM_KEY' in extraEnv
+        ? extraEnv.PAYOS_PAYOUT_CHECKSUM_KEY
+        : TEST_PAYOS_PAYOUT_CHECKSUM_KEY,
     ...extraEnv,
   };
   return new ConfigService<BillingConfig, true>({
     app: buildAppConfig(env),
     database: buildDatabaseConfig(env),
     security: buildSecurityConfig(env),
-    tingee: buildTingeeConfig(env),
+    payos: buildPayosConfig(env),
     cloudinary: buildCloudinaryConfig(env),
   });
 }
@@ -221,6 +267,8 @@ export interface SimUserSubscriptionRow {
   preferred_provider: string | null;
   renewal_metadata: Record<string, unknown> | null;
   cancelled_at: Date | null;
+  renewal_reminder_sent_at?: Date | null;
+  renewal_reminder_for_expires_at?: Date | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -231,6 +279,7 @@ export interface SimPaymentTransactionRow {
   subscription_id: number | null;
   plan_id: number;
   order_code: string;
+  payos_order_code?: number | null;
   transaction_type: string;
   amount: number;
   amount_paid: number;
@@ -4112,6 +4161,59 @@ export function createInMemoryWalletDataSource(
       }
 
       if (
+        normalized.startsWith(
+          'SELECT COUNT(*)::int AS count FROM lucky_spin_reward r LEFT JOIN lucky_spin_config c',
+        )
+      ) {
+        const voucherId = String(params[0] ?? '').toLowerCase();
+        const count = state.spinRewards.filter((sr) => {
+          if ((sr.voucher_id ?? '').toLowerCase() !== voucherId) {
+            return false;
+          }
+          if (!sr.is_active) {
+            return false;
+          }
+          const cfg = state.spinConfigs.find(
+            (c) => c.version === sr.config_version,
+          );
+          if (!cfg) {
+            return true;
+          }
+          return (
+            !cfg.deleted_at &&
+            (cfg.status === 'PUBLISHED' || cfg.status === 'DRAFT')
+          );
+        }).length;
+        return Promise.resolve([{ count }]);
+      }
+
+      if (
+        normalized.startsWith('UPDATE lucky_spin_reward SET voucher_id = NULL')
+      ) {
+        const voucherId = String(params[0] ?? '').toLowerCase();
+        const fallbackCode = String(params[1] ?? 'ARCHIVED_VOUCHER');
+        const now =
+          params[2] instanceof Date
+            ? params[2]
+            : new Date(String(params[2] ?? Date.now()));
+        const updated: Array<{ id: number }> = [];
+        for (const sr of state.spinRewards) {
+          if ((sr.voucher_id ?? '').toLowerCase() === voucherId) {
+            sr.voucher_id = null;
+            if (
+              !sr.voucher_campaign_code ||
+              sr.voucher_campaign_code.trim().length === 0
+            ) {
+              sr.voucher_campaign_code = fallbackCode;
+            }
+            sr.updated_at = now;
+            updated.push({ id: sr.id });
+          }
+        }
+        return Promise.resolve(updated);
+      }
+
+      if (
         normalized.startsWith('SELECT') &&
         normalized.includes('FROM lucky_spin_reward')
       ) {
@@ -5508,7 +5610,7 @@ export function createInMemoryWalletDataSource(
         const autoRenew =
           params.length >= 7 && typeof params[6] === 'boolean'
             ? params[6]
-            : true;
+            : false;
         const nextBillingAt =
           params.length >= 8
             ? params[7] instanceof Date
@@ -5516,9 +5618,7 @@ export function createInMemoryWalletDataSource(
               : params[7]
                 ? new Date(String(params[7]))
                 : null
-            : autoRenew
-              ? expiresAt
-              : null;
+            : null;
         const row: SimUserSubscriptionRow = {
           id,
           user_id: Number(params[0]),
@@ -5531,14 +5631,118 @@ export function createInMemoryWalletDataSource(
           expires_at: expiresAt,
           auto_renew: autoRenew,
           next_billing_at: nextBillingAt,
-          preferred_provider: params[4] ? String(params[4]) : 'TINGEE',
+          preferred_provider: params[4] ? String(params[4]) : 'PAYOS',
           renewal_metadata: parsedMeta,
           cancelled_at: null,
+          renewal_reminder_sent_at: null,
+          renewal_reminder_for_expires_at: null,
           created_at: startedAt,
           updated_at: startedAt,
         };
         state.subscriptions.push(row);
         return Promise.resolve([{ id }]);
+      }
+
+      if (
+        normalized.startsWith(
+          "UPDATE user_subscription SET plan_id = $2, status = 'ACTIVE', expires_at = $3",
+        )
+      ) {
+        const subId = Number(params[0]);
+        const userId = Number(params[6]);
+        const target = state.subscriptions.find(
+          (s) => s.id === subId && s.user_id === userId,
+        );
+        if (target) {
+          target.plan_id = Number(params[1]);
+          target.status = 'ACTIVE';
+          target.expires_at =
+            params[2] instanceof Date
+              ? params[2]
+              : params[2]
+                ? new Date(String(params[2]))
+                : null;
+          target.auto_renew = false;
+          target.next_billing_at = null;
+          target.preferred_provider = params[3] ? String(params[3]) : 'PAYOS';
+          target.cancelled_at = null;
+          target.renewal_reminder_sent_at = null;
+          target.renewal_reminder_for_expires_at = null;
+          const rawMeta = params[4];
+          const parsedMeta =
+            typeof rawMeta === 'string'
+              ? (JSON.parse(rawMeta) as Record<string, unknown>)
+              : ((rawMeta as Record<string, unknown> | null) ?? {});
+          target.renewal_metadata = {
+            ...(target.renewal_metadata ?? {}),
+            ...parsedMeta,
+          };
+          target.updated_at =
+            params[5] instanceof Date
+              ? params[5]
+              : new Date(String(params[5] ?? Date.now()));
+        }
+        return Promise.resolve([]);
+      }
+
+      if (
+        normalized.startsWith(
+          'UPDATE user_subscription SET renewal_reminder_sent_at = $2, renewal_reminder_for_expires_at = $3',
+        )
+      ) {
+        const subId = Number(params[0]);
+        const target = state.subscriptions.find((s) => s.id === subId);
+        if (target) {
+          const sentAt =
+            params[1] instanceof Date
+              ? params[1]
+              : new Date(String(params[1] ?? Date.now()));
+          const forExpiresAt =
+            params[2] instanceof Date
+              ? params[2]
+              : params[2]
+                ? new Date(String(params[2]))
+                : null;
+          const rawMeta = params[3];
+          target.renewal_reminder_sent_at = sentAt;
+          target.renewal_reminder_for_expires_at = forExpiresAt;
+          target.renewal_metadata =
+            typeof rawMeta === 'string'
+              ? (JSON.parse(rawMeta) as Record<string, unknown>)
+              : ((rawMeta as Record<string, unknown> | null) ?? null);
+          target.updated_at = sentAt;
+        }
+        return Promise.resolve([]);
+      }
+
+      if (
+        normalized.startsWith("UPDATE user_subscription SET status = 'EXPIRED'")
+      ) {
+        const subId = Number(params[0]);
+        const now =
+          params[1] instanceof Date
+            ? params[1]
+            : new Date(String(params[1] ?? Date.now()));
+        const rawMeta = params[2];
+        const target = state.subscriptions.find(
+          (s) =>
+            s.id === subId &&
+            (s.status === 'ACTIVE' || s.status === 'PAID_PENDING_SYNC') &&
+            s.expires_at !== null &&
+            s.expires_at.getTime() <= now.getTime(),
+        );
+        if (!target) {
+          return Promise.resolve([]);
+        }
+        target.status = 'EXPIRED';
+        target.auto_renew = false;
+        target.next_billing_at = null;
+        target.renewal_metadata =
+          typeof rawMeta === 'string'
+            ? (JSON.parse(rawMeta) as Record<string, unknown>)
+            : ((rawMeta as Record<string, unknown> | null) ?? null);
+        target.updated_at = now;
+        return Promise.resolve([{ id: target.id }]);
       }
 
       if (
@@ -5674,6 +5878,24 @@ export function createInMemoryWalletDataSource(
           rows = rows.filter(
             (pt) => pt.order_code === idOrCode || pt.id === idOrCode,
           );
+        } else if (normalized.includes('pt.payos_order_code = $1')) {
+          const numericOrderCode = Number(params[0]);
+          const strOrderCode = String(params[1] ?? params[0]);
+          rows = rows.filter(
+            (pt) =>
+              (pt.payos_order_code !== null &&
+                pt.payos_order_code !== undefined &&
+                Number(pt.payos_order_code) === numericOrderCode) ||
+              String(pt.payment_data?.payosOrderCode ?? '') === strOrderCode,
+          );
+        } else if (
+          normalized.includes("(pt.payment_data->>'payosOrderCode') = $1")
+        ) {
+          const strOrderCode = String(params[0]);
+          rows = rows.filter(
+            (pt) =>
+              String(pt.payment_data?.payosOrderCode ?? '') === strOrderCode,
+          );
         } else if (normalized.includes('WHERE pt.order_code = $1')) {
           const orderCode = String(params[0]);
           rows = rows.filter((pt) => pt.order_code === orderCode);
@@ -5766,6 +5988,7 @@ export function createInMemoryWalletDataSource(
 
         const hasExtendedCols = normalized.includes('idempotency_key');
         const hasPlanSnapshot = normalized.includes('plan_snapshot');
+        const hasPayosOrderCode = normalized.includes('payos_order_code');
 
         const userId = Number(params[0]);
         const idempotencyKey = hasExtendedCols
@@ -5808,13 +6031,27 @@ export function createInMemoryWalletDataSource(
         const createdAt =
           createdAtParam instanceof Date ? createdAtParam : new Date();
 
+        const payosOrderCode =
+          hasPayosOrderCode && params[12] !== null && params[12] !== undefined
+            ? Number(params[12])
+            : null;
+        const txTypeRaw = hasPayosOrderCode
+          ? params[13]
+          : hasExtendedCols
+            ? params[12]
+            : params[7];
+        const transactionType =
+          typeof txTypeRaw === 'string' && txTypeRaw.trim() !== ''
+            ? txTypeRaw.trim().toUpperCase()
+            : 'INITIAL';
         const row: SimPaymentTransactionRow = {
           id,
           user_id: userId,
           subscription_id: null,
           plan_id: Number(params[1]),
           order_code: String(params[2]),
-          transaction_type: 'INITIAL',
+          payos_order_code: payosOrderCode,
+          transaction_type: transactionType,
           amount: Number(params[3]),
           amount_paid: 0,
           provider: String(params[4]),
@@ -6178,6 +6415,9 @@ export function createInMemoryWalletDataSource(
           existing_mandate_policy?: string | null;
         }): Error | null => {
           const allowedSources = new Set([
+            'VIETQR_DIRECTORY',
+            'MANUAL_ADMIN_ENTRY',
+            'NAPAS_DIRECTORY',
             'TINGEE_DIRECT_DEBIT_CERTIFIED',
             'MERCHANT_WHITELIST_CERTIFIED',
             'TEST_ONLY',
@@ -6232,7 +6472,7 @@ export function createInMemoryWalletDataSource(
             params[4] !== null && params[4] !== undefined
               ? String(params[4])
               : null;
-          const provider = String(params[5] ?? 'TINGEE');
+          const provider = String(params[5] ?? 'VIETQR');
           const providerSupported = Boolean(params[6]);
           const verifiedAt =
             params[7] instanceof Date
@@ -6334,7 +6574,7 @@ export function createInMemoryWalletDataSource(
             params[4] !== null && params[4] !== undefined
               ? String(params[4])
               : null;
-          const provider = String(params[5] ?? 'TINGEE');
+          const provider = String(params[5] ?? 'VIETQR');
           const providerSupported = Boolean(params[6]);
           const verifiedAt =
             params[7] instanceof Date
@@ -6425,7 +6665,7 @@ export function createInMemoryWalletDataSource(
           params[4] !== null && params[4] !== undefined
             ? String(params[4])
             : null;
-        const provider = String(params[5] ?? 'TINGEE');
+        const provider = String(params[5] ?? 'VIETQR');
         const providerSupported = Boolean(params[6]);
         const verifiedAt =
           params[7] instanceof Date
@@ -6536,7 +6776,7 @@ export function createInMemoryWalletDataSource(
             params[5] !== null && params[5] !== undefined
               ? String(params[5])
               : null;
-          target.provider = String(params[6] ?? 'TINGEE');
+          target.provider = String(params[6] ?? 'VIETQR');
           target.provider_supported = Boolean(params[7]);
           target.verified_at =
             params[8] instanceof Date
@@ -6777,7 +7017,7 @@ export function createInMemoryWalletDataSource(
       if (normalized.startsWith('INSERT INTO direct_debit_mandate')) {
         const id = String(params[0]);
         const userId = Number(params[1]);
-        const provider = String(params[2] ?? 'TINGEE').toUpperCase();
+        const provider = String(params[2] ?? 'LEGACY').toUpperCase();
         const providerRequestId = String(params[3]);
         const subscriptionId =
           params[4] !== null && params[4] !== undefined
@@ -7025,7 +7265,7 @@ export function createInMemoryWalletDataSource(
         const mandateId = String(params[4]);
         const periodKey = String(params[5]);
         const attempt = Number(params[6]);
-        const provider = String(params[7] ?? 'TINGEE').toUpperCase();
+        const provider = String(params[7] ?? 'PAYOS').toUpperCase();
         const providerRequestId = String(params[8]);
         const status = String(params[14] ?? 'IN_PROGRESS');
 
@@ -9085,6 +9325,46 @@ export function createInMemoryWalletDataSource(
         ]);
       }
 
+      if (normalized.startsWith('DELETE FROM user_bank_account')) {
+        const id = String(params[0]);
+        const userId = Number(params[1]);
+        const index = state.bankAccounts.findIndex(
+          (ba) => ba.id === id && ba.user_id === userId,
+        );
+        if (index === -1) {
+          return Promise.resolve([]);
+        }
+        const [removed] = state.bankAccounts.splice(index, 1);
+        return Promise.resolve([
+          {
+            ...removed,
+            bank_bin: String(removed.bank_bin),
+            audit_metadata: { ...removed.audit_metadata },
+          },
+        ]);
+      }
+
+      if (
+        normalized.startsWith(
+          'SELECT COUNT(*)::int AS cnt FROM coin_withdrawal_request WHERE bank_account_id = $1',
+        )
+      ) {
+        const bankAccountId = String(params[0]);
+        const userId = Number(params[1]);
+        const activeStatuses = new Set([
+          'PENDING',
+          'APPROVED',
+          'PROCESSING_PAYOUT',
+        ]);
+        const cnt = state.withdrawalRequests.filter(
+          (w) =>
+            w.bank_account_id === bankAccountId &&
+            w.user_id === userId &&
+            activeStatuses.has(w.status),
+        ).length;
+        return Promise.resolve([{ cnt }]);
+      }
+
       // --- coin_reservation & coin_withdrawal_request (Prompt 28 & 29) ---
       if (
         normalized.startsWith(
@@ -10031,6 +10311,56 @@ export function createInMemoryWalletDataSource(
                 ]
               : [],
           );
+        }
+        if (
+          normalized.includes("WHERE provider = 'PAYOS'") &&
+          normalized.includes(
+            "status IN ('PROCESSING', 'UNCERTAIN_PENDING_RECONCILE')",
+          )
+        ) {
+          const limit = Number(params[0] ?? 50);
+          const rows = state.payoutTransactions
+            .filter(
+              (pt) =>
+                String(pt.provider ?? '').toUpperCase() === 'PAYOS' &&
+                (String(pt.status ?? '').toUpperCase() === 'PROCESSING' ||
+                  String(pt.status ?? '').toUpperCase() ===
+                    'UNCERTAIN_PENDING_RECONCILE'),
+            )
+            .slice()
+            .sort(
+              (a, b) =>
+                a.created_at.getTime() - b.created_at.getTime() ||
+                a.id.localeCompare(b.id),
+            )
+            .slice(0, Math.max(1, limit))
+            .map((pt) => ({
+              ...pt,
+              beneficiary_snapshot: { ...pt.beneficiary_snapshot },
+              provider_payload: pt.provider_payload
+                ? { ...pt.provider_payload }
+                : null,
+            }));
+          return Promise.resolve(rows);
+        }
+        if (normalized.includes("WHERE provider = 'PAYOS'")) {
+          const rows = state.payoutTransactions
+            .filter((pt) => String(pt.provider ?? '').toUpperCase() === 'PAYOS')
+            .slice()
+            .sort(
+              (a, b) =>
+                b.created_at.getTime() - a.created_at.getTime() ||
+                b.id.localeCompare(a.id),
+            )
+            .slice(0, 200)
+            .map((pt) => ({
+              ...pt,
+              beneficiary_snapshot: { ...pt.beneficiary_snapshot },
+              provider_payload: pt.provider_payload
+                ? { ...pt.provider_payload }
+                : null,
+            }));
+          return Promise.resolve(rows);
         }
         return Promise.resolve(
           state.payoutTransactions.map((pt) => ({
@@ -10986,6 +11316,38 @@ export function createInMemoryWalletDataSource(
       }
 
       if (
+        normalized.startsWith(
+          'DELETE FROM voucher_redemption WHERE voucher_id = $1',
+        )
+      ) {
+        const voucherId = String(params[0]).toLowerCase();
+        const removed: Array<{ id: string }> = [];
+        for (let i = state.voucherRedemptions.length - 1; i >= 0; i -= 1) {
+          if (
+            state.voucherRedemptions[i].voucher_id.toLowerCase() === voucherId
+          ) {
+            removed.push({ id: state.voucherRedemptions[i].id });
+            state.voucherRedemptions.splice(i, 1);
+          }
+        }
+        return Promise.resolve(removed);
+      }
+
+      if (
+        normalized.startsWith('DELETE FROM user_voucher WHERE voucher_id = $1')
+      ) {
+        const voucherId = String(params[0]).toLowerCase();
+        const removed: Array<{ id: string }> = [];
+        for (let i = state.userVouchers.length - 1; i >= 0; i -= 1) {
+          if (state.userVouchers[i].voucher_id.toLowerCase() === voucherId) {
+            removed.push({ id: state.userVouchers[i].id });
+            state.userVouchers.splice(i, 1);
+          }
+        }
+        return Promise.resolve(removed);
+      }
+
+      if (
         normalized.startsWith('DELETE FROM voucher_code WHERE voucher_id = $1')
       ) {
         const voucherId = String(params[0]).toLowerCase();
@@ -11051,6 +11413,183 @@ export function createInMemoryWalletDataSource(
           (vr) => vr.voucher_id.toLowerCase() === voucherId,
         ).length;
         return Promise.resolve([{ count }]);
+      }
+
+      if (normalized.startsWith('/* CHECKOUT_OWNED_VOUCHERS */')) {
+        const userId = Number(params[0]);
+        const joined = state.userVouchers
+          .filter((uv) => uv.user_id === userId)
+          .slice()
+          .sort(
+            (a, b) =>
+              a.valid_until.getTime() - b.valid_until.getTime() ||
+              a.created_at.getTime() - b.created_at.getTime(),
+          )
+          .flatMap((uv) => {
+            const vc = state.voucherCodes.find(
+              (c) => c.id.toLowerCase() === uv.voucher_code_id.toLowerCase(),
+            );
+            const v = state.vouchers.find(
+              (item) => item.id.toLowerCase() === uv.voucher_id.toLowerCase(),
+            );
+            if (!vc || !v) {
+              return [];
+            }
+            return [
+              {
+                user_voucher_id: uv.id,
+                user_id: uv.user_id,
+                voucher_id: uv.voucher_id,
+                voucher_code_id: uv.voucher_code_id,
+                masked_code: uv.masked_code,
+                committed_title: uv.committed_title,
+                committed_benefit: { ...uv.committed_benefit },
+                committed_conditions: { ...uv.committed_conditions },
+                valid_from: uv.valid_from,
+                valid_until: uv.valid_until,
+                status: uv.status,
+                created_at: uv.created_at,
+                code_fingerprint: vc.code_fingerprint,
+                code_encrypted: vc.code_encrypted,
+                voucher_source_type: v.source_type,
+                voucher_conditions: { ...v.conditions },
+              },
+            ];
+          });
+        return Promise.resolve(joined);
+      }
+
+      if (normalized.startsWith('/* CHECKOUT_VOUCHER_CAMPAIGN_LOOKUP */')) {
+        const codeFingerprint = String(params[0]);
+        const matchedCode = state.voucherCodes.find(
+          (vc) => vc.code_fingerprint === codeFingerprint,
+        );
+        if (matchedCode) {
+          const campaign = state.vouchers.find(
+            (v) => v.id.toLowerCase() === matchedCode.voucher_id.toLowerCase(),
+          );
+          if (campaign) {
+            return Promise.resolve([
+              {
+                voucher_id: campaign.id,
+                voucher_status: campaign.status,
+                voucher_valid_from: campaign.valid_from,
+                voucher_valid_until: campaign.valid_until,
+                code_owner_user_id: matchedCode.issued_to_user_id,
+              },
+            ]);
+          }
+        }
+        const matchedSingle = state.vouchers.find((v) => {
+          const policy =
+            v.conditions &&
+            typeof v.conditions === 'object' &&
+            !Array.isArray(v.conditions)
+              ? (v.conditions.__voucherCodePolicy as
+                  | Record<string, unknown>
+                  | undefined)
+              : undefined;
+          return (
+            policy !== undefined &&
+            typeof policy === 'object' &&
+            policy.singleCodeFingerprint === codeFingerprint
+          );
+        });
+        if (matchedSingle) {
+          return Promise.resolve([
+            {
+              voucher_id: matchedSingle.id,
+              voucher_status: matchedSingle.status,
+              voucher_valid_from: matchedSingle.valid_from,
+              voucher_valid_until: matchedSingle.valid_until,
+              code_owner_user_id: null,
+            },
+          ]);
+        }
+        return Promise.resolve([]);
+      }
+
+      if (normalized.startsWith('/* CHECKOUT_MARK_USER_VOUCHER_REDEEMED */')) {
+        const id = String(params[0]).toLowerCase();
+        const now =
+          params[1] instanceof Date
+            ? params[1]
+            : new Date(String(params[1] ?? Date.now()));
+        const target = state.userVouchers.find(
+          (uv) => uv.id.toLowerCase() === id && uv.status === 'ISSUED',
+        );
+        if (!target) {
+          return Promise.resolve([]);
+        }
+        target.status = 'REDEEMED';
+        target.redeemed_at = now;
+        target.version += 1;
+        target.updated_at = now;
+        return Promise.resolve([{ id: target.id }]);
+      }
+
+      if (normalized.startsWith('/* CHECKOUT_MARK_VOUCHER_CODE_REDEEMED */')) {
+        const id = String(params[0]).toLowerCase();
+        const now =
+          params[1] instanceof Date
+            ? params[1]
+            : new Date(String(params[1] ?? Date.now()));
+        const target = state.voucherCodes.find(
+          (vc) => vc.id.toLowerCase() === id && vc.status === 'ISSUED',
+        );
+        if (target) {
+          target.status = 'REDEEMED';
+          target.redeemed_at = now;
+          target.version += 1;
+          target.updated_at = now;
+        }
+        return Promise.resolve([]);
+      }
+
+      if (
+        normalized.startsWith('/* CHECKOUT_MARK_VOUCHER_REDEMPTION_USED */')
+      ) {
+        const userVoucherId = String(params[0]).toLowerCase();
+        const now =
+          params[1] instanceof Date
+            ? params[1]
+            : new Date(String(params[1] ?? Date.now()));
+        const orderCode = String(params[2]);
+        const target = state.voucherRedemptions.find(
+          (vr) =>
+            vr.user_voucher_id.toLowerCase() === userVoucherId &&
+            vr.status === 'ISSUED',
+        );
+        if (target) {
+          target.status = 'USED';
+          target.used_at = now;
+          target.order_or_usage_ref = orderCode;
+          target.version += 1;
+          target.updated_at = now;
+        }
+        return Promise.resolve([]);
+      }
+
+      if (
+        normalized.startsWith('/* CHECKOUT_INCREMENT_VOUCHER_REDEEMED_COUNT */')
+      ) {
+        const voucherId = String(params[0]).toLowerCase();
+        const now =
+          params[1] instanceof Date
+            ? params[1]
+            : new Date(String(params[1] ?? Date.now()));
+        const target = state.vouchers.find(
+          (v) => v.id.toLowerCase() === voucherId,
+        );
+        if (target) {
+          target.redeemed_count = Math.min(
+            target.issued_count,
+            target.redeemed_count + 1,
+          );
+          target.version += 1;
+          target.updated_at = now;
+        }
+        return Promise.resolve([]);
       }
 
       if (normalized.startsWith('/* USER_VOUCHER_VAULT_SUMMARY */')) {
@@ -12002,7 +12541,7 @@ export async function createBillingTestApp(options: {
     const swaggerBuilder = new DocumentBuilder()
       .setTitle('GiftMatch — SVC-5: Billing & Gift Coin Service API')
       .setDescription(
-        'Microservice M09 (Thanh toán gói Subscription VietQR & Direct Debit Tingee) & M10 (Ví Gift Coin & Chi hộ tự động Tingee)',
+        'Microservice M09 (Thanh toán gói Subscription QR payOS & Nhắc gia hạn email) & M10 (Ví Gift Coin, Tra cứu VietQR & Chi hộ tự động payOS)',
       )
       .setVersion('1.0.0')
       .addBearerAuth({

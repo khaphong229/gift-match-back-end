@@ -53,6 +53,7 @@ export class InitialSeedService {
         this.userRepository.create({
           firstName: 'Super',
           lastName: 'Admin',
+          fullName: 'Super Admin',
           email: 'admin@example.com',
           password,
           role: { id: RoleEnum.admin } as RoleEntity,
@@ -72,6 +73,7 @@ export class InitialSeedService {
         this.userRepository.create({
           firstName: 'John',
           lastName: 'Doe',
+          fullName: 'John Doe',
           email: 'john.doe@example.com',
           password,
           role: { id: RoleEnum.user } as RoleEntity,

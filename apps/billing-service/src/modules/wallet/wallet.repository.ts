@@ -3528,6 +3528,65 @@ export class WalletRepository {
   }
 
   /**
+   * Đếm số yêu cầu rút tiền đang trong tiến trình xử lý (`PENDING`, `APPROVED`, `PROCESSING_PAYOUT`)
+   * tham chiếu tới tài khoản ngân hàng này để chặn xóa vĩnh viễn khi đang có giao dịch chi hộ dở dang.
+   */
+  async countActiveWithdrawalsForBankAccount(
+    manager: EntityManager,
+    input: { bankAccountId: string; userId: number },
+  ): Promise<number> {
+    const rows = (await manager.query(
+      `SELECT COUNT(*)::int AS cnt
+         FROM coin_withdrawal_request
+        WHERE bank_account_id = $1
+          AND user_id = $2
+          AND status IN ('PENDING', 'APPROVED', 'PROCESSING_PAYOUT')`,
+      [input.bankAccountId, input.userId],
+    )) as Array<{ cnt: string | number }>;
+    return Number(rows[0]?.cnt ?? 0);
+  }
+
+  /**
+   * Xóa vĩnh viễn bản ghi tài khoản ngân hàng thuộc chính chủ sở hữu khỏi `user_bank_account`.
+   * Lưu ý: mọi snapshot đối soát lịch sử đã được lưu bất biến trong `coin_withdrawal_request.bank_account_snapshot`.
+   */
+  async hardDeleteUserBankAccount(
+    manager: EntityManager,
+    input: {
+      id: string;
+      userId: number;
+    },
+  ): Promise<UserBankAccountRow | null> {
+    const rows = await this.queryReturning<UserBankAccountRow>(
+      manager,
+      `DELETE FROM user_bank_account
+        WHERE id = $1
+          AND user_id = $2
+      RETURNING id,
+                user_id,
+                bank_bin,
+                bank_name,
+                account_name,
+                account_number_encrypted,
+                account_number_hash,
+                account_last4,
+                masked_account,
+                is_verified,
+                verification_status,
+                verified_at,
+                status,
+                disabled_at,
+                disable_reason,
+                idempotency_key,
+                audit_metadata,
+                created_at,
+                updated_at`,
+      [input.id, input.userId],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
    * Cập nhật kết quả xác minh chủ tài khoản ngân hàng từ nhà cung cấp (`VERIFIED` hoặc `FAILED`)
    * và gộp vết kiểm toán không chứa số tài khoản rõ vào `audit_metadata`.
    */
@@ -4804,9 +4863,9 @@ export class WalletRepository {
   }
 
   /**
-   * Tìm các giao dịch chi hộ tự động Tingee Direct Link đang ở trạng thái chờ đối soát (`PROCESSING` / `UNCERTAIN_PENDING_RECONCILE`).
+   * Tìm các giao dịch chi hộ tự động payOS Payout đang ở trạng thái chờ đối soát (`PROCESSING` / `UNCERTAIN_PENDING_RECONCILE`).
    */
-  async findPendingTingeePayoutTransactions(
+  async findPendingPayosPayoutTransactions(
     manager: EntityManager,
     limit: number,
   ): Promise<CoinPayoutTransactionRow[]> {
@@ -4830,7 +4889,7 @@ export class WalletRepository {
                 created_at,
                 updated_at
            FROM coin_payout_transaction
-          WHERE provider = 'TINGEE'
+          WHERE provider = 'PAYOS'
             AND status IN ('PROCESSING', 'UNCERTAIN_PENDING_RECONCILE')
           ORDER BY created_at ASC, id ASC
           LIMIT $1`,
@@ -4841,7 +4900,7 @@ export class WalletRepository {
           const provider = String(row.provider ?? '').toUpperCase();
           const status = String(row.status ?? '').toUpperCase();
           return (
-            provider === 'TINGEE' &&
+            provider === 'PAYOS' &&
             (status === 'PROCESSING' ||
               status === 'UNCERTAIN_PENDING_RECONCILE')
           );
@@ -4856,15 +4915,15 @@ export class WalletRepository {
   }
 
   /**
-   * Tra cứu giao dịch chi hộ Tingee (`coin_payout_transaction`) phục vụ đối soát Webhook Direct Link
-   * theo `withdrawalId`, `providerTxId`, `originalRequestId` hoặc mã tham chiếu `WD...`.
+   * Tra cứu giao dịch chi hộ payOS (`coin_payout_transaction`) phục vụ đối soát Webhook Payout
+   * theo `withdrawalId`, `providerTxId` (payoutId), `referenceId` hoặc mã tham chiếu `WD...`.
    */
-  async findTingeePayoutTransactionForWebhook(
+  async findPayosPayoutTransactionForWebhook(
     manager: EntityManager,
     lookup: {
       withdrawalId?: string | null;
       providerTxId?: string | null;
-      originalRequestId?: string | null;
+      referenceId?: string | null;
       payoutReferenceCode?: string | null;
     },
   ): Promise<CoinPayoutTransactionRow | null> {
@@ -4897,24 +4956,24 @@ export class WalletRepository {
                 created_at,
                 updated_at
            FROM coin_payout_transaction
-          WHERE provider = 'TINGEE'
+          WHERE provider = 'PAYOS'
           ORDER BY created_at DESC, id DESC
           LIMIT 200`,
       );
 
       const normalizedTxId = lookup.providerTxId?.trim() || null;
-      const normalizedReqId = lookup.originalRequestId?.trim() || null;
+      const normalizedRefId = lookup.referenceId?.trim() || null;
       const normalizedRefCode =
         lookup.payoutReferenceCode?.trim().toUpperCase() || null;
 
       for (const row of rows) {
-        if (String(row.provider ?? '').toUpperCase() !== 'TINGEE') {
+        if (String(row.provider ?? '').toUpperCase() !== 'PAYOS') {
           continue;
         }
         if (normalizedTxId && row.provider_tx_id === normalizedTxId) {
           return row;
         }
-        if (normalizedReqId && row.idempotency_key === normalizedReqId) {
+        if (normalizedRefId && row.idempotency_key === normalizedRefId) {
           return row;
         }
         const payload =
@@ -4922,10 +4981,18 @@ export class WalletRepository {
             ? row.provider_payload
             : null;
         if (
-          normalizedReqId &&
+          normalizedRefId &&
           payload &&
-          typeof payload.providerRequestId === 'string' &&
-          payload.providerRequestId === normalizedReqId
+          (payload.referenceId === normalizedRefId ||
+            payload.providerRequestId === normalizedRefId)
+        ) {
+          return row;
+        }
+        if (
+          normalizedTxId &&
+          payload &&
+          typeof payload.payoutId === 'string' &&
+          payload.payoutId === normalizedTxId
         ) {
           return row;
         }
@@ -8113,6 +8180,7 @@ export class WalletRepository {
     userVoucherCount: number;
     redemptionCount: number;
     luckySpinSlotCount: number;
+    activeLuckySpinSlotCount: number;
   }> {
     const userVoucherRows: Array<{ count: number | string }> =
       await manager.query(
@@ -8130,6 +8198,7 @@ export class WalletRepository {
       );
 
     let luckySpinSlotCount = 0;
+    let activeLuckySpinSlotCount = 0;
     try {
       const slotRows: Array<{ count: number | string }> = await manager.query(
         `SELECT COUNT(*)::int AS count
@@ -8138,6 +8207,22 @@ export class WalletRepository {
         [voucherId],
       );
       luckySpinSlotCount = Math.max(0, Number(slotRows[0]?.count ?? 0));
+
+      const activeSlotRows: Array<{ count: number | string }> =
+        await manager.query(
+          `SELECT COUNT(*)::int AS count
+             FROM lucky_spin_reward r
+             LEFT JOIN lucky_spin_config c
+               ON c.version = r.config_version
+            WHERE r.voucher_id = $1
+              AND r.is_active = TRUE
+              AND (c.id IS NULL OR (c.deleted_at IS NULL AND c.status IN ('PUBLISHED', 'DRAFT')))`,
+          [voucherId],
+        );
+      activeLuckySpinSlotCount = Math.max(
+        0,
+        Number(activeSlotRows[0]?.count ?? 0),
+      );
     } catch (error: unknown) {
       const code = pgErrorCode(error);
       if (code !== '42P01' && code !== '42703') {
@@ -8149,6 +8234,7 @@ export class WalletRepository {
       userVoucherCount: Math.max(0, Number(userVoucherRows[0]?.count ?? 0)),
       redemptionCount: Math.max(0, Number(redemptionRows[0]?.count ?? 0)),
       luckySpinSlotCount,
+      activeLuckySpinSlotCount,
     };
   }
 
@@ -8196,6 +8282,80 @@ export class WalletRepository {
       [voucherId],
     );
     return {
+      deletedCodeCount: deletedCodes.length,
+      deleted: deletedVouchers.length > 0,
+    };
+  }
+
+  /**
+   * Xóa vĩnh viễn chương trình voucher cùng toàn bộ bản ghi phụ thuộc theo đúng thứ tự khóa ngoại:
+   * gỡ `voucher_id` trên các ô `lucky_spin_reward` đã lưu trữ/vô hiệu hóa (giữ `voucher_campaign_code` để bảo toàn `lucky_spin_log`),
+   * rồi xóa `voucher_redemption` -> `user_voucher` -> `voucher_code` -> `voucher`.
+   */
+  async hardDeleteVoucherCascade(
+    manager: EntityManager,
+    voucherId: string,
+    fallbackCampaignCode: string,
+    now: Date,
+  ): Promise<{
+    detachedLuckySpinSlotCount: number;
+    deletedRedemptionCount: number;
+    deletedUserVoucherCount: number;
+    deletedCodeCount: number;
+    deleted: boolean;
+  }> {
+    let detachedLuckySpinSlotCount = 0;
+    try {
+      const detachedSlots = await this.queryReturning<{ id: number }>(
+        manager,
+        `UPDATE lucky_spin_reward
+            SET voucher_id = NULL,
+                voucher_campaign_code = COALESCE(NULLIF(BTRIM(voucher_campaign_code), ''), $2),
+                updated_at = $3
+          WHERE voucher_id = $1
+        RETURNING id`,
+        [voucherId, fallbackCampaignCode || 'ARCHIVED_VOUCHER', now],
+      );
+      detachedLuckySpinSlotCount = detachedSlots.length;
+    } catch (error: unknown) {
+      const code = pgErrorCode(error);
+      if (code !== '42P01' && code !== '42703') {
+        throw error;
+      }
+    }
+
+    const deletedRedemptions = await this.queryReturning<{ id: string }>(
+      manager,
+      `DELETE FROM voucher_redemption
+        WHERE voucher_id = $1
+      RETURNING id`,
+      [voucherId],
+    );
+    const deletedUserVouchers = await this.queryReturning<{ id: string }>(
+      manager,
+      `DELETE FROM user_voucher
+        WHERE voucher_id = $1
+      RETURNING id`,
+      [voucherId],
+    );
+    const deletedCodes = await this.queryReturning<{ id: string }>(
+      manager,
+      `DELETE FROM voucher_code
+        WHERE voucher_id = $1
+      RETURNING id`,
+      [voucherId],
+    );
+    const deletedVouchers = await this.queryReturning<{ id: string }>(
+      manager,
+      `DELETE FROM voucher
+        WHERE id = $1
+      RETURNING id`,
+      [voucherId],
+    );
+    return {
+      detachedLuckySpinSlotCount,
+      deletedRedemptionCount: deletedRedemptions.length,
+      deletedUserVoucherCount: deletedUserVouchers.length,
       deletedCodeCount: deletedCodes.length,
       deleted: deletedVouchers.length > 0,
     };

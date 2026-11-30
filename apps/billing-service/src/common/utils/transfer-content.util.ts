@@ -11,7 +11,7 @@ export const MAX_VIETQR_TRANSFER_CONTENT_LENGTH = 45;
 
 /**
  * Chuẩn hóa chuỗi tiếng Việt sang chữ in hoa ASCII chỉ gồm `A-Z`, `0-9` và khoảng trắng đơn,
- * an toàn tuyệt đối cho nội dung chuyển khoản NAPAS 247 / VietQR / Tingee.
+ * an toàn tuyệt đối cho nội dung chuyển khoản NAPAS 247 / VietQR / payOS.
  */
 export function normalizeAsciiTransferToken(raw: unknown): string {
   if (typeof raw !== 'string') {
@@ -135,7 +135,7 @@ export function buildPayoutTransferContent(params: {
 }
 
 /**
- * Tách mã đối soát đơn hàng (`orderCode`) từ nội dung chuyển khoản ngân hàng (IPN VietQR của Tingee).
+ * Tách mã đối soát đơn hàng (`orderCode`) từ nội dung chuyển khoản ngân hàng (webhook VietQR / payOS).
  * Hỗ trợ cả trường hợp:
  * - Ngân hàng giữ nguyên khoảng trắng: `"NGUYEN VAN A CK GIFTMATCH PRO GM8K4P9X2A"`
  * - Ngân hàng xóa toàn bộ khoảng trắng: `"MBVCB.998811.GIFTMATCHPROGM8K4P9X2A.CT TU ..."`
@@ -196,4 +196,31 @@ export function extractPayoutReferenceFromContent(
   const compactUpper = trimmed.toUpperCase().replace(/[^A-Z0-9]/g, '');
   const gluedMatch = /(WD[2-9A-HJ-NP-Z]{8})/.exec(compactUpper);
   return gluedMatch ? gluedMatch[1].toUpperCase() : null;
+}
+
+/**
+ * Tạo URL ảnh VietQR Quick Link (`https://img.vietqr.io/image/...-compact2.png`) để hiển thị QR chuyển khoản
+ * kèm sẵn số tiền, nội dung đối soát và tên chủ tài khoản nhận.
+ */
+export function buildVietQrQuickLinkUrl(params: {
+  bankCodeOrBin: string;
+  accountNumber: string;
+  amount: number;
+  transferContent: string;
+  accountName?: string | null;
+}): string {
+  const bankId = encodeURIComponent(params.bankCodeOrBin.trim());
+  const accountNo = encodeURIComponent(params.accountNumber.trim());
+  const query = new URLSearchParams();
+  if (Number.isFinite(params.amount) && params.amount > 0) {
+    query.set('amount', String(Math.round(params.amount)));
+  }
+  if (params.transferContent.trim()) {
+    query.set('addInfo', params.transferContent.trim());
+  }
+  if (params.accountName && params.accountName.trim()) {
+    query.set('accountName', params.accountName.trim());
+  }
+  const qs = query.toString();
+  return `https://img.vietqr.io/image/${bankId}-${accountNo}-compact2.png${qs ? `?${qs}` : ''}`;
 }

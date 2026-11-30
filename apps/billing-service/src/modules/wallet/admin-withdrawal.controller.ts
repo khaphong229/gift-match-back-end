@@ -87,9 +87,9 @@ export class AdminWithdrawalController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary:
-      'M10: [ADMIN] Phê duyệt yêu cầu rút tiền (PENDING -> APPROVED) và tự động chi hộ qua Tingee Direct Link khi bật cấu hình',
+      'M10: [ADMIN] Phê duyệt yêu cầu rút tiền (PENDING -> APPROVED) và tự động chi hộ qua payOS Payout khi bật cấu hình',
     description:
-      'Chỉ dành cho ADMIN. Chuyển trạng thái nguyên tử từ PENDING sang APPROVED kèm kiểm tra expectedStatus/expectedVersion; nếu bật Tingee Direct Link auto-payout sẽ tự động thực thi chuyển khoản ngân hàng và quyết toán PAID.',
+      'Chỉ dành cho ADMIN. Chuyển trạng thái nguyên tử từ PENDING sang APPROVED kèm kiểm tra expectedStatus/expectedVersion; nếu bật payOS auto-payout sẽ tự động thực thi chuyển khoản chi hộ, quyết toán PAID khi thành công hoặc chuyển FAILED và hoàn Coin về ví nếu payOS xác nhận thất bại.',
   })
   @ApiParam({
     name: 'id',
@@ -151,9 +151,9 @@ export class AdminWithdrawalController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary:
-      'M10: [ADMIN] Khởi chạy chi hộ tự động Tingee Direct Link hoặc phiên chi trả ngoại lệ có kiểm toán (APPROVED -> PROCESSING_PAYOUT / PAID)',
+      'M10: [ADMIN] Khởi chạy chi hộ tự động payOS Payout hoặc phiên chi trả ngoại lệ có kiểm toán (APPROVED -> PROCESSING_PAYOUT / PAID / FAILED)',
     description:
-      'Chỉ dành cho ADMIN. Tự động chi hộ qua Tingee Direct Link khi đã cấu hình, hoặc mở phiên chi trả thủ công có kiểm toán khi dùng manualFallback.',
+      'Chỉ dành cho ADMIN. Tự động chi hộ qua payOS Payout khi đã cấu hình, hoặc mở phiên chi trả thủ công có kiểm toán khi dùng manualFallback.',
   })
   @ApiParam({
     name: 'id',

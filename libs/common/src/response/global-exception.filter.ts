@@ -7,6 +7,10 @@ import {
   Logger,
 } from '@nestjs/common';
 import { ApiErrorDetail, ApiErrorResponse } from './api-response.interface';
+import {
+  DOWNSTREAM_ERROR_PASSTHROUGH_HEADER,
+  isPassthroughHttpException,
+} from '../business-exception.helper';
 
 interface RequestLike {
   url?: string;
@@ -15,6 +19,7 @@ interface RequestLike {
 interface ResponseLike {
   status(code: number): this;
   json(body: unknown): void;
+  setHeader?(name: string, value: string): void;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -51,8 +56,12 @@ function resolveHttpErrorCode(status: number): string {
       return 'UNPROCESSABLE_ENTITY';
     case HttpStatus.TOO_MANY_REQUESTS:
       return 'TOO_MANY_REQUESTS';
+    case HttpStatus.BAD_GATEWAY:
+      return 'BAD_GATEWAY';
     case HttpStatus.SERVICE_UNAVAILABLE:
       return 'SERVICE_UNAVAILABLE';
+    case HttpStatus.GATEWAY_TIMEOUT:
+      return 'GATEWAY_TIMEOUT';
     default:
       return 'INTERNAL_SERVER_ERROR';
   }
@@ -67,6 +76,13 @@ export class GlobalHttpExceptionFilter implements ExceptionFilter {
     const response = ctx.getResponse<ResponseLike>();
     const request = ctx.getRequest<RequestLike>();
     const requestUrl = request?.url ?? '';
+
+    if (
+      exception instanceof HttpException &&
+      isPassthroughHttpException(exception)
+    ) {
+      response.setHeader?.(DOWNSTREAM_ERROR_PASSTHROUGH_HEADER, 'true');
+    }
 
     // Bỏ qua chuẩn hóa lỗi đối với các route đặc thù (/health, /docs)
     if (isBypassedUrl(requestUrl) && exception instanceof HttpException) {

@@ -5,8 +5,7 @@ import {
   Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { TINGEE_CLIENT, TingeeClient } from '../tingee/tingee.client';
-import { TingeeError } from '../tingee/tingee.errors';
+import { markPassthroughHttpException } from '@app/common';
 import {
   BANK_ACCOUNT_LOOKUP_HTTP_TRANSPORT,
   BankAccountLookupHttpTransport,
@@ -18,12 +17,13 @@ export {
   FetchBankAccountLookupHttpTransport,
 };
 export type {
+  BankAccountDirectoryHttpRequest,
   BankAccountLookupHttpRequest,
   BankAccountLookupHttpResponse,
   BankAccountLookupHttpTransport,
 } from './bank-account-lookup-http.transport';
 
-export type BankAccountInquiryProvider = 'VIETQR_NAPAS' | 'TINGEE_DIRECT_LINK';
+export type BankAccountInquiryProvider = 'VIETQR_NAPAS';
 
 export type BankAccountInquiryOutcome =
   | {
@@ -39,18 +39,43 @@ export type BankAccountInquiryOutcome =
       reason: 'BANK_ACCOUNT_NOT_FOUND';
     };
 
+export interface VietQrBankDirectoryItem {
+  bankBIN: string;
+  bankBin: string;
+  bankCode: string;
+  bankName: string;
+  shortName: string | null;
+  logoUrl: string | null;
+  transferSupported: boolean;
+  lookupSupported: boolean;
+}
+
+const VIETQR_BANKS_ENDPOINT = 'https://api.vietqr.io/v2/banks';
 const VIETQR_LOOKUP_ENDPOINT = 'https://api.vietqr.io/v2/lookup';
 const DEFAULT_LOOKUP_TIMEOUT_MS = 10_000;
-
-const ACCOUNT_NOT_FOUND_MESSAGE_PATTERN =
-  /not\s*found|does\s*not\s*exist|invalid\s*account|invalid\s*beneficiary|không\s*tìm\s*thấy|không\s*tồn\s*tại|số\s*tài\s*khoản\s*không\s*hợp\s*lệ|tài\s*khoản\s*không\s*hợp\s*lệ|sai\s*số\s*tài\s*khoản/i;
+const BANK_DIRECTORY_CACHE_TTL_MS = 15 * 60 * 1000;
+const BANK_BIN_PATTERN = /^[0-9]{6,12}$/;
 
 const PROVIDER_UNAVAILABLE_MESSAGE_PATTERN =
-  /unauthorized|forbidden|api\s*key|client\s*id|quota|rate\s*limit|too\s*many|maintenance|bảo\s*trì|tạm\s*thời\s*bị\s*dừng|tạm\s*dừng|chưa\s*được\s*kích\s*hoạt|không\s*hỗ\s*trợ|service\s*unavailable|timeout/i;
+  /unauthorized|forbidden|api\s*key|client\s*id|quota|rate\s*limit|too\s*many|maintenance|bảo\s*trì|tạm\s*thời\s*bị\s*dừng|tạm\s*dừng|chưa\s*được\s*kích\s*hoạt|không\s*hỗ\s*trợ|hết\s*hạn|không\s*có\s*quyền|permission|not\s*authorized|not\s*supported|service\s*unavailable|timeout/i;
+
+function createProviderServiceUnavailableException(
+  errorCode:
+    | 'BANK_VERIFICATION_PROVIDER_NOT_CONFIGURED'
+    | 'BANK_VERIFICATION_PROVIDER_UNAVAILABLE',
+  message: string,
+): ServiceUnavailableException {
+  return markPassthroughHttpException(
+    new ServiceUnavailableException({
+      errorCode,
+      message,
+    }),
+  );
+}
 
 /**
  * Chuẩn hóa tên chủ tài khoản ngân hàng tiếng Việt sang dạng in hoa không dấu,
- * gộp khoảng trắng và xử lý riêng chữ `Đ`/`đ` để so khớp chính xác với dữ liệu NAPAS/VietQR/Tingee.
+ * gộp khoảng trắng và xử lý riêng chữ `Đ`/`đ` để so khớp chính xác với dữ liệu VietQR/NAPAS.
  */
 export function normalizeBankHolderNameForComparison(raw: string): string {
   return raw
@@ -84,36 +109,138 @@ function resolveTimeoutMs(): number {
 }
 
 /**
- * Dịch vụ tra cứu tên chủ tài khoản ngân hàng thực tế qua nhà cung cấp bên thứ ba (fail-closed):
- * - Ưu tiên **VietQR / NAPAS Account Lookup** (`POST https://api.vietqr.io/v2/lookup`) khi cấu hình
- *   `VIETQR_LOOKUP_CLIENT_ID` & `VIETQR_LOOKUP_API_KEY`.
- * - Hỗ trợ **Tingee Direct Link** (`POST /v1/direct-link/financial-utility/validate-charge-account`)
- *   khi tài khoản merchant Tingee được kích hoạt tính năng tra cứu.
- * - Tuyệt đối KHÔNG giả lập `VERIFIED` khi thiếu khóa hoặc provider tạm dừng tính năng.
+ * Dịch vụ danh bạ ngân hàng và tra cứu tên chủ tài khoản qua **VietQR API v2**:
+ * - Danh sách ngân hàng: `GET https://api.vietqr.io/v2/banks` (public, cache 15 phút).
+ * - Tra cứu chủ tài khoản: `POST https://api.vietqr.io/v2/lookup` (`VIETQR_CLIENT_ID` / `VIETQR_LOOKUP_CLIENT_ID`
+ *   và `VIETQR_API_KEY` / `VIETQR_LOOKUP_API_KEY`, fail-closed khi thiếu khóa hoặc provider lỗi).
  */
 @Injectable()
 export class BankAccountVerificationService {
   private readonly logger = new Logger(BankAccountVerificationService.name);
+  private bankDirectoryCache: {
+    items: VietQrBankDirectoryItem[];
+    expiresAt: number;
+  } | null = null;
 
   constructor(
-    @Optional()
-    @Inject(TINGEE_CLIENT)
-    private readonly tingeeClient?: TingeeClient,
     @Optional()
     @Inject(BANK_ACCOUNT_LOOKUP_HTTP_TRANSPORT)
     private readonly lookupTransport?: BankAccountLookupHttpTransport,
   ) {}
 
+  clearBankDirectoryCache(): void {
+    this.bankDirectoryCache = null;
+  }
+
+  /**
+   * Tải danh sách ngân hàng hỗ trợ chuyển khoản từ VietQR (`GET https://api.vietqr.io/v2/banks`).
+   * Trả `null` nếu không thể tải từ VietQR để tầng gọi fallback an toàn sang cấu hình DB nội bộ.
+   */
+  async listVietQrBanks(options?: {
+    forceRefresh?: boolean;
+  }): Promise<VietQrBankDirectoryItem[] | null> {
+    if (!this.lookupTransport?.getJson) {
+      return null;
+    }
+
+    const now = Date.now();
+    if (
+      !options?.forceRefresh &&
+      this.bankDirectoryCache &&
+      this.bankDirectoryCache.expiresAt > now
+    ) {
+      return this.bankDirectoryCache.items;
+    }
+
+    try {
+      const response = await this.lookupTransport.getJson({
+        url: VIETQR_BANKS_ENDPOINT,
+        timeoutMs: resolveTimeoutMs(),
+      });
+
+      if (response.status < 200 || response.status >= 300) {
+        this.logger.warn(
+          `VietQR /v2/banks trả HTTP ${response.status}; sử dụng cấu hình ngân hàng nội bộ.`,
+        );
+        return this.bankDirectoryCache?.items ?? null;
+      }
+
+      const parsed: unknown =
+        response.bodyText.trim().length > 0
+          ? JSON.parse(response.bodyText)
+          : null;
+      if (
+        !isJsonRecord(parsed) ||
+        readTrimmedString(parsed.code) !== '00' ||
+        !Array.isArray(parsed.data)
+      ) {
+        return this.bankDirectoryCache?.items ?? null;
+      }
+
+      const dedupByBin = new Map<string, VietQrBankDirectoryItem>();
+      for (const entry of parsed.data) {
+        if (!isJsonRecord(entry)) {
+          continue;
+        }
+        const rawBin =
+          typeof entry.bin === 'number'
+            ? String(entry.bin)
+            : readTrimmedString(entry.bin);
+        if (!rawBin || !BANK_BIN_PATTERN.test(rawBin)) {
+          continue;
+        }
+        const transferSupported =
+          entry.transferSupported === 1 || entry.transferSupported === true;
+        if (!transferSupported) {
+          continue;
+        }
+        const lookupSupported =
+          entry.lookupSupported === 1 || entry.lookupSupported === true;
+        const bankCode = readTrimmedString(entry.code)?.toUpperCase() ?? rawBin;
+        const shortName =
+          readTrimmedString(entry.shortName) ??
+          readTrimmedString(entry.short_name) ??
+          bankCode;
+        const bankName = readTrimmedString(entry.name) ?? shortName;
+        const rawLogo = readTrimmedString(entry.logo);
+        const logoUrl =
+          rawLogo && /^https:\/\//i.test(rawLogo) ? rawLogo : null;
+
+        if (!dedupByBin.has(rawBin)) {
+          dedupByBin.set(rawBin, {
+            bankBIN: rawBin,
+            bankBin: rawBin,
+            bankCode,
+            bankName,
+            shortName,
+            logoUrl,
+            transferSupported,
+            lookupSupported,
+          });
+        }
+      }
+
+      const items = Array.from(dedupByBin.values());
+      this.bankDirectoryCache = {
+        items,
+        expiresAt: now + BANK_DIRECTORY_CACHE_TTL_MS,
+      };
+      return items;
+    } catch (error: unknown) {
+      this.logger.warn(
+        `Không thể tải danh sách ngân hàng từ VietQR /v2/banks: ${error instanceof Error ? error.message : 'Unknown error'}`,
+      );
+      return this.bankDirectoryCache?.items ?? null;
+    }
+  }
+
+  /**
+   * Tra cứu tên chủ tài khoản ngân hàng trực tiếp qua VietQR / NAPAS (`POST https://api.vietqr.io/v2/lookup`).
+   */
   async inquireAccountHolder(input: {
     bankBin: string;
     accountNumber: string;
   }): Promise<BankAccountInquiryOutcome> {
-    const providerMode = (
-      process.env.BANK_ACCOUNT_VERIFICATION_PROVIDER ?? 'AUTO'
-    )
-      .trim()
-      .toUpperCase();
-
     const vietQrClientId = (
       process.env.VIETQR_LOOKUP_CLIENT_ID ??
       process.env.VIETQR_CLIENT_ID ??
@@ -124,45 +251,15 @@ export class BankAccountVerificationService {
       process.env.VIETQR_API_KEY ??
       ''
     ).trim();
-    const isVietQrConfigured =
-      vietQrClientId.length > 0 && vietQrApiKey.length > 0;
-    const isTingeeConfigured = Boolean(this.tingeeClient?.isConfigured);
 
-    if (providerMode === 'VIETQR') {
-      if (!isVietQrConfigured) {
-        throw new ServiceUnavailableException({
-          errorCode: 'BANK_VERIFICATION_PROVIDER_NOT_CONFIGURED',
-          message:
-            'Chưa cấu hình VIETQR_LOOKUP_CLIENT_ID và VIETQR_LOOKUP_API_KEY để tra cứu tài khoản ngân hàng qua VietQR/NAPAS.',
-        });
-      }
-      return this.inquireViaVietQr(input, vietQrClientId, vietQrApiKey);
+    if (vietQrClientId.length === 0 || vietQrApiKey.length === 0) {
+      throw createProviderServiceUnavailableException(
+        'BANK_VERIFICATION_PROVIDER_NOT_CONFIGURED',
+        'Chưa cấu hình VIETQR_CLIENT_ID và VIETQR_API_KEY để tra cứu tên chủ tài khoản qua VietQR.',
+      );
     }
 
-    if (providerMode === 'TINGEE') {
-      if (!isTingeeConfigured) {
-        throw new ServiceUnavailableException({
-          errorCode: 'BANK_VERIFICATION_PROVIDER_NOT_CONFIGURED',
-          message:
-            'Chưa cấu hình Tingee Open API (TINGEE_CLIENT_ID và TINGEE_SECRET_TOKEN) để tra cứu tài khoản ngân hàng.',
-        });
-      }
-      return this.inquireViaTingee(input);
-    }
-
-    if (isVietQrConfigured) {
-      return this.inquireViaVietQr(input, vietQrClientId, vietQrApiKey);
-    }
-
-    if (isTingeeConfigured) {
-      return this.inquireViaTingee(input);
-    }
-
-    throw new ServiceUnavailableException({
-      errorCode: 'BANK_VERIFICATION_PROVIDER_NOT_CONFIGURED',
-      message:
-        'Chưa cấu hình cổng tra cứu tài khoản ngân hàng (VietQR/NAPAS hoặc Tingee Direct Link). Vui lòng cấu hình VIETQR_LOOKUP_CLIENT_ID và VIETQR_LOOKUP_API_KEY.',
-    });
+    return this.inquireViaVietQr(input, vietQrClientId, vietQrApiKey);
   }
 
   private async inquireViaVietQr(
@@ -171,10 +268,10 @@ export class BankAccountVerificationService {
     apiKey: string,
   ): Promise<BankAccountInquiryOutcome> {
     if (!this.lookupTransport) {
-      throw new ServiceUnavailableException({
-        errorCode: 'BANK_VERIFICATION_PROVIDER_UNAVAILABLE',
-        message: 'Transport tra cứu VietQR/NAPAS chưa sẵn sàng.',
-      });
+      throw createProviderServiceUnavailableException(
+        'BANK_VERIFICATION_PROVIDER_UNAVAILABLE',
+        'Transport tra cứu VietQR/NAPAS chưa sẵn sàng.',
+      );
     }
 
     const response = await this.lookupTransport.postJson({
@@ -196,31 +293,28 @@ export class BankAccountVerificationService {
       this.logger.warn(
         `VietQR NAPAS lookup từ chối xác thực (HTTP ${response.status}).`,
       );
-      throw new ServiceUnavailableException({
-        errorCode: 'BANK_VERIFICATION_PROVIDER_UNAVAILABLE',
-        message:
-          'Thông tin xác thực VietQR/NAPAS (x-client-id / x-api-key) không hợp lệ hoặc chưa được kích hoạt.',
-      });
+      throw createProviderServiceUnavailableException(
+        'BANK_VERIFICATION_PROVIDER_UNAVAILABLE',
+        'Thông tin xác thực VietQR (x-client-id / x-api-key) không hợp lệ hoặc chưa được kích hoạt.',
+      );
     }
 
     if (response.status === 429) {
       this.logger.warn('VietQR NAPAS lookup vượt hạn mức truy vấn (HTTP 429).');
-      throw new ServiceUnavailableException({
-        errorCode: 'BANK_VERIFICATION_PROVIDER_UNAVAILABLE',
-        message:
-          'Cổng tra cứu tài khoản ngân hàng VietQR/NAPAS tạm thời hết hạn mức truy vấn. Vui lòng thử lại sau.',
-      });
+      throw createProviderServiceUnavailableException(
+        'BANK_VERIFICATION_PROVIDER_UNAVAILABLE',
+        'Cổng tra cứu tài khoản ngân hàng VietQR tạm thời hết hạn mức truy vấn. Vui lòng thử lại sau.',
+      );
     }
 
     if (response.status >= 500) {
       this.logger.warn(
         `VietQR NAPAS lookup trả lỗi máy chủ (HTTP ${response.status}).`,
       );
-      throw new ServiceUnavailableException({
-        errorCode: 'BANK_VERIFICATION_PROVIDER_UNAVAILABLE',
-        message:
-          'Cổng tra cứu tài khoản ngân hàng VietQR/NAPAS đang gặp sự cố. Vui lòng thử lại sau.',
-      });
+      throw createProviderServiceUnavailableException(
+        'BANK_VERIFICATION_PROVIDER_UNAVAILABLE',
+        'Cổng tra cứu tài khoản ngân hàng VietQR đang gặp sự cố. Vui lòng thử lại sau.',
+      );
     }
 
     let parsed: unknown = null;
@@ -234,11 +328,10 @@ export class BankAccountVerificationService {
     }
 
     if (!isJsonRecord(parsed)) {
-      throw new ServiceUnavailableException({
-        errorCode: 'BANK_VERIFICATION_PROVIDER_UNAVAILABLE',
-        message:
-          'Phản hồi từ cổng tra cứu VietQR/NAPAS không đúng định dạng JSON.',
-      });
+      throw createProviderServiceUnavailableException(
+        'BANK_VERIFICATION_PROVIDER_UNAVAILABLE',
+        'Phản hồi từ cổng tra cứu VietQR không đúng định dạng JSON.',
+      );
     }
 
     const providerCode = readTrimmedString(parsed.code);
@@ -272,11 +365,10 @@ export class BankAccountVerificationService {
       providerCode === '503' ||
       PROVIDER_UNAVAILABLE_MESSAGE_PATTERN.test(providerDesc)
     ) {
-      throw new ServiceUnavailableException({
-        errorCode: 'BANK_VERIFICATION_PROVIDER_UNAVAILABLE',
-        message:
-          'Cổng tra cứu tài khoản ngân hàng VietQR/NAPAS hiện tạm thời không khả dụng. Vui lòng thử lại sau.',
-      });
+      throw createProviderServiceUnavailableException(
+        'BANK_VERIFICATION_PROVIDER_UNAVAILABLE',
+        'Cổng tra cứu tài khoản ngân hàng VietQR hiện tạm thời không khả dụng. Vui lòng thử lại sau.',
+      );
     }
 
     return {
@@ -285,86 +377,5 @@ export class BankAccountVerificationService {
       providerCode,
       reason: 'BANK_ACCOUNT_NOT_FOUND',
     };
-  }
-
-  private async inquireViaTingee(input: {
-    bankBin: string;
-    accountNumber: string;
-  }): Promise<BankAccountInquiryOutcome> {
-    if (!this.tingeeClient || !this.tingeeClient.isConfigured) {
-      throw new ServiceUnavailableException({
-        errorCode: 'BANK_VERIFICATION_PROVIDER_NOT_CONFIGURED',
-        message:
-          'Chưa cấu hình Tingee Open API để xác minh tài khoản ngân hàng.',
-      });
-    }
-
-    try {
-      const result = await this.tingeeClient.directLinkValidateChargeAccount({
-        bankBin: input.bankBin.trim(),
-        accountNumber: input.accountNumber.trim(),
-      });
-
-      if (result.accountName !== null && result.accountName.trim().length > 0) {
-        return {
-          status: 'FOUND',
-          provider: 'TINGEE_DIRECT_LINK',
-          accountName: result.accountName.trim(),
-          providerCode: result.rawCode,
-        };
-      }
-
-      throw new ServiceUnavailableException({
-        errorCode: 'BANK_VERIFICATION_PROVIDER_UNAVAILABLE',
-        message:
-          'Cổng Tingee không trả về tên chủ tài khoản để đối chiếu. Vui lòng cấu hình VietQR/NAPAS Lookup để xác minh chủ tài khoản.',
-      });
-    } catch (error: unknown) {
-      if (error instanceof ServiceUnavailableException) {
-        throw error;
-      }
-
-      if (error instanceof TingeeError) {
-        if (error.kind === 'NOT_CONFIGURED') {
-          throw new ServiceUnavailableException({
-            errorCode: 'BANK_VERIFICATION_PROVIDER_NOT_CONFIGURED',
-            message: 'Chưa cấu hình đầy đủ thông tin xác thực Tingee Open API.',
-          });
-        }
-
-        const providerMessage = error.providerMessage ?? '';
-        if (
-          error.kind === 'BUSINESS' &&
-          ACCOUNT_NOT_FOUND_MESSAGE_PATTERN.test(providerMessage) &&
-          !PROVIDER_UNAVAILABLE_MESSAGE_PATTERN.test(providerMessage)
-        ) {
-          return {
-            status: 'NOT_FOUND',
-            provider: 'TINGEE_DIRECT_LINK',
-            providerCode: error.providerCode,
-            reason: 'BANK_ACCOUNT_NOT_FOUND',
-          };
-        }
-
-        this.logger.warn(
-          `Tingee validate-charge-account không khả dụng (${error.kind}, code=${error.providerCode ?? 'n/a'}).`,
-        );
-
-        const isFeaturePaused =
-          PROVIDER_UNAVAILABLE_MESSAGE_PATTERN.test(providerMessage);
-        throw new ServiceUnavailableException({
-          errorCode: 'BANK_VERIFICATION_PROVIDER_UNAVAILABLE',
-          message: isFeaturePaused
-            ? 'Tính năng tra cứu tài khoản trên tài khoản merchant Tingee hiện đang tạm dừng hoạt động. Vui lòng kích hoạt Direct Link với Tingee hoặc cấu hình VIETQR_LOOKUP_CLIENT_ID & VIETQR_LOOKUP_API_KEY để xác minh qua NAPAS/VietQR.'
-            : 'Cổng xác minh tài khoản ngân hàng Tingee hiện không khả dụng. Vui lòng thử lại sau hoặc cấu hình VietQR/NAPAS Lookup.',
-        });
-      }
-
-      throw new ServiceUnavailableException({
-        errorCode: 'BANK_VERIFICATION_PROVIDER_UNAVAILABLE',
-        message:
-          'Không thể kết nối tới cổng xác minh tài khoản ngân hàng lúc này. Vui lòng thử lại sau.',
-      });
-    }
   }
 }

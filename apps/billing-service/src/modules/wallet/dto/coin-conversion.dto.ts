@@ -73,10 +73,17 @@ export class ConversionRuleSnapshotDto {
   withdrawablePolicyEnabled!: boolean;
 
   @ApiProperty({
+    example: false,
+    description:
+      'Cờ cho phép rút Coin khuyến mãi/gamification (Điểm danh, Vòng quay, Xem video, Xem sản phẩm)',
+  })
+  allowPromoCashout!: boolean;
+
+  @ApiProperty({
     type: [String],
     example: [],
     description:
-      'Danh sách mã nguồn Coin được phép rút tiền khi withdrawablePolicyEnabled=true (mặc định rỗng; không tự cho rút VIDEO_REWARD/LUCKY_SPIN)',
+      'Danh sách mã nguồn Coin được phép rút tiền khi withdrawablePolicyEnabled=true (mặc định rỗng; không tự cho rút VIDEO_REWARD/LUCKY_SPIN trừ khi allowPromoCashout=true)',
   })
   allowedWithdrawableSources!: string[];
 
@@ -236,6 +243,13 @@ export class ConversionRateResponseDto {
       'Trạng thái mở chính sách rút Coin thành tiền (mặc định FALSE fail-closed khi chưa chốt policy)',
   })
   withdrawablePolicyEnabled!: boolean;
+
+  @ApiProperty({
+    example: false,
+    description:
+      'Cờ cho phép rút Coin khuyến mãi/gamification (Điểm danh, Vòng quay, Xem video, Xem sản phẩm)',
+  })
+  allowPromoCashout!: boolean;
 
   @ApiProperty({
     type: [String],

@@ -5,17 +5,12 @@ import {
   ServerResponse,
 } from 'node:http';
 import { AddressInfo } from 'node:net';
-import {
-  GatewayTimeoutException,
-  HttpException,
-  INestApplication,
-} from '@nestjs/common';
+import { HttpException, INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { DataSource, EntityManager } from 'typeorm';
 import { ResilientHttpService } from '@app/common';
 import { BillingHealthController } from '../src/billing-health.controller';
 import { BillingAuthModule } from '../src/common/auth/billing-auth.module';
-import { encryptMandateSecret } from '../src/common/utils/mandate-crypto.util';
 import { AdminReportingModule } from '../src/modules/admin-reporting/admin-billing-reporting.module';
 import {
   DurableOutboxService,
@@ -23,7 +18,7 @@ import {
 } from '../src/modules/integration/durable-outbox.service';
 import { IntegrationModule } from '../src/modules/integration/integration.module';
 import { JobsModule } from '../src/modules/jobs/jobs.module';
-import { TingeeDirectDebitAdapter } from '../src/modules/payments/adapters/tingee-direct-debit.adapter';
+import { PAYOS_CLIENT, PayosClient } from '../src/modules/payos/payos.client';
 import { BillingPaymentProviderAdapter } from '../src/modules/subscription/payment-provider.adapter';
 import { SubscriptionModule } from '../src/modules/subscription/subscription.module';
 import { SubscriptionService } from '../src/modules/subscription/subscription.service';
@@ -36,15 +31,15 @@ import {
   createInMemoryWalletDataSource,
   DEFAULT_SIM_PLANS,
   MATCHING_SERVICE_HEADERS,
-  signTingeeWebhookRequest,
-  TEST_JWT_SECRET,
+  signPayosPaymentWebhookRequest,
+  TEST_PAYOS_API_KEY,
+  TEST_PAYOS_CHECKSUM_KEY,
+  TEST_PAYOS_CLIENT_ID,
   USER_7,
 } from './billing-test-app';
 
 jest.setTimeout(180000);
 
-const TEST_AES_HEX_KEY =
-  '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 const TEST_VOUCHER_KEY =
   'billing-test-only-voucher-aes-256-gcm-passphrase-2026!!';
 
@@ -60,7 +55,7 @@ async function createFullStackHarness(
   dataSource: DataSource,
   extraEnv: Record<string, string> = {},
 ): Promise<BillingTestApp> {
-  return createBillingTestApp({
+  const harness = await createBillingTestApp({
     imports: [
       BillingAuthModule,
       IntegrationModule,
@@ -72,8 +67,8 @@ async function createFullStackHarness(
     controllers: [BillingHealthController],
     dataSource,
     env: {
+      FRONTEND_DOMAIN: 'https://app.giftmatch.vn',
       BILLING_RETURN_URL_ALLOWED_HOSTS: 'app.giftmatch.vn,localhost:3000',
-      BILLING_MANDATE_ENCRYPTION_KEY: TEST_AES_HEX_KEY,
       BILLING_VOUCHER_ENCRYPTION_KEY: TEST_VOUCHER_KEY,
       BILLING_CONVERSION_ENABLED: 'true',
       BILLING_WITHDRAWABLE_POLICY_ENABLED: 'true',
@@ -87,9 +82,31 @@ async function createFullStackHarness(
       BILLING_WITHDRAWAL_COOLDOWN_SECONDS: '0',
       BILLING_WITHDRAWAL_DAILY_MAX_COUNT: '10',
       BILLING_WITHDRAWAL_DAILY_MAX_COIN: '10000',
+      PAYOS_CLIENT_ID: TEST_PAYOS_CLIENT_ID,
+      PAYOS_API_KEY: TEST_PAYOS_API_KEY,
+      PAYOS_CHECKSUM_KEY: TEST_PAYOS_CHECKSUM_KEY,
       ...extraEnv,
     },
   });
+
+  const payosClient = harness.app.get<PayosClient>(PAYOS_CLIENT);
+  jest.spyOn(payosClient, 'createPaymentRequest').mockImplementation((req) =>
+    Promise.resolve({
+      bin: '970422',
+      accountNumber: '0000123456789',
+      accountName: 'GIFTMATCH PAYOS',
+      amount: req.amount,
+      description: req.description,
+      orderCode: req.orderCode,
+      currency: 'VND',
+      paymentLinkId: `payos-link-${req.orderCode}`,
+      status: 'PENDING',
+      checkoutUrl: `https://pay.payos.vn/web/payos-link-${req.orderCode}`,
+      qrCode: `000201010212${req.orderCode}`,
+    }),
+  );
+
+  return harness;
 }
 
 describe('[CONTRACT + CONCURRENCY / CHAOS E2E] Billing Concurrency, Restart Persistence, Outbox Retry, Rollback & Saga Compensation', () => {
@@ -99,7 +116,7 @@ describe('[CONTRACT + CONCURRENCY / CHAOS E2E] Billing Concurrency, Restart Pers
     jest.restoreAllMocks();
   });
 
-  it('should enforce concurrent unique and row-lock transitions across check-in, deduct, withdrawal reserve/approve/reject, voucher redeem, and direct debit renewal', async () => {
+  it('should enforce concurrent unique and row-lock transitions across check-in, deduct, withdrawal reserve/approve/reject, voucher redeem, and payOS webhook / subscription lifecycle', async () => {
     process.env.BILLING_VOUCHER_ENCRYPTION_KEY = TEST_VOUCHER_KEY;
     process.env.BILLING_BANK_ACCOUNT_ENCRYPTION_KEY = TEST_VOUCHER_KEY;
 
@@ -156,15 +173,15 @@ describe('[CONTRACT + CONCURRENCY / CHAOS E2E] Billing Concurrency, Restart Pers
           bank_name: 'Vietcombank',
           short_name: 'VCB',
           logo_url: null,
-          provider: 'TINGEE',
+          provider: 'VIETQR',
           provider_supported: true,
           verified_at: new Date('2026-01-15T00:00:00.000Z'),
-          source: 'TINGEE_DIRECT_DEBIT_CERTIFIED',
+          source: 'VIETQR_BANK_DIRECTORY',
           enabled: true,
           display_order: 1,
           version: 1,
           audit_metadata: null,
-          verified_by: 'tingee-uat',
+          verified_by: 'vietqr-directory',
           created_by: 'system',
           updated_by: 'system',
           created_at: new Date('2026-01-15T00:00:00.000Z'),
@@ -177,15 +194,15 @@ describe('[CONTRACT + CONCURRENCY / CHAOS E2E] Billing Concurrency, Restart Pers
           bank_name: 'Techcombank',
           short_name: 'TCB',
           logo_url: null,
-          provider: 'TINGEE',
+          provider: 'VIETQR',
           provider_supported: true,
           verified_at: new Date('2026-01-15T00:00:00.000Z'),
-          source: 'TINGEE_DIRECT_DEBIT_CERTIFIED',
+          source: 'VIETQR_BANK_DIRECTORY',
           enabled: true,
           display_order: 2,
           version: 1,
           audit_metadata: null,
-          verified_by: 'tingee-uat',
+          verified_by: 'vietqr-directory',
           created_by: 'system',
           updated_by: 'system',
           created_at: new Date('2026-01-15T00:00:00.000Z'),
@@ -209,7 +226,7 @@ describe('[CONTRACT + CONCURRENCY / CHAOS E2E] Billing Concurrency, Restart Pers
       );
 
       jest.spyOn(harness.http, 'request').mockResolvedValue({
-        data: { ok: true },
+        data: { ok: true, sent: true },
         telemetry: {
           serviceName: 'user-service',
           attempts: 1,
@@ -389,117 +406,99 @@ describe('[CONTRACT + CONCURRENCY / CHAOS E2E] Billing Concurrency, Restart Pers
         }
       }
 
-      // 6. Race 2 worker gia hạn Direct Debit cùng lúc -> chỉ gọi chargeSafely đúng 1 lần
-      const ddAdapter = app.get(TingeeDirectDebitAdapter);
-      const subscriptionService = app.get(SubscriptionService);
-      jest.spyOn(ddAdapter, 'isConfigured', 'get').mockReturnValue(true);
+      // 6. Race 2 webhook payOS đồng thời cho cùng 1 đơn & race 2 worker kiểm tra nhắc gia hạn / hạ cấp hết hạn -> mỗi sự kiện xử lý đúng 1 lần
+      const u55Checkout = await request(server)
+        .post('/api/v1/subscriptions/checkout')
+        .set('Authorization', bearer(userPrincipal(55)))
+        .send({
+          planCode: 'PLUS_MONTHLY',
+          provider: 'PAYOS',
+          paymentMethod: 'BANK_TRANSFER',
+        })
+        .expect(201);
+      const u55OrderCode = String(u55Checkout.body.orderCode);
+      const u55PayosOrderCode = Number(u55Checkout.body.payosOrderCode);
 
-      const dueAt = new Date('2026-11-10T08:00:00.000Z');
-      const encryptedTok = encryptMandateSecret(
-        'e2e-synthetic-dd-tok-55',
-        TEST_JWT_SECRET,
-      );
-      const encryptedPhone = encryptMandateSecret(
-        '0912345678',
-        TEST_JWT_SECRET,
-      );
-      await dataSource.manager.query(
-        `INSERT INTO direct_debit_mandate
-           (id, user_id, provider, provider_request_id, subscription_id, encrypted_token_ref,
-            encrypted_phone, masked_phone, bank_bin, bank_code, bank_name, masked_account,
-            account_holder_name, return_url, authorization_url, status, activation_source,
-            requires_account_confirmation_per_charge, charge_confirmation_state,
-            requires_reconciliation, last_reconciliation_error, activated_at,
-            revoked_at, revoke_reason, expires_at, audit_metadata, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6,
-                 $7, $8, $9, $10, $11, $12,
-                 $13, $14, $15, $16, $17,
-                 $18, $19, $20, $21, $22,
-                 $23, $24, $25, $26::jsonb, $27, $27)
-         RETURNING id`,
+      const signedU55Wh = signPayosPaymentWebhookRequest({
+        orderCode: u55PayosOrderCode,
+        amount: 53900,
+        description: `GIFTMATCH PLUS ${u55OrderCode}`,
+        accountNumber: '0000123456789',
+        reference: 'FT-CONC-U55-01',
+        transactionDateTime: '2026-11-10 08:00:00',
+        currency: 'VND',
+        paymentLinkId: `payos-link-${u55PayosOrderCode}`,
+        code: '00',
+        desc: 'success',
+      });
+
+      const [whA, whB] = await Promise.all([
+        request(server)
+          .post('/api/v1/payments/payos/webhook')
+          .set(signedU55Wh.headers)
+          .send(signedU55Wh.rawBody),
+        request(server)
+          .post('/api/v1/payments/payos/webhook')
+          .set(signedU55Wh.headers)
+          .send(signedU55Wh.rawBody),
+      ]);
+      expect(whA.status).toBe(200);
+      expect(whB.status).toBe(200);
+      expect(
         [
-          'ddm-conc-55',
-          55,
-          'TINGEE',
-          'GMDDR-CONC-55',
-          'tingee-sub-55',
-          encryptedTok,
-          encryptedPhone,
-          '091***5678',
-          '970436',
-          'VCB',
-          'Vietcombank',
-          '****6789',
-          'NGUYEN VAN A',
-          'https://app.giftmatch.vn/return',
-          null,
-          'ACTIVE',
-          'SIGNED_REGISTER_WEBHOOK',
-          true,
-          'AWAITING_ACCOUNT_CONFIRMATION',
-          false,
-          null,
-          dueAt,
-          null,
-          null,
-          null,
-          JSON.stringify({ seededForTest: true }),
-          dueAt,
-        ],
-      );
-      const insertedSubs: Array<{ id: number }> =
-        await dataSource.manager.query(
-          `INSERT INTO user_subscription
-             (user_id, plan_id, status, started_at, expires_at, auto_renew, next_billing_at, preferred_provider, renewal_metadata, created_at, updated_at)
-           VALUES ($1, $2, 'ACTIVE', $3, $4, $7, $8, $5, $6::jsonb, $3, $3)
-           RETURNING id`,
-          [
-            55,
-            2,
-            new Date(dueAt.getTime() - 30 * 86400_000),
-            dueAt,
-            'TINGEE',
-            JSON.stringify({}),
-            true,
-            dueAt,
-          ],
-        );
-      const concSubId = Number(insertedSubs[0].id);
+          Boolean(whA.body.idempotentReplay),
+          Boolean(whB.body.idempotentReplay),
+        ].sort(),
+      ).toEqual([false, true]);
 
-      const chargeSpy = jest
-        .spyOn(ddAdapter, 'chargeSafely')
-        .mockImplementation((req) =>
-          Promise.resolve({
-            outcome: 'ACCEPTED',
-            requiresReconciliation: false,
-            reconcileAttempted: false,
-            transaction: {
-              transactionId: `TX-CONC-${req.requestId}`,
-              requestId: req.requestId,
-              status: 'SUCCESS',
-              providerStatus: 'SUCCESS',
-              amount: req.amount,
-              rawCode: '00',
-            },
-          }),
-        );
+      const u55Me = await request(server)
+        .get('/api/v1/subscriptions/me')
+        .set('Authorization', bearer(userPrincipal(55)))
+        .expect(200);
+      expect(u55Me.body).toMatchObject({
+        tier: 'PLUS',
+        status: 'ACTIVE',
+        autoRenew: false,
+      });
 
-      const [renewA, renewB] = await Promise.all([
-        subscriptionService.runAutoRenewCycle({
-          subscriptionId: concSubId,
-          workerId: 'conc-worker-A',
-          nowIso: '2026-11-10T09:00:00.000Z',
+      const subscriptionService = app.get(SubscriptionService);
+      const expiresAtMs = new Date(
+        String(u55Me.body.period.expiresAt),
+      ).getTime();
+      const reminderNowIso = new Date(
+        expiresAtMs - 2 * 24 * 3600 * 1000,
+      ).toISOString();
+
+      const remA =
+        await subscriptionService.runSubscriptionRenewalReminderCycle({
+          reminderDaysBefore: 3,
+          nowIso: reminderNowIso,
+          limit: 50,
+        });
+      const remB =
+        await subscriptionService.runSubscriptionRenewalReminderCycle({
+          reminderDaysBefore: 3,
+          nowIso: reminderNowIso,
+          limit: 50,
+        });
+      expect(remA.sentCount).toBe(1);
+      expect(remB.sentCount).toBe(0);
+      expect(remB.skippedCount).toBeGreaterThanOrEqual(1);
+
+      const expiredNowIso = new Date(
+        expiresAtMs + 24 * 3600 * 1000,
+      ).toISOString();
+      const [expA, expB] = await Promise.all([
+        subscriptionService.runSubscriptionExpiryDowngradeCycle({
+          nowIso: expiredNowIso,
+          limit: 50,
         }),
-        subscriptionService.runAutoRenewCycle({
-          subscriptionId: concSubId,
-          workerId: 'conc-worker-B',
-          nowIso: '2026-11-10T09:00:00.000Z',
+        subscriptionService.runSubscriptionExpiryDowngradeCycle({
+          nowIso: expiredNowIso,
+          limit: 50,
         }),
       ]);
-      expect(chargeSpy).toHaveBeenCalledTimes(1);
-      expect(
-        [renewA.items[0]?.outcome, renewB.items[0]?.outcome].sort(),
-      ).toEqual(['RENEWED_SUCCESS', 'SKIPPED_LOCKED_OR_ALREADY_PROCESSED']);
+      expect(expA.downgradedCount + expB.downgradedCount).toBe(1);
     } finally {
       await app.close();
     }
@@ -525,27 +524,28 @@ describe('[CONTRACT + CONCURRENCY / CHAOS E2E] Billing Concurrency, Restart Pers
       .set('Authorization', bearer(USER_7))
       .send({
         planCode: 'PLUS_MONTHLY',
-        provider: 'TINGEE',
+        provider: 'PAYOS',
         paymentMethod: 'BANK_TRANSFER',
       })
       .expect(201);
     const orderCode = String(checkoutRes.body.orderCode);
+    const payosOrderCode = Number(checkoutRes.body.payosOrderCode);
 
     // Thanh toán thành công khi SVC-1 lỗi: KHÔNG bao giờ hoàn tiền đã thu, trả PAID_PENDING_SYNC và giữ gói ACTIVE
-    const signedRestartWh = signTingeeWebhookRequest(
-      {
-        orderCode,
-        amountPaid: 49000,
-        providerTxId: 'FT-RESTART-77001',
-        currency: 'VND',
-        paymentStatus: 'SUCCESS',
-        code: '00',
-      },
-      { eventId: 'evt-restart-77001' },
-    );
+    const signedRestartWh = signPayosPaymentWebhookRequest({
+      orderCode: payosOrderCode,
+      amount: 53900,
+      description: `GIFTMATCH PLUS ${orderCode}`,
+      accountNumber: '0000123456789',
+      reference: 'FT-RESTART-77001',
+      transactionDateTime: '2026-11-27 10:00:00',
+      currency: 'VND',
+      paymentLinkId: `payos-link-${payosOrderCode}`,
+      code: '00',
+      desc: 'success',
+    });
     const webhookRes = await request(server1)
-      .post('/api/v1/payments/webhook')
-      .set('Content-Type', 'application/json')
+      .post('/api/v1/payments/payos/webhook')
       .set(signedRestartWh.headers)
       .send(signedRestartWh.rawBody)
       .expect(200);
@@ -641,13 +641,30 @@ describe('[CONTRACT + CONCURRENCY / CHAOS E2E] Billing Concurrency, Restart Pers
     }
   });
 
-  it('should handle provider downtime and uncertain debit/payment results safely without expiring paid orders or double-charging mandates', async () => {
+  it('should handle provider downtime and uncertain payment/sync results safely without expiring paid orders or losing expiry FREE downgrades', async () => {
+    const expiredAt = new Date('2026-11-10T08:00:00.000Z');
     const dataSource = createInMemoryWalletDataSource(
       undefined,
       [],
       [],
       DEFAULT_SIM_PLANS,
-      [],
+      [
+        {
+          id: 7701,
+          user_id: 77,
+          plan_id: 2,
+          status: 'ACTIVE',
+          started_at: new Date(expiredAt.getTime() - 30 * 86400_000),
+          expires_at: expiredAt,
+          auto_renew: false,
+          next_billing_at: null,
+          preferred_provider: 'PAYOS',
+          renewal_metadata: {},
+          cancelled_at: null,
+          created_at: new Date(expiredAt.getTime() - 30 * 86400_000),
+          updated_at: new Date(expiredAt.getTime() - 30 * 86400_000),
+        },
+      ],
       [],
       [
         {
@@ -657,15 +674,15 @@ describe('[CONTRACT + CONCURRENCY / CHAOS E2E] Billing Concurrency, Restart Pers
           bank_name: 'Vietcombank',
           short_name: 'VCB',
           logo_url: null,
-          provider: 'TINGEE',
+          provider: 'VIETQR',
           provider_supported: true,
           verified_at: new Date('2026-01-15T00:00:00.000Z'),
-          source: 'TINGEE_DIRECT_DEBIT_CERTIFIED',
+          source: 'VIETQR_BANK_DIRECTORY',
           enabled: true,
           display_order: 1,
           version: 1,
           audit_metadata: null,
-          verified_by: 'tingee-uat',
+          verified_by: 'vietqr-directory',
           created_by: 'system',
           updated_by: 'system',
           created_at: new Date('2026-01-15T00:00:00.000Z'),
@@ -678,15 +695,15 @@ describe('[CONTRACT + CONCURRENCY / CHAOS E2E] Billing Concurrency, Restart Pers
           bank_name: 'Techcombank',
           short_name: 'TCB',
           logo_url: null,
-          provider: 'TINGEE',
+          provider: 'VIETQR',
           provider_supported: true,
           verified_at: new Date('2026-01-15T00:00:00.000Z'),
-          source: 'TINGEE_DIRECT_DEBIT_CERTIFIED',
+          source: 'VIETQR_BANK_DIRECTORY',
           enabled: true,
           display_order: 2,
           version: 1,
           audit_metadata: null,
-          verified_by: 'tingee-uat',
+          verified_by: 'vietqr-directory',
           created_by: 'system',
           updated_by: 'system',
           created_at: new Date('2026-01-15T00:00:00.000Z'),
@@ -698,34 +715,41 @@ describe('[CONTRACT + CONCURRENCY / CHAOS E2E] Billing Concurrency, Restart Pers
     const harness = await createFullStackHarness(dataSource);
     const server = harness.app.getHttpServer() as Parameters<typeof request>[0];
     const paymentAdapter = harness.app.get(BillingPaymentProviderAdapter);
-    const ddAdapter = harness.app.get(TingeeDirectDebitAdapter);
     const subscriptionService = harness.app.get(SubscriptionService);
 
-    jest.spyOn(harness.http, 'request').mockResolvedValue({
-      data: { ok: true },
-      telemetry: {
-        serviceName: 'user-service',
-        attempts: 1,
-        durationMs: 1,
-        circuitState: 'CLOSED',
-      },
+    let svc1Online = true;
+    const svc1Calls: Array<{ url: string; body?: unknown }> = [];
+    jest.spyOn(harness.http, 'request').mockImplementation((opts) => {
+      svc1Calls.push({ url: opts.url, body: opts.body });
+      if (!svc1Online) {
+        return Promise.reject(new HttpException('SVC-1 down (503)', 503));
+      }
+      return Promise.resolve({
+        data: { ok: true },
+        telemetry: {
+          serviceName: opts.serviceName,
+          attempts: 1,
+          durationMs: 1,
+          circuitState: 'CLOSED',
+        },
+      });
     });
 
     try {
-      // 1. Gateway provider UNAVAILABLE (timeout/5xx): không bao giờ đánh EXPIRED dù quá hạn 60 phút
+      // 1. Gateway provider payOS UNAVAILABLE (timeout/5xx): không bao giờ đánh EXPIRED dù quá hạn 60 phút
       const checkout = await request(server)
         .post('/api/v1/subscriptions/checkout')
         .set('Authorization', bearer(USER_7))
         .send({
           planCode: 'PLUS_MONTHLY',
-          provider: 'TINGEE',
+          provider: 'PAYOS',
           paymentMethod: 'BANK_TRANSFER',
         })
         .expect(201);
       const unavailableOrder = String(checkout.body.orderCode);
 
       paymentAdapter.setMockOrderVerification(unavailableOrder, {
-        provider: 'TINGEE',
+        provider: 'PAYOS',
         orderCode: unavailableOrder,
         status: 'UNAVAILABLE',
         verified: false,
@@ -752,106 +776,43 @@ describe('[CONTRACT + CONCURRENCY / CHAOS E2E] Billing Concurrency, Restart Pers
         .expect(200);
       expect(orderCheck.body.status).toBe('PENDING');
 
-      // 2. Direct Debit uncertain result (timeout giữa chừng khi charge): đánh dấu đối soát, KHÔNG gọi charge lần 2
-      jest.spyOn(ddAdapter, 'isConfigured', 'get').mockReturnValue(true);
-      const dueAt = new Date('2026-11-11T08:00:00.000Z');
-      await dataSource.manager.query(
-        `INSERT INTO direct_debit_mandate
-           (id, user_id, provider, provider_request_id, subscription_id, encrypted_token_ref,
-            encrypted_phone, masked_phone, bank_bin, bank_code, bank_name, masked_account,
-            account_holder_name, return_url, authorization_url, status, activation_source,
-            requires_account_confirmation_per_charge, charge_confirmation_state,
-            requires_reconciliation, last_reconciliation_error, activated_at,
-            revoked_at, revoke_reason, expires_at, audit_metadata, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6,
-                 $7, $8, $9, $10, $11, $12,
-                 $13, $14, $15, $16, $17,
-                 $18, $19, $20, $21, $22,
-                 $23, $24, $25, $26::jsonb, $27, $27)
-         RETURNING id`,
-        [
-          'ddm-uncertain-77',
-          77,
-          'TINGEE',
-          'GMDDR-UNC-77',
-          'tingee-sub-77',
-          encryptMandateSecret('e2e-synthetic-dd-tok-77', TEST_JWT_SECRET),
-          encryptMandateSecret('0912345678', TEST_JWT_SECRET),
-          '091***5678',
-          '970436',
-          'VCB',
-          'Vietcombank',
-          '****6789',
-          'NGUYEN VAN B',
-          'https://app.giftmatch.vn/return',
-          null,
-          'ACTIVE',
-          'SIGNED_REGISTER_WEBHOOK',
-          true,
-          'AWAITING_ACCOUNT_CONFIRMATION',
-          false,
-          null,
-          dueAt,
-          null,
-          null,
-          null,
-          JSON.stringify({ seededForTest: true }),
-          dueAt,
-        ],
+      // 2. Hạ cấp hết hạn sang FREE khi SVC-1 tạm sập -> vẫn chuyển EXPIRED và đẩy sang durable outbox chờ retry
+      svc1Online = false;
+      const downgradeNow = '2026-11-11T09:00:00.000Z';
+      const downgradeRes =
+        await subscriptionService.runSubscriptionExpiryDowngradeCycle({
+          nowIso: downgradeNow,
+          limit: 50,
+        });
+      expect(downgradeRes.downgradedCount).toBe(1);
+      expect(downgradeRes.pendingSyncCount).toBe(1);
+      expect(downgradeRes.items[0]).toMatchObject({
+        subscriptionId: 7701,
+        userId: 77,
+        newTier: 'FREE',
+        tierSyncStatus: 'PENDING_SYNC',
+      });
+
+      // Khi SVC-1 hồi phục, job OUTBOX_RETRY_SYNC đồng bộ bù tier FREE + quota 3 thành công
+      svc1Online = true;
+      svc1Calls.length = 0;
+      const outboxRetryRes = await request(server)
+        .post('/api/v1/admin/billing/jobs/run')
+        .set('Authorization', bearer(ADMIN_1))
+        .send({
+          jobName: 'OUTBOX_RETRY_SYNC',
+          nowIso: '2026-11-11T09:05:00.000Z',
+        })
+        .expect(200);
+      expect(outboxRetryRes.body.executionStatus).toBe('COMPLETED');
+      expect(outboxRetryRes.body.summary.publishedCount).toBeGreaterThanOrEqual(
+        1,
       );
-      const subRows: Array<{ id: number }> = await dataSource.manager.query(
-        `INSERT INTO user_subscription
-           (user_id, plan_id, status, started_at, expires_at, auto_renew, next_billing_at, preferred_provider, renewal_metadata, created_at, updated_at)
-         VALUES ($1, $2, 'ACTIVE', $3, $4, $7, $8, $5, $6::jsonb, $3, $3)
-         RETURNING id`,
-        [
-          77,
-          2,
-          new Date(dueAt.getTime() - 30 * 86400_000),
-          dueAt,
-          'TINGEE',
-          JSON.stringify({}),
-          true,
-          dueAt,
-        ],
+      expect(svc1Calls).toContainEqual(
+        expect.objectContaining({
+          body: { tier: 'FREE', maxRecipientsQuota: 3 },
+        }),
       );
-      const uncertainSubId = Number(subRows[0].id);
-
-      const chargeUncertainSpy = jest
-        .spyOn(ddAdapter, 'chargeSafely')
-        .mockRejectedValueOnce(
-          new GatewayTimeoutException({
-            errorCode: 'PAYMENT_PROVIDER_TIMEOUT',
-            message: 'Timeout waiting for Tingee debit confirmation',
-          }),
-        );
-
-      const cycle1 = await subscriptionService.runAutoRenewCycle({
-        subscriptionId: uncertainSubId,
-        workerId: 'uncertain-worker-1',
-        nowIso: '2026-11-11T09:00:00.000Z',
-      });
-      expect(cycle1.items[0]?.outcome).toBe('UNCERTAIN_PENDING_RECONCILE');
-      expect(chargeUncertainSpy).toHaveBeenCalledTimes(1);
-
-      // Khi đối soát ở lượt kế tiếp phát hiện giao dịch đã SUCCESS trên Tingee -> hoàn tất gia hạn mà không gọi chargeSafely thêm lần nào
-      const providerReqId = String(cycle1.items[0]?.providerRequestId ?? '');
-      jest.spyOn(ddAdapter, 'getTransactionStatus').mockResolvedValueOnce({
-        transactionId: 'TINGEE-RECONCILED-TX-77',
-        requestId: providerReqId,
-        status: 'SUCCESS',
-        providerStatus: 'SUCCESS',
-        amount: 49000,
-        rawCode: '00',
-      });
-
-      const cycle2 = await subscriptionService.runAutoRenewCycle({
-        subscriptionId: uncertainSubId,
-        workerId: 'uncertain-worker-2',
-        nowIso: '2026-11-11T09:10:00.000Z',
-      });
-      expect(chargeUncertainSpy).toHaveBeenCalledTimes(1);
-      expect(cycle2.items[0]?.outcome).toBe('RECONCILED_SUCCESS');
     } finally {
       paymentAdapter.clearMockOrderVerifications();
       await harness.app.close();

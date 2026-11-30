@@ -3,9 +3,14 @@ import {
   ExecutionContext,
   HttpException,
   HttpStatus,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { of } from 'rxjs';
+import {
+  DOWNSTREAM_ERROR_PASSTHROUGH_HEADER,
+  markPassthroughHttpException,
+} from '../business-exception.helper';
 import {
   BYPASS_RESPONSE_TRANSFORM_KEY,
   RESPONSE_MESSAGE_KEY,
@@ -177,10 +182,18 @@ describe('API Standard Response System (@app/common)', () => {
   describe('GlobalHttpExceptionFilter', () => {
     function createMockHost(
       url: string,
-      captured: { statusCode?: number; body?: unknown },
+      captured: {
+        statusCode?: number;
+        body?: unknown;
+        headers?: Record<string, string>;
+      },
     ) {
       const mockReq = { url };
       const mockRes = {
+        setHeader(name: string, value: string) {
+          captured.headers ??= {};
+          captured.headers[name.toLowerCase()] = value;
+        },
         status(code: number) {
           captured.statusCode = code;
           return this;
@@ -310,6 +323,40 @@ describe('API Standard Response System (@app/common)', () => {
       expect(captured.body).toEqual({
         status: 'error',
         reason: 'db_timeout',
+      });
+    });
+
+    it('should set downstream passthrough header when HttpException is marked for passthrough', () => {
+      const captured: {
+        statusCode?: number;
+        body?: unknown;
+        headers?: Record<string, string>;
+      } = {};
+      const host = createMockHost(
+        '/api/v1/wallet/bank-accounts/test/verify',
+        captured,
+      );
+
+      const exception = markPassthroughHttpException(
+        new ServiceUnavailableException({
+          errorCode: 'BANK_VERIFICATION_PROVIDER_UNAVAILABLE',
+          message: 'Cổng xác minh tạm dừng.',
+        }),
+      );
+
+      filter.catch(exception, host as never);
+
+      expect(captured.statusCode).toBe(HttpStatus.SERVICE_UNAVAILABLE);
+      expect(captured.headers?.[DOWNSTREAM_ERROR_PASSTHROUGH_HEADER]).toBe(
+        'true',
+      );
+      expect(captured.body).toMatchObject({
+        success: false,
+        statusCode: 503,
+        error: {
+          errorCode: 'BANK_VERIFICATION_PROVIDER_UNAVAILABLE',
+          message: 'Cổng xác minh tạm dừng.',
+        },
       });
     });
   });

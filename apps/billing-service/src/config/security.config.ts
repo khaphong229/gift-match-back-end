@@ -10,13 +10,13 @@ import {
   readEnvString,
   resolveNodeEnv,
 } from '../common/utils/env.util';
+import { PayosSecret } from './payos-config.type';
 import { SecurityConfig, ServiceTokenConfig } from './security-config.type';
-import { TingeeSecret } from './tingee-config.type';
-import { TINGEE_SECRET_MIN_LENGTH } from './tingee.config';
 
 export const JWT_SECRET_MIN_LENGTH = 32;
 export const SERVICE_TOKEN_MIN_LENGTH = 32;
 export const WEBHOOK_SECRET_MIN_LENGTH = 24;
+export const PAYOS_CHECKSUM_MIN_LENGTH = 16;
 
 /** Service được phép gọi endpoint nội bộ của Billing (theo SERVICE_REGISTRY của repo). */
 export const KNOWN_CALLER_SERVICES: readonly string[] = [
@@ -28,7 +28,7 @@ export const KNOWN_CALLER_SERVICES: readonly string[] = [
 ];
 
 /**
- * Cửa sổ thời gian mặc định cho webhook Tingee (cấu hình được qua env).
+ * Giới hạn mặc định cho webhook payOS (cấu hình được qua env).
  */
 export const WEBHOOK_DEFAULTS = {
   maxBodyBytes: 64 * 1024,
@@ -60,12 +60,6 @@ export function sha256Digest(value: string): Buffer {
   return createHash('sha256').update(value, 'utf8').digest();
 }
 
-/**
- * BILLING_INTERNAL_SERVICE_TOKENS="matching-service:<token>,user-service:<token>"
- * Ngoài production (local/dev/test), nếu khai báo 1 token đơn không có tiền tố "<service>:"
- * thì hệ thống ghi cảnh báo và ánh xạ dùng chung cho các caller nội bộ hợp lệ;
- * ở production bắt buộc tách riêng định dạng <service>:<token>.
- */
 function parseServiceTokens(
   env: EnvSource,
   isProduction: boolean,
@@ -160,7 +154,6 @@ function parseAllowedHosts(
 
 /**
  * Cấu hình bảo mật: production fail-closed (thiếu/yếu/cờ legacy -> không khởi động).
- * Không bao giờ fallback sang secret mặc định của Gateway.
  */
 export function buildSecurityConfig(env: EnvSource): SecurityConfig {
   const nodeEnv = resolveNodeEnv(env);
@@ -202,39 +195,31 @@ export function buildSecurityConfig(env: EnvSource): SecurityConfig {
     issues.push('BILLING_ALLOW_LEGACY_MOCK_WEBHOOK=true bị cấm ở production');
   }
 
-  const tingeeWebhookClientId =
-    readEnvString(env, 'TINGEE_WEBHOOK_CLIENT_ID') ??
-    readEnvString(env, 'TINGEE_CLIENT_ID') ??
-    null;
-  const rawTingeeWebhookSecret =
-    readEnvSecret(env, 'TINGEE_WEBHOOK_SECRET_TOKEN') ??
-    readEnvSecret(env, 'TINGEE_SECRET_TOKEN') ??
+  const rawPayosChecksumKey =
+    readEnvSecret(env, 'PAYOS_WEBHOOK_CHECKSUM_KEY') ??
+    readEnvSecret(env, 'PAYOS_CHECKSUM_KEY') ??
     null;
   if (
-    rawTingeeWebhookSecret !== null &&
-    rawTingeeWebhookSecret.length < TINGEE_SECRET_MIN_LENGTH
+    rawPayosChecksumKey !== null &&
+    rawPayosChecksumKey.length < PAYOS_CHECKSUM_MIN_LENGTH
   ) {
     issues.push(
-      `TINGEE_WEBHOOK_SECRET_TOKEN quá ngắn (tối thiểu ${TINGEE_SECRET_MIN_LENGTH} ký tự)`,
+      `PAYOS_CHECKSUM_KEY quá ngắn (tối thiểu ${PAYOS_CHECKSUM_MIN_LENGTH} ký tự)`,
     );
   }
 
-  const tingeeWebhookVerifyClientId =
-    readEnvString(env, 'TINGEE_WEBHOOK_VERIFY_CLIENT_ID') ?? null;
-  const explicitTingeeWebhookVerifySecret =
-    readEnvSecret(env, 'TINGEE_WEBHOOK_VERIFY_SECRET_TOKEN') ??
-    readEnvSecret(env, 'TINGEE_WEBHOOK_VERIFY_SECRET') ??
-    null;
+  const explicitPayosPayoutChecksumKey =
+    readEnvSecret(env, 'PAYOS_PAYOUT_CHECKSUM_KEY') ?? null;
   if (
-    explicitTingeeWebhookVerifySecret !== null &&
-    explicitTingeeWebhookVerifySecret.length < TINGEE_SECRET_MIN_LENGTH
+    explicitPayosPayoutChecksumKey !== null &&
+    explicitPayosPayoutChecksumKey.length < PAYOS_CHECKSUM_MIN_LENGTH
   ) {
     issues.push(
-      `TINGEE_WEBHOOK_VERIFY_SECRET_TOKEN quá ngắn (tối thiểu ${TINGEE_SECRET_MIN_LENGTH} ký tự)`,
+      `PAYOS_PAYOUT_CHECKSUM_KEY quá ngắn (tối thiểu ${PAYOS_CHECKSUM_MIN_LENGTH} ký tự)`,
     );
   }
-  const rawTingeeWebhookVerifySecret =
-    explicitTingeeWebhookVerifySecret ?? rawTingeeWebhookSecret;
+  const rawPayosPayoutChecksumKey =
+    explicitPayosPayoutChecksumKey ?? rawPayosChecksumKey;
 
   const maxBodyBytes =
     parseEnvInteger(env, 'BILLING_WEBHOOK_MAX_BODY_BYTES', issues) ??
@@ -291,16 +276,14 @@ export function buildSecurityConfig(env: EnvSource): SecurityConfig {
       maxBodyBytes,
       maxAgeSeconds,
       maxFutureSkewSeconds,
-      tingeeWebhookClientId,
-      tingeeWebhookSecretToken:
-        rawTingeeWebhookSecret === null
+      payosChecksumKey:
+        rawPayosChecksumKey === null
           ? null
-          : new TingeeSecret(rawTingeeWebhookSecret),
-      tingeeWebhookVerifyClientId,
-      tingeeWebhookVerifySecretToken:
-        rawTingeeWebhookVerifySecret === null
+          : new PayosSecret(rawPayosChecksumKey),
+      payosPayoutChecksumKey:
+        rawPayosPayoutChecksumKey === null
           ? null
-          : new TingeeSecret(rawTingeeWebhookVerifySecret),
+          : new PayosSecret(rawPayosPayoutChecksumKey),
       allowLegacyMockWebhook,
     },
     returnUrlAllowedHosts,

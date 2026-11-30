@@ -56,6 +56,9 @@ CREATE TABLE IF NOT EXISTS "user" (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   deleted_at TIMESTAMPTZ
 );
+ALTER TABLE "user"
+  ADD COLUMN IF NOT EXISTS full_name VARCHAR(200);
+CREATE INDEX IF NOT EXISTS idx_user_full_name ON "user"(full_name);
 
 CREATE TABLE IF NOT EXISTS "session" (
   id SERIAL PRIMARY KEY,
