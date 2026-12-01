@@ -1,0 +1,50 @@
+# =============================================================================
+# DOCKER COMPOSE OVERRIDE — CHẠY LOCAL DEV TỪ MÃ NGUỒN
+# Docker Compose tự động gộp file này cùng docker-compose.yaml khi chạy ở máy local:
+#   docker compose up --build
+# File này KHÔNG được copy lên server production (deploy.yml chỉ copy docker-compose.yaml),
+# nên vừa chạy local build từ code, vừa không ảnh hưởng deploy GHCR trên main.
+# =============================================================================
+
+services:
+  user-service:
+    image: giftmatch-backend:local
+    pull_policy: build
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+  catalog-service:
+    image: giftmatch-backend:local
+    pull_policy: build
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+  matching-service:
+    image: giftmatch-backend:local
+    pull_policy: build
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+  reminder-service:
+    image: giftmatch-backend:local
+    pull_policy: build
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+  billing-service:
+    image: giftmatch-backend:local
+    pull_policy: build
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+  api-gateway:
+    image: giftmatch-backend:local
+    pull_policy: build
+    build:
+      context: .
+      dockerfile: Dockerfile
