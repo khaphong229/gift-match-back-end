@@ -54,6 +54,11 @@ export class UserEntity extends EntityRelationalHelper {
   @Column({ name: 'last_name', type: String, nullable: true })
   lastName: string | null;
 
+  @ApiProperty({ type: String, example: 'John Doe', nullable: true })
+  @Index()
+  @Column({ name: 'full_name', type: String, nullable: true })
+  fullName: string | null;
+
   @ApiProperty({ type: () => FileEntity })
   @OneToOne(() => FileEntity, { eager: true })
   @JoinColumn({ name: 'photo_id' })
@@ -100,6 +105,15 @@ export class UserEntity extends EntityRelationalHelper {
   @Exclude({ toPlainOnly: true })
   @Column({ name: 'otp_expires_at', type: 'timestamptz', nullable: true })
   otpExpiresAt?: Date | null;
+
+  @ApiProperty({ type: String, example: 'GM0000045D7E5E', nullable: true })
+  @Column({
+    name: 'referred_by_code',
+    type: String,
+    length: 32,
+    nullable: true,
+  })
+  referredByCode?: string | null;
 
   @ApiProperty()
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })

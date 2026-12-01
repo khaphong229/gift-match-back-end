@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS "user" (
   social_id VARCHAR(255),
   first_name VARCHAR(100),
   last_name VARCHAR(100),
+  full_name VARCHAR(200),
   photo_id UUID UNIQUE REFERENCES "file"(id),
   role_id INT REFERENCES "role"(id),
   status_id INT REFERENCES "status"(id),
@@ -51,10 +52,16 @@ CREATE TABLE IF NOT EXISTS "user" (
   max_recipients_quota INT NOT NULL DEFAULT 3,
   otp_code VARCHAR(10),
   otp_expires_at TIMESTAMPTZ,
+  referred_by_code VARCHAR(32),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   deleted_at TIMESTAMPTZ
 );
+ALTER TABLE "user"
+  ADD COLUMN IF NOT EXISTS full_name VARCHAR(200);
+ALTER TABLE "user"
+  ADD COLUMN IF NOT EXISTS referred_by_code VARCHAR(32);
+CREATE INDEX IF NOT EXISTS idx_user_full_name ON "user"(full_name);
 
 CREATE TABLE IF NOT EXISTS "session" (
   id SERIAL PRIMARY KEY,
@@ -151,10 +158,10 @@ CREATE TABLE IF NOT EXISTS wishlist_share (
 INSERT INTO "role" (id, name) VALUES (1, 'Admin'), (2, 'User') ON CONFLICT (id) DO NOTHING;
 INSERT INTO "status" (id, name) VALUES (1, 'Active'), (2, 'Inactive') ON CONFLICT (id) DO NOTHING;
 
-INSERT INTO "user" (id, email, password, provider, first_name, last_name, role_id, status_id, is_onboarded, subscription_tier, max_recipients_quota)
+INSERT INTO "user" (id, email, password, provider, first_name, last_name, full_name, role_id, status_id, is_onboarded, subscription_tier, max_recipients_quota)
 VALUES
-  (1, 'tu.user@giftmatch.vn', '$2b$10$vmNoQWbw6dsML9YI5cvfUe7JhPkCsNiQmxSR2N93jWPuFsD2t4VDO', 'email', 'Tú', 'Dương Văn', 2, 1, true, 'FREE', 3),
-  (2, 'admin@giftmatch.vn', '$2b$10$vmNoQWbw6dsML9YI5cvfUe7JhPkCsNiQmxSR2N93jWPuFsD2t4VDO', 'email', 'Phong', 'Admin', 1, 1, true, 'PRO', 100)
+  (1, 'tu.user@giftmatch.vn', '$2b$10$kfdMCXhOFh560yv2jzyr.uJf0ogMJdDMrjuQ3XyWB3B7ZEP7FuD9K', 'email', 'Tú', 'Dương Văn', 'Dương Văn Tú', 2, 1, true, 'FREE', 3),
+  (2, 'admin@giftmatch.vn', '$2b$10$kfdMCXhOFh560yv2jzyr.uJf0ogMJdDMrjuQ3XyWB3B7ZEP7FuD9K', 'email', 'Phong', 'Admin', 'Admin Phong', 1, 1, true, 'PRO', 100)
 ON CONFLICT (id) DO UPDATE SET password = EXCLUDED.password;
 SELECT setval(pg_get_serial_sequence('"user"', 'id'), GREATEST((SELECT MAX(id) FROM "user"), 2));
 
@@ -377,6 +384,7 @@ CREATE TABLE IF NOT EXISTS recipient_event (
   user_id INT NOT NULL,
   recipient_id INT NOT NULL,
   recipient_name_snapshot VARCHAR(100) NOT NULL,
+  recipient_relationship VARCHAR(100),
   title VARCHAR(150) NOT NULL,
   event_type VARCHAR(40) NOT NULL,
   calendar_type VARCHAR(10) NOT NULL DEFAULT 'SOLAR',
@@ -395,6 +403,8 @@ CREATE TABLE IF NOT EXISTS recipient_event (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   CONSTRAINT uq_recipient_event_duplicate UNIQUE (user_id, recipient_id, event_type, event_day, event_month)
 );
+ALTER TABLE recipient_event
+  ADD COLUMN IF NOT EXISTS recipient_relationship VARCHAR(100);
 CREATE INDEX IF NOT EXISTS idx_event_active_next_solar ON recipient_event(is_active, next_occurrence_solar);
 
 CREATE TABLE IF NOT EXISTS push_subscription (

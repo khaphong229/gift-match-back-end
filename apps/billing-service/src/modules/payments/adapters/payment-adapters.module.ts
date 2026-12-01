@@ -1,11 +1,11 @@
 import { Module } from '@nestjs/common';
-import { TingeeModule } from '../../tingee/tingee.module';
-import { TingeeDirectDebitAdapter } from './tingee-direct-debit.adapter';
-import { TingeePaymentGatewayAdapter } from './tingee-payment-gateway.adapter';
+import { PayosModule } from '../../payos/payos.module';
+import { PayosPaymentGatewayAdapter } from './payos-payment-gateway.adapter';
+import { PayosPayoutAdapter } from './payos-payout.adapter';
 
 @Module({
-  imports: [TingeeModule],
-  providers: [TingeePaymentGatewayAdapter, TingeeDirectDebitAdapter],
-  exports: [TingeePaymentGatewayAdapter, TingeeDirectDebitAdapter],
+  imports: [PayosModule],
+  providers: [PayosPaymentGatewayAdapter, PayosPayoutAdapter],
+  exports: [PayosModule, PayosPaymentGatewayAdapter, PayosPayoutAdapter],
 })
 export class PaymentAdaptersModule {}

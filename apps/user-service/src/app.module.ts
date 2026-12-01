@@ -33,11 +33,28 @@ import fileConfig from './modules/files/config/file.config';
     }),
     TypeOrmModule.forRootAsync({
       useClass: TypeOrmConfigService,
-      dataSourceFactory: (options?: DataSourceOptions) => {
+      dataSourceFactory: async (options?: DataSourceOptions) => {
         if (!options) {
           throw new Error('DataSourceOptions is required');
         }
-        return new DataSource(options).initialize();
+        const dataSource = await new DataSource(options).initialize();
+        if (options.type === 'postgres') {
+          await dataSource.query(`
+            DO $$
+            BEGIN
+              IF to_regclass('public."user"') IS NOT NULL THEN
+                ALTER TABLE "user" ADD COLUMN IF NOT EXISTS full_name VARCHAR(200);
+                ALTER TABLE "user" ADD COLUMN IF NOT EXISTS referred_by_code VARCHAR(32);
+                CREATE INDEX IF NOT EXISTS idx_user_full_name ON "user"(full_name);
+                UPDATE "user"
+                SET full_name = NULLIF(TRIM(CONCAT_WS(' ', first_name, last_name)), '')
+                WHERE full_name IS NULL
+                  AND (first_name IS NOT NULL OR last_name IS NOT NULL);
+              END IF;
+            END $$;
+          `);
+        }
+        return dataSource;
       },
     }),
     UsersModule,

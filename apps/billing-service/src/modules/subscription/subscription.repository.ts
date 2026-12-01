@@ -1,38 +1,102 @@
 import { Injectable } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
+import { redactAdminSensitiveData } from '../../common/utils/admin-redaction.util';
+import {
+  getCurrentAuditRequestId,
+  sanitizeAuditRequestId,
+} from '../../common/utils/audit-request-context.util';
 import { isEncryptedMandateSecret } from '../../common/utils/mandate-crypto.util';
+import { unwrapReturningRows } from '../../common/utils/typeorm-query.util';
 import { pgErrorCode } from '../wallet/coin-ledger.service';
-import {
-  CheckoutPaymentLinkDto,
-  DirectDebitAttemptDto,
-} from './dto/checkout-subscription.dto';
-import {
-  DirectDebitActivationSource,
-  DirectDebitChargeConfirmationState,
-  DirectDebitMandateStatus,
-} from './dto/direct-debit-mandate.dto';
-import { SubscriptionRenewalAttemptStatus } from './dto/subscription-renewal.dto';
+import { CheckoutPaymentLinkDto } from './dto/checkout-subscription.dto';
 import { CheckoutPaymentMethod } from './payment-provider.adapter';
+
+export type DirectDebitMandateStatus =
+  | 'PENDING'
+  | 'ACTIVE'
+  | 'REVOKED'
+  | 'EXPIRED'
+  | 'FAILED'
+  | 'UNLINK_UNKNOWN';
+
+export type DirectDebitActivationSource =
+  | 'TINGEE_REGISTER_WEBHOOK'
+  | 'ADMIN_SYNC'
+  | 'MIGRATED';
+
+export type DirectDebitChargeConfirmationState =
+  | 'NONE'
+  | 'PENDING_CONFIRMATION'
+  | 'CONFIRMED'
+  | 'DECLINED'
+  | 'AWAITING_ACCOUNT_CONFIRMATION'
+  | 'PROVIDER_MANAGED'
+  | 'CONFIRMED_FOR_CURRENT_CYCLE'
+  | 'NOT_APPLICABLE';
+
+export type SubscriptionRenewalAttemptStatus =
+  | 'IN_PROGRESS'
+  | 'UNCERTAIN_PENDING_RECONCILE'
+  | 'SUCCEEDED'
+  | 'FAILED_RETRYABLE'
+  | 'FAILED_TERMINAL'
+  | 'SKIPPED';
 import {
   buildPlanEntitlementSnapshot,
   DEFAULT_FREE_PLAN_CATALOG_ITEM,
   mapPlanCodeToTier,
   mapPlanFeaturesToCamelCase,
-  MaskedMandateView,
   SubscriptionEntitlementSnapshot,
   SubscriptionPlanCatalogItem,
 } from './subscription-entitlement.policy';
+import { CheckoutAppliedVoucherSnapshot } from './voucher-discount.policy';
+
+export interface OwnedVoucherCheckoutRow {
+  user_voucher_id: string;
+  user_id: number | string;
+  voucher_id: string;
+  voucher_code_id: string;
+  masked_code: string;
+  committed_title: string;
+  committed_benefit: Record<string, unknown> | null;
+  committed_conditions: Record<string, unknown> | null;
+  valid_from: Date | string;
+  valid_until: Date | string;
+  status: string;
+  created_at: Date | string;
+  code_fingerprint: string;
+  code_encrypted: string;
+  voucher_source_type: string;
+  voucher_conditions: Record<string, unknown> | null;
+}
+
+export interface VoucherCampaignLookupRow {
+  voucher_id: string;
+  voucher_status: string;
+  voucher_valid_from: Date | string;
+  voucher_valid_until: Date | string;
+  code_owner_user_id: number | string | null;
+}
 
 export interface PlanRow {
   id: number | string;
   code: string;
+  tier?: string | null;
   name: string;
   description: string | null;
   price: number | string;
   billing_cycle_days: number | string;
+  trial_days?: number | string | null;
   features: Record<string, unknown> | null;
   is_active: boolean;
+  effective_at?: Date | string | null;
+  created_by_admin_id?: number | string | null;
+  updated_by_admin_id?: number | string | null;
+  audit_trail?: unknown[] | null;
   version?: number | string;
+  deleted_at?: Date | string | null;
+  created_at?: Date | string | null;
+  updated_at?: Date | string | null;
 }
 
 export interface UserSubscriptionJoinedRow {
@@ -47,6 +111,8 @@ export interface UserSubscriptionJoinedRow {
   preferred_provider: string | null;
   renewal_metadata: Record<string, unknown> | null;
   cancelled_at: Date | string | null;
+  renewal_reminder_sent_at?: Date | string | null;
+  renewal_reminder_for_expires_at?: Date | string | null;
   created_at: Date | string;
   updated_at: Date | string;
   plan_code: string;
@@ -63,6 +129,7 @@ export interface PaymentTransactionJoinedRow {
   subscription_id: number | string | null;
   plan_id: number | string;
   order_code: string;
+  payos_order_code?: number | string | null;
   transaction_type: string;
   amount: number | string;
   amount_paid: number | string;
@@ -257,12 +324,18 @@ export interface SupportedBankRow {
   verified_at: Date | string | null;
   source: string;
   enabled: boolean;
+  supports_withdrawal?: boolean;
+  supports_auto_renew?: boolean;
   display_order: number | string;
+  note?: string | null;
+  existing_mandate_policy?: string | null;
   version: number | string;
   audit_metadata: Record<string, unknown> | null;
+  audit_trail?: unknown[] | null;
   verified_by: string | null;
   created_by: string | null;
   updated_by: string | null;
+  deleted_at?: Date | string | null;
   created_at: Date | string;
   updated_at: Date | string;
 }
@@ -351,7 +424,7 @@ export function mapPlanRowToCatalogItem(
   row: PlanRow,
 ): SubscriptionPlanCatalogItem {
   const code = row.code.trim().toUpperCase();
-  const tier = mapPlanCodeToTier(code);
+  const tier = mapPlanCodeToTier(code, row.tier ?? null);
   const price = Number(row.price);
   const billingCycleDays = Number(row.billing_cycle_days);
   return {
@@ -416,7 +489,7 @@ function extractMandateRecordFromRow(
   const provider =
     readObjString(rawMandate, ['provider']) ??
     row.preferred_provider?.trim() ??
-    'SEPAY';
+    'TINGEE';
   const status =
     readObjString(rawMandate, ['status', 'mandateStatus', 'mandate_status']) ??
     'ACTIVE';
@@ -743,6 +816,79 @@ export class SubscriptionRepository {
   }
 
   /**
+   * Đọc toàn bộ giao dịch thanh toán của người dùng để phục vụ phân trang, lọc và sắp xếp lịch sử (`GET /api/v1/payments/history`).
+   */
+  async findAllUserPaymentTransactions(
+    manager: EntityManager,
+    userId: number,
+  ): Promise<PaymentTransactionJoinedRow[]> {
+    try {
+      return await manager.query(
+        `SELECT pt.id,
+                pt.user_id,
+                pt.subscription_id,
+                pt.plan_id,
+                pt.order_code,
+                pt.transaction_type,
+                pt.amount,
+                pt.amount_paid,
+                pt.provider,
+                pt.provider_tx_id,
+                pt.payment_data,
+                pt.plan_snapshot,
+                pt.idempotency_key,
+                pt.request_fingerprint,
+                pt.version,
+                pt.expires_at,
+                pt.status,
+                pt.paid_at,
+                pt.created_at,
+                sp.code AS plan_code,
+                sp.name AS plan_name,
+                sp.price AS plan_price,
+                sp.billing_cycle_days AS plan_billing_cycle_days,
+                sp.features AS plan_features
+           FROM payment_transaction pt
+           JOIN subscription_plan sp ON sp.id = pt.plan_id
+          WHERE pt.user_id = $1
+            AND pt.deleted_at IS NULL
+          ORDER BY pt.created_at DESC, pt.id DESC`,
+        [userId],
+      );
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      return manager.query(
+        `SELECT pt.id,
+                pt.user_id,
+                pt.subscription_id,
+                pt.plan_id,
+                pt.order_code,
+                pt.transaction_type,
+                pt.amount,
+                pt.amount_paid,
+                pt.provider,
+                pt.provider_tx_id,
+                pt.payment_data,
+                pt.status,
+                pt.paid_at,
+                pt.created_at,
+                sp.code AS plan_code,
+                sp.name AS plan_name,
+                sp.price AS plan_price,
+                sp.billing_cycle_days AS plan_billing_cycle_days,
+                sp.features AS plan_features
+           FROM payment_transaction pt
+           JOIN subscription_plan sp ON sp.id = pt.plan_id
+          WHERE pt.user_id = $1
+          ORDER BY pt.created_at DESC, pt.id DESC`,
+        [userId],
+      );
+    }
+  }
+
+  /**
    * Tìm giao dịch checkout theo `(user_id, idempotency_key)` để chống tạo đơn trùng lặp.
    */
   async findPaymentByIdempotencyKey(
@@ -811,20 +957,34 @@ export class SubscriptionRepository {
       userId: number;
       plan: SubscriptionPlanCatalogItem;
       planVersion?: number;
+      amount?: number;
+      originalAmount?: number;
+      discountAmount?: number;
+      subtotalAmount?: number;
+      vatRate?: number;
+      vatAmount?: number;
+      appliedVoucher?: CheckoutAppliedVoucherSnapshot | null;
       orderCode: string;
+      payosOrderCode?: number | null;
+      transactionType?: 'INITIAL' | 'RENEWAL';
       provider: string;
       paymentMethod?: CheckoutPaymentMethod;
       qrCodeUrl: string;
+      qrCode?: string | null;
+      qrCodeImage?: string | null;
+      qrAccount?: string | null;
+      accountName?: string | null;
+      bankName?: string | null;
+      bankBin?: string | null;
+      referenceLabelCode?: string | null;
+      transferContent?: string | null;
       checkoutUrl?: string | null;
       returnUrl?: string | null;
       cancelUrl?: string | null;
-      autoRenewConsent?: boolean;
       idempotencyKey?: string | null;
       requestFingerprint?: string | null;
       expiresAt?: Date | null;
       paymentLink?: CheckoutPaymentLinkDto | null;
-      directDebitAttempt?: DirectDebitAttemptDto | null;
-      mandate?: MaskedMandateView | null;
       createdAt: Date;
     },
   ): Promise<{ id: string; snapshot: SubscriptionEntitlementSnapshot }> {
@@ -832,41 +992,91 @@ export class SubscriptionRepository {
       1,
       Math.trunc(params.planVersion ?? params.plan.version ?? 1),
     );
+    const payableAmount =
+      typeof params.amount === 'number' && Number.isFinite(params.amount)
+        ? Math.max(0, Math.round(params.amount))
+        : params.plan.price;
+    const originalAmount =
+      typeof params.originalAmount === 'number' &&
+      Number.isFinite(params.originalAmount)
+        ? Math.max(0, Math.round(params.originalAmount))
+        : params.plan.price;
+    const discountAmount =
+      typeof params.discountAmount === 'number' &&
+      Number.isFinite(params.discountAmount)
+        ? Math.max(0, Math.round(params.discountAmount))
+        : Math.max(0, originalAmount - payableAmount);
+    const subtotalAmount =
+      typeof params.subtotalAmount === 'number' &&
+      Number.isFinite(params.subtotalAmount)
+        ? Math.max(0, Math.round(params.subtotalAmount))
+        : Math.max(0, originalAmount - discountAmount);
+    const vatRate =
+      typeof params.vatRate === 'number' &&
+      Number.isFinite(params.vatRate) &&
+      params.vatRate >= 0 &&
+      params.vatRate <= 1
+        ? params.vatRate
+        : 0;
+    const vatAmount =
+      typeof params.vatAmount === 'number' && Number.isFinite(params.vatAmount)
+        ? Math.max(0, Math.round(params.vatAmount))
+        : 0;
     const snapshot = buildPlanEntitlementSnapshot(
       params.plan,
       params.createdAt,
       version,
     );
+    snapshot.amount = payableAmount;
     const paymentMethod: CheckoutPaymentMethod =
       params.paymentMethod ?? 'BANK_TRANSFER';
-    const autoRenewConsent = Boolean(params.autoRenewConsent);
+    const transactionType = params.transactionType ?? 'INITIAL';
+    const payosOrderCode =
+      typeof params.payosOrderCode === 'number' &&
+      Number.isSafeInteger(params.payosOrderCode) &&
+      params.payosOrderCode > 0
+        ? params.payosOrderCode
+        : null;
     const paymentData: Record<string, unknown> = {
+      payosOrderCode,
       qrCodeUrl: params.qrCodeUrl,
+      qrCode: params.qrCode ?? null,
+      qrCodeImage: params.qrCodeImage ?? null,
+      qrAccount: params.qrAccount ?? null,
+      accountName: params.accountName ?? null,
+      bankName: params.bankName ?? null,
+      bankBin: params.bankBin ?? null,
+      referenceLabelCode: params.referenceLabelCode ?? null,
+      transferContent: params.transferContent ?? null,
       checkoutUrl: params.checkoutUrl ?? params.qrCodeUrl,
       paymentMethod,
-      autoRenewConsent,
+      autoRenewConsent: false,
       returnUrl: params.returnUrl ?? null,
       cancelUrl: params.cancelUrl ?? null,
       idempotencyKey: params.idempotencyKey ?? null,
       requestFingerprint: params.requestFingerprint ?? null,
       expiresAt: params.expiresAt ? params.expiresAt.toISOString() : null,
       paymentLink: params.paymentLink ?? null,
-      directDebitAttempt: params.directDebitAttempt ?? null,
-      mandate: params.mandate ?? null,
+      originalAmount,
+      discountAmount,
+      subtotalAmount,
+      vatRate,
+      vatAmount,
+      appliedVoucher: params.appliedVoucher ?? null,
       planSnapshot: snapshot,
     };
 
     try {
       const inserted: Array<{ id: string }> = await manager.query(
         `INSERT INTO payment_transaction
-           (user_id, plan_id, order_code, transaction_type, amount, amount_paid, provider, payment_data, plan_snapshot, idempotency_key, request_fingerprint, expires_at, version, status, created_at, updated_at)
-         VALUES ($1, $2, $3, 'INITIAL', $4, 0, $5, $6::jsonb, $7::jsonb, $8, $9, $10, $11, 'PENDING', $12, $12)
+           (user_id, plan_id, order_code, payos_order_code, transaction_type, amount, amount_paid, provider, payment_data, plan_snapshot, idempotency_key, request_fingerprint, expires_at, version, status, created_at, updated_at)
+         VALUES ($1, $2, $3, $13, $14, $4, 0, $5, $6::jsonb, $7::jsonb, $8, $9, $10, $11, 'PENDING', $12, $12)
          RETURNING id`,
         [
           params.userId,
           params.plan.id,
           params.orderCode,
-          params.plan.price,
+          payableAmount,
           params.provider,
           JSON.stringify(paymentData),
           JSON.stringify(snapshot),
@@ -875,6 +1085,8 @@ export class SubscriptionRepository {
           params.expiresAt ?? null,
           version,
           params.createdAt,
+          payosOrderCode,
+          transactionType,
         ],
       );
       return {
@@ -885,25 +1097,57 @@ export class SubscriptionRepository {
       if (pgErrorCode(error) !== '42703') {
         throw error;
       }
-      const inserted: Array<{ id: string }> = await manager.query(
-        `INSERT INTO payment_transaction
-           (user_id, plan_id, order_code, transaction_type, amount, amount_paid, provider, payment_data, status, created_at, updated_at)
-         VALUES ($1, $2, $3, 'INITIAL', $4, 0, $5, $6::jsonb, 'PENDING', $7, $7)
-         RETURNING id`,
-        [
-          params.userId,
-          params.plan.id,
-          params.orderCode,
-          params.plan.price,
-          params.provider,
-          JSON.stringify(paymentData),
-          params.createdAt,
-        ],
-      );
-      return {
-        id: inserted[0]?.id ?? params.orderCode,
-        snapshot,
-      };
+      try {
+        const inserted: Array<{ id: string }> = await manager.query(
+          `INSERT INTO payment_transaction
+             (user_id, plan_id, order_code, transaction_type, amount, amount_paid, provider, payment_data, plan_snapshot, idempotency_key, request_fingerprint, expires_at, version, status, created_at, updated_at)
+           VALUES ($1, $2, $3, $13, $4, 0, $5, $6::jsonb, $7::jsonb, $8, $9, $10, $11, 'PENDING', $12, $12)
+           RETURNING id`,
+          [
+            params.userId,
+            params.plan.id,
+            params.orderCode,
+            payableAmount,
+            params.provider,
+            JSON.stringify(paymentData),
+            JSON.stringify(snapshot),
+            params.idempotencyKey ?? null,
+            params.requestFingerprint ?? null,
+            params.expiresAt ?? null,
+            version,
+            params.createdAt,
+            transactionType,
+          ],
+        );
+        return {
+          id: inserted[0]?.id ?? params.orderCode,
+          snapshot,
+        };
+      } catch (innerError: unknown) {
+        if (pgErrorCode(innerError) !== '42703') {
+          throw innerError;
+        }
+        const inserted: Array<{ id: string }> = await manager.query(
+          `INSERT INTO payment_transaction
+             (user_id, plan_id, order_code, transaction_type, amount, amount_paid, provider, payment_data, status, created_at, updated_at)
+           VALUES ($1, $2, $3, $8, $4, 0, $5, $6::jsonb, 'PENDING', $7, $7)
+           RETURNING id`,
+          [
+            params.userId,
+            params.plan.id,
+            params.orderCode,
+            payableAmount,
+            params.provider,
+            JSON.stringify(paymentData),
+            params.createdAt,
+            transactionType,
+          ],
+        );
+        return {
+          id: inserted[0]?.id ?? params.orderCode,
+          snapshot,
+        };
+      }
     }
   }
 
@@ -1097,44 +1341,105 @@ export class SubscriptionRepository {
       paymentId: string;
       userId: number;
       planId: number;
+      existingSubscriptionId?: number | null;
       provider: string;
       providerTxId: string | null;
       amountPaid: number;
       paymentStatus: 'PAID' | 'PAID_PENDING_SYNC';
       syncStatus: 'SYNCED' | 'PENDING_SYNC';
-      autoRenew?: boolean;
+      billingAnchorDay?: number | null;
       startedAt: Date;
       expiresAt: Date;
       rawWebhookPayload: Record<string, unknown>;
       entitlementSnapshot: SubscriptionEntitlementSnapshot;
     },
   ): Promise<number> {
-    const autoRenew = params.autoRenew ?? true;
-    const nextBillingAt = autoRenew ? params.expiresAt : null;
-    const renewalMetadata = {
+    const renewalMetadata: Record<string, unknown> = {
       syncStatus: params.syncStatus,
       entitlementSnapshot: params.entitlementSnapshot,
       lastPaymentId: params.paymentId,
       lastProviderTxId: params.providerTxId,
+      renewalMode: 'MANUAL_QR_EMAIL_REMINDER',
+      ...(typeof params.billingAnchorDay === 'number'
+        ? { billingAnchorDay: params.billingAnchorDay }
+        : {}),
     };
 
-    const insertedSubs: Array<{ id: number | string }> = await manager.query(
-      `INSERT INTO user_subscription
-         (user_id, plan_id, status, started_at, expires_at, auto_renew, next_billing_at, preferred_provider, renewal_metadata, created_at, updated_at)
-       VALUES ($1, $2, 'ACTIVE', $3, $4, $7, $8, $5, $6::jsonb, $3, $3)
-       RETURNING id`,
-      [
-        params.userId,
-        params.planId,
-        params.startedAt,
-        params.expiresAt,
-        params.provider,
-        JSON.stringify(renewalMetadata),
-        autoRenew,
-        nextBillingAt,
-      ],
-    );
-    const subscriptionId = Number(insertedSubs[0]?.id ?? 0);
+    let subscriptionId = 0;
+    if (
+      typeof params.existingSubscriptionId === 'number' &&
+      params.existingSubscriptionId > 0
+    ) {
+      try {
+        await manager.query(
+          `UPDATE user_subscription
+              SET plan_id = $2,
+                  status = 'ACTIVE',
+                  expires_at = $3,
+                  auto_renew = false,
+                  next_billing_at = NULL,
+                  preferred_provider = $4,
+                  cancelled_at = NULL,
+                  renewal_reminder_sent_at = NULL,
+                  renewal_reminder_for_expires_at = NULL,
+                  renewal_metadata = COALESCE(renewal_metadata, '{}'::jsonb) || $5::jsonb,
+                  updated_at = $6
+            WHERE id = $1 AND user_id = $7`,
+          [
+            params.existingSubscriptionId,
+            params.planId,
+            params.expiresAt,
+            params.provider,
+            JSON.stringify(renewalMetadata),
+            params.startedAt,
+            params.userId,
+          ],
+        );
+      } catch (error: unknown) {
+        if (pgErrorCode(error) !== '42703') {
+          throw error;
+        }
+        await manager.query(
+          `UPDATE user_subscription
+              SET plan_id = $2,
+                  status = 'ACTIVE',
+                  expires_at = $3,
+                  auto_renew = false,
+                  next_billing_at = NULL,
+                  preferred_provider = $4,
+                  cancelled_at = NULL,
+                  renewal_metadata = COALESCE(renewal_metadata, '{}'::jsonb) || $5::jsonb,
+                  updated_at = $6
+            WHERE id = $1 AND user_id = $7`,
+          [
+            params.existingSubscriptionId,
+            params.planId,
+            params.expiresAt,
+            params.provider,
+            JSON.stringify(renewalMetadata),
+            params.startedAt,
+            params.userId,
+          ],
+        );
+      }
+      subscriptionId = params.existingSubscriptionId;
+    } else {
+      const insertedSubs: Array<{ id: number | string }> = await manager.query(
+        `INSERT INTO user_subscription
+           (user_id, plan_id, status, started_at, expires_at, auto_renew, next_billing_at, preferred_provider, renewal_metadata, created_at, updated_at)
+         VALUES ($1, $2, 'ACTIVE', $3, $4, false, NULL, $5, $6::jsonb, $3, $3)
+         RETURNING id`,
+        [
+          params.userId,
+          params.planId,
+          params.startedAt,
+          params.expiresAt,
+          params.provider,
+          JSON.stringify(renewalMetadata),
+        ],
+      );
+      subscriptionId = Number(insertedSubs[0]?.id ?? 0);
+    }
 
     await manager.query(
       `UPDATE payment_transaction
@@ -1614,7 +1919,22 @@ export class SubscriptionRepository {
    */
   async findAllSupportedBanks(
     manager: EntityManager,
+    options?: { includeDeleted?: boolean },
   ): Promise<SupportedBankRow[]> {
+    const includeDeleted = Boolean(options?.includeDeleted);
+    const filterRows = (rows: SupportedBankRow[]): SupportedBankRow[] =>
+      rows
+        .filter(
+          (r) =>
+            includeDeleted ||
+            r.deleted_at === null ||
+            r.deleted_at === undefined,
+        )
+        .map((r) => ({
+          ...r,
+          bank_bin: String(r.bank_bin),
+        }));
+
     try {
       const rows: SupportedBankRow[] = await manager.query(
         `SELECT id,
@@ -1628,29 +1948,94 @@ export class SubscriptionRepository {
                 verified_at,
                 source,
                 enabled,
+                supports_withdrawal,
+                supports_auto_renew,
                 display_order,
+                note,
+                existing_mandate_policy,
                 version,
                 audit_metadata,
+                audit_trail,
                 verified_by,
                 created_by,
                 updated_by,
+                deleted_at,
                 created_at,
                 updated_at
            FROM supported_bank
           ORDER BY display_order ASC, bank_bin ASC`,
       );
-      return rows.map((r) => ({
-        ...r,
-        bank_bin: String(r.bank_bin),
-      }));
+      return filterRows(rows);
     } catch (error: unknown) {
-      if (pgErrorCode(error) !== '42P01') {
+      const code = pgErrorCode(error);
+      if (code === '42703') {
+        try {
+          const midRows: SupportedBankRow[] = await manager.query(
+            `SELECT id,
+                    bank_bin,
+                    bank_code,
+                    bank_name,
+                    short_name,
+                    logo_url,
+                    provider,
+                    provider_supported,
+                    verified_at,
+                    source,
+                    enabled,
+                    display_order,
+                    note,
+                    existing_mandate_policy,
+                    version,
+                    audit_metadata,
+                    audit_trail,
+                    verified_by,
+                    created_by,
+                    updated_by,
+                    created_at,
+                    updated_at
+               FROM supported_bank
+              ORDER BY display_order ASC, bank_bin ASC`,
+          );
+          return filterRows(midRows);
+        } catch (innerError: unknown) {
+          if (pgErrorCode(innerError) !== '42703') {
+            throw innerError;
+          }
+          const legacyRows: SupportedBankRow[] = await manager.query(
+            `SELECT id,
+                    bank_bin,
+                    bank_code,
+                    bank_name,
+                    short_name,
+                    logo_url,
+                    provider,
+                    provider_supported,
+                    verified_at,
+                    source,
+                    enabled,
+                    display_order,
+                    version,
+                    audit_metadata,
+                    verified_by,
+                    created_by,
+                    updated_by,
+                    created_at,
+                    updated_at
+               FROM supported_bank
+              ORDER BY display_order ASC, bank_bin ASC`,
+          );
+          return filterRows(legacyRows);
+        }
+      }
+      if (code !== '42P01') {
         throw error;
       }
-      return [...this.fallbackSupportedBanks.values()].sort(
-        (a, b) =>
-          Number(a.display_order) - Number(b.display_order) ||
-          a.bank_bin.localeCompare(b.bank_bin),
+      return filterRows(
+        [...this.fallbackSupportedBanks.values()].sort(
+          (a, b) =>
+            Number(a.display_order) - Number(b.display_order) ||
+            a.bank_bin.localeCompare(b.bank_bin),
+        ),
       );
     }
   }
@@ -1661,7 +2046,25 @@ export class SubscriptionRepository {
   async findSupportedBankByBin(
     manager: EntityManager,
     bankBin: string,
+    options?: { includeDeleted?: boolean },
   ): Promise<SupportedBankRow | null> {
+    const includeDeleted = Boolean(options?.includeDeleted);
+    const normalizeFound = (
+      found: SupportedBankRow | undefined,
+    ): SupportedBankRow | null => {
+      if (!found) {
+        return null;
+      }
+      if (
+        !includeDeleted &&
+        found.deleted_at !== null &&
+        found.deleted_at !== undefined
+      ) {
+        return null;
+      }
+      return { ...found, bank_bin: String(found.bank_bin) };
+    };
+
     try {
       const rows: SupportedBankRow[] = await manager.query(
         `SELECT id,
@@ -1675,12 +2078,18 @@ export class SubscriptionRepository {
                 verified_at,
                 source,
                 enabled,
+                supports_withdrawal,
+                supports_auto_renew,
                 display_order,
+                note,
+                existing_mandate_policy,
                 version,
                 audit_metadata,
+                audit_trail,
                 verified_by,
                 created_by,
                 updated_by,
+                deleted_at,
                 created_at,
                 updated_at
            FROM supported_bank
@@ -1688,14 +2097,563 @@ export class SubscriptionRepository {
           LIMIT 1`,
         [bankBin],
       );
-      const found = rows[0];
-      return found ? { ...found, bank_bin: String(found.bank_bin) } : null;
+      return normalizeFound(rows[0]);
     } catch (error: unknown) {
-      if (pgErrorCode(error) !== '42P01') {
+      const code = pgErrorCode(error);
+      if (code === '42703') {
+        try {
+          const midRows: SupportedBankRow[] = await manager.query(
+            `SELECT id,
+                    bank_bin,
+                    bank_code,
+                    bank_name,
+                    short_name,
+                    logo_url,
+                    provider,
+                    provider_supported,
+                    verified_at,
+                    source,
+                    enabled,
+                    display_order,
+                    note,
+                    existing_mandate_policy,
+                    version,
+                    audit_metadata,
+                    audit_trail,
+                    verified_by,
+                    created_by,
+                    updated_by,
+                    created_at,
+                    updated_at
+               FROM supported_bank
+              WHERE bank_bin = $1
+              LIMIT 1`,
+            [bankBin],
+          );
+          return normalizeFound(midRows[0]);
+        } catch (innerError: unknown) {
+          if (pgErrorCode(innerError) !== '42703') {
+            throw innerError;
+          }
+          const legacyRows: SupportedBankRow[] = await manager.query(
+            `SELECT id,
+                    bank_bin,
+                    bank_code,
+                    bank_name,
+                    short_name,
+                    logo_url,
+                    provider,
+                    provider_supported,
+                    verified_at,
+                    source,
+                    enabled,
+                    display_order,
+                    version,
+                    audit_metadata,
+                    verified_by,
+                    created_by,
+                    updated_by,
+                    created_at,
+                    updated_at
+               FROM supported_bank
+              WHERE bank_bin = $1
+              LIMIT 1`,
+            [bankBin],
+          );
+          return normalizeFound(legacyRows[0]);
+        }
+      }
+      if (code !== '42P01') {
         throw error;
       }
-      return this.fallbackSupportedBanks.get(bankBin) ?? null;
+      return normalizeFound(this.fallbackSupportedBanks.get(bankBin));
     }
+  }
+
+  /**
+   * Tìm bản ghi `supported_bank` theo `id` số nguyên (dành cho Admin CRUD).
+   */
+  async findSupportedBankById(
+    manager: EntityManager,
+    id: number,
+    options?: { includeDeleted?: boolean },
+  ): Promise<SupportedBankRow | null> {
+    const includeDeleted = Boolean(options?.includeDeleted);
+    const normalizeFound = (
+      found: SupportedBankRow | undefined,
+    ): SupportedBankRow | null => {
+      if (!found) {
+        return null;
+      }
+      if (
+        !includeDeleted &&
+        found.deleted_at !== null &&
+        found.deleted_at !== undefined
+      ) {
+        return null;
+      }
+      return { ...found, bank_bin: String(found.bank_bin) };
+    };
+
+    try {
+      const rows: SupportedBankRow[] = await manager.query(
+        `SELECT id,
+                bank_bin,
+                bank_code,
+                bank_name,
+                short_name,
+                logo_url,
+                provider,
+                provider_supported,
+                verified_at,
+                source,
+                enabled,
+                supports_withdrawal,
+                supports_auto_renew,
+                display_order,
+                note,
+                existing_mandate_policy,
+                version,
+                audit_metadata,
+                audit_trail,
+                verified_by,
+                created_by,
+                updated_by,
+                deleted_at,
+                created_at,
+                updated_at
+           FROM supported_bank
+          WHERE id = $1
+          LIMIT 1`,
+        [id],
+      );
+      return normalizeFound(rows[0]);
+    } catch (error: unknown) {
+      const code = pgErrorCode(error);
+      if (code === '42703') {
+        const midRows: SupportedBankRow[] = await manager.query(
+          `SELECT id,
+                  bank_bin,
+                  bank_code,
+                  bank_name,
+                  short_name,
+                  logo_url,
+                  provider,
+                  provider_supported,
+                  verified_at,
+                  source,
+                  enabled,
+                  display_order,
+                  note,
+                  existing_mandate_policy,
+                  version,
+                  audit_metadata,
+                  audit_trail,
+                  verified_by,
+                  created_by,
+                  updated_by,
+                  created_at,
+                  updated_at
+             FROM supported_bank
+            WHERE id = $1
+            LIMIT 1`,
+          [id],
+        );
+        return normalizeFound(midRows[0]);
+      }
+      if (code !== '42P01') {
+        throw error;
+      }
+      const found = [...this.fallbackSupportedBanks.values()].find(
+        (b) => Number(b.id) === id,
+      );
+      return normalizeFound(found);
+    }
+  }
+
+  /**
+   * Tạo mới bản ghi `supported_bank` bởi Admin (`POST /admin/direct-debit/banks`, `/sync` hoặc `/admin/banks`).
+   */
+  async insertAdminSupportedBank(
+    manager: EntityManager,
+    params: {
+      bankBin: string;
+      bankCode: string;
+      bankName: string;
+      shortName: string | null;
+      logoUrl: string | null;
+      provider: string;
+      providerSupported: boolean;
+      verifiedAt: Date | null;
+      source: string;
+      enabled: boolean;
+      supportsWithdrawal?: boolean;
+      supportsAutoRenew?: boolean;
+      displayOrder: number;
+      note: string | null;
+      existingMandatePolicy: string;
+      auditMetadata: Record<string, unknown>;
+      auditTrail: unknown[];
+      verifiedBy: string | null;
+      createdBy: string;
+      updatedBy: string;
+      now: Date;
+    },
+  ): Promise<SupportedBankRow> {
+    const supportsWithdrawal = params.supportsWithdrawal ?? true;
+    const supportsAutoRenew =
+      params.supportsAutoRenew ??
+      Boolean(params.providerSupported && params.verifiedAt);
+
+    try {
+      const rows: SupportedBankRow[] = await manager.query(
+        `INSERT INTO supported_bank
+           (bank_bin, bank_code, bank_name, short_name, logo_url, provider, provider_supported,
+            verified_at, source, enabled, supports_withdrawal, supports_auto_renew,
+            display_order, note, existing_mandate_policy,
+            version, audit_metadata, audit_trail, verified_by, created_by, updated_by, deleted_at, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7,
+                 $8, $9, $10, $11, $12,
+                 $13, $14, $15,
+                 1, $16::jsonb, $17::jsonb, $18, $19, $20, NULL, $21, $21)
+         RETURNING id, bank_bin, bank_code, bank_name, short_name, logo_url, provider,
+                   provider_supported, verified_at, source, enabled, supports_withdrawal, supports_auto_renew,
+                   display_order, note, existing_mandate_policy, version, audit_metadata, audit_trail,
+                   verified_by, created_by, updated_by, deleted_at, created_at, updated_at`,
+        [
+          params.bankBin,
+          params.bankCode,
+          params.bankName,
+          params.shortName,
+          params.logoUrl,
+          params.provider,
+          params.providerSupported,
+          params.verifiedAt,
+          params.source,
+          params.enabled,
+          supportsWithdrawal,
+          supportsAutoRenew,
+          params.displayOrder,
+          params.note,
+          params.existingMandatePolicy,
+          JSON.stringify(params.auditMetadata),
+          JSON.stringify(params.auditTrail),
+          params.verifiedBy,
+          params.createdBy,
+          params.updatedBy,
+          params.now,
+        ],
+      );
+      return {
+        ...rows[0],
+        bank_bin: String(rows[0].bank_bin),
+      };
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      const rows: SupportedBankRow[] = await manager.query(
+        `INSERT INTO supported_bank
+           (bank_bin, bank_code, bank_name, short_name, logo_url, provider, provider_supported,
+            verified_at, source, enabled, display_order, note, existing_mandate_policy,
+            version, audit_metadata, audit_trail, verified_by, created_by, updated_by, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7,
+                 $8, $9, $10, $11, $12, $13,
+                 1, $14::jsonb, $15::jsonb, $16, $17, $18, $19, $19)
+         RETURNING id, bank_bin, bank_code, bank_name, short_name, logo_url, provider,
+                   provider_supported, verified_at, source, enabled, display_order, note,
+                   existing_mandate_policy, version, audit_metadata, audit_trail,
+                   verified_by, created_by, updated_by, created_at, updated_at`,
+        [
+          params.bankBin,
+          params.bankCode,
+          params.bankName,
+          params.shortName,
+          params.logoUrl,
+          params.provider,
+          params.providerSupported,
+          params.verifiedAt,
+          params.source,
+          params.enabled,
+          params.displayOrder,
+          params.note,
+          params.existingMandatePolicy,
+          JSON.stringify(params.auditMetadata),
+          JSON.stringify(params.auditTrail),
+          params.verifiedBy,
+          params.createdBy,
+          params.updatedBy,
+          params.now,
+        ],
+      );
+      return {
+        ...rows[0],
+        bank_bin: String(rows[0].bank_bin),
+        supports_withdrawal: supportsWithdrawal,
+        supports_auto_renew: supportsAutoRenew,
+        deleted_at: null,
+      };
+    }
+  }
+
+  /**
+   * Cập nhật bản ghi `supported_bank` với khoá lạc quan `WHERE id = $1 AND version = $2`.
+   * Trả `null` nếu không khớp `expectedVersion` (stale version / concurrent update).
+   */
+  async updateAdminSupportedBankWithVersion(
+    manager: EntityManager,
+    params: {
+      id: number;
+      expectedVersion: number;
+      bankCode: string;
+      bankName: string;
+      shortName: string | null;
+      logoUrl: string | null;
+      provider: string;
+      providerSupported: boolean;
+      verifiedAt: Date | null;
+      source: string;
+      enabled: boolean;
+      supportsWithdrawal?: boolean;
+      supportsAutoRenew?: boolean;
+      deletedAt?: Date | null;
+      displayOrder: number;
+      note: string | null;
+      existingMandatePolicy: string;
+      auditMetadata: Record<string, unknown>;
+      auditTrail: unknown[];
+      verifiedBy: string | null;
+      updatedBy: string;
+      now: Date;
+    },
+  ): Promise<SupportedBankRow | null> {
+    const supportsWithdrawal = params.supportsWithdrawal ?? true;
+    const supportsAutoRenew =
+      params.supportsAutoRenew ??
+      Boolean(params.providerSupported && params.verifiedAt);
+    const deletedAt = params.deletedAt === undefined ? null : params.deletedAt;
+
+    try {
+      const rows = unwrapReturningRows<SupportedBankRow>(
+        await manager.query(
+          `UPDATE supported_bank
+            SET bank_code = $3,
+                bank_name = $4,
+                short_name = $5,
+                logo_url = $6,
+                provider = $7,
+                provider_supported = $8,
+                verified_at = $9,
+                source = $10,
+                enabled = $11,
+                supports_withdrawal = $12,
+                supports_auto_renew = $13,
+                display_order = $14,
+                note = $15,
+                existing_mandate_policy = $16,
+                audit_metadata = $17::jsonb,
+                audit_trail = $18::jsonb,
+                verified_by = $19,
+                updated_by = $20,
+                deleted_at = $21,
+                version = version + 1,
+                updated_at = $22
+          WHERE id = $1
+            AND version = $2
+          RETURNING id, bank_bin, bank_code, bank_name, short_name, logo_url, provider,
+                    provider_supported, verified_at, source, enabled, supports_withdrawal, supports_auto_renew,
+                    display_order, note, existing_mandate_policy, version, audit_metadata, audit_trail,
+                    verified_by, created_by, updated_by, deleted_at, created_at, updated_at`,
+          [
+            params.id,
+            params.expectedVersion,
+            params.bankCode,
+            params.bankName,
+            params.shortName,
+            params.logoUrl,
+            params.provider,
+            params.providerSupported,
+            params.verifiedAt,
+            params.source,
+            params.enabled,
+            supportsWithdrawal,
+            supportsAutoRenew,
+            params.displayOrder,
+            params.note,
+            params.existingMandatePolicy,
+            JSON.stringify(params.auditMetadata),
+            JSON.stringify(params.auditTrail),
+            params.verifiedBy,
+            params.updatedBy,
+            deletedAt,
+            params.now,
+          ],
+        ),
+      );
+      const updated = rows[0];
+      return updated
+        ? { ...updated, bank_bin: String(updated.bank_bin) }
+        : null;
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      const rows = unwrapReturningRows<SupportedBankRow>(
+        await manager.query(
+          `UPDATE supported_bank
+            SET bank_code = $3,
+                bank_name = $4,
+                short_name = $5,
+                logo_url = $6,
+                provider = $7,
+                provider_supported = $8,
+                verified_at = $9,
+                source = $10,
+                enabled = $11,
+                display_order = $12,
+                note = $13,
+                existing_mandate_policy = $14,
+                audit_metadata = $15::jsonb,
+                audit_trail = $16::jsonb,
+                verified_by = $17,
+                updated_by = $18,
+                version = version + 1,
+                updated_at = $19
+          WHERE id = $1
+            AND version = $2
+          RETURNING id, bank_bin, bank_code, bank_name, short_name, logo_url, provider,
+                    provider_supported, verified_at, source, enabled, display_order, note,
+                    existing_mandate_policy, version, audit_metadata, audit_trail,
+                    verified_by, created_by, updated_by, created_at, updated_at`,
+          [
+            params.id,
+            params.expectedVersion,
+            params.bankCode,
+            params.bankName,
+            params.shortName,
+            params.logoUrl,
+            params.provider,
+            params.providerSupported,
+            params.verifiedAt,
+            params.source,
+            params.enabled,
+            params.displayOrder,
+            params.note,
+            params.existingMandatePolicy,
+            JSON.stringify(params.auditMetadata),
+            JSON.stringify(params.auditTrail),
+            params.verifiedBy,
+            params.updatedBy,
+            params.now,
+          ],
+        ),
+      );
+      const updated = rows[0];
+      return updated
+        ? {
+            ...updated,
+            bank_bin: String(updated.bank_bin),
+            supports_withdrawal: supportsWithdrawal,
+            supports_auto_renew: supportsAutoRenew,
+            deleted_at: deletedAt,
+          }
+        : null;
+    }
+  }
+
+  /**
+   * Đếm số bản ghi liên kết với ngân hàng (`direct_debit_mandate`, `user_bank_account`, `coin_withdrawal_request`)
+   * trước khi quyết định hard-delete hay soft-delete (`deleted_at = now(), enabled = false`).
+   */
+  async countSupportedBankReferences(
+    manager: EntityManager,
+    bankBin: string,
+    bankCode: string,
+  ): Promise<{
+    linkedMandateCount: number;
+    linkedUserBankAccountCount: number;
+    linkedWithdrawalCount: number;
+  }> {
+    const normalizedCode = bankCode.trim().toUpperCase();
+    const inActiveTransaction = Boolean(
+      manager.queryRunner?.isTransactionActive,
+    );
+
+    const runSavepointSafeCount = async (
+      savepointName: string,
+      sql: string,
+      params: unknown[],
+      onMissingRelation?: () => number,
+    ): Promise<number> => {
+      if (inActiveTransaction) {
+        await manager.query(`SAVEPOINT ${savepointName}`);
+      }
+      try {
+        const rows: Array<{ cnt: number | string }> = await manager.query(
+          sql,
+          params,
+        );
+        if (inActiveTransaction) {
+          await manager.query(`RELEASE SAVEPOINT ${savepointName}`);
+        }
+        return Number(rows[0]?.cnt ?? 0);
+      } catch (error: unknown) {
+        if (inActiveTransaction) {
+          await manager.query(`ROLLBACK TO SAVEPOINT ${savepointName}`);
+          await manager.query(`RELEASE SAVEPOINT ${savepointName}`);
+        }
+        if (pgErrorCode(error) === '42P01') {
+          return onMissingRelation ? onMissingRelation() : 0;
+        }
+        throw error;
+      }
+    };
+
+    const linkedMandateCount = await runSavepointSafeCount(
+      'sp_count_bank_mandates',
+      `SELECT COUNT(*)::int AS cnt
+         FROM direct_debit_mandate
+        WHERE bank_bin = $1`,
+      [bankBin],
+      () =>
+        [...this.fallbackDirectDebitMandates.values()].filter(
+          (m) => String(m.bank_bin) === bankBin,
+        ).length,
+    );
+
+    const linkedUserBankAccountCount = await runSavepointSafeCount(
+      'sp_count_bank_user_accounts',
+      `SELECT COUNT(*)::int AS cnt
+         FROM user_bank_account
+        WHERE bank_bin = $1`,
+      [bankBin],
+    );
+
+    const linkedWithdrawalCount = await runSavepointSafeCount(
+      'sp_count_bank_withdrawals',
+      `SELECT COUNT(*)::int AS cnt
+         FROM coin_withdrawal_request
+        WHERE COALESCE(bank_account_snapshot->>'bankBin', bank_account_snapshot->>'bankBIN', '') = $1
+           OR UPPER(COALESCE(bank_account_snapshot->>'bankCode', '')) = $2`,
+      [bankBin, normalizedCode],
+    );
+
+    return {
+      linkedMandateCount,
+      linkedUserBankAccountCount,
+      linkedWithdrawalCount,
+    };
+  }
+
+  async hardDeleteSupportedBank(
+    manager: EntityManager,
+    id: number,
+  ): Promise<void> {
+    await manager.query(
+      `DELETE FROM supported_bank
+        WHERE id = $1`,
+      [id],
+    );
   }
 
   /**
@@ -2194,8 +3152,9 @@ export class SubscriptionRepository {
     };
 
     try {
-      const rows: DirectDebitMandateRow[] = await manager.query(
-        `UPDATE direct_debit_mandate
+      const rows = unwrapReturningRows<DirectDebitMandateRow>(
+        await manager.query(
+          `UPDATE direct_debit_mandate
             SET subscription_id = $2,
                 encrypted_token_ref = $3,
                 masked_account = $4,
@@ -2222,26 +3181,27 @@ export class SubscriptionRepository {
                     requires_reconciliation, last_reconciliation_error,
                     activated_at, revoked_at, revoke_reason, expires_at,
                     audit_metadata, created_at, updated_at`,
-        [
-          mandateId,
-          merged.subscription_id,
-          merged.encrypted_token_ref,
-          merged.masked_account,
-          merged.account_holder_name,
-          merged.authorization_url,
-          merged.status,
-          merged.activation_source,
-          merged.requires_account_confirmation_per_charge,
-          merged.charge_confirmation_state,
-          merged.requires_reconciliation,
-          merged.last_reconciliation_error,
-          merged.activated_at,
-          merged.revoked_at,
-          merged.revoke_reason,
-          merged.expires_at,
-          JSON.stringify(merged.audit_metadata ?? {}),
-          now,
-        ],
+          [
+            mandateId,
+            merged.subscription_id,
+            merged.encrypted_token_ref,
+            merged.masked_account,
+            merged.account_holder_name,
+            merged.authorization_url,
+            merged.status,
+            merged.activation_source,
+            merged.requires_account_confirmation_per_charge,
+            merged.charge_confirmation_state,
+            merged.requires_reconciliation,
+            merged.last_reconciliation_error,
+            merged.activated_at,
+            merged.revoked_at,
+            merged.revoke_reason,
+            merged.expires_at,
+            JSON.stringify(merged.audit_metadata ?? {}),
+            now,
+          ],
+        ),
       );
       return rows[0] ? this.normalizeMandateRow(rows[0]) : merged;
     } catch (error: unknown) {
@@ -2596,8 +3556,9 @@ export class SubscriptionRepository {
   ): Promise<SubscriptionRenewalAttemptRow | null> {
     const now = patch.updatedAt ?? new Date();
     try {
-      const rows: SubscriptionRenewalAttemptRow[] = await manager.query(
-        `UPDATE subscription_renewal_attempt
+      const rows = unwrapReturningRows<SubscriptionRenewalAttemptRow>(
+        await manager.query(
+          `UPDATE subscription_renewal_attempt
             SET provider_tx_id = COALESCE($2, provider_tx_id),
                 payment_transaction_id = COALESCE($3, payment_transaction_id),
                 status = COALESCE($4, status),
@@ -2614,19 +3575,20 @@ export class SubscriptionRepository {
                     amount, currency, price_snapshot, status, failure_code, failure_message,
                     worker_id, lease_until, next_retry_at, period_start_at, period_end_at,
                     completed_at, created_at, updated_at`,
-        [
-          attemptId,
-          patch.providerTxId ?? null,
-          patch.paymentTransactionId ?? null,
-          patch.status ?? null,
-          patch.failureCode ?? null,
-          patch.failureMessage ?? null,
-          patch.workerId ?? null,
-          patch.leaseUntil ?? null,
-          patch.nextRetryAt ?? null,
-          patch.completedAt ?? null,
-          now,
-        ],
+          [
+            attemptId,
+            patch.providerTxId ?? null,
+            patch.paymentTransactionId ?? null,
+            patch.status ?? null,
+            patch.failureCode ?? null,
+            patch.failureMessage ?? null,
+            patch.workerId ?? null,
+            patch.leaseUntil ?? null,
+            patch.nextRetryAt ?? null,
+            patch.completedAt ?? null,
+            now,
+          ],
+        ),
       );
       return rows[0] ? this.normalizeRenewalAttemptRow(rows[0]) : null;
     } catch (error: unknown) {
@@ -2707,6 +3669,85 @@ export class SubscriptionRepository {
     );
   }
 
+  /**
+   * Tạo bản ghi `user_subscription` cho gói dùng thử (trial) đã qua kiểm tra chính sách & điều kiện.
+   */
+  async insertTrialSubscription(
+    manager: EntityManager,
+    params: {
+      userId: number;
+      planId: number;
+      status: 'ACTIVE' | 'PAID_PENDING_SYNC';
+      startedAt: Date;
+      expiresAt: Date;
+      autoRenew: boolean;
+      nextBillingAt: Date | null;
+      preferredProvider: string;
+      renewalMetadata: Record<string, unknown>;
+    },
+  ): Promise<number> {
+    const insertedSubs: Array<{ id: number | string }> = await manager.query(
+      `INSERT INTO user_subscription
+         (user_id, plan_id, status, started_at, expires_at, auto_renew, next_billing_at, preferred_provider, renewal_metadata, created_at, updated_at)
+       VALUES ($1, $2, $9, $3, $4, $7, $8, $5, $6::jsonb, $3, $3)
+       RETURNING id`,
+      [
+        params.userId,
+        params.planId,
+        params.startedAt,
+        params.expiresAt,
+        params.preferredProvider,
+        JSON.stringify(params.renewalMetadata),
+        params.autoRenew,
+        params.nextBillingAt,
+        params.status,
+      ],
+    );
+    return Number(insertedSubs[0]?.id ?? 0);
+  }
+
+  /**
+   * Cập nhật cấu hình self-service (`status`, `auto_renew`, `next_billing_at`, `preferred_provider`, `cancelled_at`, `renewal_metadata`)
+   * của gói `user_subscription` thuộc đúng chủ tài khoản (`user_id`).
+   */
+  async updateSubscriptionSelfService(
+    manager: EntityManager,
+    params: {
+      subscriptionId: number;
+      userId: number;
+      status: string;
+      autoRenew: boolean;
+      nextBillingAt: Date | null;
+      preferredProvider: string | null;
+      cancelledAt: Date | null;
+      renewalMetadata: Record<string, unknown>;
+      updatedAt: Date;
+    },
+  ): Promise<void> {
+    await manager.query(
+      `UPDATE user_subscription
+          SET status = $2,
+              auto_renew = $3,
+              next_billing_at = $4,
+              preferred_provider = $5,
+              cancelled_at = $6,
+              renewal_metadata = $7::jsonb,
+              updated_at = $8
+        WHERE id = $1 AND user_id = $9`,
+      [
+        params.subscriptionId,
+        params.status,
+        params.autoRenew,
+        params.nextBillingAt,
+        params.preferredProvider,
+        params.cancelledAt,
+        JSON.stringify(params.renewalMetadata),
+        params.updatedAt,
+        params.userId,
+      ],
+    );
+  }
+
   async insertCompletedRenewalPaymentTransaction(
     manager: EntityManager,
     params: {
@@ -2767,12 +3808,814 @@ export class SubscriptionRepository {
           params.amount,
           params.provider,
           params.providerTxId,
-          JSON.stringify({ ...params.paymentData, planSnapshot: snapshot }),
+          JSON.stringify(
+            params.paymentData
+              ? { ...params.paymentData, planSnapshot: snapshot }
+              : { planSnapshot: snapshot },
+          ),
           params.status,
           params.paidAt,
         ],
       );
       return rows[0]?.id ?? params.orderCode;
     }
+  }
+
+  /**
+   * Đọc toàn bộ danh mục gói Subscription phục vụ Admin (`GET /api/v1/admin/subscription-plans`),
+   * bao gồm cả gói đang tắt (`is_active = false`), kèm `version`, `effective_at`, `trial_days`, `audit_trail`.
+   */
+  async findAllAdminPlans(manager: EntityManager): Promise<PlanRow[]> {
+    try {
+      return await manager.query(
+        `SELECT id, code, tier, name, description, price, billing_cycle_days,
+                trial_days, features, is_active, effective_at,
+                created_by_admin_id, updated_by_admin_id, audit_trail,
+                version, deleted_at, created_at, updated_at
+           FROM subscription_plan
+          WHERE deleted_at IS NULL
+          ORDER BY price ASC, id ASC`,
+      );
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      return manager.query(
+        `SELECT id, code, name, description, price, billing_cycle_days, features, is_active, created_at
+           FROM subscription_plan
+          ORDER BY price ASC, id ASC`,
+      );
+    }
+  }
+
+  /**
+   * Tìm gói Subscription theo `id` phục vụ Admin (`PATCH /api/v1/admin/subscription-plans/:id`).
+   */
+  async findAdminPlanById(
+    manager: EntityManager,
+    planId: number,
+  ): Promise<PlanRow | null> {
+    try {
+      const rows: PlanRow[] = await manager.query(
+        `SELECT id, code, tier, name, description, price, billing_cycle_days,
+                trial_days, features, is_active, effective_at,
+                created_by_admin_id, updated_by_admin_id, audit_trail,
+                version, deleted_at, created_at, updated_at
+           FROM subscription_plan
+          WHERE id = $1
+            AND deleted_at IS NULL
+          LIMIT 1`,
+        [planId],
+      );
+      return rows[0] ?? null;
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      const rows: PlanRow[] = await manager.query(
+        `SELECT id, code, name, description, price, billing_cycle_days, features, is_active, created_at
+           FROM subscription_plan
+          WHERE id = $1
+          LIMIT 1`,
+        [planId],
+      );
+      return rows[0] ?? null;
+    }
+  }
+
+  /**
+   * Tìm gói Subscription theo `code` (không phân biệt hoa/thường) phục vụ Admin chống trùng mã.
+   */
+  async findAdminPlanByCode(
+    manager: EntityManager,
+    code: string,
+  ): Promise<PlanRow | null> {
+    const normalizedCode = code.trim().toUpperCase();
+    try {
+      const rows: PlanRow[] = await manager.query(
+        `SELECT id, code, tier, name, description, price, billing_cycle_days,
+                trial_days, features, is_active, effective_at,
+                created_by_admin_id, updated_by_admin_id, audit_trail,
+                version, deleted_at, created_at, updated_at
+           FROM subscription_plan
+          WHERE UPPER(btrim(code)) = $1
+            AND deleted_at IS NULL
+          LIMIT 1`,
+        [normalizedCode],
+      );
+      return rows[0] ?? null;
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      const rows: PlanRow[] = await manager.query(
+        `SELECT id, code, name, description, price, billing_cycle_days, features, is_active, created_at
+           FROM subscription_plan
+          WHERE UPPER(btrim(code)) = $1
+          LIMIT 1`,
+        [normalizedCode],
+      );
+      return rows[0] ?? null;
+    }
+  }
+
+  /**
+   * Thêm mới gói Subscription bởi Admin (`POST /api/v1/admin/subscription-plans`).
+   */
+  async insertAdminSubscriptionPlan(
+    manager: EntityManager,
+    params: {
+      code: string;
+      tier: string;
+      name: string;
+      description: string | null;
+      priceVnd: number;
+      billingCycleDays: number;
+      trialDays: number;
+      features: Record<string, unknown>;
+      isActive: boolean;
+      effectiveAt: Date;
+      createdByAdminId: number;
+      auditTrail: unknown[];
+      now: Date;
+    },
+  ): Promise<PlanRow> {
+    try {
+      const rows: PlanRow[] = await manager.query(
+        `INSERT INTO subscription_plan
+           (code, tier, name, description, price, billing_cycle_days, trial_days,
+            features, is_active, effective_at, created_by_admin_id, updated_by_admin_id,
+            audit_trail, version, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $11, $12::jsonb, 1, $13, $13)
+         RETURNING id, code, tier, name, description, price, billing_cycle_days,
+                   trial_days, features, is_active, effective_at,
+                   created_by_admin_id, updated_by_admin_id, audit_trail,
+                   version, deleted_at, created_at, updated_at`,
+        [
+          params.code,
+          params.tier,
+          params.name,
+          params.description,
+          params.priceVnd,
+          params.billingCycleDays,
+          params.trialDays,
+          JSON.stringify(params.features),
+          params.isActive,
+          params.effectiveAt,
+          params.createdByAdminId,
+          JSON.stringify(params.auditTrail),
+          params.now,
+        ],
+      );
+      return rows[0];
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      const rows: PlanRow[] = await manager.query(
+        `INSERT INTO subscription_plan
+           (code, name, description, price, billing_cycle_days, features, is_active, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
+         RETURNING id, code, name, description, price, billing_cycle_days, features, is_active, created_at`,
+        [
+          params.code,
+          params.name,
+          params.description,
+          params.priceVnd,
+          params.billingCycleDays,
+          JSON.stringify(params.features),
+          params.isActive,
+          params.now,
+        ],
+      );
+      return {
+        ...rows[0],
+        tier: params.tier,
+        trial_days: params.trialDays,
+        effective_at: params.effectiveAt,
+        created_by_admin_id: params.createdByAdminId,
+        updated_by_admin_id: params.createdByAdminId,
+        audit_trail: params.auditTrail,
+        version: 1,
+        updated_at: params.now,
+      };
+    }
+  }
+
+  /**
+   * Cập nhật gói Subscription có khóa lạc quan (`WHERE id = $1 AND version = $2`)
+   * phục vụ `PATCH /api/v1/admin/subscription-plans/:id`.
+   */
+  async updateAdminSubscriptionPlanWithVersion(
+    manager: EntityManager,
+    params: {
+      id: number;
+      expectedVersion: number;
+      tier: string;
+      name: string;
+      description: string | null;
+      priceVnd: number;
+      billingCycleDays: number;
+      trialDays: number;
+      features: Record<string, unknown>;
+      isActive: boolean;
+      effectiveAt: Date;
+      updatedByAdminId: number;
+      auditTrail: unknown[];
+      now: Date;
+    },
+  ): Promise<PlanRow | null> {
+    const rows = unwrapReturningRows<PlanRow>(
+      await manager.query(
+        `UPDATE subscription_plan
+          SET tier = $3,
+              name = $4,
+              description = $5,
+              price = $6,
+              billing_cycle_days = $7,
+              trial_days = $8,
+              features = $9::jsonb,
+              is_active = $10,
+              effective_at = $11,
+              updated_by_admin_id = $12,
+              audit_trail = $13::jsonb,
+              version = version + 1,
+              updated_at = $14
+        WHERE id = $1
+          AND version = $2
+          AND deleted_at IS NULL
+        RETURNING id, code, tier, name, description, price, billing_cycle_days,
+                  trial_days, features, is_active, effective_at,
+                  created_by_admin_id, updated_by_admin_id, audit_trail,
+                  version, deleted_at, created_at, updated_at`,
+        [
+          params.id,
+          params.expectedVersion,
+          params.tier,
+          params.name,
+          params.description,
+          params.priceVnd,
+          params.billingCycleDays,
+          params.trialDays,
+          JSON.stringify(params.features),
+          params.isActive,
+          params.effectiveAt,
+          params.updatedByAdminId,
+          JSON.stringify(params.auditTrail),
+          params.now,
+        ],
+      ),
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Ghi log kiểm toán bất biến vào bảng `billing_audit_log` (M005) khi Admin thay đổi gói Subscription / ngân hàng Direct Debit.
+   */
+  async insertBillingAuditLog(
+    manager: EntityManager,
+    params: {
+      actorType: string;
+      actorId: string;
+      requestId?: string | null;
+      action: string;
+      entityType: string;
+      entityId: string;
+      beforeData: Record<string, unknown> | null;
+      afterData: Record<string, unknown>;
+      metadata: Record<string, unknown>;
+      now: Date;
+    },
+  ): Promise<void> {
+    const resolvedRequestId =
+      sanitizeAuditRequestId(params.requestId) ??
+      sanitizeAuditRequestId(params.metadata?.requestId) ??
+      getCurrentAuditRequestId();
+    const redactedBefore = params.beforeData
+      ? redactAdminSensitiveData(params.beforeData)
+      : null;
+    const redactedAfter = redactAdminSensitiveData(params.afterData);
+    const redactedMeta = redactAdminSensitiveData(params.metadata);
+
+    try {
+      await manager.query(
+        `INSERT INTO billing_audit_log
+           (actor_type, actor_id, action, entity_type, entity_id, request_id, before_data, after_data, metadata, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb, $10)`,
+        [
+          params.actorType,
+          params.actorId,
+          params.action,
+          params.entityType,
+          params.entityId,
+          resolvedRequestId,
+          redactedBefore ? JSON.stringify(redactedBefore) : null,
+          JSON.stringify(redactedAfter),
+          JSON.stringify(redactedMeta),
+          params.now,
+        ],
+      );
+    } catch (error: unknown) {
+      const code = pgErrorCode(error);
+      if (code === '42P01' || code === '42703') {
+        return;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Lấy toàn bộ voucher thuộc sở hữu của `userId` (kèm `voucher_code` & `voucher`) để kiểm tra
+   * hoặc khóa `FOR UPDATE` khi áp dụng mã giảm giá vào luồng checkout Subscription.
+   */
+  async findUserOwnedVouchersForCheckout(
+    manager: EntityManager,
+    userId: number,
+    forUpdate = false,
+  ): Promise<OwnedVoucherCheckoutRow[]> {
+    const lockClause = forUpdate ? ' FOR UPDATE OF uv, vc' : '';
+    try {
+      const rows: OwnedVoucherCheckoutRow[] = await manager.query(
+        `/* CHECKOUT_OWNED_VOUCHERS */
+         SELECT uv.id AS user_voucher_id,
+                uv.user_id,
+                uv.voucher_id,
+                uv.voucher_code_id,
+                uv.masked_code,
+                uv.committed_title,
+                uv.committed_benefit,
+                uv.committed_conditions,
+                uv.valid_from,
+                uv.valid_until,
+                uv.status,
+                uv.created_at,
+                vc.code_fingerprint,
+                vc.code_encrypted,
+                v.source_type AS voucher_source_type,
+                v.conditions AS voucher_conditions
+           FROM user_voucher uv
+           JOIN voucher_code vc ON vc.id = uv.voucher_code_id
+           JOIN voucher v ON v.id = uv.voucher_id
+          WHERE uv.user_id = $1
+          ORDER BY uv.valid_until ASC, uv.created_at ASC${lockClause}`,
+        [userId],
+      );
+      return rows;
+    } catch (error: unknown) {
+      const code = pgErrorCode(error);
+      if (code === '42P01' || code === '42703') {
+        return [];
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Tra cứu metadata chiến dịch/mã theo HMAC fingerprint (không lộ mã gốc) để phân biệt lỗi
+   * `VOUCHER_NOT_ACTIVE` vs `VOUCHER_NOT_OWNED` vs `VOUCHER_NOT_FOUND` khi user chưa sở hữu voucher.
+   */
+  async findVoucherCampaignOrCodeByFingerprint(
+    manager: EntityManager,
+    codeFingerprint: string,
+  ): Promise<VoucherCampaignLookupRow | null> {
+    try {
+      const rows: VoucherCampaignLookupRow[] = await manager.query(
+        `/* CHECKOUT_VOUCHER_CAMPAIGN_LOOKUP */
+         SELECT v.id AS voucher_id,
+                v.status AS voucher_status,
+                v.valid_from AS voucher_valid_from,
+                v.valid_until AS voucher_valid_until,
+                vc.issued_to_user_id AS code_owner_user_id
+           FROM voucher_code vc
+           JOIN voucher v ON v.id = vc.voucher_id
+          WHERE vc.code_fingerprint = $1
+         UNION ALL
+         SELECT v.id AS voucher_id,
+                v.status AS voucher_status,
+                v.valid_from AS voucher_valid_from,
+                v.valid_until AS voucher_valid_until,
+                NULL::int AS code_owner_user_id
+           FROM voucher v
+          WHERE v.conditions -> '__voucherCodePolicy' ->> 'singleCodeFingerprint' = $1
+          LIMIT 1`,
+        [codeFingerprint],
+      );
+      return rows[0] ?? null;
+    } catch (error: unknown) {
+      const code = pgErrorCode(error);
+      if (code === '42P01' || code === '42703') {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Đánh dấu voucher đã sử dụng nguyên tử (idempotent) ngay khi thanh toán đơn Subscription được xác minh.
+   * Chỉ cập nhật nếu `user_voucher.status = 'ISSUED'` để tránh cộng trùng `voucher.redeemed_count`.
+   */
+  async markOwnedVoucherRedeemedForCheckout(
+    manager: EntityManager,
+    params: {
+      userVoucherId: string;
+      voucherId: string;
+      voucherCodeId: string;
+      orderCode: string;
+      now: Date;
+    },
+  ): Promise<boolean> {
+    try {
+      const rawUpdated: unknown = await manager.query(
+        `/* CHECKOUT_MARK_USER_VOUCHER_REDEEMED */
+         UPDATE user_voucher
+            SET status = 'REDEEMED',
+                redeemed_at = $2,
+                version = version + 1,
+                updated_at = $2
+          WHERE id = $1
+            AND status = 'ISSUED'
+         RETURNING id`,
+        [params.userVoucherId, params.now],
+      );
+      const updatedRows = unwrapReturningRows<{ id: string }>(rawUpdated);
+      if (updatedRows.length === 0) {
+        return false;
+      }
+
+      await manager.query(
+        `/* CHECKOUT_MARK_VOUCHER_CODE_REDEEMED */
+         UPDATE voucher_code
+            SET status = 'REDEEMED',
+                redeemed_at = $2,
+                version = version + 1,
+                updated_at = $2
+          WHERE id = $1
+            AND status = 'ISSUED'`,
+        [params.voucherCodeId, params.now],
+      );
+
+      await manager.query(
+        `/* CHECKOUT_MARK_VOUCHER_REDEMPTION_USED */
+         UPDATE voucher_redemption
+            SET status = 'USED',
+                used_at = $2,
+                order_or_usage_ref = $3,
+                version = version + 1,
+                updated_at = $2
+          WHERE user_voucher_id = $1
+            AND status = 'ISSUED'`,
+        [params.userVoucherId, params.now, params.orderCode],
+      );
+
+      await manager.query(
+        `/* CHECKOUT_INCREMENT_VOUCHER_REDEEMED_COUNT */
+         UPDATE voucher
+            SET redeemed_count = LEAST(issued_count, redeemed_count + 1),
+                version = version + 1,
+                updated_at = $2
+          WHERE id = $1`,
+        [params.voucherId, params.now],
+      );
+
+      return true;
+    } catch (error: unknown) {
+      const code = pgErrorCode(error);
+      if (code === '42P01' || code === '42703') {
+        return false;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Tìm giao dịch theo mã đơn số nguyên payOS (`payos_order_code` hoặc fallback `payment_data->>'payosOrderCode'`).
+   */
+  async findPaymentByPayosOrderCode(
+    manager: EntityManager,
+    payosOrderCode: number,
+  ): Promise<PaymentTransactionJoinedRow | null> {
+    try {
+      const rows: PaymentTransactionJoinedRow[] = await manager.query(
+        `SELECT pt.id,
+                pt.user_id,
+                pt.subscription_id,
+                pt.plan_id,
+                pt.order_code,
+                pt.payos_order_code,
+                pt.transaction_type,
+                pt.amount,
+                pt.amount_paid,
+                pt.provider,
+                pt.provider_tx_id,
+                pt.payment_data,
+                pt.plan_snapshot,
+                pt.idempotency_key,
+                pt.request_fingerprint,
+                pt.version,
+                pt.expires_at,
+                pt.status,
+                pt.paid_at,
+                pt.created_at,
+                sp.code AS plan_code,
+                sp.name AS plan_name,
+                sp.price AS plan_price,
+                sp.billing_cycle_days AS plan_billing_cycle_days,
+                sp.features AS plan_features
+           FROM payment_transaction pt
+           JOIN subscription_plan sp ON sp.id = pt.plan_id
+          WHERE (pt.payos_order_code = $1 OR (pt.payment_data->>'payosOrderCode') = $2)
+            AND pt.deleted_at IS NULL
+          LIMIT 1`,
+        [payosOrderCode, String(payosOrderCode)],
+      );
+      return rows[0] ?? null;
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      const rows: PaymentTransactionJoinedRow[] = await manager.query(
+        `SELECT pt.id,
+                pt.user_id,
+                pt.subscription_id,
+                pt.plan_id,
+                pt.order_code,
+                pt.transaction_type,
+                pt.amount,
+                pt.amount_paid,
+                pt.provider,
+                pt.provider_tx_id,
+                pt.payment_data,
+                pt.status,
+                pt.paid_at,
+                pt.created_at,
+                sp.code AS plan_code,
+                sp.name AS plan_name,
+                sp.price AS plan_price,
+                sp.billing_cycle_days AS plan_billing_cycle_days,
+                sp.features AS plan_features
+           FROM payment_transaction pt
+           JOIN subscription_plan sp ON sp.id = pt.plan_id
+          WHERE (pt.payment_data->>'payosOrderCode') = $1
+          LIMIT 1`,
+        [String(payosOrderCode)],
+      );
+      return rows[0] ?? null;
+    }
+  }
+
+  /**
+   * Tìm và khoá dòng `payment_transaction` (`FOR UPDATE`) theo `payos_order_code`.
+   */
+  async findPaymentByPayosOrderCodeForUpdate(
+    manager: EntityManager,
+    payosOrderCode: number,
+  ): Promise<PaymentTransactionJoinedRow | null> {
+    try {
+      const rows: PaymentTransactionJoinedRow[] = await manager.query(
+        `SELECT pt.id,
+                pt.user_id,
+                pt.subscription_id,
+                pt.plan_id,
+                pt.order_code,
+                pt.payos_order_code,
+                pt.transaction_type,
+                pt.amount,
+                pt.amount_paid,
+                pt.provider,
+                pt.provider_tx_id,
+                pt.payment_data,
+                pt.plan_snapshot,
+                pt.idempotency_key,
+                pt.request_fingerprint,
+                pt.version,
+                pt.expires_at,
+                pt.status,
+                pt.paid_at,
+                pt.created_at,
+                sp.code AS plan_code,
+                sp.name AS plan_name,
+                sp.price AS plan_price,
+                sp.billing_cycle_days AS plan_billing_cycle_days,
+                sp.features AS plan_features
+           FROM payment_transaction pt
+           JOIN subscription_plan sp ON sp.id = pt.plan_id
+          WHERE (pt.payos_order_code = $1 OR (pt.payment_data->>'payosOrderCode') = $2)
+            AND pt.deleted_at IS NULL
+          LIMIT 1
+          FOR UPDATE OF pt`,
+        [payosOrderCode, String(payosOrderCode)],
+      );
+      return rows[0] ?? null;
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      const rows: PaymentTransactionJoinedRow[] = await manager.query(
+        `SELECT pt.id,
+                pt.user_id,
+                pt.subscription_id,
+                pt.plan_id,
+                pt.order_code,
+                pt.transaction_type,
+                pt.amount,
+                pt.amount_paid,
+                pt.provider,
+                pt.provider_tx_id,
+                pt.payment_data,
+                pt.status,
+                pt.paid_at,
+                pt.created_at,
+                sp.code AS plan_code,
+                sp.name AS plan_name,
+                sp.price AS plan_price,
+                sp.billing_cycle_days AS plan_billing_cycle_days,
+                sp.features AS plan_features
+           FROM payment_transaction pt
+           JOIN subscription_plan sp ON sp.id = pt.plan_id
+          WHERE (pt.payment_data->>'payosOrderCode') = $1
+          LIMIT 1
+          FOR UPDATE OF pt`,
+        [String(payosOrderCode)],
+      );
+      return rows[0] ?? null;
+    }
+  }
+
+  /**
+   * Tìm các gói trả phí đang hiệu lực sắp hết hạn trong cửa sổ nhắc nhở (mặc định 3 ngày) và chưa gửi nhắc cho chu kỳ `expires_at` này.
+   */
+  async findActivePaidSubscriptionsExpiringWithinWindow(
+    manager: EntityManager,
+    params: {
+      now: Date;
+      windowEnd: Date;
+      userId?: number | null;
+      subscriptionId?: number | null;
+      limit: number;
+    },
+  ): Promise<UserSubscriptionJoinedRow[]> {
+    const allSubs =
+      await this.findAllUserSubscriptionsForReconciliation(manager);
+    const filtered = allSubs.filter((row) => {
+      const status = String(row.status ?? '')
+        .trim()
+        .toUpperCase();
+      if (status !== 'ACTIVE' && status !== 'PAID_PENDING_SYNC') {
+        return false;
+      }
+      const planCode = String(row.plan_code ?? '')
+        .trim()
+        .toUpperCase();
+      if (planCode === 'FREE') {
+        return false;
+      }
+      if (params.userId && Number(row.user_id) !== params.userId) {
+        return false;
+      }
+      if (params.subscriptionId && Number(row.id) !== params.subscriptionId) {
+        return false;
+      }
+      if (!row.expires_at) {
+        return false;
+      }
+      const expiresDate =
+        row.expires_at instanceof Date
+          ? row.expires_at
+          : new Date(row.expires_at);
+      if (Number.isNaN(expiresDate.getTime())) {
+        return false;
+      }
+      return (
+        expiresDate.getTime() > params.now.getTime() &&
+        expiresDate.getTime() <= params.windowEnd.getTime()
+      );
+    });
+    return filtered.slice(0, Math.max(1, params.limit));
+  }
+
+  /**
+   * Ghi nhận đã gửi email nhắc gia hạn cho đúng chu kỳ `expiresAt` (chống gửi email trùng lặp).
+   */
+  async markSubscriptionRenewalReminderSent(
+    manager: EntityManager,
+    params: {
+      subscriptionId: number;
+      expiresAt: Date;
+      sentAt: Date;
+      renewalMetadata: Record<string, unknown>;
+    },
+  ): Promise<void> {
+    try {
+      await manager.query(
+        `UPDATE user_subscription
+            SET renewal_reminder_sent_at = $2,
+                renewal_reminder_for_expires_at = $3,
+                renewal_metadata = $4::jsonb,
+                updated_at = $2
+          WHERE id = $1`,
+        [
+          params.subscriptionId,
+          params.sentAt,
+          params.expiresAt,
+          JSON.stringify(params.renewalMetadata),
+        ],
+      );
+    } catch (error: unknown) {
+      if (pgErrorCode(error) !== '42703') {
+        throw error;
+      }
+      await manager.query(
+        `UPDATE user_subscription
+            SET renewal_metadata = $3::jsonb,
+                updated_at = $2
+          WHERE id = $1`,
+        [
+          params.subscriptionId,
+          params.sentAt,
+          JSON.stringify(params.renewalMetadata),
+        ],
+      );
+    }
+  }
+
+  /**
+   * Tìm các gói trả phí đang hiệu lực nhưng đã quá hạn `expires_at <= now` để tự động chuyển về gói FREE.
+   */
+  async findExpiredActivePaidSubscriptions(
+    manager: EntityManager,
+    params: {
+      now: Date;
+      userId?: number | null;
+      subscriptionId?: number | null;
+      limit: number;
+    },
+  ): Promise<UserSubscriptionJoinedRow[]> {
+    const allSubs =
+      await this.findAllUserSubscriptionsForReconciliation(manager);
+    const filtered = allSubs.filter((row) => {
+      const status = String(row.status ?? '')
+        .trim()
+        .toUpperCase();
+      if (status !== 'ACTIVE' && status !== 'PAID_PENDING_SYNC') {
+        return false;
+      }
+      const planCode = String(row.plan_code ?? '')
+        .trim()
+        .toUpperCase();
+      if (planCode === 'FREE') {
+        return false;
+      }
+      if (params.userId && Number(row.user_id) !== params.userId) {
+        return false;
+      }
+      if (params.subscriptionId && Number(row.id) !== params.subscriptionId) {
+        return false;
+      }
+      if (!row.expires_at) {
+        return false;
+      }
+      const expiresDate =
+        row.expires_at instanceof Date
+          ? row.expires_at
+          : new Date(row.expires_at);
+      if (Number.isNaN(expiresDate.getTime())) {
+        return false;
+      }
+      return expiresDate.getTime() <= params.now.getTime();
+    });
+    return filtered.slice(0, Math.max(1, params.limit));
+  }
+
+  /**
+   * Đánh dấu gói đã hết hạn (`EXPIRED`), tắt mọi trường gia hạn tự động và lưu dấu vết hạ về FREE.
+   */
+  async markSubscriptionExpiredAndDowngraded(
+    manager: EntityManager,
+    params: {
+      subscriptionId: number;
+      now: Date;
+      renewalMetadata: Record<string, unknown>;
+    },
+  ): Promise<boolean> {
+    const rawResult: unknown = await manager.query(
+      `UPDATE user_subscription
+          SET status = 'EXPIRED',
+              auto_renew = false,
+              next_billing_at = NULL,
+              renewal_metadata = $3::jsonb,
+              updated_at = $2
+        WHERE id = $1
+          AND status IN ('ACTIVE', 'PAID_PENDING_SYNC')
+          AND expires_at IS NOT NULL
+          AND expires_at <= $2
+       RETURNING id`,
+      [
+        params.subscriptionId,
+        params.now,
+        JSON.stringify(params.renewalMetadata),
+      ],
+    );
+    const rows = unwrapReturningRows<{ id: number | string }>(rawResult);
+    return rows.length > 0;
   }
 }

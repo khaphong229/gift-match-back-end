@@ -131,10 +131,13 @@ export class MailService {
     const text4 =
       'Nếu bạn không yêu cầu đặt lại mật khẩu, vui lòng bỏ qua email này.';
 
+    const resetPath =
+      process.env.FRONTEND_RESET_PASSWORD_PATH ?? '/password-change';
+    const frontendDomain = this.configService.getOrThrow('app.frontendDomain', {
+      infer: true,
+    });
     const url = new URL(
-      this.configService.getOrThrow('app.frontendDomain', {
-        infer: true,
-      }) + '/password-change',
+      `${frontendDomain}${resetPath.startsWith('/') ? resetPath : `/${resetPath}`}`,
     );
     url.searchParams.set('hash', mailData.data.hash);
     url.searchParams.set('expires', mailData.data.tokenExpires.toString());
@@ -186,6 +189,45 @@ export class MailService {
         text1,
         text2,
         text3,
+      },
+    });
+  }
+
+  async sendSubscriptionRenewalReminder(
+    mailData: MailData<{
+      recipientName: string;
+      planCode: string;
+      planName: string;
+      expiresAtFormatted: string;
+      daysRemaining: number;
+      renewUrl?: string;
+    }>,
+  ): Promise<void> {
+    const appName =
+      this.configService.get('app.name', { infer: true }) ?? 'GiftMatch';
+    const frontendDomain = (
+      this.configService.get('app.frontendDomain', { infer: true }) ??
+      'http://localhost:3000'
+    ).replace(/\/+$/, '');
+    const renewUrl =
+      mailData.data.renewUrl?.trim() ||
+      `${frontendDomain}/thanh-toan?planCode=${encodeURIComponent(mailData.data.planCode)}`;
+
+    const emailTitle = `[${appName}] Gói ${mailData.data.planName} sắp hết hạn sau ${mailData.data.daysRemaining} ngày`;
+
+    await this.mailerService.sendMail({
+      to: mailData.to,
+      subject: emailTitle,
+      text: `Xin chào ${mailData.data.recipientName}, gói ${mailData.data.planName} của bạn sẽ hết hạn vào ${mailData.data.expiresAtFormatted} (còn ${mailData.data.daysRemaining} ngày). Hệ thống không tự động gia hạn; vui lòng thanh toán gia hạn bằng QR tại ${renewUrl}. Nếu không gia hạn, tài khoản sẽ tự động chuyển về gói FREE khi hết hạn.`,
+      templatePath: this.getTemplatePath('subscription-renewal-reminder.hbs'),
+      context: {
+        title: emailTitle,
+        app_name: appName,
+        recipientName: mailData.data.recipientName,
+        planName: mailData.data.planName,
+        expiresAtFormatted: mailData.data.expiresAtFormatted,
+        daysRemaining: mailData.data.daysRemaining,
+        renewUrl,
       },
     });
   }

@@ -1,5 +1,12 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { IsEmail, IsNotEmpty, MinLength } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  IsEmail,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  Matches,
+  MinLength,
+} from 'class-validator';
 import { Transform } from 'class-transformer';
 import { lowerCaseTransformer } from '../../../utils/transformers/lower-case.transformer';
 
@@ -9,15 +16,34 @@ export class AuthRegisterLoginDto {
   @IsEmail()
   email: string;
 
-  @ApiProperty()
-  @MinLength(6)
+  @ApiProperty({ example: 'Password123' })
+  @IsNotEmpty({ message: 'Vui lòng nhập mật khẩu' })
+  @MinLength(8, { message: 'Mật khẩu phải có tối thiểu 8 ký tự' })
+  @Matches(/^(?=.*[A-Za-z])(?=.*\d).+$/, {
+    message: 'Mật khẩu phải bao gồm cả chữ cái và chữ số',
+  })
   password: string;
 
-  @ApiProperty({ example: 'John' })
-  @IsNotEmpty()
-  firstName: string;
+  @ApiProperty({ example: 'Dương Văn Tú' })
+  @IsNotEmpty({ message: 'Vui lòng nhập họ và tên' })
+  fullName: string;
 
-  @ApiProperty({ example: 'Doe' })
-  @IsNotEmpty()
-  lastName: string;
+  @ApiPropertyOptional({
+    example: 'GM0000045D7E5E',
+    description: 'Mã giới thiệu từ bạn bè hoặc từ đường link ?ref=',
+  })
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) => {
+    if (typeof value !== 'string') {
+      return undefined;
+    }
+    const cleaned = value.trim().toUpperCase();
+    return cleaned.length > 0 ? cleaned : undefined;
+  })
+  @IsString()
+  @Matches(/^[A-Z0-9_-]{4,32}$/, {
+    message:
+      'Mã giới thiệu phải gồm 4–32 ký tự chữ hoa, số, dấu gạch ngang hoặc gạch dưới',
+  })
+  referralCode?: string;
 }

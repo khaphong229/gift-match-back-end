@@ -7,6 +7,7 @@ import {
   SerializeOptions,
 } from '@nestjs/common';
 import { ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ResponseMessage } from '@app/common';
 import { AuthService } from './auth.service';
 import { AuthGoogleService } from './auth-google.service';
 import { AuthGoogleLoginDto } from './dto/auth-google-login.dto';
@@ -25,11 +26,13 @@ export class AuthGoogleController {
   ) {}
 
   @ApiOperation({
-    summary: 'Đăng nhập / Đăng ký một chạm bằng Google ID Token (M01)',
+    summary:
+      'Đăng nhập / Đăng ký bằng Google OAuth 2.0 (hỗ trợ Authorization Code Popup và Google ID Token) (M01)',
   })
   @ApiOkResponse({
     type: LoginResponseDto,
   })
+  @ResponseMessage('Đăng nhập Google thành công')
   @SerializeOptions({
     groups: ['me'],
   })
@@ -41,6 +44,7 @@ export class AuthGoogleController {
     return this.authService.validateSocialLogin(
       AuthProvidersEnum.google,
       socialData,
+      loginDto.referralCode,
     );
   }
 }

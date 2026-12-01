@@ -1,4 +1,4 @@
-import { applyDecorators, UseGuards } from '@nestjs/common';
+import { applyDecorators, UseGuards, UseInterceptors } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiForbiddenResponse,
@@ -17,6 +17,7 @@ import {
   SERVICE_TOKEN_HEADER,
 } from '../guards/service-auth.guard';
 import { WebhookSignatureGuard } from '../guards/webhook-signature.guard';
+import { BillingAuditRequestContextInterceptor } from '../utils/audit-request-context.util';
 import {
   OwnershipPolicy,
   OwnershipSource,
@@ -41,6 +42,7 @@ export function UserAuth(options: UserAuthOptions = {}) {
       allowAdmin: options.allowAdmin ?? false,
     }),
     UseGuards(BillingJwtAuthGuard, BillingRolesGuard, BillingOwnershipGuard),
+    UseInterceptors(BillingAuditRequestContextInterceptor),
     ApiBearerAuth(),
     ApiUnauthorizedResponse({
       description: 'Thiếu/sai JWT (MISSING_JWT, INVALID_JWT, JWT_EXPIRED)',
@@ -67,6 +69,7 @@ export function ServiceAuth(
       allowLegacyLocal: options.allowLegacyLocal ?? false,
     }),
     UseGuards(BillingServiceAuthGuard),
+    UseInterceptors(BillingAuditRequestContextInterceptor),
     ApiHeader({
       name: SERVICE_NAME_HEADER,
       required: true,
@@ -84,46 +87,21 @@ export function ServiceAuth(
   );
 }
 
-/** Webhook provider: xác minh chữ ký riêng, không dùng JWT. */
-export function SignedWebhook(provider: WebhookProviderSelector = 'AUTO') {
-  const headers =
-    provider === 'TINGEE'
-      ? [
-          ApiHeader({
-            name: 'x-signature',
-            required: true,
-            description:
-              'Chữ ký HMAC-SHA512 (hex 128 ký tự) tính trên "${x-request-timestamp}:${rawBody}" bằng secretToken Tingee',
-          }),
-          ApiHeader({
-            name: 'x-request-timestamp',
-            required: true,
-            description:
-              'Thời gian gửi callback của Tingee theo định dạng yyyyMMddHHmmssSSS (UTC+7)',
-          }),
-          ApiHeader({
-            name: 'x-client-id',
-            required: false,
-            description:
-              'Client ID đối tác Tingee (nếu truyền sẽ kiểm tra khớp)',
-          }),
-        ]
-      : [
-          ApiHeader({
-            name: 'authorization',
-            required: false,
-            description:
-              'SePay: "Apikey <key>". PayOS: chữ ký nằm trong body (signature). Tingee: dùng x-signature + x-request-timestamp.',
-          }),
-        ];
-
+/** Webhook payOS: xác minh chữ ký HMAC-SHA256 riêng bằng checksumKey, không dùng JWT. */
+export function SignedWebhook(provider: WebhookProviderSelector = 'PAYOS') {
   return applyDecorators(
     WebhookProviderPolicy(provider),
     UseGuards(WebhookSignatureGuard),
-    ...headers,
+    UseInterceptors(BillingAuditRequestContextInterceptor),
+    ApiHeader({
+      name: 'x-signature',
+      required: false,
+      description:
+        'Chữ ký HMAC-SHA256 (tùy chọn trên header; webhook thanh toán payOS v2 truyền trong trường body.signature)',
+    }),
     ApiUnauthorizedResponse({
       description:
-        'Webhook chưa ký, chữ ký sai, hết hạn hoặc provider chưa cấu hình',
+        'Webhook thiếu chữ ký, chữ ký HMAC-SHA256 không hợp lệ hoặc chưa cấu hình PAYOS_CHECKSUM_KEY',
     }),
     ApiPayloadTooLargeResponse({ description: 'Payload vượt giới hạn' }),
   );

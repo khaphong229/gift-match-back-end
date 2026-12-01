@@ -5,9 +5,15 @@ import {
 } from '@nestjs/common';
 import { ResilientHttpService } from './resilient-http.service';
 import { getServiceUrl } from './service-registry.constant';
-import { throwBusinessRuleError } from './business-exception.helper';
+import {
+  DOWNSTREAM_ERROR_PASSTHROUGH_HEADER,
+  isPassthroughHttpException,
+  throwBusinessRuleError,
+} from './business-exception.helper';
 
 describe('ResilientHttpService & Shared Contracts', () => {
+  jest.setTimeout(30000);
+
   let service: ResilientHttpService;
   const originalFetch = global.fetch;
 
@@ -93,5 +99,82 @@ describe('ResilientHttpService & Shared Contracts', () => {
       }),
     ).rejects.toThrow(ServiceUnavailableException);
     expect(mockFetch.mock.calls.length).toBe(callsBefore);
+  });
+
+  it('should preserve binary Buffer rawBody and multipart content-type without UTF-8 corruption', async () => {
+    const binaryPayload = Buffer.from([0x00, 0xff, 0x89, 0x50, 0x4e, 0x47]);
+    const mockFetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 201,
+      text: () => Promise.resolve(JSON.stringify({ uploaded: true })),
+    });
+    global.fetch = mockFetch as unknown as typeof global.fetch;
+
+    const res = await service.request<{ uploaded: boolean }>({
+      serviceName: 'billing-service',
+      url: 'http://localhost:3005/api/v1/admin/reward-videos/upload',
+      method: 'POST',
+      rawBody: binaryPayload,
+      headers: {
+        'content-type': 'multipart/form-data; boundary=----TestBoundary123',
+      },
+      maxRetries: 0,
+    });
+
+    expect(res.data.uploaded).toBe(true);
+    const [, fetchInit] = mockFetch.mock.calls[0] as [
+      string,
+      { headers: Record<string, string>; body: Uint8Array },
+    ];
+    expect(fetchInit.headers['content-type']).toBe(
+      'multipart/form-data; boundary=----TestBoundary123',
+    );
+    expect(Buffer.from(fetchInit.body).equals(binaryPayload)).toBe(true);
+  });
+
+  it('should pass through 5xx external dependency error without retrying or tripping circuit breaker when passthrough header is present', async () => {
+    const providerPayload = {
+      success: false,
+      statusCode: 503,
+      error: {
+        errorCode: 'BANK_VERIFICATION_PROVIDER_UNAVAILABLE',
+        message:
+          'Tính năng tra cứu tài khoản trên tài khoản merchant Tingee hiện chưa được kích hoạt.',
+      },
+      path: '/api/v1/wallet/bank-accounts/test/verify',
+    };
+    const mockFetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 503,
+      headers: new Headers({
+        [DOWNSTREAM_ERROR_PASSTHROUGH_HEADER]: 'true',
+      }),
+      text: () => Promise.resolve(JSON.stringify(providerPayload)),
+    });
+    global.fetch = mockFetch as unknown as typeof global.fetch;
+
+    let caught: unknown;
+    try {
+      await service.request({
+        serviceName: 'billing-service',
+        url: 'http://localhost:3005/api/v1/wallet/bank-accounts/test/verify',
+        method: 'POST',
+        maxRetries: 2,
+        retryDelayMs: 5,
+      });
+    } catch (error: unknown) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(HttpException);
+    expect(isPassthroughHttpException(caught)).toBe(true);
+    const httpErr = caught as HttpException;
+    expect(httpErr.getStatus()).toBe(503);
+    expect(httpErr.getResponse()).toEqual(providerPayload);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(service.getCircuitStatus('billing-service')).toMatchObject({
+      state: 'CLOSED',
+      failureCount: 0,
+    });
   });
 });

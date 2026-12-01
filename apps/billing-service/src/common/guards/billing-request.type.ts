@@ -28,11 +28,11 @@ export interface BillingServicePrincipal {
 
 export type BillingPrincipal = BillingUserPrincipal | BillingServicePrincipal;
 
-export type WebhookProvider = 'SEPAY' | 'PAYOS' | 'TINGEE' | 'LEGACY_MOCK';
+export type WebhookProvider = 'PAYOS' | 'PAYOS_PAYOUT' | 'LEGACY_MOCK';
 
 export interface VerifiedWebhookContext {
   provider: WebhookProvider;
-  /** Định danh sự kiện của provider (dùng cho dedupe/inbox ở bước xử lý thanh toán). */
+  /** Định danh sự kiện của provider (dùng cho dedupe/inbox ở bước xử lý thanh toán/chi hộ). */
   eventId: string | null;
   providerTimestamp: Date;
   verifiedAt: Date;
@@ -40,12 +40,10 @@ export interface VerifiedWebhookContext {
   rawBodyText?: string;
   /** SHA-256 hex (64 ký tự) của rawBodyText. */
   payloadHash?: string;
-  /** Merchant / clientId đã xác minh (nếu có). */
-  merchantId?: string | null;
 }
 
 export type BillingRequest = Request & {
-  /** Raw bytes của HTTP body trước khi JSON.parse (dùng để verify HMAC trên raw body). */
+  /** Raw bytes của HTTP body trước khi JSON.parse (dùng để băm inbox & đối chiếu body). */
   rawBody?: Buffer | string;
   billingPrincipal?: BillingPrincipal;
   /** userId hiệu lực sau khi kiểm tra ownership (mặc định = principal.userId). */

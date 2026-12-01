@@ -32,13 +32,13 @@ export class SubscriptionPlanResponseDto {
   @ApiProperty({ example: 2 })
   id: number;
 
-  @ApiProperty({ example: 'PLUS_MONTHLY' })
+  @ApiProperty({ example: 'PRO_MONTHLY' })
   code: string;
 
-  @ApiProperty({ enum: SUBSCRIPTION_TIERS, example: 'PLUS' })
+  @ApiProperty({ enum: SUBSCRIPTION_TIERS, example: 'PRO' })
   tier: SubscriptionTier;
 
-  @ApiProperty({ example: 'Gói GiftMatch Plus (Tháng)' })
+  @ApiProperty({ example: 'Gói GiftMatch Pro (Tháng)' })
   name: string;
 
   @ApiProperty({
@@ -92,10 +92,10 @@ export class SubscriptionPeriodDto {
 }
 
 export class MaskedPaymentMethodDto {
-  @ApiProperty({ example: 'SEPAY' })
+  @ApiProperty({ example: 'PAYOS' })
   provider: string;
 
-  @ApiProperty({ example: 'BANK_TRANSFER_VIETQR' })
+  @ApiProperty({ example: 'BANK_TRANSFER_QR' })
   type: string;
 
   @ApiProperty({ example: 'MB', nullable: true })
@@ -108,14 +108,15 @@ export class MaskedPaymentMethodDto {
   accountHolder: string | null;
 }
 
+/** Giữ kiểu DTO tương thích cho dữ liệu lịch sử cũ (luôn trả null cho luồng hiện tại). */
 export class MaskedMandateDto {
   @ApiProperty({ example: '********7654' })
   mandateIdMasked: string;
 
-  @ApiProperty({ example: 'SEPAY' })
+  @ApiProperty({ example: 'TINGEE' })
   provider: string;
 
-  @ApiProperty({ example: 'ACTIVE' })
+  @ApiProperty({ example: 'REVOKED' })
   status: string;
 
   @ApiProperty({ example: '2026-11-08T06:00:00.000Z', nullable: true })
@@ -123,13 +124,13 @@ export class MaskedMandateDto {
 }
 
 export class SubscriptionEntitlementViewDto {
-  @ApiProperty({ enum: SUBSCRIPTION_TIERS, example: 'PLUS' })
+  @ApiProperty({ enum: SUBSCRIPTION_TIERS, example: 'PRO' })
   tier: SubscriptionTier;
 
-  @ApiProperty({ example: 'PLUS_MONTHLY' })
+  @ApiProperty({ example: 'PRO_MONTHLY' })
   planCode: string;
 
-  @ApiProperty({ example: 'Gói GiftMatch Plus (Tháng)' })
+  @ApiProperty({ example: 'Gói GiftMatch Pro (Tháng)' })
   planName: string;
 
   @ApiProperty({ example: 50 })
@@ -161,16 +162,16 @@ export class PendingPaymentSummaryDto {
   @ApiProperty({ example: 'GM7123456' })
   orderCode: string;
 
-  @ApiProperty({ example: 'PLUS_MONTHLY' })
+  @ApiProperty({ example: 'PRO_MONTHLY' })
   planCode: string;
 
-  @ApiProperty({ enum: SUBSCRIPTION_TIERS, example: 'PLUS' })
+  @ApiProperty({ enum: SUBSCRIPTION_TIERS, example: 'PRO' })
   tier: SubscriptionTier;
 
   @ApiProperty({ example: 49000 })
   amount: number;
 
-  @ApiProperty({ example: 'SEPAY' })
+  @ApiProperty({ example: 'PAYOS' })
   provider: string;
 
   @ApiProperty({ enum: ['PENDING'], example: 'PENDING' })
@@ -201,20 +202,20 @@ export class SubscriptionMeResponseDto {
   subscriptionId: number | null;
 
   @ApiProperty({
-    example: 'PLUS_MONTHLY',
+    example: 'PRO_MONTHLY',
     description:
       'Mã gói đang hiệu lực thực tế (nếu mới chỉ tạo lệnh thanh toán PENDING thì vẫn là FREE)',
   })
   planCode: string;
 
-  @ApiProperty({ example: 'Gói GiftMatch Plus (Tháng)' })
+  @ApiProperty({ example: 'Gói GiftMatch Pro (Tháng)' })
   planName: string;
 
   @ApiProperty({
     enum: SUBSCRIPTION_TIERS,
-    example: 'PLUS',
+    example: 'PRO',
     description:
-      'Cấp dịch vụ đang hiệu lực thực tế (FREE / PLUS / PRO). Giao dịch PENDING chưa thanh toán không nâng cấp tier.',
+      'Cấp dịch vụ đang hiệu lực thực tế (FREE / PLUS / PRO). Khi hết hạn mà chưa gia hạn QR sẽ tự động chuyển về FREE.',
   })
   tier: SubscriptionTier;
 
@@ -231,28 +232,18 @@ export class SubscriptionMeResponseDto {
   })
   status: SubscriptionMeStatus;
 
-  @ApiProperty({
-    example: false,
-    description:
-      'true nếu người dùng đang ở gói FREE mặc định (không tự tạo dòng paid subscription trong DB)',
-  })
+  @ApiProperty({ example: false })
   isDefaultFree: boolean;
 
   @ApiProperty({ example: true })
   hasActiveEntitlement: boolean;
 
-  @ApiProperty({
-    example: true,
-    description:
-      'true khi đang có quyền lợi gói trả phí còn hạn (ACTIVE hoặc PAID_PENDING_SYNC)',
-  })
+  @ApiProperty({ example: true })
   isPaidEntitlement: boolean;
 
   @ApiProperty({
     enum: ['SYNCED', 'PENDING_SYNC', 'NOT_APPLICABLE'],
     example: 'SYNCED',
-    description:
-      'Trạng thái đồng bộ hạn mức sang SVC-1 (PENDING_SYNC khi đã thanh toán và kích hoạt tại Billing nhưng SVC-1 tạm thời chưa phản hồi)',
   })
   syncStatus: TierSyncStatus;
 
@@ -265,16 +256,63 @@ export class SubscriptionMeResponseDto {
   @ApiProperty({ example: '2026-12-08T06:00:00.000Z', nullable: true })
   expiresAt: string | null;
 
-  @ApiProperty({ example: '2026-12-08T06:00:00.000Z', nullable: true })
+  @ApiProperty({ example: null, nullable: true })
   nextBillingAt: string | null;
 
   @ApiProperty({ example: null, nullable: true })
   cancelledAt: string | null;
 
-  @ApiProperty({ example: true })
+  @ApiProperty({
+    example: false,
+    description:
+      'Luôn là false: GiftMatch không còn trích nợ tự động; người dùng nhận email nhắc trước 3 ngày và chủ động thanh toán QR để gia hạn.',
+  })
   autoRenew: boolean;
 
-  @ApiProperty({ example: 'SEPAY', nullable: true })
+  @ApiProperty({
+    example: 'MANUAL_QR_EMAIL_REMINDER',
+    description:
+      'Cơ chế gia hạn hiện hành (nhắc email trước 3 ngày, gia hạn thủ công qua QR payOS).',
+  })
+  renewalMode: 'MANUAL_QR_EMAIL_REMINDER';
+
+  @ApiPropertyOptional({
+    example: 3,
+    description: 'Số ngày trước khi hết hạn hệ thống gửi email nhắc gia hạn.',
+  })
+  renewalReminderDaysBefore?: number;
+
+  @ApiPropertyOptional({
+    example: null,
+    nullable: true,
+    description:
+      'Thời điểm hệ thống đã gửi email nhắc gia hạn cho chu kỳ hiện tại.',
+  })
+  renewalReminderSentAt?: string | null;
+
+  @ApiPropertyOptional({
+    example: 14,
+    nullable: true,
+    description: 'Số ngày còn lại cho đến khi gói hết hạn.',
+  })
+  daysUntilExpiry?: number | null;
+
+  @ApiPropertyOptional({
+    example: false,
+    description:
+      'Chỉ true khi gói trả phí trước đó đã hết hạn và người dùng có thể bấm gia hạn lại qua QR payOS.',
+  })
+  canRenew?: boolean;
+
+  @ApiPropertyOptional({
+    example: 'PRO_MONTHLY',
+    nullable: true,
+    description:
+      'Mã gói trả phí gần nhất đã hết hạn để hiển thị nút gia hạn lại (null khi gói vẫn đang hoạt động hoặc chưa từng mua gói trả phí).',
+  })
+  lastExpiredPlanCode?: string | null;
+
+  @ApiProperty({ example: 'PAYOS', nullable: true })
   preferredProvider: string | null;
 
   @ApiProperty({ type: MaskedPaymentMethodDto, nullable: true })
@@ -290,7 +328,7 @@ export class SubscriptionMeResponseDto {
     type: PendingPaymentSummaryDto,
     nullable: true,
     description:
-      'Thông tin giao dịch đang chờ thanh toán (PENDING), tách biệt rõ với active entitlement hiện tại',
+      'Thông tin giao dịch đang chờ thanh toán QR (PENDING), tách biệt rõ với active entitlement hiện tại',
   })
   pendingPayment: PendingPaymentSummaryDto | null;
 }

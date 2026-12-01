@@ -10,11 +10,13 @@ import {
   readEnvString,
   resolveNodeEnv,
 } from '../common/utils/env.util';
+import { PayosSecret } from './payos-config.type';
 import { SecurityConfig, ServiceTokenConfig } from './security-config.type';
 
 export const JWT_SECRET_MIN_LENGTH = 32;
 export const SERVICE_TOKEN_MIN_LENGTH = 32;
 export const WEBHOOK_SECRET_MIN_LENGTH = 24;
+export const PAYOS_CHECKSUM_MIN_LENGTH = 16;
 
 /** Service được phép gọi endpoint nội bộ của Billing (theo SERVICE_REGISTRY của repo). */
 export const KNOWN_CALLER_SERVICES: readonly string[] = [
@@ -22,15 +24,15 @@ export const KNOWN_CALLER_SERVICES: readonly string[] = [
   'catalog-service',
   'matching-service',
   'reminder-service',
+  'billing-service',
 ];
 
 /**
- * [ĐỀ XUẤT] Cửa sổ 24h: timestamp của SePay/PayOS là thời điểm GIAO DỊCH (không phải lúc gửi),
- * provider có thể gửi trễ/retry => cửa sổ quá ngắn sẽ từ chối callback hợp lệ. Cấu hình được qua env.
+ * Giới hạn mặc định cho webhook payOS (cấu hình được qua env).
  */
 export const WEBHOOK_DEFAULTS = {
   maxBodyBytes: 64 * 1024,
-  maxAgeSeconds: 86400,
+  maxAgeSeconds: 300,
   maxFutureSkewSeconds: 300,
 } as const;
 
@@ -58,25 +60,36 @@ export function sha256Digest(value: string): Buffer {
   return createHash('sha256').update(value, 'utf8').digest();
 }
 
-/**
- * BILLING_INTERNAL_SERVICE_TOKENS="matching-service:<token>,user-service:<token>"
- */
 function parseServiceTokens(
   env: EnvSource,
   isProduction: boolean,
   issues: string[],
+  logger: Logger,
 ): ServiceTokenConfig[] {
   const raw = readEnvSecret(env, 'BILLING_INTERNAL_SERVICE_TOKENS');
   if (raw === undefined) {
     return [];
   }
+  const entries = raw
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== '');
+  if (entries.length === 0) {
+    return [];
+  }
+  if (!isProduction && entries.length === 1 && !entries[0].includes(':')) {
+    const sharedDigest = sha256Digest(entries[0]);
+    logger.warn(
+      'BILLING_INTERNAL_SERVICE_TOKENS đang khai báo dạng token đơn không có tiền tố <service>:<token> — chỉ chấp nhận cho local/dev; production bắt buộc tách riêng từng service.',
+    );
+    return KNOWN_CALLER_SERVICES.map((serviceName) => ({
+      serviceName,
+      tokenDigest: sharedDigest,
+    }));
+  }
   const result: ServiceTokenConfig[] = [];
   const seen = new Set<string>();
-  for (const entry of raw.split(',')) {
-    const trimmed = entry.trim();
-    if (trimmed === '') {
-      continue;
-    }
+  for (const trimmed of entries) {
     const separator = trimmed.indexOf(':');
     const serviceName = separator > 0 ? trimmed.slice(0, separator) : '';
     const token = separator > 0 ? trimmed.slice(separator + 1) : '';
@@ -141,7 +154,6 @@ function parseAllowedHosts(
 
 /**
  * Cấu hình bảo mật: production fail-closed (thiếu/yếu/cờ legacy -> không khởi động).
- * Không bao giờ fallback sang secret mặc định của Gateway.
  */
 export function buildSecurityConfig(env: EnvSource): SecurityConfig {
   const nodeEnv = resolveNodeEnv(env);
@@ -163,7 +175,7 @@ export function buildSecurityConfig(env: EnvSource): SecurityConfig {
     }
   }
 
-  const serviceTokens = parseServiceTokens(env, isProduction, issues);
+  const serviceTokens = parseServiceTokens(env, isProduction, issues, logger);
 
   const allowLegacyUnauthenticatedServiceCalls =
     parseEnvBoolean(
@@ -177,28 +189,37 @@ export function buildSecurityConfig(env: EnvSource): SecurityConfig {
     );
   }
 
-  const sepayApiKey = readEnvSecret(env, 'SEPAY_WEBHOOK_API_KEY');
-  const payosChecksumKey = readEnvSecret(env, 'PAYOS_CHECKSUM_KEY') ?? null;
-  for (const [key, value] of [
-    ['SEPAY_WEBHOOK_API_KEY', sepayApiKey],
-    ['PAYOS_CHECKSUM_KEY', payosChecksumKey ?? undefined],
-  ] as const) {
-    if (
-      value !== undefined &&
-      isProduction &&
-      isWeakSecret(value, WEBHOOK_SECRET_MIN_LENGTH)
-    ) {
-      issues.push(
-        `${key} quá yếu cho production (tối thiểu ${WEBHOOK_SECRET_MIN_LENGTH} ký tự)`,
-      );
-    }
-  }
-
   const allowLegacyMockWebhook =
     parseEnvBoolean(env, 'BILLING_ALLOW_LEGACY_MOCK_WEBHOOK', issues) ?? false;
   if (isProduction && allowLegacyMockWebhook) {
     issues.push('BILLING_ALLOW_LEGACY_MOCK_WEBHOOK=true bị cấm ở production');
   }
+
+  const rawPayosChecksumKey =
+    readEnvSecret(env, 'PAYOS_WEBHOOK_CHECKSUM_KEY') ??
+    readEnvSecret(env, 'PAYOS_CHECKSUM_KEY') ??
+    null;
+  if (
+    rawPayosChecksumKey !== null &&
+    rawPayosChecksumKey.length < PAYOS_CHECKSUM_MIN_LENGTH
+  ) {
+    issues.push(
+      `PAYOS_CHECKSUM_KEY quá ngắn (tối thiểu ${PAYOS_CHECKSUM_MIN_LENGTH} ký tự)`,
+    );
+  }
+
+  const explicitPayosPayoutChecksumKey =
+    readEnvSecret(env, 'PAYOS_PAYOUT_CHECKSUM_KEY') ?? null;
+  if (
+    explicitPayosPayoutChecksumKey !== null &&
+    explicitPayosPayoutChecksumKey.length < PAYOS_CHECKSUM_MIN_LENGTH
+  ) {
+    issues.push(
+      `PAYOS_PAYOUT_CHECKSUM_KEY quá ngắn (tối thiểu ${PAYOS_CHECKSUM_MIN_LENGTH} ký tự)`,
+    );
+  }
+  const rawPayosPayoutChecksumKey =
+    explicitPayosPayoutChecksumKey ?? rawPayosChecksumKey;
 
   const maxBodyBytes =
     parseEnvInteger(env, 'BILLING_WEBHOOK_MAX_BODY_BYTES', issues) ??
@@ -252,12 +273,17 @@ export function buildSecurityConfig(env: EnvSource): SecurityConfig {
     serviceTokens,
     allowLegacyUnauthenticatedServiceCalls,
     webhook: {
-      sepayApiKeyDigest:
-        sepayApiKey === undefined ? null : sha256Digest(sepayApiKey),
-      payosChecksumKey,
       maxBodyBytes,
       maxAgeSeconds,
       maxFutureSkewSeconds,
+      payosChecksumKey:
+        rawPayosChecksumKey === null
+          ? null
+          : new PayosSecret(rawPayosChecksumKey),
+      payosPayoutChecksumKey:
+        rawPayosPayoutChecksumKey === null
+          ? null
+          : new PayosSecret(rawPayosPayoutChecksumKey),
       allowLegacyMockWebhook,
     },
     returnUrlAllowedHosts,

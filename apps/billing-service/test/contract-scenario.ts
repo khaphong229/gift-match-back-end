@@ -1,6 +1,10 @@
 import { INestApplication, Type } from '@nestjs/common';
 import request from 'supertest';
 import { BillingAuthModule } from '../src/common/auth/billing-auth.module';
+import { AdminReportingModule } from '../src/modules/admin-reporting/admin-billing-reporting.module';
+import { IntegrationModule } from '../src/modules/integration/integration.module';
+import { JobsModule } from '../src/modules/jobs/jobs.module';
+import { PAYOS_CLIENT, PayosClient } from '../src/modules/payos/payos.client';
 import { SubscriptionModule } from '../src/modules/subscription/subscription.module';
 import { WalletModule } from '../src/modules/wallet/wallet.module';
 import {
@@ -8,10 +12,12 @@ import {
   bearer,
   createBillingTestApp,
   MATCHING_SERVICE_HEADERS,
-  TEST_SEPAY_KEY,
+  signPayosPaymentWebhookRequest,
+  TEST_PAYOS_API_KEY,
+  TEST_PAYOS_CHECKSUM_KEY,
+  TEST_PAYOS_CLIENT_ID,
   USER_7,
   USER_SERVICE_HEADERS,
-  vietnamNow,
 } from './billing-test-app';
 
 export interface ContractStep {
@@ -30,7 +36,7 @@ export function normalize(value: unknown): unknown {
       return '<iso-timestamp>';
     }
     return value
-      .replace(/GM7\d{6}/g, '<orderCode>')
+      .replace(/GM[0-9A-Z]{7,12}/g, '<orderCode>')
       .replace(
         /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/g,
         '<iso-timestamp>',
@@ -54,7 +60,15 @@ export async function createModularApp(): Promise<{
   setUserServiceAvailable: (available: boolean) => void;
   userServiceCalls: Array<{ url: string; method?: string; body?: unknown }>;
 }> {
-  return createAppWithMocks({ imports: [SubscriptionModule, WalletModule] });
+  return createAppWithMocks({
+    imports: [
+      IntegrationModule,
+      AdminReportingModule,
+      SubscriptionModule,
+      WalletModule,
+      JobsModule,
+    ],
+  });
 }
 
 export async function createAppWithMocks(options: {
@@ -68,7 +82,28 @@ export async function createAppWithMocks(options: {
   const { app, http } = await createBillingTestApp({
     imports: [BillingAuthModule, ...(options.imports ?? [])],
     controllers: options.controllers,
+    env: {
+      PAYOS_CLIENT_ID: TEST_PAYOS_CLIENT_ID,
+      PAYOS_API_KEY: TEST_PAYOS_API_KEY,
+      PAYOS_CHECKSUM_KEY: TEST_PAYOS_CHECKSUM_KEY,
+    },
   });
+  const payosClient = app.get<PayosClient>(PAYOS_CLIENT);
+  jest.spyOn(payosClient, 'createPaymentRequest').mockImplementation((req) =>
+    Promise.resolve({
+      bin: '970422',
+      accountNumber: '0000123456789',
+      accountName: 'GIFTMATCH PAYOS',
+      amount: req.amount,
+      description: req.description,
+      orderCode: req.orderCode,
+      currency: 'VND',
+      paymentLinkId: `payos-link-${req.orderCode}`,
+      status: 'PENDING',
+      checkoutUrl: `https://pay.payos.vn/web/payos-link-${req.orderCode}`,
+      qrCode: `000201010212${req.orderCode}`,
+    }),
+  );
   let available = true;
   const userServiceCalls: Array<{
     url: string;
@@ -103,13 +138,30 @@ export async function createAppWithMocks(options: {
   };
 }
 
-let sepayEventId = 1000;
-function sepayWebhook(app: INestApplication, body: Record<string, unknown>) {
-  sepayEventId += 1;
+function payosWebhook(
+  app: INestApplication,
+  body: {
+    payosOrderCode: number;
+    orderCode: string;
+    amountPaid: number;
+    providerTxId: string;
+  },
+) {
+  const signed = signPayosPaymentWebhookRequest({
+    orderCode: body.payosOrderCode,
+    amount: body.amountPaid,
+    description: `GIFTMATCH ${body.orderCode}`,
+    reference: body.providerTxId,
+    transactionDateTime: '2026-11-27 10:00:00',
+    currency: 'VND',
+    code: '00',
+    desc: 'success',
+  });
   return request(app.getHttpServer())
-    .post('/api/v1/payments/webhook')
-    .set('authorization', `Apikey ${TEST_SEPAY_KEY}`)
-    .send({ id: sepayEventId, transactionDate: vietnamNow(-5), ...body });
+    .post('/api/v1/payments/payos/webhook')
+    .set('content-type', 'application/json')
+    .set(signed.headers)
+    .send(signed.rawBody);
 }
 
 /**
@@ -135,36 +187,41 @@ export async function runContractScenario(
     request(server)
       .post('/api/v1/subscriptions/checkout')
       .set('authorization', userAuth)
-      .send({ userId: 7, planCode: 'PLUS_MONTHLY', provider: 'SEPAY' }),
+      .send({ userId: 7, planCode: 'PLUS_MONTHLY', provider: 'PAYOS' }),
   );
   await record(
     'checkout invalid plan',
     request(server)
       .post('/api/v1/subscriptions/checkout')
       .set('authorization', userAuth)
-      .send({ planCode: 'GOLD', provider: 'SEPAY' }),
+      .send({ planCode: 'GOLD', provider: 'PAYOS' }),
   );
   await record(
     'checkout FREE',
     request(server)
       .post('/api/v1/subscriptions/checkout')
       .set('authorization', userAuth)
-      .send({ planCode: 'FREE', provider: 'SEPAY' }),
+      .send({ planCode: 'FREE', provider: 'PAYOS' }),
   );
   const orderCode = String((checkout.body as { orderCode: string }).orderCode);
+  const payosOrderCode = Number(
+    (checkout.body as { payosOrderCode: number }).payosOrderCode,
+  );
   await record(
     'webhook paid',
-    sepayWebhook(harness.app, {
+    payosWebhook(harness.app, {
+      payosOrderCode,
       orderCode,
-      amountPaid: 49000,
+      amountPaid: 53900,
       providerTxId: 'FT-1',
     }),
   );
   await record(
     'webhook replay',
-    sepayWebhook(harness.app, {
+    payosWebhook(harness.app, {
+      payosOrderCode,
       orderCode,
-      amountPaid: 49000,
+      amountPaid: 53900,
       providerTxId: 'FT-1',
     }),
   );
@@ -173,11 +230,12 @@ export async function runContractScenario(
     request(server)
       .post('/api/v1/subscriptions/checkout')
       .set('authorization', userAuth)
-      .send({ planCode: 'PLUS_MONTHLY', provider: 'SEPAY' }),
+      .send({ planCode: 'PLUS_MONTHLY', provider: 'PAYOS' }),
   );
   await record(
     'webhook unknown order',
-    sepayWebhook(harness.app, {
+    payosWebhook(harness.app, {
+      payosOrderCode: 999999999,
       orderCode: 'GM0000000',
       amountPaid: 1,
       providerTxId: 'FT-2',
@@ -193,16 +251,21 @@ export async function runContractScenario(
   harness.setUserServiceAvailable(false);
   await record(
     'webhook paid, SVC-1 down',
-    sepayWebhook(harness.app, {
+    payosWebhook(harness.app, {
+      payosOrderCode: Number(
+        (pro.body as { payosOrderCode: number }).payosOrderCode,
+      ),
       orderCode: String((pro.body as { orderCode: string }).orderCode),
-      amountPaid: 399000,
+      amountPaid: 438900,
       providerTxId: 'FT-3',
     }),
   );
   harness.setUserServiceAvailable(true);
   await record(
     'webhook unsigned',
-    request(server).post('/api/v1/payments/webhook').send({ orderCode }),
+    request(server)
+      .post('/api/v1/payments/payos/webhook')
+      .send({ code: '00', data: { orderCode: payosOrderCode } }),
   );
 
   await record(

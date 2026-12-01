@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import {
   BadRequestException,
   Inject,
@@ -7,22 +8,18 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { ResilientHttpService } from '@app/common';
-import { assertSafeOutboundUrl } from '../../common/utils/return-url.util';
+import {
+  buildSubscriptionTransferContent,
+  buildVietQrQuickLinkUrl,
+} from '../../common/utils/transfer-content.util';
 import { BillingConfig } from '../../config/billing-config.type';
-import { TINGEE_CLIENT, TingeeClient } from '../tingee/tingee.client';
+import { mapPayosError } from '../payments/adapters/payos-error.mapper';
+import { PayosPaymentGatewayAdapter } from '../payments/adapters/payos-payment-gateway.adapter';
 
-export const CHECKOUT_PAYMENT_METHODS = [
-  'BANK_TRANSFER',
-  'DIRECT_DEBIT',
-] as const;
+export const CHECKOUT_PAYMENT_METHODS = ['BANK_TRANSFER'] as const;
 export type CheckoutPaymentMethod = (typeof CHECKOUT_PAYMENT_METHODS)[number];
 
-export const SUPPORTED_PAYMENT_PROVIDERS = [
-  'SEPAY',
-  'PAYOS',
-  'TINGEE',
-] as const;
+export const SUPPORTED_PAYMENT_PROVIDERS = ['PAYOS'] as const;
 export type SupportedPaymentProvider =
   (typeof SUPPORTED_PAYMENT_PROVIDERS)[number];
 
@@ -30,8 +27,11 @@ export const PAYMENT_PROVIDER_TRANSPORT = Symbol('PAYMENT_PROVIDER_TRANSPORT');
 
 export interface CreatePaymentLinkRequest {
   orderCode: string;
+  payosOrderCode: number;
   userId: number;
   planCode: string;
+  planName?: string;
+  transferContent?: string;
   amount: number;
   currency: 'VND';
   provider: SupportedPaymentProvider;
@@ -42,35 +42,26 @@ export interface CreatePaymentLinkRequest {
 
 export interface CreatePaymentLinkResult {
   provider: SupportedPaymentProvider;
+  payosOrderCode: number;
   providerOrderRef: string;
-  checkoutUrl: string;
+  checkoutUrl: string | null;
   qrCodeUrl: string;
+  qrCode?: string | null;
+  qrCodeImage?: string | null;
+  qrAccount?: string | null;
+  accountName?: string | null;
+  bankName?: string | null;
+  bankBin?: string | null;
+  referenceLabelCode?: string | null;
+  transferContent?: string;
   expiresAt: string;
-  mode: 'LIVE' | 'UAT_FIXTURE';
-}
-
-export interface CreateDirectDebitAttemptRequest {
-  orderCode: string;
-  userId: number;
-  planCode: string;
-  amount: number;
-  currency: 'VND';
-  provider: SupportedPaymentProvider;
-  mandateId: string;
-  autoRenewConsent: boolean;
-}
-
-export interface CreateDirectDebitAttemptResult {
-  provider: SupportedPaymentProvider;
-  providerAttemptId: string;
-  status: 'PENDING';
-  attemptNumber: 1;
   mode: 'LIVE' | 'UAT_FIXTURE';
 }
 
 export interface ProviderOrderVerifyRequest {
   orderCode: string;
-  provider: SupportedPaymentProvider;
+  payosOrderCode?: number | null;
+  provider: string;
   expectedAmount: number;
   providerOrderRef: string | null;
 }
@@ -83,7 +74,7 @@ export type ProviderVerificationStatus =
   | 'UNAVAILABLE';
 
 export interface ProviderOrderVerifyResult {
-  provider: SupportedPaymentProvider;
+  provider: string;
   orderCode: string;
   status: ProviderVerificationStatus;
   verified: boolean;
@@ -97,18 +88,21 @@ export interface PaymentProviderTransport {
   createPaymentLink(
     req: CreatePaymentLinkRequest,
   ): Promise<CreatePaymentLinkResult>;
-  createDirectDebitAttempt(
-    req: CreateDirectDebitAttemptRequest,
-  ): Promise<CreateDirectDebitAttemptResult>;
   verifyOrderStatus(
     req: ProviderOrderVerifyRequest,
   ): Promise<ProviderOrderVerifyResult>;
 }
 
-const DEFAULT_ALLOWED_PROVIDER_HOSTS: readonly string[] = Object.freeze([
-  'my.sepay.vn',
-  'api.payos.vn',
-]);
+/**
+ * Sinh mã đơn hàng số nguyên dương cho payOS API v2 (nhỏ hơn Number.MAX_SAFE_INTEGER và BIGINT PostgreSQL).
+ */
+export function generatePayosNumericOrderCode(
+  nowMs: number = Date.now(),
+): number {
+  const timePart = String(Math.floor(nowMs)).slice(-9);
+  const randPart = String(randomInt(1000, 9999));
+  return Number(`${timePart}${randPart}`);
+}
 
 export function normalizePaymentMethod(
   raw: string | undefined | null,
@@ -117,13 +111,13 @@ export function normalizePaymentMethod(
     return 'BANK_TRANSFER';
   }
   const normalized = raw.trim().toUpperCase();
-  if (normalized === 'BANK_TRANSFER' || normalized === 'DIRECT_DEBIT') {
-    return normalized;
+  if (normalized === 'BANK_TRANSFER') {
+    return 'BANK_TRANSFER';
   }
   throw new BadRequestException({
     errorCode: 'UNSUPPORTED_PAYMENT_METHOD',
     message:
-      'Phương thức thanh toán không hợp lệ. Chỉ chấp nhận BANK_TRANSFER hoặc DIRECT_DEBIT.',
+      'Phương thức thanh toán không hợp lệ. Hệ thống hiện chỉ hỗ trợ thanh toán chuyển khoản QR qua payOS (BANK_TRANSFER).',
   });
 }
 
@@ -131,32 +125,37 @@ export function normalizePaymentProvider(
   raw: string | undefined | null,
 ): SupportedPaymentProvider {
   if (raw === undefined || raw === null || raw === '') {
-    return 'SEPAY';
+    return 'PAYOS';
   }
   const normalized = raw.trim().toUpperCase();
-  if (
-    normalized === 'SEPAY' ||
-    normalized === 'PAYOS' ||
-    normalized === 'TINGEE'
-  ) {
-    return normalized;
+  if (normalized === 'PAYOS') {
+    return 'PAYOS';
   }
   throw new BadRequestException({
     errorCode: 'UNSUPPORTED_PAYMENT_PROVIDER',
     message:
-      'Nhà cung cấp thanh toán không hợp lệ. Chỉ hỗ trợ SEPAY, PAYOS hoặc TINGEE.',
+      'Nhà cung cấp thanh toán không hợp lệ. Hệ thống hiện chỉ hỗ trợ cổng thanh toán PAYOS.',
   });
 }
 
 /**
- * Adapter giao tiếp với cổng thanh toán (SePay / PayOS) cho 2 phương thức duy nhất:
- * - `BANK_TRANSFER`: tạo payment-link & mã VietQR ở trạng thái `PENDING`.
- * - `DIRECT_DEBIT`: tạo lệnh thu kỳ đầu (`attemptNumber = 1`) trên mandate `ACTIVE` ở trạng thái `PENDING`.
- *
- * Bảo mật & an toàn môi trường:
- * - Production fail-closed: nếu thiếu credential/transport thật trên Production, từ chối bằng `503 PAYMENT_PROVIDER_NOT_CONFIGURED`.
- * - Tuyệt đối không tự tạo thanh toán thành công giả (`SUCCESS` giả).
- * - Ở môi trường local/test/UAT khi chưa có credential thật, dùng fixture transport an toàn (luôn khởi tạo ở trạng thái `PENDING`).
+ * Chuẩn hóa tên `provider` đọc từ bản ghi lịch sử trong DB (bảo toàn nguyên vẹn lịch sử PAYOS/TINGEE/SEPAY cũ).
+ */
+export function normalizeStoredPaymentProvider(
+  raw: string | undefined | null,
+): string {
+  if (raw && raw.trim().length > 0) {
+    return raw.trim().toUpperCase();
+  }
+  return 'PAYOS';
+}
+
+/**
+ * Adapter giao tiếp với payOS API v2 cho thanh toán QR (`BANK_TRANSFER`):
+ * - Tạo link thanh toán QR động (`POST /v2/payment-requests`).
+ * - Đối soát trạng thái đơn hàng (`GET /v2/payment-requests/{id}`).
+ * - Production fail-closed: nếu thiếu `PAYOS_CLIENT_ID` / `PAYOS_API_KEY` / `PAYOS_CHECKSUM_KEY`, trả `503 PAYMENT_PROVIDER_NOT_CONFIGURED`.
+ * - Môi trường local/test chưa cấu hình credential thật sẽ tạo UAT fixture trạng thái `PENDING` (không bao giờ tự đánh dấu `PAID`).
  */
 @Injectable()
 export class BillingPaymentProviderAdapter implements PaymentProviderTransport {
@@ -167,15 +166,13 @@ export class BillingPaymentProviderAdapter implements PaymentProviderTransport {
   >();
 
   constructor(
-    private readonly resilientHttp: ResilientHttpService,
     @Optional()
     private readonly configService?: ConfigService<BillingConfig, true>,
     @Optional()
     @Inject(PAYMENT_PROVIDER_TRANSPORT)
     private readonly customTransport?: PaymentProviderTransport,
     @Optional()
-    @Inject(TINGEE_CLIENT)
-    private readonly tingeeClient?: TingeeClient,
+    private readonly payosGatewayAdapter?: PayosPaymentGatewayAdapter,
   ) {}
 
   private isProduction(): boolean {
@@ -186,38 +183,8 @@ export class BillingPaymentProviderAdapter implements PaymentProviderTransport {
     return process.env.NODE_ENV === 'production';
   }
 
-  private resolveLiveProviderEndpoint(
-    provider: SupportedPaymentProvider,
-  ): { baseUrl: string; apiKey: string } | null {
-    const baseUrl =
-      provider === 'SEPAY'
-        ? process.env.SEPAY_PAYMENT_API_URL?.trim()
-        : process.env.PAYOS_PAYMENT_API_URL?.trim();
-    const apiKey =
-      provider === 'SEPAY'
-        ? process.env.SEPAY_MERCHANT_API_KEY?.trim()
-        : process.env.PAYOS_API_KEY?.trim();
-
-    if (!baseUrl || !apiKey) {
-      return null;
-    }
-    return { baseUrl, apiKey };
-  }
-
-  private resolveAllowedOutboundHosts(): readonly string[] {
-    const raw = process.env.BILLING_PROVIDER_OUTBOUND_ALLOWED_HOSTS?.trim();
-    if (!raw) {
-      return DEFAULT_ALLOWED_PROVIDER_HOSTS;
-    }
-    const parsed = raw
-      .split(',')
-      .map((h) => h.trim().toLowerCase())
-      .filter((h) => h.length > 0);
-    return parsed.length > 0 ? parsed : DEFAULT_ALLOWED_PROVIDER_HOSTS;
-  }
-
   /**
-   * Đăng ký kết quả đối soát giả lập cho kịch bản provider-mock test (chỉ cho phép ngoài Production).
+   * Đăng ký kết quả đối soát giả lập cho unit/integration test (chỉ ngoài Production).
    */
   setMockOrderVerification(
     orderCode: string,
@@ -240,168 +207,113 @@ export class BillingPaymentProviderAdapter implements PaymentProviderTransport {
       return this.customTransport.createPaymentLink(req);
     }
 
-    if (req.provider === 'TINGEE' && this.tingeeClient?.isConfigured) {
-      const link = await this.tingeeClient.createPaymentLink({
-        requestId: req.orderCode,
-        orderId: req.orderCode,
-        amount: req.amount,
-        description: `GiftMatch ${req.planCode} ${req.orderCode}`,
-        returnUrl: req.returnUrl ?? undefined,
-        cancelUrl: req.cancelUrl ?? undefined,
-      });
-      const qrCodeUrl =
-        link.qrCodeUrl ??
-        `https://img.vietqr.io/image/MB-0987654321-compact2.png?amount=${req.amount}&addInfo=${req.orderCode}`;
-      return {
-        provider: 'TINGEE',
-        providerOrderRef: link.providerRef ?? req.orderCode,
-        checkoutUrl: link.checkoutUrl,
-        qrCodeUrl,
-        expiresAt: req.expiresAt,
-        mode: 'LIVE',
-      };
-    }
+    const payosCfg = this.configService?.get('payos', { infer: true });
+    const rawTransferContent =
+      req.transferContent && req.transferContent.trim().length > 0
+        ? req.transferContent.trim()
+        : buildSubscriptionTransferContent({
+            prefix: payosCfg?.transferContentPrefix,
+            planCode: req.planCode,
+            planName: req.planName,
+            orderCode: req.orderCode,
+          });
+    // payOS yêu cầu mô tả tối đa 25 ký tự để tương thích mọi ngân hàng VietQR
+    const payosDescription = rawTransferContent.slice(0, 25);
 
-    const live = this.resolveLiveProviderEndpoint(req.provider);
-    if (live) {
-      const targetUrl = assertSafeOutboundUrl(
-        `${live.baseUrl.replace(/\/+$/, '')}/v1/payment-links`,
-        this.resolveAllowedOutboundHosts(),
-      );
-      const response = await this.resilientHttp.request<{
-        providerOrderRef?: string;
-        checkoutUrl?: string;
-        qrCodeUrl?: string;
-        expiresAt?: string;
-      }>({
-        serviceName: `payment-provider-${req.provider.toLowerCase()}`,
-        url: targetUrl.toString(),
-        method: 'POST',
-        headers: { Authorization: `Bearer ${live.apiKey}` },
-        body: {
+    if (this.payosGatewayAdapter?.isConfigured) {
+      try {
+        const created = await this.payosGatewayAdapter.createPaymentLink({
+          payosOrderCode: req.payosOrderCode,
           orderCode: req.orderCode,
           amount: req.amount,
-          currency: req.currency,
+          description: payosDescription,
+          planName: req.planName ?? req.planCode,
           returnUrl: req.returnUrl,
           cancelUrl: req.cancelUrl,
-          expiresAt: req.expiresAt,
-        },
-        timeoutMs: 3000,
-        maxRetries: 1,
-      });
-      const data = response.data ?? {};
-      const qrCodeUrl =
-        typeof data.qrCodeUrl === 'string' && data.qrCodeUrl.length > 0
-          ? data.qrCodeUrl
-          : `https://img.vietqr.io/image/MB-0987654321-compact2.png?amount=${req.amount}&addInfo=${req.orderCode}`;
-      const checkoutUrl =
-        typeof data.checkoutUrl === 'string' && data.checkoutUrl.length > 0
-          ? data.checkoutUrl
-          : qrCodeUrl;
-      return {
-        provider: req.provider,
-        providerOrderRef:
-          typeof data.providerOrderRef === 'string' &&
-          data.providerOrderRef.length > 0
-            ? data.providerOrderRef
-            : `${req.provider.toLowerCase()}-link-${req.orderCode}`,
-        checkoutUrl,
-        qrCodeUrl,
-        expiresAt:
-          typeof data.expiresAt === 'string' && data.expiresAt.length > 0
-            ? data.expiresAt
-            : req.expiresAt,
-        mode: 'LIVE',
-      };
+          expiresAt: new Date(req.expiresAt),
+        });
+
+        const qrCodeImage = created.qrCodeImage ?? null;
+        const qrCodeUrl = qrCodeImage ?? created.checkoutUrl;
+
+        return {
+          provider: 'PAYOS',
+          payosOrderCode: created.payosOrderCode,
+          providerOrderRef: created.paymentLinkId,
+          checkoutUrl: created.checkoutUrl,
+          qrCodeUrl,
+          qrCode: created.qrCode,
+          qrCodeImage,
+          qrAccount: created.accountNumber,
+          accountName: created.accountName,
+          bankName: created.bankBin,
+          bankBin: created.bankBin,
+          referenceLabelCode: req.orderCode,
+          transferContent: created.description || payosDescription,
+          expiresAt: created.expiresAt,
+          mode: 'LIVE',
+        };
+      } catch (error: unknown) {
+        const mapped = mapPayosError(error);
+        this.logger.warn(
+          `Tạo link thanh toán payOS thất bại cho đơn ${req.orderCode}: ${mapped.errorCode} (${mapped.providerCode ?? 'n/a'})`,
+        );
+        if (mapped.httpStatus >= 500) {
+          throw new ServiceUnavailableException({
+            errorCode: mapped.errorCode,
+            message:
+              'Không thể khởi tạo mã thanh toán QR payOS lúc này. Vui lòng thử lại sau.',
+          });
+        }
+        throw new BadRequestException({
+          errorCode: mapped.errorCode,
+          message:
+            mapped.providerMessage ??
+            'Yêu cầu khởi tạo thanh toán payOS không hợp lệ.',
+        });
+      }
     }
 
     if (this.isProduction()) {
       this.logger.error(
-        `Từ chối tạo payment-link trên Production do thiếu cấu hình kết nối cho provider ${req.provider}.`,
+        'Từ chối tạo payment link payOS trên Production do thiếu cấu hình PAYOS_CLIENT_ID / PAYOS_API_KEY / PAYOS_CHECKSUM_KEY.',
       );
       throw new ServiceUnavailableException({
         errorCode: 'PAYMENT_PROVIDER_NOT_CONFIGURED',
-        message: `Cổng thanh toán ${req.provider} chưa được cấu hình đầy đủ trên môi trường Production.`,
+        message:
+          'Cổng thanh toán PAYOS chưa được cấu hình đầy đủ trên môi trường Production.',
       });
     }
 
-    const qrCodeUrl = `https://img.vietqr.io/image/MB-0987654321-compact2.png?amount=${req.amount}&addInfo=${req.orderCode}`;
-    const checkoutUrl =
-      req.provider === 'PAYOS'
-        ? `https://pay.payos.vn/web/${req.orderCode}`
-        : qrCodeUrl;
+    const demoBin = '970422';
+    const demoAccount = '0000123456789';
+    const checkoutUrl = `https://pay.payos.vn/web/uat-${req.payosOrderCode}`;
+    const qrCodeImage = buildVietQrQuickLinkUrl({
+      bankCodeOrBin: demoBin,
+      accountNumber: demoAccount,
+      amount: req.amount,
+      transferContent: payosDescription,
+      accountName: 'GIFTMATCH PAYOS UAT',
+    });
+    const qrCode = `00020101021238570010A00000072701270006${demoBin}0113${demoAccount}530370454${String(req.amount).length.toString().padStart(2, '0')}${req.amount}5802VN62${String(payosDescription.length + 4).padStart(2, '0')}08${String(payosDescription.length).padStart(2, '0')}${payosDescription}6304PYOS`;
 
-    return Promise.resolve({
-      provider: req.provider,
-      providerOrderRef: `${req.provider.toLowerCase()}-uat-link-${req.orderCode}`,
+    return {
+      provider: 'PAYOS',
+      payosOrderCode: req.payosOrderCode,
+      providerOrderRef: `payos-uat-link-${req.payosOrderCode}`,
       checkoutUrl,
-      qrCodeUrl,
+      qrCodeUrl: qrCodeImage,
+      qrCode,
+      qrCodeImage,
+      qrAccount: demoAccount,
+      accountName: 'GIFTMATCH PAYOS UAT',
+      bankName: 'MB',
+      bankBin: demoBin,
+      referenceLabelCode: req.orderCode,
+      transferContent: payosDescription,
       expiresAt: req.expiresAt,
       mode: 'UAT_FIXTURE',
-    });
-  }
-
-  async createDirectDebitAttempt(
-    req: CreateDirectDebitAttemptRequest,
-  ): Promise<CreateDirectDebitAttemptResult> {
-    if (this.customTransport) {
-      return this.customTransport.createDirectDebitAttempt(req);
-    }
-
-    const live = this.resolveLiveProviderEndpoint(req.provider);
-    if (live) {
-      const targetUrl = assertSafeOutboundUrl(
-        `${live.baseUrl.replace(/\/+$/, '')}/v1/direct-debit/attempts`,
-        this.resolveAllowedOutboundHosts(),
-      );
-      const response = await this.resilientHttp.request<{
-        providerAttemptId?: string;
-      }>({
-        serviceName: `payment-provider-${req.provider.toLowerCase()}`,
-        url: targetUrl.toString(),
-        method: 'POST',
-        headers: { Authorization: `Bearer ${live.apiKey}` },
-        body: {
-          orderCode: req.orderCode,
-          amount: req.amount,
-          currency: req.currency,
-          mandateId: req.mandateId,
-          attemptNumber: 1,
-        },
-        timeoutMs: 3000,
-        maxRetries: 1,
-      });
-      const providerAttemptId =
-        typeof response.data?.providerAttemptId === 'string' &&
-        response.data.providerAttemptId.length > 0
-          ? response.data.providerAttemptId
-          : `${req.provider.toLowerCase()}-dd-${req.orderCode}-1`;
-      return {
-        provider: req.provider,
-        providerAttemptId,
-        status: 'PENDING',
-        attemptNumber: 1,
-        mode: 'LIVE',
-      };
-    }
-
-    if (this.isProduction()) {
-      this.logger.error(
-        `Từ chối tạo lệnh thu DIRECT_DEBIT trên Production do thiếu cấu hình kết nối cho provider ${req.provider}.`,
-      );
-      throw new ServiceUnavailableException({
-        errorCode: 'PAYMENT_PROVIDER_NOT_CONFIGURED',
-        message: `Cổng thanh toán ${req.provider} chưa được cấu hình đầy đủ trên môi trường Production.`,
-      });
-    }
-
-    return Promise.resolve({
-      provider: req.provider,
-      providerAttemptId: `${req.provider.toLowerCase()}-uat-dd-${req.orderCode}-1`,
-      status: 'PENDING',
-      attemptNumber: 1,
-      mode: 'UAT_FIXTURE',
-    });
+    };
   }
 
   async verifyOrderStatus(
@@ -418,47 +330,89 @@ export class BillingPaymentProviderAdapter implements PaymentProviderTransport {
       }
     }
 
-    if (req.provider === 'TINGEE' && this.tingeeClient?.isConfigured) {
+    const lookupId =
+      req.providerOrderRef &&
+      !req.providerOrderRef.startsWith('payos-uat-link-')
+        ? req.providerOrderRef
+        : (req.payosOrderCode ?? null);
+
+    if (
+      this.payosGatewayAdapter?.isConfigured &&
+      lookupId !== null &&
+      String(req.provider).trim().toUpperCase() === 'PAYOS'
+    ) {
       try {
-        const tx = await this.tingeeClient.getTransactionStatus({
-          requestId: req.orderCode,
-          transactionId: req.providerOrderRef ?? undefined,
-        });
-        const status: ProviderVerificationStatus =
-          tx.status === 'SUCCESS'
-            ? 'SUCCESS'
-            : tx.status === 'FAILED'
-              ? 'FAILED'
-              : 'PENDING';
-        const amountPaid = tx.amount ?? null;
         const verified =
-          status === 'SUCCESS' &&
-          typeof tx.transactionId === 'string' &&
-          tx.transactionId.trim().length > 0 &&
-          amountPaid !== null &&
-          amountPaid === req.expectedAmount;
+          await this.payosGatewayAdapter.verifyPaymentOrder(lookupId);
+
+        if (verified.status === 'SUCCESS') {
+          if (verified.amountPaid < req.expectedAmount) {
+            return {
+              provider: 'PAYOS',
+              orderCode: req.orderCode,
+              status: 'PENDING',
+              verified: false,
+              providerTxId: verified.providerTxId,
+              amountPaid: verified.amountPaid,
+              paidAt: null,
+              rawResponse: verified.rawPayload,
+            };
+          }
+          return {
+            provider: 'PAYOS',
+            orderCode: req.orderCode,
+            status: 'SUCCESS',
+            verified: true,
+            providerTxId: verified.providerTxId,
+            amountPaid: verified.amountPaid,
+            paidAt: (verified.paidAt ?? new Date()).toISOString(),
+            rawResponse: verified.rawPayload,
+          };
+        }
+
+        if (verified.status === 'EXPIRED') {
+          return {
+            provider: 'PAYOS',
+            orderCode: req.orderCode,
+            status: 'EXPIRED',
+            verified: false,
+            providerTxId: verified.providerTxId,
+            amountPaid: verified.amountPaid,
+            paidAt: null,
+            rawResponse: verified.rawPayload,
+          };
+        }
+
+        if (verified.status === 'CANCELLED' || verified.status === 'FAILED') {
+          return {
+            provider: 'PAYOS',
+            orderCode: req.orderCode,
+            status: 'FAILED',
+            verified: false,
+            providerTxId: verified.providerTxId,
+            amountPaid: verified.amountPaid,
+            paidAt: null,
+            rawResponse: verified.rawPayload,
+          };
+        }
+
         return {
-          provider: 'TINGEE',
+          provider: 'PAYOS',
           orderCode: req.orderCode,
-          status,
-          verified,
-          providerTxId: tx.transactionId,
-          amountPaid,
-          paidAt: verified ? new Date().toISOString() : null,
-          rawResponse: {
-            code: tx.rawCode,
-            transactionId: tx.transactionId,
-            requestId: tx.requestId,
-            providerStatus: tx.providerStatus,
-            amount: tx.amount,
-          },
+          status: 'PENDING',
+          verified: false,
+          providerTxId: verified.providerTxId,
+          amountPaid: verified.amountPaid,
+          paidAt: null,
+          rawResponse: verified.rawPayload,
         };
       } catch (error: unknown) {
+        const mapped = mapPayosError(error);
         this.logger.warn(
-          `Không thể đối soát tức thời đơn ${req.orderCode} với Tingee: ${error instanceof Error ? error.message : 'unknown error'}`,
+          `Đối soát payOS cho đơn ${req.orderCode} tạm thời không khả dụng: ${mapped.errorCode}`,
         );
         return {
-          provider: 'TINGEE',
+          provider: 'PAYOS',
           orderCode: req.orderCode,
           status: 'UNAVAILABLE',
           verified: false,
@@ -469,86 +423,14 @@ export class BillingPaymentProviderAdapter implements PaymentProviderTransport {
       }
     }
 
-    const live = this.resolveLiveProviderEndpoint(req.provider);
-    if (live) {
-      try {
-        const targetUrl = assertSafeOutboundUrl(
-          `${live.baseUrl.replace(/\/+$/, '')}/v1/orders/${encodeURIComponent(req.orderCode)}`,
-          this.resolveAllowedOutboundHosts(),
-        );
-        const response = await this.resilientHttp.request<{
-          status?: string;
-          verified?: boolean;
-          providerTxId?: string;
-          amountPaid?: number;
-          paidAt?: string;
-        }>({
-          serviceName: `payment-provider-${req.provider.toLowerCase()}`,
-          url: targetUrl.toString(),
-          method: 'GET',
-          headers: { Authorization: `Bearer ${live.apiKey}` },
-          timeoutMs: 2500,
-          maxRetries: 1,
-        });
-        const data = response.data ?? {};
-        const rawStatus = (data.status ?? 'PENDING').trim().toUpperCase();
-        const status: ProviderVerificationStatus =
-          rawStatus === 'SUCCESS' || rawStatus === 'PAID'
-            ? 'SUCCESS'
-            : rawStatus === 'FAILED'
-              ? 'FAILED'
-              : rawStatus === 'EXPIRED'
-                ? 'EXPIRED'
-                : 'PENDING';
-        const amountPaid =
-          typeof data.amountPaid === 'number' &&
-          Number.isFinite(data.amountPaid)
-            ? data.amountPaid
-            : null;
-        const verified =
-          Boolean(data.verified) &&
-          status === 'SUCCESS' &&
-          typeof data.providerTxId === 'string' &&
-          data.providerTxId.trim().length > 0 &&
-          amountPaid !== null &&
-          amountPaid >= req.expectedAmount;
-
-        return {
-          provider: req.provider,
-          orderCode: req.orderCode,
-          status,
-          verified,
-          providerTxId:
-            typeof data.providerTxId === 'string' ? data.providerTxId : null,
-          amountPaid,
-          paidAt: typeof data.paidAt === 'string' ? data.paidAt : null,
-          rawResponse: data as Record<string, unknown>,
-        };
-      } catch (error: unknown) {
-        this.logger.warn(
-          `Không thể đối soát tức thời đơn ${req.orderCode} với provider ${req.provider}: ${error instanceof Error ? error.message : 'unknown error'}`,
-        );
-        return {
-          provider: req.provider,
-          orderCode: req.orderCode,
-          status: 'UNAVAILABLE',
-          verified: false,
-          providerTxId: null,
-          amountPaid: null,
-          paidAt: null,
-        };
-      }
-    }
-
-    // Khi chưa cấu hình live endpoint: tuyệt đối không tạo fake SUCCESS
-    return Promise.resolve({
-      provider: req.provider,
+    return {
+      provider: normalizeStoredPaymentProvider(req.provider),
       orderCode: req.orderCode,
       status: 'PENDING',
       verified: false,
       providerTxId: null,
       amountPaid: null,
       paidAt: null,
-    });
+    };
   }
 }

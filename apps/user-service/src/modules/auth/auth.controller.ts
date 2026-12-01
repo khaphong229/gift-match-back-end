@@ -13,12 +13,12 @@ import {
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
-  ApiNoContentResponse,
   ApiOkResponse,
   ApiOperation,
   ApiTags,
 } from '@nestjs/swagger';
 import { AuthGuard } from '@nestjs/passport';
+import { ResponseMessage } from '@app/common';
 
 import { AuthService } from './auth.service';
 import { AuthEmailLoginDto } from './dto/auth-email-login.dto';
@@ -58,6 +58,7 @@ export class AuthController {
     groups: ['me'],
   })
   @Post('email/login')
+  @ResponseMessage('Đăng nhập thành công')
   @ApiOperation({ summary: 'Đăng nhập bằng Email & Mật khẩu (M01)' })
   @ApiOkResponse({
     type: LoginResponseDto,
@@ -72,18 +73,20 @@ export class AuthController {
    * Đăng ký tài khoản mới bằng Email
    */
   @Post('/email/register')
+  @ResponseMessage(
+    'Đăng ký thành công. Vui lòng kiểm tra email để nhập mã OTP xác thực.',
+  )
   @ApiOperation({
     summary: 'Đăng ký tài khoản mới bằng email & mật khẩu',
   })
-  @ApiNoContentResponse({
-    description: 'Đăng ký thành công, đã gửi email kích hoạt',
+  @ApiOkResponse({
+    description: 'Đăng ký thành công, đã gửi mã OTP kích hoạt qua email',
   })
   @HttpCode(HttpStatus.OK)
   async register(@Body() createUserDto: AuthRegisterLoginDto) {
     await this.service.register(createUserDto);
     return {
-      message:
-        'Đăng ký thành công. Vui lòng kiểm tra email để nhập mã OTP xác thực.',
+      email: createUserDto.email,
     };
   }
 
@@ -129,10 +132,16 @@ export class AuthController {
    * Yêu cầu gửi link đặt lại mật khẩu qua email
    */
   @Post('forgot/password')
+  @ResponseMessage(
+    'Yêu cầu đặt lại mật khẩu đã được gửi đến email của bạn. Vui lòng kiểm tra hộp thư.',
+  )
   @ApiOperation({
     summary: 'Yêu cầu gửi liên kết đặt lại mật khẩu qua Email (M01)',
   })
-  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOkResponse({
+    description: 'Đã gửi liên kết khôi phục mật khẩu qua email',
+  })
+  @HttpCode(HttpStatus.OK)
   async forgotPassword(
     @Body() forgotPasswordDto: AuthForgotPasswordDto,
   ): Promise<void> {
@@ -144,8 +153,14 @@ export class AuthController {
    * Đặt lại mật khẩu mới bằng mã hash
    */
   @Post('reset/password')
+  @ResponseMessage(
+    'Đặt lại mật khẩu thành công. Vui lòng đăng nhập lại bằng mật khẩu mới.',
+  )
   @ApiOperation({ summary: 'Đặt lại mật khẩu mới bằng mã hash khôi phục' })
-  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOkResponse({
+    description: 'Đặt lại mật khẩu thành công',
+  })
+  @HttpCode(HttpStatus.OK)
   resetPassword(@Body() resetPasswordDto: AuthResetPasswordDto): Promise<void> {
     return this.service.resetPassword(
       resetPasswordDto.hash,

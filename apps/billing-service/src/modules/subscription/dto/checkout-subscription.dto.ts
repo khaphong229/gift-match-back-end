@@ -20,7 +20,6 @@ import {
   SubscriptionEntitlementSnapshot,
   SubscriptionTier,
 } from '../subscription-entitlement.policy';
-import { MaskedMandateDto } from './subscription.dto';
 
 export class CheckoutSubscriptionDto {
   @ApiPropertyOptional({
@@ -34,8 +33,9 @@ export class CheckoutSubscriptionDto {
   userId?: number;
 
   @ApiProperty({
-    example: 'PLUS_MONTHLY',
-    description: 'Mã gói dịch vụ cần đăng ký (PLUS_MONTHLY | PRO_YEARLY)',
+    example: 'PRO_MONTHLY',
+    description:
+      'Mã gói dịch vụ cần đăng ký hoặc gia hạn (vd. PRO_MONTHLY | PRO_YEARLY)',
   })
   @IsString()
   @IsNotEmpty()
@@ -43,9 +43,8 @@ export class CheckoutSubscriptionDto {
 
   @ApiPropertyOptional({
     enum: SUPPORTED_PAYMENT_PROVIDERS,
-    example: 'SEPAY',
-    description:
-      'Cổng thanh toán (SEPAY | PAYOS). Mặc định SEPAY nếu bỏ trống.',
+    example: 'PAYOS',
+    description: 'Cổng thanh toán QR (PAYOS). Mặc định PAYOS nếu bỏ trống.',
   })
   @IsOptional()
   @IsString()
@@ -55,7 +54,7 @@ export class CheckoutSubscriptionDto {
     enum: CHECKOUT_PAYMENT_METHODS,
     example: 'BANK_TRANSFER',
     description:
-      'Phương thức thanh toán duy nhất được phép: BANK_TRANSFER (chuyển khoản QR/payment-link) hoặc DIRECT_DEBIT (uỷ nhiệm thu trên mandate ACTIVE). Mặc định BANK_TRANSFER cho client legacy.',
+      'Phương thức thanh toán duy nhất: BANK_TRANSFER (chuyển khoản QR payOS).',
   })
   @IsOptional()
   @IsString()
@@ -64,15 +63,14 @@ export class CheckoutSubscriptionDto {
   @ApiPropertyOptional({
     enum: CHECKOUT_PAYMENT_METHODS,
     example: 'BANK_TRANSFER',
-    description:
-      'Bí danh tương thích cho paymentMethod (BANK_TRANSFER | DIRECT_DEBIT)',
+    description: 'Bí danh tương thích cho paymentMethod (BANK_TRANSFER)',
   })
   @IsOptional()
   @IsString()
   method?: CheckoutPaymentMethod | string;
 
   @ApiPropertyOptional({
-    example: 'chk-plus-user7-20261108-01',
+    example: 'chk-pro-user7-20261127-01',
     description:
       'Khoá chống tạo trùng lệnh checkout (có thể truyền qua header Idempotency-Key hoặc trường này)',
   })
@@ -82,26 +80,7 @@ export class CheckoutSubscriptionDto {
   idempotencyKey?: string;
 
   @ApiPropertyOptional({
-    example: 'MDT-ACTIVE-7001',
-    description:
-      'Mã uỷ nhiệm thu (bắt buộc trạng thái ACTIVE và thuộc chủ tài khoản khi chọn DIRECT_DEBIT)',
-  })
-  @IsOptional()
-  @IsString()
-  @MaxLength(128)
-  mandateId?: string;
-
-  @ApiPropertyOptional({
-    example: false,
-    description:
-      'Sự đồng ý gia hạn tự động (auto-renew consent). Với DIRECT_DEBIT, mặc định là false nếu người dùng chưa đồng ý tường minh.',
-  })
-  @IsOptional()
-  @IsBoolean()
-  autoRenewConsent?: boolean;
-
-  @ApiPropertyOptional({
-    example: 'https://app.giftmatch.vn/billing/return',
+    example: 'https://app.giftmatch.vn/thanh-toan',
     description:
       'URL điều hướng sau thanh toán (bắt buộc https và nằm trong BILLING_RETURN_URL_ALLOWED_HOSTS)',
   })
@@ -111,7 +90,7 @@ export class CheckoutSubscriptionDto {
   returnUrl?: string;
 
   @ApiPropertyOptional({
-    example: 'https://app.giftmatch.vn/billing/cancel',
+    example: 'https://app.giftmatch.vn/thanh-toan',
     description:
       'URL điều hướng khi huỷ thanh toán (bắt buộc https và nằm trong BILLING_RETURN_URL_ALLOWED_HOSTS)',
   })
@@ -119,25 +98,162 @@ export class CheckoutSubscriptionDto {
   @IsString()
   @MaxLength(2048)
   cancelUrl?: string;
+
+  @ApiPropertyOptional({
+    example: 'GMV-2026-CHAOMUNG',
+    description:
+      'Mã giảm giá / voucher thuộc Kho voucher của người dùng (bí danh của voucherCode)',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  couponCode?: string;
+
+  @ApiPropertyOptional({
+    example: 'GMV-2026-CHAOMUNG',
+    description:
+      'Mã voucher thuộc Kho voucher của người dùng (được xác thực quyền sở hữu, hiệu lực và điều kiện ở server)',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  voucherCode?: string;
+
+  @ApiPropertyOptional({
+    example: false,
+    description:
+      'Đặt true khi người dùng chủ động thanh toán QR để gia hạn thêm chu kỳ cho gói hiện tại.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  isRenewal?: boolean;
+}
+
+export class PreviewCheckoutVoucherDto {
+  @ApiPropertyOptional({ example: 1 })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  userId?: number;
+
+  @ApiProperty({ example: 'PRO_MONTHLY' })
+  @IsString()
+  @IsNotEmpty()
+  planCode: string;
+
+  @ApiPropertyOptional({ example: 'GMV-2026-CHAOMUNG' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  couponCode?: string;
+
+  @ApiPropertyOptional({ example: 'GMV-2026-CHAOMUNG' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  voucherCode?: string;
+}
+
+export class AppliedCheckoutVoucherDto {
+  @ApiProperty({ example: 'f8fdc19c-7bbc-4d30-803d-ebde2f32f8bf' })
+  userVoucherId: string;
+
+  @ApiProperty({ example: '90bcc041-a75d-4076-b9f9-d0a93886193d' })
+  voucherId: string;
+
+  @ApiProperty({ example: '172a7b04-9b7d-4618-873f-6dbf547d980c' })
+  voucherCodeId: string;
+
+  @ApiProperty({ example: 'GMV-2026-CHAOMUNG' })
+  code: string;
+
+  @ApiProperty({ example: '********MUNG' })
+  maskedCode: string;
+
+  @ApiProperty({ example: 'Chào mừng 2026' })
+  title: string;
+
+  @ApiProperty({ enum: ['PERCENT', 'FIXED_VND'], example: 'PERCENT' })
+  discountType: 'PERCENT' | 'FIXED_VND';
+
+  @ApiProperty({ example: 10 })
+  discountValue: number;
+
+  @ApiPropertyOptional({ example: 20000, nullable: true })
+  maxDiscountVnd: number | null;
+
+  @ApiPropertyOptional({ example: null, nullable: true })
+  minOrderVnd: number | null;
+
+  @ApiProperty({ example: 49000 })
+  originalAmount: number;
+
+  @ApiProperty({ example: 4900 })
+  discountAmount: number;
+
+  @ApiPropertyOptional({ example: 44100 })
+  subtotalAmount?: number;
+
+  @ApiPropertyOptional({ example: 0.1 })
+  vatRate?: number;
+
+  @ApiPropertyOptional({ example: 4410 })
+  vatAmount?: number;
+
+  @ApiProperty({ example: 48510 })
+  finalAmount: number;
+
+  @ApiProperty({ example: '2026-12-18T02:00:00.000Z' })
+  validUntil: string;
+}
+
+export class PreviewCheckoutVoucherResponseDto {
+  @ApiProperty({ example: true })
+  valid: true;
+
+  @ApiProperty({ example: 'PRO_MONTHLY' })
+  planCode: string;
+
+  @ApiProperty({ example: 'Gói GiftMatch Pro (Tháng)' })
+  planName: string;
+
+  @ApiProperty({ example: 49000 })
+  originalAmount: number;
+
+  @ApiProperty({ example: 4900 })
+  discountAmount: number;
+
+  @ApiProperty({ example: 44100 })
+  subtotalAmount: number;
+
+  @ApiProperty({ example: 0.1 })
+  vatRate: number;
+
+  @ApiProperty({ example: 4410 })
+  vatAmount: number;
+
+  @ApiProperty({ example: 48510 })
+  finalAmount: number;
+
+  @ApiProperty({ example: 'VND' })
+  currency: 'VND';
+
+  @ApiProperty({ example: false })
+  isFreeAfterDiscount: boolean;
+
+  @ApiProperty({ type: AppliedCheckoutVoucherDto })
+  voucher: AppliedCheckoutVoucherDto;
 }
 
 export class GetCheckoutOrderQueryDto {
-  @ApiPropertyOptional({
-    example: 7,
-    description:
-      'Tương thích ngược: nếu truyền vào thì PHẢI trùng userId trong JWT của chủ đơn hàng (chống IDOR).',
-  })
+  @ApiPropertyOptional({ example: 7 })
   @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(1)
   userId?: number;
 
-  @ApiPropertyOptional({
-    example: true,
-    description:
-      'Cho phép đối soát an toàn trạng thái với provider nếu đơn đang PENDING (mặc định true)',
-  })
+  @ApiPropertyOptional({ example: true })
   @IsOptional()
   @Transform(({ value }: { value: unknown }) => {
     if (value === 'false' || value === false || value === '0') {
@@ -151,11 +267,7 @@ export class GetCheckoutOrderQueryDto {
   @IsBoolean()
   reconcile?: boolean;
 
-  @ApiPropertyOptional({
-    example: 'https://app.giftmatch.vn/billing/return',
-    description:
-      'Nếu truyền returnUrl để kiểm tra điều hướng tiếp, bắt buộc khớp allowlist host',
-  })
+  @ApiPropertyOptional({ example: 'https://app.giftmatch.vn/thanh-toan' })
   @IsOptional()
   @IsString()
   @MaxLength(2048)
@@ -163,48 +275,66 @@ export class GetCheckoutOrderQueryDto {
 }
 
 export class CheckoutPaymentLinkDto {
-  @ApiProperty({ example: 'SEPAY' })
-  provider: SupportedPaymentProvider;
+  @ApiProperty({ example: 'PAYOS' })
+  provider: string;
 
-  @ApiProperty({ example: 'sepay-uat-link-GM7123456' })
+  @ApiPropertyOptional({ example: 1732700001234, nullable: true })
+  payosOrderCode?: number | null;
+
+  @ApiProperty({ example: '124c33293c43417ab7879e14c8d9eb18' })
   providerOrderRef: string;
 
-  @ApiProperty({
-    example:
-      'https://img.vietqr.io/image/MB-0987654321-compact2.png?amount=49000&addInfo=GM7123456',
+  @ApiPropertyOptional({
+    example: 'https://pay.payos.vn/web/124c33293c43417ab7879e14c8d9eb18',
+    nullable: true,
   })
-  checkoutUrl: string;
+  checkoutUrl: string | null;
 
   @ApiProperty({
     example:
-      'https://img.vietqr.io/image/MB-0987654321-compact2.png?amount=49000&addInfo=GM7123456',
+      'https://img.vietqr.io/image/970422-0000123456789-compact2.png?amount=49000',
   })
   qrCodeUrl: string;
 
-  @ApiProperty({ example: '2026-11-08T06:15:00.000Z' })
+  @ApiPropertyOptional({
+    example: '00020101021238570010A000000727...',
+    nullable: true,
+    description: 'Chuỗi dữ liệu EMVCo QR từ payOS',
+  })
+  qrCode?: string | null;
+
+  @ApiPropertyOptional({
+    example:
+      'https://img.vietqr.io/image/970422-0000123456789-compact2.png?amount=49000',
+    nullable: true,
+  })
+  qrCodeImage?: string | null;
+
+  @ApiPropertyOptional({ example: '0000123456789', nullable: true })
+  qrAccount?: string | null;
+
+  @ApiPropertyOptional({ example: 'GIFTMATCH PAYOS', nullable: true })
+  accountName?: string | null;
+
+  @ApiPropertyOptional({ example: '970422', nullable: true })
+  bankName?: string | null;
+
+  @ApiPropertyOptional({ example: '970422', nullable: true })
+  bankBin?: string | null;
+
+  @ApiPropertyOptional({ example: 'GM8K4P9X2A', nullable: true })
+  referenceLabelCode?: string | null;
+
+  @ApiPropertyOptional({
+    example: 'GIFTMATCH PRO GM8K4P9X2A',
+    nullable: true,
+  })
+  transferContent?: string | null;
+
+  @ApiProperty({ example: '2026-11-27T06:15:00.000Z' })
   expiresAt: string;
 
-  @ApiProperty({ enum: ['LIVE', 'UAT_FIXTURE'], example: 'UAT_FIXTURE' })
-  mode: 'LIVE' | 'UAT_FIXTURE';
-}
-
-export class DirectDebitAttemptDto {
-  @ApiProperty({ example: 'sepay-uat-dd-GM7123456-1' })
-  attemptId: string;
-
-  @ApiProperty({ example: '********7001' })
-  mandateIdMasked: string;
-
-  @ApiProperty({ example: 1 })
-  attemptNumber: number;
-
-  @ApiProperty({ enum: ['PENDING'], example: 'PENDING' })
-  status: 'PENDING';
-
-  @ApiProperty({ example: false })
-  autoRenew: boolean;
-
-  @ApiProperty({ enum: ['LIVE', 'UAT_FIXTURE'], example: 'UAT_FIXTURE' })
+  @ApiProperty({ enum: ['LIVE', 'UAT_FIXTURE'], example: 'LIVE' })
   mode: 'LIVE' | 'UAT_FIXTURE';
 }
 
@@ -235,19 +365,43 @@ export class CheckoutSubscriptionResponseDto {
   @ApiProperty({ example: 'GM7123456' })
   orderCode: string;
 
+  @ApiPropertyOptional({ example: 1732700001234, nullable: true })
+  payosOrderCode?: number | null;
+
   @ApiProperty({ example: 7 })
   userId: number;
 
-  @ApiProperty({ example: 'PLUS_MONTHLY' })
+  @ApiProperty({ example: 'PRO_MONTHLY' })
   planCode: string;
 
-  @ApiProperty({ example: 49000 })
+  @ApiProperty({ example: 'INITIAL', enum: ['INITIAL', 'RENEWAL'] })
+  transactionType?: string;
+
+  @ApiProperty({ example: 53900 })
   amount: number;
+
+  @ApiPropertyOptional({ example: 49000 })
+  originalAmount?: number;
+
+  @ApiPropertyOptional({ example: 4900 })
+  discountAmount?: number;
+
+  @ApiPropertyOptional({ example: 49000 })
+  subtotalAmount?: number;
+
+  @ApiPropertyOptional({ example: 0.1 })
+  vatRate?: number;
+
+  @ApiPropertyOptional({ example: 4900 })
+  vatAmount?: number;
+
+  @ApiPropertyOptional({ type: AppliedCheckoutVoucherDto, nullable: true })
+  appliedVoucher?: AppliedCheckoutVoucherDto | null;
 
   @ApiProperty({ example: 'VND' })
   currency: 'VND';
 
-  @ApiProperty({ enum: SUPPORTED_PAYMENT_PROVIDERS, example: 'SEPAY' })
+  @ApiProperty({ enum: SUPPORTED_PAYMENT_PROVIDERS, example: 'PAYOS' })
   provider: string;
 
   @ApiProperty({ enum: CHECKOUT_PAYMENT_METHODS, example: 'BANK_TRANSFER' })
@@ -260,25 +414,47 @@ export class CheckoutSubscriptionResponseDto {
   status: 'PENDING' | 'PAID' | 'PAID_PENDING_SYNC';
 
   @ApiProperty({
-    example:
-      'https://img.vietqr.io/image/MB-0987654321-compact2.png?amount=49000&addInfo=GM7123456',
+    example: 'https://img.vietqr.io/image/970422-0000123456789-compact2.png',
   })
   qrCodeUrl: string;
 
+  @ApiPropertyOptional({ example: '000201010212...', nullable: true })
+  qrCode?: string | null;
+
+  @ApiPropertyOptional({
+    example: 'https://img.vietqr.io/image/970422-0000123456789-compact2.png',
+    nullable: true,
+  })
+  qrCodeImage?: string | null;
+
+  @ApiPropertyOptional({ example: '0000123456789', nullable: true })
+  qrAccount?: string | null;
+
+  @ApiPropertyOptional({ example: 'GIFTMATCH', nullable: true })
+  accountName?: string | null;
+
+  @ApiPropertyOptional({ example: '970422', nullable: true })
+  bankName?: string | null;
+
+  @ApiPropertyOptional({
+    example: 'GIFTMATCH PRO GM8K4P9X2A',
+    nullable: true,
+  })
+  transferContent?: string | null;
+
   @ApiProperty({
-    example:
-      'https://img.vietqr.io/image/MB-0987654321-compact2.png?amount=49000&addInfo=GM7123456',
+    example: 'https://pay.payos.vn/web/124c33293c43417ab7879e14c8d9eb18',
     nullable: true,
   })
   checkoutUrl: string | null;
 
-  @ApiProperty({ example: '2026-11-08T06:00:00.000Z' })
+  @ApiProperty({ example: '2026-11-27T06:00:00.000Z' })
   createdAt: string;
 
-  @ApiProperty({ example: '2026-11-08T06:15:00.000Z', nullable: true })
+  @ApiProperty({ example: '2026-11-27T06:15:00.000Z', nullable: true })
   expiresAt: string | null;
 
-  @ApiProperty({ example: 'chk-plus-user7-20261108-01', nullable: true })
+  @ApiProperty({ example: 'chk-pro-user7-20261127-01', nullable: true })
   idempotencyKey: string | null;
 
   @ApiProperty({
@@ -292,17 +468,14 @@ export class CheckoutSubscriptionResponseDto {
   @ApiProperty({ example: false })
   autoRenew: boolean;
 
-  @ApiProperty({ example: false })
-  autoRenewConsent: boolean;
-
   @ApiProperty({
-    example: 'https://app.giftmatch.vn/billing/return',
+    example: 'https://app.giftmatch.vn/thanh-toan',
     nullable: true,
   })
   returnUrl: string | null;
 
   @ApiProperty({
-    example: 'https://app.giftmatch.vn/billing/cancel',
+    example: 'https://app.giftmatch.vn/thanh-toan',
     nullable: true,
   })
   cancelUrl: string | null;
@@ -312,12 +485,6 @@ export class CheckoutSubscriptionResponseDto {
 
   @ApiProperty({ type: CheckoutPaymentLinkDto, nullable: true })
   paymentLink: CheckoutPaymentLinkDto | null;
-
-  @ApiProperty({ type: DirectDebitAttemptDto, nullable: true })
-  directDebitAttempt: DirectDebitAttemptDto | null;
-
-  @ApiProperty({ type: MaskedMandateDto, nullable: true })
-  mandate: MaskedMandateDto | null;
 }
 
 export class CheckoutOrderDetailResponseDto {
@@ -326,6 +493,9 @@ export class CheckoutOrderDetailResponseDto {
 
   @ApiProperty({ example: 'GM7123456' })
   orderCode: string;
+
+  @ApiPropertyOptional({ example: 1732700001234, nullable: true })
+  payosOrderCode?: number | null;
 
   @ApiProperty({ example: 7 })
   userId: number;
@@ -336,26 +506,44 @@ export class CheckoutOrderDetailResponseDto {
   @ApiProperty({ example: 2 })
   planId: number;
 
-  @ApiProperty({ example: 'PLUS_MONTHLY' })
+  @ApiProperty({ example: 'PRO_MONTHLY' })
   planCode: string;
 
-  @ApiProperty({ example: 'Gói GiftMatch Plus (Tháng)' })
+  @ApiProperty({ example: 'Gói GiftMatch Pro (Tháng)' })
   planName: string;
 
-  @ApiProperty({ enum: SUBSCRIPTION_TIERS, example: 'PLUS' })
+  @ApiProperty({ enum: SUBSCRIPTION_TIERS, example: 'PRO' })
   tier: SubscriptionTier;
 
-  @ApiProperty({ enum: CHECKOUT_PAYMENT_METHODS, example: 'BANK_TRANSFER' })
-  paymentMethod: CheckoutPaymentMethod;
+  @ApiProperty({ example: 'BANK_TRANSFER' })
+  paymentMethod: string;
 
-  @ApiProperty({ enum: SUPPORTED_PAYMENT_PROVIDERS, example: 'SEPAY' })
+  @ApiProperty({ example: 'PAYOS' })
   provider: string;
 
   @ApiProperty({ example: 'INITIAL' })
   transactionType: string;
 
-  @ApiProperty({ example: 49000 })
+  @ApiProperty({ example: 53900 })
   amount: number;
+
+  @ApiPropertyOptional({ example: 49000 })
+  originalAmount?: number;
+
+  @ApiPropertyOptional({ example: 4900 })
+  discountAmount?: number;
+
+  @ApiPropertyOptional({ example: 49000 })
+  subtotalAmount?: number;
+
+  @ApiPropertyOptional({ example: 0.1 })
+  vatRate?: number;
+
+  @ApiPropertyOptional({ example: 4900 })
+  vatAmount?: number;
+
+  @ApiPropertyOptional({ type: AppliedCheckoutVoucherDto, nullable: true })
+  appliedVoucher?: AppliedCheckoutVoucherDto | null;
 
   @ApiProperty({ example: 0 })
   amountPaid: number;
@@ -376,52 +564,63 @@ export class CheckoutOrderDetailResponseDto {
   })
   status: string;
 
-  @ApiProperty({
-    example: false,
-    description:
-      'Chỉ true khi giao dịch đã được xác minh thanh toán thành công từ provider (PAID / PAID_PENDING_SYNC)',
-  })
+  @ApiProperty({ example: false })
   isVerifiedPaid: boolean;
 
-  @ApiProperty({
-    example: false,
-    description:
-      'Chỉ true khi gói dịch vụ đã được kích hoạt sau xác minh thanh toán thành công',
-  })
+  @ApiProperty({ example: false })
   subscriptionActivated: boolean;
 
   @ApiProperty({ example: false })
   autoRenew: boolean;
 
-  @ApiProperty({ example: false })
-  autoRenewConsent: boolean;
-
   @ApiProperty({
-    example:
-      'https://img.vietqr.io/image/MB-0987654321-compact2.png?amount=49000&addInfo=GM7123456',
+    example: 'https://img.vietqr.io/image/970422-0000123456789-compact2.png',
   })
   qrCodeUrl: string;
 
+  @ApiPropertyOptional({ example: '000201010212...', nullable: true })
+  qrCode?: string | null;
+
+  @ApiPropertyOptional({
+    example: 'https://img.vietqr.io/image/970422-0000123456789-compact2.png',
+    nullable: true,
+  })
+  qrCodeImage?: string | null;
+
+  @ApiPropertyOptional({ example: '0000123456789', nullable: true })
+  qrAccount?: string | null;
+
+  @ApiPropertyOptional({ example: 'GIFTMATCH', nullable: true })
+  accountName?: string | null;
+
+  @ApiPropertyOptional({ example: '970422', nullable: true })
+  bankName?: string | null;
+
+  @ApiPropertyOptional({
+    example: 'GIFTMATCH PRO GM8K4P9X2A',
+    nullable: true,
+  })
+  transferContent?: string | null;
+
   @ApiProperty({
-    example:
-      'https://img.vietqr.io/image/MB-0987654321-compact2.png?amount=49000&addInfo=GM7123456',
+    example: 'https://pay.payos.vn/web/124c33293c43417ab7879e14c8d9eb18',
     nullable: true,
   })
   checkoutUrl: string | null;
 
   @ApiProperty({
-    example: 'https://app.giftmatch.vn/billing/return',
+    example: 'https://app.giftmatch.vn/thanh-toan',
     nullable: true,
   })
   returnUrl: string | null;
 
   @ApiProperty({
-    example: 'https://app.giftmatch.vn/billing/cancel',
+    example: 'https://app.giftmatch.vn/thanh-toan',
     nullable: true,
   })
   cancelUrl: string | null;
 
-  @ApiProperty({ example: 'chk-plus-user7-20261108-01', nullable: true })
+  @ApiProperty({ example: 'chk-pro-user7-20261127-01', nullable: true })
   idempotencyKey: string | null;
 
   @ApiProperty({
@@ -436,19 +635,13 @@ export class CheckoutOrderDetailResponseDto {
   @ApiProperty({ type: CheckoutPaymentLinkDto, nullable: true })
   paymentLink: CheckoutPaymentLinkDto | null;
 
-  @ApiProperty({ type: DirectDebitAttemptDto, nullable: true })
-  directDebitAttempt: DirectDebitAttemptDto | null;
-
-  @ApiProperty({ type: MaskedMandateDto, nullable: true })
-  mandate: MaskedMandateDto | null;
-
   @ApiProperty({ type: CheckoutReconciliationInfoDto })
   reconciliation: CheckoutReconciliationInfoDto;
 
-  @ApiProperty({ example: '2026-11-08T06:00:00.000Z' })
+  @ApiProperty({ example: '2026-11-27T06:00:00.000Z' })
   createdAt: string;
 
-  @ApiProperty({ example: '2026-11-08T06:15:00.000Z', nullable: true })
+  @ApiProperty({ example: '2026-11-27T06:15:00.000Z', nullable: true })
   expiresAt: string | null;
 
   @ApiProperty({ example: null, nullable: true })

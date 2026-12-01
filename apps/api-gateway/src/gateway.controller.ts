@@ -21,6 +21,38 @@ interface RouteTarget {
   requiresJwt: boolean;
 }
 
+type GatewayRequest = Request & { rawBody?: Buffer | string };
+
+/**
+ * Danh sách trắng header kỹ thuật được phép chuyển tiếp qua API Gateway
+ * (tuyệt đối KHÔNG chuyển tiếp `x-user-id`, `x-user-role`, `x-internal-service-*`, `x-legacy-mock-webhook` từ bên ngoài).
+ */
+const SAFE_PASSTHROUGH_HEADERS = [
+  'content-type',
+  'range',
+  'if-none-match',
+  'if-modified-since',
+  'webhook-type',
+  'x-signature',
+  'x-request-timestamp',
+  'x-client-id',
+  'x-request-id',
+  'idempotency-key',
+  'x-idempotency-key',
+] as const;
+
+const BINARY_RESPONSE_PASSTHROUGH_HEADERS = [
+  'content-type',
+  'content-length',
+  'content-range',
+  'accept-ranges',
+  'cache-control',
+  'etag',
+  'last-modified',
+] as const;
+
+const MAX_GATEWAY_MULTIPART_BYTES = 110 * 1024 * 1024;
+
 @ApiTags('API Gateway (Routing, JWT Policy & Health)')
 @Controller()
 export class GatewayController {
@@ -121,6 +153,34 @@ export class GatewayController {
       defaultBaseUrl: 'http://localhost:3005',
       requiresJwt: false,
     },
+    {
+      prefix: '/api/v1/videos',
+      serviceName: 'billing-service',
+      baseUrlEnv: 'BILLING_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3005',
+      requiresJwt: false,
+    },
+    {
+      prefix: '/api/v1/referrals',
+      serviceName: 'billing-service',
+      baseUrlEnv: 'BILLING_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3005',
+      requiresJwt: false,
+    },
+    {
+      prefix: '/api/v1/vouchers',
+      serviceName: 'billing-service',
+      baseUrlEnv: 'BILLING_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3005',
+      requiresJwt: false,
+    },
+    {
+      prefix: '/api/v1/admin',
+      serviceName: 'billing-service',
+      baseUrlEnv: 'BILLING_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3005',
+      requiresJwt: true,
+    },
   ];
 
   constructor(
@@ -207,7 +267,7 @@ export class GatewayController {
     summary:
       'Reverse Proxy chuyển tiếp mọi request /api/v1/* tới đúng Microservice đích',
   })
-  async proxyRequest(@Req() req: Request, @Res() res: Response) {
+  async proxyRequest(@Req() req: GatewayRequest, @Res() res: Response) {
     // 1. Chính sách Rate Limit tại Gateway
     this.enforceRateLimitPolicy(req.ip ?? 'unknown');
 
@@ -222,11 +282,23 @@ export class GatewayController {
       return;
     }
 
-    // 2. Chính sách xác thực JWT tại API Gateway (+0.25đ điểm cộng)
+    // 2. Chính sách xác thực JWT tại API Gateway  & bảo toàn header chữ ký Webhook
     const forwardHeaders: Record<string, string> = {};
+    for (const headerName of SAFE_PASSTHROUGH_HEADERS) {
+      const headerVal = req.headers[headerName];
+      if (typeof headerVal === 'string' && headerVal.trim() !== '') {
+        forwardHeaders[headerName] = headerVal;
+      } else if (Array.isArray(headerVal) && headerVal.length > 0) {
+        forwardHeaders[headerName] = headerVal[0];
+      }
+    }
+
     const authHeader = req.headers.authorization;
     const enforceJwt =
       matched.requiresJwt || process.env.GATEWAY_ENFORCE_JWT === 'true';
+    const isWebhookPath =
+      fullPath === '/api/v1/payments/webhook' ||
+      fullPath.startsWith('/api/v1/payments/payos/');
 
     if (authHeader?.startsWith('Bearer ')) {
       const token = authHeader.slice(7).trim();
@@ -251,6 +323,9 @@ export class GatewayController {
               'JWT Token không hợp lệ hoặc đã hết hạn (chặn tại API Gateway).',
           });
         }
+        if (isWebhookPath) {
+          forwardHeaders['authorization'] = authHeader;
+        }
       }
     } else if (enforceJwt) {
       throw new UnauthorizedException({
@@ -271,16 +346,94 @@ export class GatewayController {
         | 'PUT'
         | 'PATCH'
         | 'DELETE';
-      const hasBody = ['POST', 'PUT', 'PATCH'].includes(method);
+      const contentTypeHeader = (
+        forwardHeaders['content-type'] ?? ''
+      ).toLowerCase();
+      const isMultipart = contentTypeHeader.startsWith('multipart/form-data');
+      const isBinaryMediaStream =
+        method === 'GET' &&
+        (fullPath.startsWith('/api/v1/videos/media/') ||
+          (fullPath.startsWith('/api/v1/files/') &&
+            fullPath !== '/api/v1/files/upload'));
+
+      if (isBinaryMediaStream) {
+        const binaryResult = await this.resilientHttp.requestBinary({
+          serviceName: matched.serviceName,
+          url: targetUrl,
+          method: 'GET',
+          headers: forwardHeaders,
+          timeoutMs: Number(process.env.HTTP_MEDIA_TIMEOUT_MS ?? 30000),
+          maxRetries: 1,
+        });
+
+        for (const h of BINARY_RESPONSE_PASSTHROUGH_HEADERS) {
+          const val = binaryResult.headers[h];
+          if (val !== undefined) {
+            res.setHeader(h, val);
+          }
+        }
+        res.setHeader('x-routed-service', matched.serviceName);
+        res.setHeader(
+          'x-gateway-attempts',
+          String(binaryResult.telemetry.attempts),
+        );
+        res.setHeader(
+          'x-gateway-duration-ms',
+          String(binaryResult.telemetry.durationMs),
+        );
+        res.status(binaryResult.status).send(binaryResult.body);
+        return;
+      }
+
+      const hasBody = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
+      let rawBody: Buffer | string | undefined;
+      if (hasBody && isMultipart) {
+        rawBody = await this.readMultipartRawBody(
+          req,
+          MAX_GATEWAY_MULTIPART_BYTES,
+        );
+      } else if (
+        hasBody &&
+        (Buffer.isBuffer(req.rawBody) || typeof req.rawBody === 'string')
+      ) {
+        rawBody = req.rawBody;
+      }
+
+      const defaultTimeoutMs = Number(process.env.HTTP_TIMEOUT_MS ?? 3000);
+      const uploadTimeoutMs = Math.max(
+        Number(process.env.HTTP_UPLOAD_TIMEOUT_MS ?? 120000),
+        60000,
+      );
+      const externalProviderTimeoutMs = Math.max(
+        Number(process.env.HTTP_EXTERNAL_PROVIDER_TIMEOUT_MS ?? 15000),
+        defaultTimeoutMs,
+      );
+      const isExternalProviderRoute =
+        /^\/api\/v\d+\/auth\/google(?:\/.*)?$/i.test(fullPath) ||
+        /^\/api\/v\d+\/wallet\/bank-accounts\/(?:lookup|supported-banks|[^/]+\/verify)$/i.test(
+          fullPath,
+        ) ||
+        /^\/api\/v\d+\/subscriptions\/checkout(?:\/[^/]+)?$/i.test(fullPath) ||
+        /^\/api\/v\d+\/admin\/withdrawals\/[^/]+\/(?:approve|start-payout)$/i.test(
+          fullPath,
+        );
 
       const result = await this.resilientHttp.request({
         serviceName: matched.serviceName,
         url: targetUrl,
         method,
-        body: hasBody ? req.body : undefined,
+        body: hasBody && !isMultipart ? req.body : undefined,
+        rawBody,
         headers: forwardHeaders,
-        timeoutMs: Number(process.env.HTTP_TIMEOUT_MS ?? 3000),
-        maxRetries: method === 'GET' ? 2 : 1,
+        timeoutMs: isMultipart
+          ? uploadTimeoutMs
+          : isExternalProviderRoute
+            ? externalProviderTimeoutMs
+            : targetUrl.includes('/ai/')
+              ? 10000
+              : defaultTimeoutMs,
+        maxRetries:
+          isMultipart || isExternalProviderRoute ? 0 : method === 'GET' ? 2 : 1,
       });
 
       res.setHeader('x-routed-service', matched.serviceName);
@@ -300,6 +453,46 @@ export class GatewayController {
         message: 'Lỗi chuyển tiếp yêu cầu từ API Gateway',
       });
     }
+  }
+
+  private async readMultipartRawBody(
+    req: GatewayRequest,
+    maxBytes: number,
+  ): Promise<Buffer> {
+    if (Buffer.isBuffer(req.rawBody)) {
+      if (req.rawBody.length > maxBytes) {
+        throw new HttpException(
+          {
+            errorCode: 'GATEWAY_PAYLOAD_TOO_LARGE',
+            message: `Dung lượng tệp tải lên vượt quá giới hạn cho phép (${maxBytes} bytes).`,
+          },
+          HttpStatus.PAYLOAD_TOO_LARGE,
+        );
+      }
+      return req.rawBody;
+    }
+
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+
+    for await (const chunk of req) {
+      const buf = Buffer.isBuffer(chunk)
+        ? chunk
+        : Buffer.from(String(chunk), 'utf8');
+      totalBytes += buf.length;
+      if (totalBytes > maxBytes) {
+        throw new HttpException(
+          {
+            errorCode: 'GATEWAY_PAYLOAD_TOO_LARGE',
+            message: `Dung lượng tệp tải lên vượt quá giới hạn cho phép (${maxBytes} bytes).`,
+          },
+          HttpStatus.PAYLOAD_TOO_LARGE,
+        );
+      }
+      chunks.push(buf);
+    }
+
+    return Buffer.concat(chunks);
   }
 
   private enforceRateLimitPolicy(clientIp: string): void {

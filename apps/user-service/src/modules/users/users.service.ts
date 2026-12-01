@@ -4,7 +4,7 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { FindOptionsWhere, In, Repository } from 'typeorm';
+import { FindOptionsWhere, In, IsNull, Not, Repository } from 'typeorm';
 import bcrypt from 'bcryptjs';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
@@ -106,9 +106,17 @@ export class UsersService {
       status = { id: Number(createUserDto.status.id) } as StatusEntity;
     }
 
+    const fullName =
+      createUserDto.fullName ??
+      ([createUserDto.firstName, createUserDto.lastName]
+        .filter(Boolean)
+        .join(' ') ||
+        null);
+
     const entity = this.usersRepository.create({
       firstName: createUserDto.firstName,
       lastName: createUserDto.lastName,
+      fullName,
       email,
       password,
       photo,
@@ -121,6 +129,7 @@ export class UsersService {
       gender: createUserDto.gender,
       otpCode: createUserDto.otpCode,
       otpExpiresAt: createUserDto.otpExpiresAt,
+      referredByCode: createUserDto.referredByCode ?? null,
     });
 
     return this.usersRepository.save(entity);
@@ -154,6 +163,24 @@ export class UsersService {
         {},
       ),
     });
+  }
+
+  /**
+   * Danh sách người dùng có email (chỉ id + email) theo trang, sắp theo id tăng dần —
+   * phục vụ reminder-service gửi thông báo hàng loạt (nhắc điểm danh, ngày lễ).
+   */
+  async findNotificationTargets(page: number, limit: number) {
+    const rows = await this.usersRepository.find({
+      select: { id: true, email: true },
+      where: { email: Not(IsNull()) },
+      order: { id: 'ASC' },
+      skip: (page - 1) * limit,
+      take: limit + 1,
+    });
+    return {
+      items: rows.slice(0, limit).map((u) => ({ id: u.id, email: u.email })),
+      hasNextPage: rows.length > limit,
+    };
   }
 
   findById(id: UserEntity['id']): Promise<NullableType<UserEntity>> {
@@ -277,6 +304,22 @@ export class UsersService {
     if (updateUserDto.lastName !== undefined) {
       entity.lastName = updateUserDto.lastName;
     }
+    if (updateUserDto.fullName !== undefined) {
+      entity.fullName = updateUserDto.fullName;
+    } else if (
+      updateUserDto.firstName !== undefined ||
+      updateUserDto.lastName !== undefined
+    ) {
+      const first =
+        updateUserDto.firstName !== undefined
+          ? updateUserDto.firstName
+          : entity.firstName;
+      const last =
+        updateUserDto.lastName !== undefined
+          ? updateUserDto.lastName
+          : entity.lastName;
+      entity.fullName = [first, last].filter(Boolean).join(' ') || null;
+    }
     if (updateUserDto.provider !== undefined) {
       entity.provider = updateUserDto.provider;
     }
@@ -300,6 +343,33 @@ export class UsersService {
     }
 
     return this.usersRepository.save(entity);
+  }
+
+  async updateSubscriptionTier(
+    id: UserEntity['id'],
+    tier: 'FREE' | 'PLUS' | 'PRO',
+    maxRecipientsQuota: number,
+  ): Promise<void> {
+    const normalizedId = Number(id);
+    if (!Number.isInteger(normalizedId) || normalizedId <= 0) {
+      return;
+    }
+    const normalizedQuota = Math.max(1, Math.trunc(maxRecipientsQuota));
+    await this.usersRepository.update(
+      { id: normalizedId },
+      {
+        subscriptionTier: tier,
+        maxRecipientsQuota: normalizedQuota,
+      },
+    );
+  }
+
+  async updateDefaultFreeQuota(maxRecipientsQuota: number): Promise<void> {
+    const normalizedQuota = Math.max(1, Math.trunc(maxRecipientsQuota));
+    await this.usersRepository.update(
+      { subscriptionTier: 'FREE' },
+      { maxRecipientsQuota: normalizedQuota },
+    );
   }
 
   async remove(id: UserEntity['id']): Promise<void> {

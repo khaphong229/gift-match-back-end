@@ -1,3 +1,5 @@
+import { PayosSecret } from './payos-config.type';
+
 export interface ServiceTokenConfig {
   /** Tên service gọi vào Billing (vd. `matching-service`). */
   serviceName: string;
@@ -6,18 +8,18 @@ export interface ServiceTokenConfig {
 }
 
 export interface WebhookSecurityConfig {
-  /** SHA-256 của SePay webhook API key (header `Authorization: Apikey <key>`), null = chưa cấu hình -> từ chối. */
-  sepayApiKeyDigest: Buffer | null;
-  /** PayOS checksum key (HMAC-SHA256), null = chưa cấu hình -> từ chối. */
-  payosChecksumKey: string | null;
   /** Giới hạn kích thước body webhook (byte). */
   maxBodyBytes: number;
-  /** Cửa sổ thời gian chấp nhận webhook theo timestamp provider (giây) [ĐỀ XUẤT]. */
+  /** Cửa sổ thời gian tối đa của giao dịch webhook (giây, phục vụ kiểm tra chống replay nếu có). */
   maxAgeSeconds: number;
   /** Độ lệch đồng hồ tối đa cho timestamp tương lai (giây). */
   maxFutureSkewSeconds: number;
+  /** Checksum Key xác minh chữ ký HMAC-SHA256 cho Webhook thanh toán payOS (`PAYOS_CHECKSUM_KEY`). */
+  payosChecksumKey: PayosSecret | null;
+  /** Checksum Key xác minh chữ ký HMAC-SHA256 cho Webhook chi hộ payOS (`PAYOS_PAYOUT_CHECKSUM_KEY`, fallback `PAYOS_CHECKSUM_KEY`). */
+  payosPayoutChecksumKey: PayosSecret | null;
   /**
-   * Cờ cô lập mock webhook legacy (CHỈ local/test, CHỈ loopback, CHỈ trên /api/v1/payments/webhook).
+   * Cờ cô lập mock webhook local/test (CHỈ ngoài production, CHỈ loopback).
    * Production bật cờ -> không khởi động (fail closed).
    */
   allowLegacyMockWebhook?: boolean;

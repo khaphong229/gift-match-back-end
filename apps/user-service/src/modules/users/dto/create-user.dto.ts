@@ -9,6 +9,7 @@ import {
   IsEmail,
   IsNotEmpty,
   IsOptional,
+  Matches,
   MinLength,
 } from 'class-validator';
 import { FileDto } from '../../files/dto/file.dto';
@@ -23,21 +24,29 @@ export class CreateUserDto {
   @IsEmail()
   email: string | null;
 
-  @ApiProperty()
-  @MinLength(6)
+  @ApiProperty({ example: 'Password123' })
+  @IsNotEmpty({ message: 'Vui lòng nhập mật khẩu' })
+  @MinLength(8, { message: 'Mật khẩu phải có tối thiểu 8 ký tự' })
+  @Matches(/^(?=.*[A-Za-z])(?=.*\d).+$/, {
+    message: 'Mật khẩu phải bao gồm cả chữ cái và chữ số',
+  })
   password?: string;
 
   provider?: string;
 
   socialId?: string | null;
 
-  @ApiProperty({ example: 'John', type: String })
-  @IsNotEmpty()
-  firstName: string | null;
+  @ApiPropertyOptional({ example: 'John', type: String })
+  @IsOptional()
+  firstName?: string | null;
 
-  @ApiProperty({ example: 'Doe', type: String })
-  @IsNotEmpty()
-  lastName: string | null;
+  @ApiPropertyOptional({ example: 'Doe', type: String })
+  @IsOptional()
+  lastName?: string | null;
+
+  @ApiPropertyOptional({ example: 'John Doe', type: String })
+  @IsOptional()
+  fullName?: string | null;
 
   @ApiPropertyOptional({ type: () => FileDto })
   @IsOptional()
@@ -68,4 +77,6 @@ export class CreateUserDto {
   otpCode?: string | null;
 
   otpExpiresAt?: Date | null;
+
+  referredByCode?: string | null;
 }

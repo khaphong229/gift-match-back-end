@@ -7,7 +7,9 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Logger,
   NotFoundException,
+  Optional,
   Param,
   Patch,
   Post,
@@ -17,14 +19,18 @@ import {
 import { ApiOperation, ApiProperty, ApiTags } from '@nestjs/swagger';
 import {
   IsArray,
+  IsDateString,
   IsInt,
   IsNotEmpty,
   IsNumber,
   IsOptional,
   IsString,
+  MaxLength,
   Min,
 } from 'class-validator';
 import { ResilientHttpService } from '@app/common';
+import { MailService } from '../mail/mail.service';
+import { UsersService } from '../users/users.service';
 
 export class CreateRecipientDto {
   @ApiProperty({ example: 1 })
@@ -45,6 +51,17 @@ export class CreateRecipientDto {
   @IsOptional()
   @IsString()
   gender?: string;
+
+  @ApiProperty({ example: '1995-03-15', required: false })
+  @IsOptional()
+  @IsDateString()
+  birthday?: string;
+
+  @ApiProperty({ example: 'Thích đồ công nghệ', required: false })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  notes?: string;
 
   @ApiProperty({ example: '46_60', required: false })
   @IsOptional()
@@ -98,6 +115,8 @@ export interface RecipientRecord {
   name: string;
   relationship: string;
   gender: string;
+  birthday?: string;
+  notes?: string;
   ageGroup: string;
   interestSlugs: string[];
   avoidSlugs: string[];
@@ -112,6 +131,9 @@ export interface RecipientRecord {
 @ApiTags('Recipients & Wishlists (M02 & M08)')
 @Controller({ version: '1' })
 export class CrmController {
+  private defaultFreeMaxRecipientsQuota = 3;
+  private freePlanQuotaFetchedAt = 0;
+
   private readonly userTiers = new Map<
     number,
     { tier: 'FREE' | 'PLUS' | 'PRO'; maxRecipientsQuota: number }
@@ -175,7 +197,13 @@ export class CrmController {
     },
   ];
 
-  constructor(private readonly resilientHttp: ResilientHttpService) {}
+  private readonly logger = new Logger(CrmController.name);
+
+  constructor(
+    private readonly resilientHttp: ResilientHttpService,
+    @Optional() private readonly usersService?: UsersService,
+    @Optional() private readonly mailService?: MailService,
+  ) {}
 
   @Get('recipients')
   @ApiOperation({
@@ -205,7 +233,7 @@ export class CrmController {
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
     summary:
-      'M02: Tạo hồ sơ người nhận quà (Quy tắc nghiệp vụ 4xx: Giới hạn 3 hồ sơ với gói FREE)',
+      'M02: Tạo hồ sơ người nhận quà (Quy tắc nghiệp vụ 4xx: Giới hạn hồ sơ động theo cấu hình gói FREE / PRO)',
   })
   async createRecipient(@Body() dto: CreateRecipientDto) {
     if (
@@ -219,10 +247,7 @@ export class CrmController {
       });
     }
 
-    const tierInfo = this.userTiers.get(dto.userId) ?? {
-      tier: 'FREE',
-      maxRecipientsQuota: 3,
-    };
+    const tierInfo = await this.resolveEffectiveTierInfo(dto.userId);
     const currentCount = this.recipients.filter(
       (r) => r.userId === dto.userId,
     ).length;
@@ -253,6 +278,8 @@ export class CrmController {
       name: dto.name,
       relationship: dto.relationship,
       gender: dto.gender ?? 'OTHER',
+      birthday: dto.birthday,
+      notes: dto.notes,
       ageGroup: dto.ageGroup ?? '26_35',
       interestSlugs,
       avoidSlugs,
@@ -288,12 +315,97 @@ export class CrmController {
       } catch {
         rewardSyncStatus = 'PENDING_ASYNC_SYNC';
       }
+
+      await this.notifyBillingReferralQualifiedAction(dto.userId, created.id);
     }
 
     return {
       ...created,
       rewardSyncStatus,
     };
+  }
+
+  @Get('internal/users/:userId/referral-status')
+  @ApiOperation({
+    summary:
+      'API nội bộ để SVC-5 (Billing Service) xác minh tài khoản người dùng đã kích hoạt hợp lệ cho luồng thưởng giới thiệu',
+  })
+  async getInternalUserReferralStatus(@Param('userId') userId: string) {
+    const uid = Number(userId);
+    if (!Number.isInteger(uid) || uid <= 0 || !this.usersService) {
+      return {
+        userId: Number.isFinite(uid) ? uid : 0,
+        exists: false,
+        isActive: false,
+        referredByCode: null,
+      };
+    }
+
+    const user = await this.usersService.findById(uid);
+    if (!user) {
+      return {
+        userId: uid,
+        exists: false,
+        isActive: false,
+        referredByCode: null,
+      };
+    }
+
+    return {
+      userId: user.id,
+      exists: true,
+      isActive: Number(user.status?.id) === 1,
+      referredByCode: user.referredByCode ?? null,
+    };
+  }
+
+  private async notifyBillingReferralQualifiedAction(
+    userId: number,
+    recipientId: number,
+  ): Promise<void> {
+    const serviceToken = process.env.BILLING_INTERNAL_SERVICE_TOKEN?.trim();
+    if (!serviceToken) {
+      return;
+    }
+
+    let referredByCode: string | undefined;
+    if (this.usersService) {
+      try {
+        const user = await this.usersService.findById(userId);
+        const cleaned = user?.referredByCode?.trim().toUpperCase();
+        if (cleaned) {
+          referredByCode = cleaned;
+        }
+      } catch {
+        referredByCode = undefined;
+      }
+    }
+
+    const billingUrl = (
+      process.env.BILLING_SERVICE_URL ?? 'http://localhost:3005'
+    ).replace(/\/+$/, '');
+    try {
+      await this.resilientHttp.request({
+        serviceName: 'billing-service',
+        url: `${billingUrl}/api/v1/internal/referrals/eligible-event`,
+        method: 'POST',
+        headers: {
+          'x-internal-service-name': 'user-service',
+          'x-internal-service-token': serviceToken,
+        },
+        body: {
+          eventId: `recipient-qualified:${userId}:${recipientId}`,
+          referredUserId: userId,
+          ...(referredByCode ? { referralCode: referredByCode } : {}),
+          stage: 'FIRST_QUALIFIED_ACTION',
+          occurredAt: new Date().toISOString(),
+        },
+        timeoutMs: 2000,
+        maxRetries: 0,
+      });
+    } catch {
+      // Bỏ qua an toàn khi người dùng không có bản ghi áp mã giới thiệu (404) hoặc billing tạm bận
+    }
   }
 
   @Put('recipients/:id')
@@ -330,19 +442,233 @@ export class CrmController {
   @Patch('internal/users/:userId/subscription-tier')
   @ApiOperation({
     summary:
-      'API nội bộ để SVC-5 (Billing Service) nâng hạn mức hồ sơ khi thanh toán gói VIP thành công',
+      'API nội bộ để SVC-5 (Billing Service) đồng bộ hạn mức hồ sơ khi thanh toán gói VIP hoặc cập nhật gói FREE mặc định',
   })
-  syncSubscriptionTier(
+  async syncSubscriptionTier(
     @Param('userId') userId: string,
-    @Body() body: { tier: 'FREE' | 'PLUS' | 'PRO'; maxRecipientsQuota: number },
+    @Body()
+    body: {
+      tier: 'FREE' | 'PLUS' | 'PRO';
+      maxRecipientsQuota: number;
+      isDefaultFreePlan?: boolean;
+    },
   ) {
     const uid = Number(userId);
+    if (
+      (uid === 0 || body.isDefaultFreePlan === true) &&
+      body.tier === 'FREE' &&
+      typeof body.maxRecipientsQuota === 'number' &&
+      Number.isInteger(body.maxRecipientsQuota) &&
+      body.maxRecipientsQuota >= 1
+    ) {
+      this.defaultFreeMaxRecipientsQuota = body.maxRecipientsQuota;
+      this.freePlanQuotaFetchedAt = Date.now();
+      for (const [key, entry] of this.userTiers.entries()) {
+        if (entry.tier === 'FREE') {
+          this.userTiers.set(key, {
+            tier: 'FREE',
+            maxRecipientsQuota: body.maxRecipientsQuota,
+          });
+        }
+      }
+      if (this.usersService) {
+        try {
+          await this.usersService.updateDefaultFreeQuota(
+            body.maxRecipientsQuota,
+          );
+        } catch (err: unknown) {
+          this.logger.warn(
+            `Không thể cập nhật max_recipients_quota mặc định trong user_db: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+        }
+      }
+      return {
+        userId: 0,
+        tier: 'FREE' as const,
+        maxRecipientsQuota: this.defaultFreeMaxRecipientsQuota,
+        isDefaultFreePlan: true,
+        syncedAt: new Date().toISOString(),
+      };
+    }
+
+    const fallbackQuota =
+      body.tier === 'FREE' ? this.defaultFreeMaxRecipientsQuota : 50;
     const updated = {
       tier: body.tier ?? 'PLUS',
-      maxRecipientsQuota: body.maxRecipientsQuota ?? 50,
+      maxRecipientsQuota: body.maxRecipientsQuota ?? fallbackQuota,
     };
     this.userTiers.set(uid, updated);
+    if (this.usersService && Number.isInteger(uid) && uid > 0) {
+      try {
+        await this.usersService.updateSubscriptionTier(
+          uid,
+          updated.tier,
+          updated.maxRecipientsQuota,
+        );
+      } catch (err: unknown) {
+        this.logger.warn(
+          `Không thể đồng bộ subscription_tier vào user_db cho userId=${uid}: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
+    }
     return { userId: uid, ...updated, syncedAt: new Date().toISOString() };
+  }
+
+  @Post('internal/users/:userId/subscription-renewal-reminder')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'API nội bộ để SVC-5 (Billing Service) gửi email nhắc gia hạn gói thành viên trước 3 ngày hết hạn',
+  })
+  async sendSubscriptionRenewalReminder(
+    @Param('userId') userId: string,
+    @Body()
+    body: {
+      planCode: string;
+      planName: string;
+      expiresAt: string;
+      daysRemaining?: number;
+      renewUrl?: string;
+    },
+  ) {
+    const uid = Number(userId);
+    if (!Number.isInteger(uid) || uid <= 0) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_USER_ID',
+        message: 'userId phải là số nguyên dương.',
+      });
+    }
+
+    if (!this.usersService || !this.mailService) {
+      return {
+        sent: false,
+        userId: uid,
+        reason: 'MAIL_OR_USER_SERVICE_NOT_AVAILABLE',
+      };
+    }
+
+    const user = await this.usersService.findById(uid);
+    if (!user || !user.email) {
+      return {
+        sent: false,
+        userId: uid,
+        reason: 'USER_EMAIL_NOT_FOUND',
+      };
+    }
+
+    const expiresDate = new Date(body.expiresAt);
+    const expiresAtFormatted = Number.isNaN(expiresDate.getTime())
+      ? body.expiresAt
+      : new Intl.DateTimeFormat('vi-VN', {
+          dateStyle: 'short',
+          timeStyle: 'short',
+          timeZone: 'Asia/Ho_Chi_Minh',
+        }).format(expiresDate);
+
+    const daysRemaining =
+      typeof body.daysRemaining === 'number' && body.daysRemaining > 0
+        ? Math.ceil(body.daysRemaining)
+        : 3;
+
+    const recipientName =
+      user.fullName?.trim() ||
+      [user.firstName, user.lastName].filter(Boolean).join(' ').trim() ||
+      'bạn';
+
+    await this.mailService.sendSubscriptionRenewalReminder({
+      to: user.email,
+      data: {
+        recipientName,
+        planCode: body.planCode,
+        planName: body.planName,
+        expiresAtFormatted,
+        daysRemaining,
+        renewUrl: body.renewUrl,
+      },
+    });
+
+    this.logger.log(
+      `Đã gửi email nhắc gia hạn gói ${body.planCode} (hết hạn ${expiresAtFormatted}) cho userId=${uid}`,
+    );
+
+    const [localPart, domainPart] = user.email.split('@');
+    const maskedEmail =
+      localPart && domainPart
+        ? `${localPart.slice(0, 2)}***@${domainPart}`
+        : '***';
+
+    return {
+      sent: true,
+      userId: uid,
+      emailMasked: maskedEmail,
+      planCode: body.planCode,
+      expiresAt: body.expiresAt,
+      sentAt: new Date().toISOString(),
+    };
+  }
+
+  private async resolveEffectiveTierInfo(
+    userId: number,
+  ): Promise<{ tier: 'FREE' | 'PLUS' | 'PRO'; maxRecipientsQuota: number }> {
+    const stored = this.userTiers.get(userId);
+    if (stored && stored.tier !== 'FREE') {
+      return stored;
+    }
+
+    const now = Date.now();
+    if (now - this.freePlanQuotaFetchedAt > 3_000) {
+      const billingUrl =
+        process.env.BILLING_SERVICE_URL ?? 'http://localhost:3005';
+      try {
+        const res = await this.resilientHttp.request<unknown>({
+          serviceName: 'billing-service',
+          url: `${billingUrl}/api/v1/subscriptions/plans`,
+          method: 'GET',
+          timeoutMs: 1500,
+          maxRetries: 1,
+        });
+        if (Array.isArray(res.data)) {
+          const freePlan = res.data.find(
+            (item): item is Record<string, unknown> =>
+              typeof item === 'object' &&
+              item !== null &&
+              String((item as Record<string, unknown>).code ?? '')
+                .trim()
+                .toUpperCase() === 'FREE',
+          );
+          const features =
+            freePlan &&
+            typeof freePlan.features === 'object' &&
+            freePlan.features !== null
+              ? (freePlan.features as Record<string, unknown>)
+              : null;
+          const rawQuota = Number(
+            features?.maxRecipients ?? features?.max_recipients,
+          );
+          if (Number.isInteger(rawQuota) && rawQuota >= 1) {
+            this.defaultFreeMaxRecipientsQuota = rawQuota;
+            if (stored?.tier === 'FREE') {
+              this.userTiers.set(userId, {
+                tier: 'FREE',
+                maxRecipientsQuota: rawQuota,
+              });
+            }
+          }
+        }
+        this.freePlanQuotaFetchedAt = now;
+      } catch {
+        // Fallback an toàn về hạn mức FREE đã lưu trên bộ nhớ đệm khi billing-service tạm ngưng
+      }
+    }
+
+    return {
+      tier: 'FREE',
+      maxRecipientsQuota: this.defaultFreeMaxRecipientsQuota,
+    };
   }
 
   @Get('wishlists')

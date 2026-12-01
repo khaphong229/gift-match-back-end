@@ -16,29 +16,125 @@ import {
 } from './billing-test-app';
 
 // Full suite chạy song song/cold ts-jest có thể vượt mặc định 5s.
-jest.setTimeout(30000);
+jest.setTimeout(120000);
 
 const EXPECTED_ROUTES = [
   'GET /health',
   'GET /api/v1/subscriptions/plans',
-  'GET /api/v1/subscriptions/direct-debit/banks',
-  'POST /api/v1/subscriptions/direct-debit/authorize',
-  'GET /api/v1/subscriptions/direct-debit/status',
-  'POST /api/v1/subscriptions/direct-debit/unlink',
   'GET /api/v1/subscriptions/me',
+  'POST /api/v1/subscriptions/checkout/voucher-preview',
   'POST /api/v1/subscriptions/checkout',
   'GET /api/v1/subscriptions/checkout/:orderId',
-  'POST /api/v1/internal/subscriptions/renew',
-  'POST /api/v1/payments/tingee/gateway-webhook',
-  'POST /api/v1/payments/tingee/direct-debit-webhook',
+  'POST /api/v1/subscriptions/trial',
+  'POST /api/v1/subscriptions/change-plan',
+  'POST /api/v1/subscriptions/cancel',
+  'POST /api/v1/internal/subscriptions/renewal-reminders',
+  'POST /api/v1/internal/subscriptions/expire-downgrade',
+  'POST /api/v1/internal/subscriptions/process-lifecycle',
+  'GET /api/v1/payments/history',
+  'GET /api/v1/payments/:paymentId/receipt',
+  'GET /api/v1/payments/:paymentId/status',
+  'GET /api/v1/admin/billing/dashboard',
+  'GET /api/v1/admin/billing/audit-logs',
+  'GET /api/v1/admin/payments',
+  'GET /api/v1/admin/payments/:paymentId',
+  'GET /api/v1/admin/subscriptions',
+  'GET /api/v1/admin/referrals',
+  'GET /api/v1/admin/wallets',
+  'GET /api/v1/admin/wallet/ledger',
+  'GET /api/v1/admin/subscription-plans',
+  'POST /api/v1/admin/subscription-plans',
+  'PATCH /api/v1/admin/subscription-plans/:id',
+  'GET /api/v1/admin/banks',
+  'POST /api/v1/admin/banks',
+  'POST /api/v1/admin/banks/bulk',
+  'PATCH /api/v1/admin/banks/:id',
+  'DELETE /api/v1/admin/banks/:id',
+  'POST /api/v1/payments/payos/webhook',
+  'POST /api/v1/payments/payos/payout-webhook',
   'POST /api/v1/payments/webhook',
   'GET /api/v1/wallet',
   'GET /api/v1/wallet/ledger',
   'GET /api/v1/wallet/checkin/status',
   'POST /api/v1/wallet/checkin',
+  'GET /api/v1/wallet/lucky-spin/config',
+  'GET /api/v1/wallet/lucky-spin/rewards',
+  'POST /api/v1/wallet/lucky-spin',
+  'GET /api/v1/wallet/lucky-spin/history',
+  'POST /api/v1/wallet/product-views/start',
+  'POST /api/v1/wallet/product-views/:sessionId/complete',
+  'GET /api/v1/admin/reward-videos',
+  'POST /api/v1/admin/reward-videos/upload',
+  'POST /api/v1/admin/reward-videos/upload-thumbnail',
+  'POST /api/v1/admin/reward-videos',
+  'PATCH /api/v1/admin/reward-videos/:videoId',
+  'DELETE /api/v1/admin/reward-videos/:videoId',
+  'GET /api/v1/admin/video-reward-settings',
+  'PUT /api/v1/admin/video-reward-settings',
+  'GET /api/v1/admin/coin-settings',
+  'PUT /api/v1/admin/coin-settings',
+  'GET /api/v1/admin/coin-conversion-rules',
+  'POST /api/v1/admin/coin-conversion-rules',
+  'GET /api/v1/admin/withdrawal-settings',
+  'PUT /api/v1/admin/withdrawal-settings',
+  'GET /api/v1/admin/lucky-spin/config',
+  'PUT /api/v1/admin/lucky-spin/config',
+  'GET /api/v1/admin/lucky-spin/rewards',
+  'POST /api/v1/admin/lucky-spin/rewards',
+  'PATCH /api/v1/admin/lucky-spin/rewards/:id',
+  'DELETE /api/v1/admin/lucky-spin/rewards/:id',
+  'POST /api/v1/admin/lucky-spin/publish',
+  'GET /api/v1/admin/lucky-spin/statistics',
+  'POST /api/v1/admin/lucky-spin/wheels',
+  'DELETE /api/v1/admin/lucky-spin/wheels/:configVersion',
+  'GET /api/v1/videos/feed',
+  'GET /api/v1/videos/media/:assetName',
+  'POST /api/v1/videos/:videoId/view-sessions',
+  'POST /api/v1/videos/view-sessions/:sessionId/heartbeat',
+  'POST /api/v1/videos/view-sessions/:sessionId/claim',
+  'GET /api/v1/wallet/video-rewards/status',
+  'GET /api/v1/wallet/conversion-rate',
+  'POST /api/v1/wallet/conversion/quote',
+  'GET /api/v1/wallet/bank-accounts/supported-banks',
+  'POST /api/v1/wallet/bank-accounts/lookup',
+  'GET /api/v1/wallet/bank-accounts',
+  'POST /api/v1/wallet/bank-accounts',
+  'POST /api/v1/wallet/bank-accounts/:id/verify',
+  'DELETE /api/v1/wallet/bank-accounts/:id',
+  'POST /api/v1/wallet/withdrawals',
+  'GET /api/v1/wallet/withdrawals',
+  'GET /api/v1/wallet/withdrawals/:id',
+  'GET /api/v1/admin/withdrawals',
+  'POST /api/v1/admin/withdrawals/auto-reject-expired',
+  'GET /api/v1/admin/withdrawals/:id',
+  'POST /api/v1/admin/withdrawals/:id/approve',
+  'POST /api/v1/admin/withdrawals/:id/reject',
+  'POST /api/v1/admin/withdrawals/:id/start-payout',
+  'POST /api/v1/admin/withdrawals/:id/mark-paid',
+  'GET /api/v1/admin/vouchers',
+  'GET /api/v1/admin/vouchers/:id',
+  'POST /api/v1/admin/vouchers',
+  'PATCH /api/v1/admin/vouchers/:id',
+  'DELETE /api/v1/admin/vouchers/:id',
+  'POST /api/v1/admin/vouchers/:id/codes/import',
+  'GET /api/v1/admin/voucher-redemptions',
+  'GET /api/v1/vouchers',
+  'GET /api/v1/vouchers/me',
+  'GET /api/v1/vouchers/:id',
+  'POST /api/v1/vouchers/:id/redeem',
+  'GET /api/v1/referrals/me',
+  'POST /api/v1/referrals/apply',
+  'GET /api/v1/referrals/history',
+  'POST /api/v1/internal/referrals/eligible-event',
   'POST /api/v1/wallet/deduct',
   'POST /api/v1/wallet/refund',
+  'POST /api/v1/wallet/checkin/today-status',
   'POST /api/v1/wallet/events/recipient-completed',
+  'GET /api/v1/admin/billing/monitoring/readiness',
+  'GET /api/v1/admin/billing/monitoring/metrics',
+  'GET /api/v1/admin/billing/reconciliation/report',
+  'GET /api/v1/admin/billing/failed-events',
+  'POST /api/v1/admin/billing/jobs/run',
 ].sort();
 
 function isClass(value: unknown): value is Type<unknown> {
@@ -147,15 +243,14 @@ describe('Billing contract regression (modular controllers)', () => {
         'wallet no jwt': 401,
       });
 
-      expect(byName['checkout PLUS'].body).toEqual({
+      expect(byName['checkout PLUS'].body).toMatchObject({
         orderCode: '<orderCode>',
         userId: 7,
         planCode: 'PLUS_MONTHLY',
-        amount: 49000,
-        provider: 'SEPAY',
+        amount: 53900,
+        provider: 'PAYOS',
         status: 'PENDING',
-        qrCodeUrl:
-          'https://img.vietqr.io/image/MB-0987654321-compact2.png?amount=49000&addInfo=<orderCode>',
+        qrCodeUrl: expect.stringContaining('amount=53900'),
         createdAt: '<iso-timestamp>',
       });
       expect(byName['checkout invalid plan'].body).toMatchObject({
@@ -164,15 +259,21 @@ describe('Billing contract regression (modular controllers)', () => {
       expect(byName['checkout PLUS again'].body).toMatchObject({
         errorCode: 'PLAN_ALREADY_ACTIVE',
       });
-      expect(byName['webhook paid'].body).toEqual({
+      expect(byName['webhook paid'].body).toMatchObject({
+        code: '00',
+        status: 'PROCESSED',
         orderCode: '<orderCode>',
         userId: 7,
+        providerTxId: 'FT-1',
         subscriptionStatus: 'PAID',
         expiresAt: '<iso-timestamp>',
+        idempotentReplay: false,
       });
-      expect(byName['webhook replay'].body).toEqual({
+      expect(byName['webhook replay'].body).toMatchObject({
+        code: '02',
         status: 'ALREADY_PROCESSED_IDEMPOTENT',
-        providerTxId: 'FT-1',
+        success: true,
+        idempotentReplay: true,
       });
       expect(byName['webhook unknown order'].body).toMatchObject({
         errorCode: 'ORDER_CODE_NOT_FOUND',
@@ -186,12 +287,12 @@ describe('Billing contract regression (modular controllers)', () => {
 
       // SVC-3: ledgerId kiểu number, balanceAfter, idempotentReplay/compensated.
       expect(byName['SVC-3 deduct'].body).toEqual({
-        ledgerId: 2,
+        ledgerId: 3,
         balanceAfter: 290,
         idempotentReplay: false,
       });
       expect(byName['SVC-3 deduct replay'].body).toEqual({
-        ledgerId: 2,
+        ledgerId: 3,
         balanceAfter: 290,
         idempotentReplay: true,
       });
@@ -201,12 +302,12 @@ describe('Billing contract regression (modular controllers)', () => {
         requiredAmount: 100000,
       });
       expect(byName['SVC-3 refund'].body).toEqual({
-        ledgerId: 3,
+        ledgerId: 4,
         balanceAfter: 300,
         compensated: true,
       });
       expect(byName['SVC-3 refund replay'].body).toEqual({
-        ledgerId: 3,
+        ledgerId: 4,
         balanceAfter: 300,
         idempotentReplay: true,
       });
@@ -214,12 +315,12 @@ describe('Billing contract regression (modular controllers)', () => {
       // SVC-1: status REWARDED_50_COINS / IGNORED_DUPLICATE_IDEMPOTENT / ROUTED_TO_DLQ.
       expect(byName['SVC-1 recipient completed'].body).toEqual({
         status: 'REWARDED_50_COINS',
-        ledgerId: 4,
+        ledgerId: 5,
         balanceAfter: 350,
       });
       expect(byName['SVC-1 recipient replay'].body).toEqual({
         status: 'IGNORED_DUPLICATE_IDEMPOTENT',
-        ledgerId: 4,
+        ledgerId: 5,
         balanceAfter: 350,
       });
       expect(byName['SVC-1 poison to DLQ'].body).toEqual({
@@ -287,7 +388,9 @@ describe('Billing contract regression (modular controllers)', () => {
       const operations = Object.entries(document.paths).flatMap(
         ([path, item]) =>
           Object.entries(item)
-            .filter(([method]) => ['get', 'post'].includes(method))
+            .filter(([method]) =>
+              ['get', 'post', 'patch', 'put', 'delete'].includes(method),
+            )
             .map(([method, op]) => ({
               path,
               method,

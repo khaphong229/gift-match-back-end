@@ -1,4 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import { COVERAGE_PRODUCTS } from './products.data';
 import {
   Body,
   ConflictException,
@@ -73,7 +74,9 @@ export interface CatalogProductItem {
   tagSlugs: string[];
   meaningSlugs: string[];
   clickCount: number;
+  rating?: number;
   status: 'ACTIVE' | 'HIDDEN' | 'OUT_OF_STOCK';
+  targetGender?: 'MALE' | 'FEMALE' | 'UNISEX';
 }
 
 @Controller()
@@ -97,82 +100,7 @@ export class CatalogHealthController {
 @ApiTags('Catalog & Discovery (M03 & M07)')
 @Controller({ version: '1' })
 export class CatalogController {
-  private readonly products: CatalogProductItem[] = [
-    {
-      id: 101,
-      sku: 'GM-TEA-101',
-      name: 'Bộ quà Trà Thảo Mộc Đông Trùng Hạ Thảo Thượng Hạng',
-      price: 650000,
-      originalPrice: 820000,
-      thumbnailUrl: 'https://images.unsplash.com/photo-1544787219-7f47ccb76574',
-      affiliateUrl: 'https://shopee.vn/giftmatch-tea-101',
-      merchantSource: 'SHOPEE',
-      customMeaningText:
-        'Gửi gắm lời chúc sức khỏe bền lâu và sự thư thái mỗi ngày cho người thân yêu.',
-      tagSlugs: [
-        'tra-thao-moc',
-        'cham-soc-suc-khoe',
-        'mother',
-        'father',
-        '46_60',
-        'sinh-nhat',
-      ],
-      meaningSlugs: ['suc-khoe', 'biet-on', 'binh-an'],
-      clickCount: 142,
-      status: 'ACTIVE',
-    },
-    {
-      id: 102,
-      sku: 'GM-SILK-102',
-      name: 'Khăn Lụa Tơ Tằm Bảo Lộc Thêu Tay Hoa Sen',
-      price: 890000,
-      originalPrice: 990000,
-      thumbnailUrl:
-        'https://images.unsplash.com/photo-1584917865442-de89df76afd3',
-      affiliateUrl: 'https://shopee.vn/giftmatch-silk-102',
-      merchantSource: 'SHOPEE',
-      customMeaningText:
-        'Biểu tượng của sự trân quý, thanh lịch và lòng biết ơn sâu sắc.',
-      tagSlugs: ['khan-lua', 'thoi-trang', 'mother', 'teacher', '46_60'],
-      meaningSlugs: ['biet-on', 'yeu-thuong'],
-      clickCount: 98,
-      status: 'ACTIVE',
-    },
-    {
-      id: 103,
-      sku: 'GM-CANDLE-103',
-      name: 'Set Nến Thơm Tinh Dầu Thiên Nhiên & Hoa Khô Thư Giãn',
-      price: 450000,
-      originalPrice: 550000,
-      thumbnailUrl:
-        'https://images.unsplash.com/photo-1603006905003-be475563bc59',
-      affiliateUrl: 'https://tiktok.com/@giftmatch/candle-103',
-      merchantSource: 'TIKTOK',
-      customMeaningText:
-        'Thắp lên không gian ấm áp, lãng mạn và xua tan mệt mỏi sau giờ làm việc.',
-      tagSlugs: ['nen-thom', 'my-pham', 'partner', 'friend', '18_25', '26_35'],
-      meaningSlugs: ['yeu-thuong', 'binh-an'],
-      clickCount: 215,
-      status: 'ACTIVE',
-    },
-    {
-      id: 104,
-      sku: 'GM-PEN-104',
-      name: 'Bút Ký Kim Loại Khắc Tên Kèm Hộp Gỗ Sang Trọng',
-      price: 750000,
-      originalPrice: 750000,
-      thumbnailUrl:
-        'https://images.unsplash.com/photo-1585336261026-6a966a2626b5',
-      affiliateUrl: 'https://lazada.vn/giftmatch-pen-104',
-      merchantSource: 'LAZADA',
-      customMeaningText:
-        'Chúc sự nghiệp hanh thông, thăng tiến và ghi dấu những quyết định thành công.',
-      tagSlugs: ['but-ky', 'do-cong-so', 'boss', 'colleague', '26_35', '36_45'],
-      meaningSlugs: ['thang-tien', 'biet-on'],
-      clickCount: 76,
-      status: 'ACTIVE',
-    },
-  ];
+  private readonly products: CatalogProductItem[] = [...COVERAGE_PRODUCTS];
 
   @Get('products')
   @ApiOperation({
@@ -308,6 +236,8 @@ export class CatalogController {
       avoidSlugs?: string[];
       simulateDelayMs?: number;
       simulateFail?: boolean;
+      gender?: string;
+      targetGender?: string;
     },
   ) {
     if (body.simulateDelayMs && body.simulateDelayMs > 0) {
@@ -322,10 +252,21 @@ export class CatalogController {
     }
 
     const avoid = new Set(body.avoidSlugs ?? []);
+    const reqGender = (body.gender ?? body.targetGender ?? '').toUpperCase();
+
     const candidates = this.products.filter((p) => {
       if (p.status !== 'ACTIVE') return false;
       if (body.budgetMax && p.price > body.budgetMax) return false;
       if (p.tagSlugs.some((t) => avoid.has(t))) return false;
+
+      // Hard filter theo targetGender chuẩn Enterprise
+      if (reqGender === 'FEMALE' && p.targetGender === 'MALE') {
+        return false;
+      }
+      if (reqGender === 'MALE' && p.targetGender === 'FEMALE') {
+        return false;
+      }
+
       return true;
     });
 

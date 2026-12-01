@@ -7,8 +7,12 @@ import {
   ValidationPipe,
   VersioningType,
 } from '@nestjs/common';
-import { NestFactory } from '@nestjs/core';
+import { NestFactory, Reflector } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import {
+  GlobalHttpExceptionFilter,
+  TransformResponseInterceptor,
+} from './response';
 
 export interface MicroserviceBootstrapOptions {
   serviceName: string;
@@ -17,6 +21,7 @@ export interface MicroserviceBootstrapOptions {
   defaultPort: number;
   portEnvKey: string;
   tags?: Array<{ name: string; description: string }>;
+  enableStandardResponse?: boolean;
 }
 
 export async function bootstrapMicroservice(
@@ -24,7 +29,7 @@ export async function bootstrapMicroservice(
   options: MicroserviceBootstrapOptions,
 ): Promise<INestApplication> {
   const logger = new Logger(options.serviceName);
-  const app = await NestFactory.create(rootModule);
+  const app = await NestFactory.create(rootModule, { rawBody: true });
 
   app.use(
     helmet({
@@ -50,6 +55,12 @@ export async function bootstrapMicroservice(
       forbidNonWhitelisted: false,
     }),
   );
+
+  if (options.enableStandardResponse !== false) {
+    const reflector = app.get(Reflector);
+    app.useGlobalInterceptors(new TransformResponseInterceptor(reflector));
+    app.useGlobalFilters(new GlobalHttpExceptionFilter());
+  }
 
   const swaggerBuilder = new DocumentBuilder()
     .setTitle(options.title)
@@ -79,11 +90,7 @@ export async function bootstrapMicroservice(
     },
   });
 
-  const port = Number(
-    process.env[options.portEnvKey] ||
-      process.env.APP_PORT ||
-      options.defaultPort,
-  );
+  const port = Number(process.env[options.portEnvKey] || options.defaultPort);
   await app.listen(port);
 
   logger.log(
