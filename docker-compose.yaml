@@ -72,7 +72,9 @@ services:
         APP_NAME: user-service
     container_name: giftmatch-user-service
     ports:
-      - "3001:3001"
+      - "${USER_SERVICE_PORT:-3001}:3001"
+    env_file:
+      - ${ENV_FILE:-.env}
     environment:
       SERVICE_ENTRY: user-service
       USER_SERVICE_PORT: 3001
@@ -87,6 +89,12 @@ services:
       BILLING_INTERNAL_SERVICE_TOKEN: ${BILLING_INTERNAL_SERVICE_TOKEN:-giftmatch-local-user-service-internal-token-32chars}
       RABBITMQ_URL: amqp://rabbitmq:5672
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
+      FRONTEND_DOMAIN: ${FRONTEND_DOMAIN:-http://localhost:3000}
+      APP_CORS_ORIGINS: ${APP_CORS_ORIGINS:-http://localhost:3000}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-secret_jwt_giftmatch_mvp}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_ALLOWED_REDIRECT_URIS: ${GOOGLE_ALLOWED_REDIRECT_URIS:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -100,7 +108,9 @@ services:
         APP_NAME: catalog-service
     container_name: giftmatch-catalog-service
     ports:
-      - "3002:3002"
+      - "${CATALOG_SERVICE_PORT:-3002}:3002"
+    env_file:
+      - ${ENV_FILE:-.env}
     environment:
       SERVICE_ENTRY: catalog-service
       CATALOG_SERVICE_PORT: 3002
@@ -122,13 +132,17 @@ services:
         APP_NAME: matching-service
     container_name: giftmatch-matching-service
     ports:
-      - "3003:3003"
+      - "${MATCHING_SERVICE_PORT:-3003}:3003"
+    env_file:
+      - ${ENV_FILE:-.env}
     environment:
       SERVICE_ENTRY: matching-service
       MATCHING_SERVICE_PORT: 3003
       MATCHING_DATABASE_NAME: matching_db
       DATABASE_HOST: postgres
       DATABASE_PORT: 5432
+      DATABASE_USERNAME: ${DATABASE_USERNAME:-postgres}
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD:-secret}
       USER_SERVICE_URL: http://user-service:3001
       CATALOG_SERVICE_URL: http://catalog-service:3002
       BILLING_SERVICE_URL: http://billing-service:3005
@@ -150,13 +164,17 @@ services:
         APP_NAME: reminder-service
     container_name: giftmatch-reminder-service
     ports:
-      - "3004:3004"
+      - "${REMINDER_SERVICE_PORT:-3004}:3004"
+    env_file:
+      - ${ENV_FILE:-.env}
     environment:
       SERVICE_ENTRY: reminder-service
       REMINDER_SERVICE_PORT: 3004
       REMINDER_DATABASE_NAME: reminder_db
       DATABASE_HOST: postgres
       DATABASE_PORT: 5432
+      DATABASE_USERNAME: ${DATABASE_USERNAME:-postgres}
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD:-secret}
       USER_SERVICE_URL: http://user-service:3001
       CATALOG_SERVICE_URL: http://catalog-service:3002
       MATCHING_SERVICE_URL: http://matching-service:3003
@@ -170,6 +188,9 @@ services:
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASS: ${SMTP_PASS:-}
       MAIL_FROM: ${MAIL_FROM:-}
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@giftmatch.vn}
     depends_on:
       - user-service
       - catalog-service
@@ -183,7 +204,9 @@ services:
         APP_NAME: billing-service
     container_name: giftmatch-billing-service
     ports:
-      - "3005:3005"
+      - "${BILLING_SERVICE_PORT:-3005}:3005"
+    env_file:
+      - ${ENV_FILE:-.env}
     environment:
       SERVICE_ENTRY: billing-service
       BILLING_SERVICE_PORT: 3005
@@ -191,6 +214,8 @@ services:
       BILLING_DATABASE_MIGRATIONS_RUN: ${BILLING_DATABASE_MIGRATIONS_RUN:-true}
       DATABASE_HOST: postgres
       DATABASE_PORT: 5432
+      DATABASE_USERNAME: ${DATABASE_USERNAME:-postgres}
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD:-secret}
       USER_SERVICE_URL: http://user-service:3001
       FRONTEND_DOMAIN: ${FRONTEND_DOMAIN:-http://localhost:3000}
       BILLING_INTERNAL_SERVICE_TOKENS: ${BILLING_INTERNAL_SERVICE_TOKENS:-user-service:giftmatch-local-user-service-internal-token-32chars}
@@ -237,9 +262,12 @@ services:
     container_name: giftmatch-api-gateway
     ports:
       - "${GATEWAY_PORT:-8080}:8080"
+    env_file:
+      - ${ENV_FILE:-.env}
     environment:
       SERVICE_ENTRY: api-gateway
       GATEWAY_PORT: 8080
+      APP_CORS_ORIGINS: ${APP_CORS_ORIGINS:-*}
       USER_SERVICE_URL: http://user-service:3001
       CATALOG_SERVICE_URL: http://catalog-service:3002
       MATCHING_SERVICE_URL: http://matching-service:3003

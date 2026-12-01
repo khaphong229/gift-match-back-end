@@ -37,6 +37,9 @@ lerna-debug.log*
 .data
 /files
 .env
+.env.*
+!.env.example
+!.env.production.example
 /ormconfig.json
 .codegpt
 

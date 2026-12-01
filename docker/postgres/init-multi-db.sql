@@ -52,12 +52,15 @@ CREATE TABLE IF NOT EXISTS "user" (
   max_recipients_quota INT NOT NULL DEFAULT 3,
   otp_code VARCHAR(10),
   otp_expires_at TIMESTAMPTZ,
+  referred_by_code VARCHAR(32),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   deleted_at TIMESTAMPTZ
 );
 ALTER TABLE "user"
   ADD COLUMN IF NOT EXISTS full_name VARCHAR(200);
+ALTER TABLE "user"
+  ADD COLUMN IF NOT EXISTS referred_by_code VARCHAR(32);
 CREATE INDEX IF NOT EXISTS idx_user_full_name ON "user"(full_name);
 
 CREATE TABLE IF NOT EXISTS "session" (

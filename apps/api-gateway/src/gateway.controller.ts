@@ -282,7 +282,7 @@ export class GatewayController {
       return;
     }
 
-    // 2. Chính sách xác thực JWT tại API Gateway (+0.25đ điểm cộng) & bảo toàn header chữ ký Webhook
+    // 2. Chính sách xác thực JWT tại API Gateway  & bảo toàn header chữ ký Webhook
     const forwardHeaders: Record<string, string> = {};
     for (const headerName of SAFE_PASSTHROUGH_HEADERS) {
       const headerVal = req.headers[headerName];
@@ -409,6 +409,7 @@ export class GatewayController {
         defaultTimeoutMs,
       );
       const isExternalProviderRoute =
+        /^\/api\/v\d+\/auth\/google(?:\/.*)?$/i.test(fullPath) ||
         /^\/api\/v\d+\/wallet\/bank-accounts\/(?:lookup|supported-banks|[^/]+\/verify)$/i.test(
           fullPath,
         ) ||
