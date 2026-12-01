@@ -1,13 +1,14 @@
 # =============================================================================
 # GIFTMATCH MVP — DOCKER COMPOSE MICROSERVICES
-# Chạy toàn bộ hệ thống (API Gateway + 5 Microservices + PostgreSQL 5 DBs + RabbitMQ)
-# bằng đúng 1 câu lệnh: docker compose up --build
+# Chạy toàn bộ hệ thống từ Docker Image (GHCR): docker compose up -d
+# Không cần mã nguồn trên server!
 # =============================================================================
 
 services:
   postgres:
     image: postgres:17-alpine
     container_name: giftmatch-postgres
+    restart: unless-stopped
     ports:
       - "${DATABASE_PORT:-5432}:5432"
     environment:
@@ -27,6 +28,7 @@ services:
   rabbitmq:
     image: rabbitmq:3.13-management-alpine
     container_name: giftmatch-rabbitmq
+    restart: unless-stopped
     ports:
       - "5672:5672"
       - "15672:15672"
@@ -42,18 +44,18 @@ services:
       retries: 10
 
   maildev:
-    build:
-      context: .
-      dockerfile: maildev.Dockerfile
+    image: maildev/maildev:2.1.0
     container_name: giftmatch-maildev
+    restart: unless-stopped
     ports:
       - "${MAIL_CLIENT_PORT:-1080}:1080"
       - "${MAIL_PORT:-1025}:1025"
 
-  # Giao diện Web xem toàn bộ 5 Database cho cả nhóm (Truy cập: http://localhost:8085)
+  # Giao diện Web xem toàn bộ 5 Database cho cả nhóm (Truy cập: http://<IP>:8085)
   adminer:
     image: adminer:latest
     container_name: giftmatch-adminer
+    restart: unless-stopped
     ports:
       - "${ADMINER_PORT:-8085}:8080"
     environment:
@@ -65,16 +67,13 @@ services:
 
   # 1. SVC-1: User & CRM Service (Phụ trách: Tú — DB riêng: user_db)
   user-service:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      args:
-        APP_NAME: user-service
+    image: ghcr.io/khaphong229/gift-match-back-end:latest
     container_name: giftmatch-user-service
+    restart: unless-stopped
     ports:
       - "${USER_SERVICE_PORT:-3001}:3001"
     env_file:
-      - ${ENV_FILE:-.env}
+      - .env
     environment:
       SERVICE_ENTRY: user-service
       USER_SERVICE_PORT: 3001
@@ -91,7 +90,14 @@ services:
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
       FRONTEND_DOMAIN: ${FRONTEND_DOMAIN:-http://localhost:3000}
       APP_CORS_ORIGINS: ${APP_CORS_ORIGINS:-http://localhost:3000}
-      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-secret_jwt_giftmatch_mvp}
+      MAIL_HOST: ${MAIL_HOST:-smtp.resend.com}
+      MAIL_PORT: ${MAIL_PORT:-465}
+      MAIL_USER: ${MAIL_USER:-resend}
+      MAIL_PASSWORD: ${MAIL_PASSWORD}
+      MAIL_SECURE: ${MAIL_SECURE:-true}
+      MAIL_DEFAULT_EMAIL: ${MAIL_DEFAULT_EMAIL:-noreply@giftmatch.io.vn}
+      MAIL_DEFAULT_NAME: ${MAIL_DEFAULT_NAME:-GiftMatch}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-secret}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       GOOGLE_ALLOWED_REDIRECT_URIS: ${GOOGLE_ALLOWED_REDIRECT_URIS:-}
@@ -101,16 +107,13 @@ services:
 
   # 2. SVC-2: Catalog & Discovery Service (Phụ trách: Phong — DB riêng: catalog_db)
   catalog-service:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      args:
-        APP_NAME: catalog-service
+    image: ghcr.io/khaphong229/gift-match-back-end:latest
     container_name: giftmatch-catalog-service
+    restart: unless-stopped
     ports:
       - "${CATALOG_SERVICE_PORT:-3002}:3002"
     env_file:
-      - ${ENV_FILE:-.env}
+      - .env
     environment:
       SERVICE_ENTRY: catalog-service
       CATALOG_SERVICE_PORT: 3002
@@ -125,16 +128,13 @@ services:
 
   # 3. SVC-3: Gift Matching Service (Phụ trách: Minh — DB riêng: matching_db)
   matching-service:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      args:
-        APP_NAME: matching-service
+    image: ghcr.io/khaphong229/gift-match-back-end:latest
     container_name: giftmatch-matching-service
+    restart: unless-stopped
     ports:
       - "${MATCHING_SERVICE_PORT:-3003}:3003"
     env_file:
-      - ${ENV_FILE:-.env}
+      - .env
     environment:
       SERVICE_ENTRY: matching-service
       MATCHING_SERVICE_PORT: 3003
@@ -157,16 +157,13 @@ services:
 
   # 4. SVC-4: Reminder & Notification Service (Phụ trách: Hòa — DB riêng: reminder_db)
   reminder-service:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      args:
-        APP_NAME: reminder-service
+    image: ghcr.io/khaphong229/gift-match-back-end:latest
     container_name: giftmatch-reminder-service
+    restart: unless-stopped
     ports:
       - "${REMINDER_SERVICE_PORT:-3004}:3004"
     env_file:
-      - ${ENV_FILE:-.env}
+      - .env
     environment:
       SERVICE_ENTRY: reminder-service
       REMINDER_SERVICE_PORT: 3004
@@ -197,16 +194,13 @@ services:
 
   # 5. SVC-5: Billing & Coin Service (Phụ trách: Phúc — DB riêng: billing_db)
   billing-service:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      args:
-        APP_NAME: billing-service
+    image: ghcr.io/khaphong229/gift-match-back-end:latest
     container_name: giftmatch-billing-service
+    restart: unless-stopped
     ports:
       - "${BILLING_SERVICE_PORT:-3005}:3005"
     env_file:
-      - ${ENV_FILE:-.env}
+      - .env
     environment:
       SERVICE_ENTRY: billing-service
       BILLING_SERVICE_PORT: 3005
@@ -254,16 +248,13 @@ services:
 
   # 6. API Gateway: Điểm vào duy nhất cho Mobile App & Postman (Port 8080)
   api-gateway:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      args:
-        APP_NAME: api-gateway
+    image: ghcr.io/khaphong229/gift-match-back-end:latest
     container_name: giftmatch-api-gateway
+    restart: unless-stopped
     ports:
       - "${GATEWAY_PORT:-8080}:8080"
     env_file:
-      - ${ENV_FILE:-.env}
+      - .env
     environment:
       SERVICE_ENTRY: api-gateway
       GATEWAY_PORT: 8080
@@ -273,7 +264,7 @@ services:
       MATCHING_SERVICE_URL: http://matching-service:3003
       REMINDER_SERVICE_URL: http://reminder-service:3004
       BILLING_SERVICE_URL: http://billing-service:3005
-      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-secret_jwt_giftmatch_mvp}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-secret}
       HTTP_TIMEOUT_MS: 3000
       HTTP_MAX_RETRIES: 2
     depends_on:

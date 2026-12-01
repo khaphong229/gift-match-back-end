@@ -1,0 +1,101 @@
+name: Deploy Backend to Production Server (GHCR)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-and-push:
+    name: Build & Push Backend Image to GHCR
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Repository Name Lowercase
+        id: prep
+        run: |
+          echo "image_name=ghcr.io/${GITHUB_REPOSITORY,,}" >> $GITHUB_OUTPUT
+
+      - name: Build and Push Docker Image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.prep.outputs.image_name }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    name: Deploy to Cloud Linux Server
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository (For Config Files)
+        uses: actions/checkout@v4
+
+      - name: Copy Config and Database Init Script to Server
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          password: ${{ secrets.SERVER_PASSWORD }}
+          port: ${{ secrets.SERVER_PORT || 22 }}
+          source: "docker-compose.yaml,docker/postgres/init-multi-db.sql"
+          target: "/var/www/gift_match/gift-match-back-end"
+
+      - name: Executing remote SSH commands using ssh-action
+        uses: appleboy/ssh-action@v1.0.3
+        env:
+          PRODUCTION_ENV: ${{ secrets.PRODUCTION_ENV }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: ${{ github.actor }}
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          password: ${{ secrets.SERVER_PASSWORD }}
+          port: ${{ secrets.SERVER_PORT || 22 }}
+          envs: PRODUCTION_ENV,GITHUB_TOKEN,GITHUB_ACTOR
+          script_stop: true
+          script: |
+            echo "==> Di chuyển vào thư mục Backend"
+            cd /var/www/gift_match/gift-match-back-end
+
+            echo "==> Dọn dẹp mã nguồn cũ trên server (xóa apps, libs, .git để bảo mật)"
+            rm -rf .git apps libs dist node_modules test files .claude .husky .vscode Dockerfile package*.json tsconfig* nest-cli.json 2>/dev/null || true
+
+            echo "==> Đồng bộ file .env từ GitHub Secrets"
+            if [ -n "$PRODUCTION_ENV" ]; then
+              printf '%s\n' "$PRODUCTION_ENV" > .env
+              echo "==> Đã cập nhật .env từ GitHub Secrets!"
+            fi
+
+            echo "==> Đăng nhập vào GHCR"
+            echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+            echo "==> Kéo Image mới nhất từ GHCR về và khởi động lại toàn bộ cụm Microservices"
+            docker compose pull
+            docker compose up -d --remove-orphans
+
+            echo "==> Dọn dẹp image cũ để giải phóng dung lượng ổ cứng"
+            docker image prune -f
+
+            echo "==> Backend Microservices đã được deploy thành công từ GHCR! KHÔNG LƯU MÃ NGUỒN TRÊN SERVER!"
