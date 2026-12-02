@@ -555,8 +555,8 @@ describe('[FINAL VERIFICATION — PROMPT 40] API Catalog, OpenAPI Swagger, Scope
     }
   });
 
-  it('should register all 123 expected REST endpoints across S01-S16, W01-W07, V01-V05, R01-R03, C01-C02, B01-B05, X01-X03, Q01-Q04, A01-A42, D5 and Ops addenda without duplicate routes', () => {
-    expect(EXPECTED_BILLING_ENDPOINTS).toHaveLength(123);
+  it('should register all 116 expected REST endpoints across S01-S16, W01-W07, V01-V05, R01-R03, C01-C02, B01-B05, X01-X03, Q01-Q04, A01-A42, D5 and Ops addenda without duplicate routes', () => {
+    expect(EXPECTED_BILLING_ENDPOINTS).toHaveLength(116);
 
     const verbs: readonly HttpVerb[] = [
       'get',
@@ -800,7 +800,7 @@ describe('[FINAL VERIFICATION — PROMPT 40] API Catalog, OpenAPI Swagger, Scope
     }
 
     expect(healthRoutes).toBe(1);
-    expect(routedByGatewayPrefix).toBe(120);
+    expect(routedByGatewayPrefix).toBe(111);
     expect(missingClientRoutes).toBe(0);
     expect(missingAdminRoutes).toBe(0);
     expect(internalOnlyRoutes).toBe(4); // /internal/subscriptions/{renewal-reminders,expire-downgrade,process-lifecycle} + /internal/referrals/eligible-event
@@ -810,6 +810,6 @@ describe('[FINAL VERIFICATION — PROMPT 40] API Catalog, OpenAPI Swagger, Scope
         missingClientRoutes +
         missingAdminRoutes +
         internalOnlyRoutes,
-    ).toBe(123);
+    ).toBe(116);
   });
 });

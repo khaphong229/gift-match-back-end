@@ -695,6 +695,8 @@ export class GatewayController {
         defaultTimeoutMs,
       );
       const isExternalProviderRoute =
+        /^\/api\/v\d+\/auth\/google(?:\/.*)?$/i.test(fullPath) ||
+        /^\/api\/v\d+\/admin\/affiliate\/sync$/i.test(fullPath) ||
         /^\/api\/v\d+\/wallet\/bank-accounts\/(?:lookup|supported-banks|[^/]+\/verify)$/i.test(
           fullPath,
         ) ||

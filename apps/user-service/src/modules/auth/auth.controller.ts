@@ -132,10 +132,16 @@ export class AuthController {
    * Yêu cầu gửi link đặt lại mật khẩu qua email
    */
   @Post('forgot/password')
+  @ResponseMessage(
+    'Yêu cầu đặt lại mật khẩu đã được gửi đến email của bạn. Vui lòng kiểm tra hộp thư.',
+  )
   @ApiOperation({
     summary: 'Yêu cầu gửi liên kết đặt lại mật khẩu qua Email (M01)',
   })
-  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOkResponse({
+    description: 'Đã gửi liên kết khôi phục mật khẩu qua email',
+  })
+  @HttpCode(HttpStatus.OK)
   async forgotPassword(
     @Body() forgotPasswordDto: AuthForgotPasswordDto,
   ): Promise<void> {
@@ -147,8 +153,14 @@ export class AuthController {
    * Đặt lại mật khẩu mới bằng mã hash
    */
   @Post('reset/password')
+  @ResponseMessage(
+    'Đặt lại mật khẩu thành công. Vui lòng đăng nhập lại bằng mật khẩu mới.',
+  )
   @ApiOperation({ summary: 'Đặt lại mật khẩu mới bằng mã hash khôi phục' })
-  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOkResponse({
+    description: 'Đặt lại mật khẩu thành công',
+  })
+  @HttpCode(HttpStatus.OK)
   resetPassword(@Body() resetPasswordDto: AuthResetPasswordDto): Promise<void> {
     return this.service.resetPassword(
       resetPasswordDto.hash,
