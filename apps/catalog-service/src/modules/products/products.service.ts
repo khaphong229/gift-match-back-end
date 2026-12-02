@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { Brackets, DataSource, In, Repository } from 'typeorm';
+import { ResilientHttpService } from '@app/common';
 import {
   buildUniqueProductSlug,
   escapeLikePattern,
@@ -16,6 +17,7 @@ import {
 } from '../../common/utils/catalog-text.util';
 import {
   assertHttpsUrl,
+  assertPublicHttpsFeedUrl,
   CATALOG_MAX_LIST_LIMIT,
   CATALOG_MAX_PRICE_VND,
   getPgConstraintCode,
@@ -37,16 +39,25 @@ import {
 } from '../../entities';
 import { ProductStatus } from '../../entities/product.entity';
 import {
+  AFFILIATE_MERCHANT_VALUES,
   AdminListProductsQueryDto,
   AffiliateClickClientContext,
+  AffiliateMerchantSource,
+  AffiliatePartnerItemDto,
+  AffiliateProviderSummary,
   CandidateProductsDto,
   CatalogProductItem,
   CreateProductDto,
   ImportProductsCsvDto,
   ListProductsQueryDto,
   RecordAffiliateClickDto,
+  SyncAffiliateFeedDto,
   UpdateProductDto,
 } from './dto/products.dto';
+import {
+  AFFILIATE_PROVIDER_META,
+  BUILTIN_AFFILIATE_PARTNER_FEEDS,
+} from './affiliate-partner-feed.data';
 import { toCatalogProductItem } from './products.mapper';
 
 interface ProductWriteRepositories {
@@ -75,6 +86,8 @@ export class ProductsService {
     @Optional()
     @InjectDataSource()
     private readonly dataSource?: DataSource,
+    @Optional()
+    private readonly resilientHttp?: ResilientHttpService,
   ) {}
 
   async fetchActiveProducts(
@@ -1147,6 +1160,348 @@ export class ProductsService {
     return {
       totalCandidates: candidates.length,
       items: candidates,
+    };
+  }
+
+  async listAffiliateProviders(): Promise<AffiliateProviderSummary[]> {
+    const rawCounts = await this.productRepo
+      .createQueryBuilder('product')
+      .select('UPPER(product.merchant_source)', 'merchant')
+      .addSelect('COUNT(product.id)', 'cnt')
+      .where('product.deleted_at IS NULL')
+      .groupBy('UPPER(product.merchant_source)')
+      .getRawMany<{ merchant: string; cnt: string }>();
+
+    const countMap = new Map<string, number>();
+    for (const row of rawCounts) {
+      countMap.set(row.merchant, Number(row.cnt) || 0);
+    }
+
+    return AFFILIATE_MERCHANT_VALUES.map((merchantSource) => {
+      const meta = AFFILIATE_PROVIDER_META[merchantSource];
+      const configuredUrl = process.env[meta.envKey]?.trim();
+      const feedConfigured = Boolean(configuredUrl);
+      return {
+        merchantSource,
+        displayName: meta.displayName,
+        feedConfigured,
+        mode: feedConfigured ? 'REMOTE_FEED' : 'PARTNER_ADAPTER',
+        syncedProductsCount: countMap.get(merchantSource) ?? 0,
+      };
+    });
+  }
+
+  async syncAffiliateProducts(dto: SyncAffiliateFeedDto) {
+    const merchantSource: AffiliateMerchantSource =
+      dto.merchantSource ?? 'SHOPEE';
+    const meta = AFFILIATE_PROVIDER_META[merchantSource];
+    const configuredFeedUrl = process.env[meta.envKey]?.trim();
+    const effectiveFeedUrl = dto.feedUrl?.trim() || configuredFeedUrl;
+
+    let rawItems: AffiliatePartnerItemDto[];
+    let sourceMode: 'INLINE_ITEMS' | 'REMOTE_FEED' | 'PARTNER_ADAPTER';
+
+    if (Array.isArray(dto.items) && dto.items.length > 0) {
+      rawItems = dto.items.slice(0, 100);
+      sourceMode = 'INLINE_ITEMS';
+    } else if (effectiveFeedUrl) {
+      const safeUrl = assertPublicHttpsFeedUrl(effectiveFeedUrl, 'feedUrl');
+      rawItems = await this.fetchRemoteAffiliateFeed(merchantSource, safeUrl);
+      sourceMode = 'REMOTE_FEED';
+    } else {
+      rawItems = BUILTIN_AFFILIATE_PARTNER_FEEDS[merchantSource];
+      sourceMode = 'PARTNER_ADAPTER';
+    }
+
+    if (rawItems.length === 0) {
+      throw new UnprocessableEntityException({
+        errorCode: 'INVALID_AFFILIATE_FEED_PAYLOAD',
+        message: 'Nguồn dữ liệu Affiliate không có sản phẩm hợp lệ để đồng bộ.',
+      });
+    }
+
+    const normalizedItems = rawItems.map((item, idx) =>
+      this.normalizeAffiliatePartnerItem(item, merchantSource, idx + 1),
+    );
+
+    const skus = normalizedItems.map((i) => i.sku);
+    const externalIds = normalizedItems.map((i) => i.externalItemId);
+    const existingList = await this.productRepo.find({
+      where: [
+        { sku: In(skus) },
+        { merchantSource, externalItemId: In(externalIds) },
+      ],
+      withDeleted: true,
+    });
+
+    const byExternalId = new Map<string, ProductEntity>();
+    const bySku = new Map<string, ProductEntity>();
+    for (const prod of existingList) {
+      if (prod.externalItemId) {
+        byExternalId.set(prod.externalItemId, prod);
+      }
+      bySku.set(prod.sku.toUpperCase(), prod);
+    }
+
+    let createdCount = 0;
+    let updatedCount = 0;
+    for (const item of normalizedItems) {
+      const matched =
+        byExternalId.get(item.externalItemId) ?? bySku.get(item.sku);
+      if (matched) {
+        updatedCount += 1;
+      } else {
+        createdCount += 1;
+      }
+    }
+
+    if (dto.dryRun) {
+      return {
+        valid: true,
+        dryRun: true,
+        merchantSource,
+        sourceMode,
+        createdCount,
+        updatedCount,
+        items: normalizedItems,
+      };
+    }
+
+    const allTagSlugs = new Set<string>();
+    const allMeaningSlugs = new Set<string>();
+    for (const item of normalizedItems) {
+      item.tagSlugs.forEach((slug) => allTagSlugs.add(slug));
+      item.meaningSlugs.forEach((slug) => allMeaningSlugs.add(slug));
+    }
+
+    const tagIdBySlug = new Map<string, number>();
+    if (allTagSlugs.size > 0) {
+      const foundTags = await this.tagRepo.find({
+        where: { slug: In([...allTagSlugs]) },
+      });
+      foundTags.forEach((tag) => tagIdBySlug.set(tag.slug, tag.id));
+    }
+
+    const meaningIdBySlug = new Map<string, number>();
+    if (allMeaningSlugs.size > 0) {
+      const foundMeanings = await this.meaningRepo.find({
+        where: { slug: In([...allMeaningSlugs]) },
+      });
+      foundMeanings.forEach((m) => meaningIdBySlug.set(m.slug, m.id));
+    }
+
+    const syncedIds = await this.runWriteTransaction(async (repos) => {
+      const ids: number[] = [];
+      for (const item of normalizedItems) {
+        const matched =
+          byExternalId.get(item.externalItemId) ?? bySku.get(item.sku);
+        if (matched) {
+          matched.name = item.name;
+          matched.price = item.price;
+          matched.originalPrice = item.originalPrice;
+          matched.thumbnailUrl = item.thumbnailUrl;
+          matched.images = [item.thumbnailUrl];
+          matched.affiliateUrl = item.affiliateUrl;
+          matched.merchantSource = merchantSource;
+          matched.externalItemId = item.externalItemId;
+          matched.customMeaningText = item.customMeaningText;
+          matched.status = 'ACTIVE';
+          matched.deletedAt = null;
+          const updated = await repos.products.save(matched);
+          ids.push(updated.id);
+        } else {
+          const created = await repos.products.save({
+            sku: item.sku,
+            name: item.name,
+            slug: item.slug,
+            description: null,
+            price: item.price,
+            originalPrice: item.originalPrice,
+            thumbnailUrl: item.thumbnailUrl,
+            images: [item.thumbnailUrl],
+            affiliateUrl: item.affiliateUrl,
+            merchantSource,
+            externalItemId: item.externalItemId,
+            customMeaningText: item.customMeaningText,
+            rating: 4.9,
+            reviewCount: 0,
+            clickCount: 0,
+            status: 'ACTIVE',
+          });
+          ids.push(created.id);
+
+          const tagLinks = item.tagSlugs
+            .map((slug) => tagIdBySlug.get(slug))
+            .filter((tagId): tagId is number => Boolean(tagId))
+            .map((tagId) => ({ productId: created.id, tagId }));
+          if (tagLinks.length > 0) {
+            await repos.productTags.save(tagLinks);
+          }
+
+          const meaningLinks = item.meaningSlugs
+            .map((slug) => meaningIdBySlug.get(slug))
+            .filter((meaningId): meaningId is number => Boolean(meaningId))
+            .map((meaningId) => ({ productId: created.id, meaningId }));
+          if (meaningLinks.length > 0) {
+            await repos.productMeanings.save(meaningLinks);
+          }
+        }
+      }
+      return ids;
+    });
+
+    const hydrated = await this.productRepo.find({
+      where: { id: In(syncedIds) },
+      relations: {
+        productTags: { tag: true },
+        productMeanings: { meaning: true },
+      },
+      order: { id: 'ASC' },
+    });
+
+    return {
+      valid: true,
+      dryRun: false,
+      merchantSource,
+      sourceMode,
+      createdCount,
+      updatedCount,
+      items: hydrated.map((entity) => toCatalogProductItem(entity, true)),
+    };
+  }
+
+  private async fetchRemoteAffiliateFeed(
+    merchantSource: AffiliateMerchantSource,
+    feedUrl: string,
+  ): Promise<AffiliatePartnerItemDto[]> {
+    if (!this.resilientHttp) {
+      throw new ServiceUnavailableException({
+        errorCode: 'AFFILIATE_FEED_UNAVAILABLE',
+        message: 'Dịch vụ HTTP đồng bộ Affiliate chưa sẵn sàng.',
+      });
+    }
+
+    try {
+      const response = await this.resilientHttp.request<unknown>({
+        serviceName: `affiliate-${merchantSource.toLowerCase()}`,
+        url: feedUrl,
+        method: 'GET',
+        timeoutMs: 5000,
+        maxRetries: 1,
+      });
+      const payload = response.data;
+      const list = Array.isArray(payload)
+        ? payload
+        : typeof payload === 'object' &&
+            payload !== null &&
+            Array.isArray((payload as { items?: unknown }).items)
+          ? (payload as { items: unknown[] }).items
+          : null;
+
+      if (!list) {
+        throw new UnprocessableEntityException({
+          errorCode: 'INVALID_AFFILIATE_FEED_PAYLOAD',
+          message:
+            'Dữ liệu JSON từ Affiliate API phải là mảng hoặc có trường items.',
+        });
+      }
+
+      return list.slice(0, 100) as AffiliatePartnerItemDto[];
+    } catch (error) {
+      if (error instanceof UnprocessableEntityException) {
+        throw error;
+      }
+      throw new ServiceUnavailableException({
+        errorCode: 'AFFILIATE_FEED_UNAVAILABLE',
+        message: `Không thể kết nối tới nguồn Affiliate API của ${merchantSource}.`,
+      });
+    }
+  }
+
+  private normalizeAffiliatePartnerItem(
+    raw: AffiliatePartnerItemDto,
+    merchantSource: AffiliateMerchantSource,
+    index: number,
+  ) {
+    const externalItemId = String(raw?.externalItemId ?? '').trim();
+    const sku = String(raw?.sku ?? '')
+      .trim()
+      .toUpperCase();
+    const name = String(raw?.name ?? '').trim();
+    const customMeaningText = String(raw?.customMeaningText ?? '').trim();
+
+    if (
+      !externalItemId ||
+      !sku ||
+      sku.length > 64 ||
+      !name ||
+      name.length > 200
+    ) {
+      throw new UnprocessableEntityException({
+        errorCode: 'INVALID_AFFILIATE_FEED_PAYLOAD',
+        message: `Mục Affiliate #${index}: thiếu hoặc sai định dạng externalItemId/sku/name.`,
+      });
+    }
+
+    const price = parseProductPriceOrThrow(
+      raw.price,
+      `Mục Affiliate #${index}: giá bán phải là số nguyên dương hợp lệ.`,
+    );
+    const originalPrice =
+      raw.originalPrice !== undefined && raw.originalPrice !== null
+        ? parseProductPriceOrThrow(
+            raw.originalPrice,
+            `Mục Affiliate #${index}: giá gốc phải là số nguyên dương hợp lệ.`,
+          )
+        : price;
+
+    if (!customMeaningText || customMeaningText.length > 300) {
+      throw new UnprocessableEntityException({
+        errorCode: 'MISSING_PRODUCT_MEANING',
+        message: `Mục Affiliate #${index}: thông điệp ý nghĩa món quà bắt buộc có.`,
+      });
+    }
+
+    const affiliateUrl = assertHttpsUrl(
+      raw.affiliateUrl,
+      `Mục Affiliate #${index} affiliateUrl`,
+    );
+    const thumbnailUrl = assertHttpsUrl(
+      raw.thumbnailUrl ||
+        'https://images.unsplash.com/photo-1549465220-1a8b9238cd48',
+      `Mục Affiliate #${index} thumbnailUrl`,
+    );
+
+    return {
+      externalItemId: externalItemId.slice(0, 120),
+      sku,
+      name,
+      slug: buildUniqueProductSlug(name, sku),
+      price,
+      originalPrice,
+      thumbnailUrl,
+      affiliateUrl,
+      merchantSource,
+      customMeaningText,
+      tagSlugs: Array.isArray(raw.tagSlugs)
+        ? [
+            ...new Set(
+              raw.tagSlugs
+                .map((s) => String(s).trim().toLowerCase())
+                .filter(Boolean),
+            ),
+          ]
+        : [],
+      meaningSlugs:
+        Array.isArray(raw.meaningSlugs) && raw.meaningSlugs.length > 0
+          ? [
+              ...new Set(
+                raw.meaningSlugs
+                  .map((s) => String(s).trim().toLowerCase())
+                  .filter(Boolean),
+              ),
+            ]
+          : ['yeu-thuong'],
     };
   }
 }

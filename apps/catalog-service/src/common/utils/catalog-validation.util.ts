@@ -108,6 +108,51 @@ export function assertHttpsUrl(
   }
 }
 
+export function assertPublicHttpsFeedUrl(
+  url: string | undefined | null,
+  fieldLabel: string,
+): string {
+  const trimmed = url?.trim() ?? '';
+  if (!trimmed.startsWith('https://')) {
+    throw new UnprocessableEntityException({
+      errorCode: 'INVALID_AFFILIATE_FEED_URL',
+      message: `${fieldLabel} phải sử dụng giao thức https:// công khai hợp lệ.`,
+    });
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new UnprocessableEntityException({
+      errorCode: 'INVALID_AFFILIATE_FEED_URL',
+      message: `${fieldLabel} không đúng định dạng URL https://.`,
+    });
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  const isBlockedHost =
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.includes(':') ||
+    /^127\./.test(host) ||
+    /^0\./.test(host) ||
+    /^10\./.test(host) ||
+    /^169\.254\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host);
+
+  if (parsed.protocol !== 'https:' || isBlockedHost) {
+    throw new UnprocessableEntityException({
+      errorCode: 'INVALID_AFFILIATE_FEED_URL',
+      message: `${fieldLabel} không được phép trỏ tới địa chỉ nội bộ hoặc localhost.`,
+    });
+  }
+
+  return trimmed;
+}
+
 export function getPgConstraintCode(error: unknown): string | undefined {
   if (error instanceof QueryFailedError) {
     const driverErr = error.driverError as { code?: unknown } | undefined;

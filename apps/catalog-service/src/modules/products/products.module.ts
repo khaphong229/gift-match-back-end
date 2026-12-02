@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { ResilientHttpService } from '@app/common';
 import {
   AffiliateClickEntity,
   GiftMeaningEntity,
@@ -8,6 +9,7 @@ import {
   ProductTagEntity,
   TagEntity,
 } from '../../entities';
+import { AdminAffiliateController } from './admin-affiliate.controller';
 import { AdminProductsController } from './admin-products.controller';
 import { ProductsController } from './products.controller';
 import { ProductsService } from './products.service';
@@ -23,8 +25,12 @@ import { ProductsService } from './products.service';
       AffiliateClickEntity,
     ]),
   ],
-  controllers: [ProductsController, AdminProductsController],
-  providers: [ProductsService],
+  controllers: [
+    ProductsController,
+    AdminProductsController,
+    AdminAffiliateController,
+  ],
+  providers: [ResilientHttpService, ProductsService],
   exports: [ProductsService],
 })
 export class ProductsModule {}

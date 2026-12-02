@@ -12,6 +12,7 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateNested,
 } from 'class-validator';
 import {
   CATALOG_MAX_CSV_BYTES,
@@ -362,6 +363,122 @@ export class ImportProductsCsvDto {
   @IsOptional()
   @IsBoolean()
   dryRun?: boolean;
+}
+
+export const AFFILIATE_MERCHANT_VALUES = [
+  'SHOPEE',
+  'TIKTOK',
+  'LAZADA',
+] as const;
+
+export type AffiliateMerchantSource =
+  (typeof AFFILIATE_MERCHANT_VALUES)[number];
+
+export class AffiliatePartnerItemDto {
+  @ApiProperty({ example: 'SP-API-9001' })
+  @Transform(trimIfString)
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(120)
+  externalItemId: string;
+
+  @ApiProperty({ example: 'GM-API-SP-9001' })
+  @Transform(trimIfString)
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(64)
+  sku: string;
+
+  @ApiProperty({ example: 'Bộ Quà Trà Hoa Cúc Mật Ong Rừng (Shopee Mall)' })
+  @Transform(trimIfString)
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(200)
+  name: string;
+
+  @ApiProperty({ example: 320000 })
+  @Type(() => Number)
+  @IsNumber()
+  price: number;
+
+  @ApiPropertyOptional({ example: 420000 })
+  @IsOptional()
+  @Transform(toOptionalNumber)
+  @IsNumber()
+  originalPrice?: number;
+
+  @ApiProperty({ example: 'https://shopee.vn/giftmatch-api-tea-9001' })
+  @Transform(trimIfString)
+  @IsString()
+  @IsNotEmpty()
+  affiliateUrl: string;
+
+  @ApiPropertyOptional({
+    example: 'https://images.unsplash.com/photo-1544787219-7f47ccb76574',
+  })
+  @IsOptional()
+  @Transform(emptyToUndefined)
+  @IsString()
+  @MaxLength(500)
+  thumbnailUrl?: string;
+
+  @ApiProperty({ example: 'Chúc người thân luôn bình an và thư thái' })
+  @Transform(trimIfString)
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(300)
+  customMeaningText: string;
+
+  @ApiPropertyOptional({ example: ['tra-thao-moc'] })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  tagSlugs?: string[];
+
+  @ApiPropertyOptional({ example: ['suc-khoe', 'biet-on'] })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  meaningSlugs?: string[];
+}
+
+export class SyncAffiliateFeedDto {
+  @ApiPropertyOptional({
+    enum: AFFILIATE_MERCHANT_VALUES,
+    default: 'SHOPEE',
+  })
+  @IsOptional()
+  @IsIn(AFFILIATE_MERCHANT_VALUES)
+  merchantSource?: AffiliateMerchantSource;
+
+  @ApiPropertyOptional({
+    example: 'https://partner.shopee.vn/affiliate/v1/gifts.json',
+  })
+  @IsOptional()
+  @Transform(emptyToUndefined)
+  @IsString()
+  @MaxLength(500)
+  feedUrl?: string;
+
+  @ApiPropertyOptional({ type: [AffiliatePartnerItemDto] })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => AffiliatePartnerItemDto)
+  items?: AffiliatePartnerItemDto[];
+
+  @ApiPropertyOptional({ default: false })
+  @IsOptional()
+  @IsBoolean()
+  dryRun?: boolean;
+}
+
+export interface AffiliateProviderSummary {
+  merchantSource: AffiliateMerchantSource;
+  displayName: string;
+  feedConfigured: boolean;
+  mode: 'REMOTE_FEED' | 'PARTNER_ADAPTER';
+  syncedProductsCount: number;
 }
 
 export interface AffiliateClickClientContext {
