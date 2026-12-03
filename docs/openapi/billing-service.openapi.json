@@ -1,0 +1,208 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "SVC-5: Billing, Tingee Payment Gateway & Gift Coin Service OpenAPI (M09, M10)",
+    "description": "Quản lý Gói dịch vụ VIP, Cổng thanh toán Tingee (VietQR & Direct Debit liên kết ngân hàng — M09) và Ví Gift Coin, Điểm danh Streak, Lucky Spin, Idempotent Consumer + DLQ (M10). Phụ trách: Mai Đình Phúc — Database riêng: billing_db (9+ bảng).",
+    "version": "1.0.0",
+    "contact": {
+      "name": "Nhóm GiftMatch — INT1448-20261-01 (PTIT)"
+    }
+  },
+  "servers": [
+    {
+      "url": "http://localhost:3005",
+      "description": "Local billing-service (Direct)"
+    },
+    {
+      "url": "http://localhost:8080",
+      "description": "Via API Gateway (:8080)"
+    }
+  ],
+  "tags": [
+    {
+      "name": "Subscriptions, Tingee/VietQR & Gift Coin Wallet (M09 & M10)",
+      "description": "Quản lý Gói dịch vụ VIP, Cổng thanh toán Tingee (VietQR & Direct Debit liên kết ngân hàng — M09) và Ví Gift Coin, Điểm danh Streak, Lucky Spin, Idempotent Consumer + DLQ (M10). Phụ trách: Mai Đình Phúc — Database riêng: billing_db (9+ bảng)."
+    }
+  ],
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "Kiểm tra trạng thái sức khỏe của SVC-5 (billing-service) và kết nối billing_db",
+        "responses": {
+          "200": {
+            "description": "Service UP"
+          }
+        }
+      }
+    },
+    "/api/v1/subscriptions/plans": {
+      "get": {
+        "tags": [
+          "Subscriptions, Tingee/VietQR & Gift Coin Wallet (M09 & M10)"
+        ],
+        "summary": "M09: Danh sách các gói dịch vụ Subscription (FREE, PLUS_MONTHLY, PRO_YEARLY)",
+        "responses": {
+          "200": {
+            "description": "Danh sách gói VIP và quyền lợi"
+          }
+        }
+      }
+    },
+    "/api/v1/subscriptions/direct-debit/banks": {
+      "get": {
+        "tags": [
+          "Subscriptions, Tingee/VietQR & Gift Coin Wallet (M09 & M10)"
+        ],
+        "summary": "M09: Truy vấn danh sách ngân hàng hỗ trợ thanh toán Direct Debit qua cổng Tingee",
+        "responses": {
+          "200": {
+            "description": "Danh sách ngân hàng hỗ trợ liên kết Direct Debit"
+          }
+        }
+      }
+    },
+    "/api/v1/subscriptions/checkout": {
+      "post": {
+        "tags": [
+          "Subscriptions, Tingee/VietQR & Gift Coin Wallet (M09 & M10)"
+        ],
+        "summary": "M09: Tạo lệnh thanh toán gói VIP qua Tingee / VietQR (Quy tắc 4xx: Chống đăng ký trùng gói đang kích hoạt -> 409 PLAN_ALREADY_ACTIVE)",
+        "responses": {
+          "201": {
+            "description": "Khởi tạo giao dịch PENDING kèm mã QR / đường dẫn thanh toán"
+          },
+          "400": {
+            "description": "INVALID_SUBSCRIPTION_PLAN"
+          },
+          "409": {
+            "description": "PLAN_ALREADY_ACTIVE (Đang kích hoạt sẵn gói dịch vụ này)"
+          }
+        }
+      }
+    },
+    "/api/v1/payments/webhook": {
+      "post": {
+        "tags": [
+          "Subscriptions, Tingee/VietQR & Gift Coin Wallet (M09 & M10)"
+        ],
+        "summary": "M09: Webhook nhận kết quả thanh toán từ Tingee/SePay/PayOS (Xác thực chữ ký HMAC, chống xử lý trùng bằng providerTxId và gọi sang SVC-1 nâng hạn mức người nhận lên 50)",
+        "responses": {
+          "200": {
+            "description": "PAID hoặc ALREADY_PROCESSED_IDEMPOTENT"
+          },
+          "400": {
+            "description": "ORDER_CODE_NOT_FOUND"
+          }
+        }
+      }
+    },
+    "/api/v1/wallet": {
+      "get": {
+        "tags": [
+          "Subscriptions, Tingee/VietQR & Gift Coin Wallet (M09 & M10)"
+        ],
+        "summary": "M10: Xem số dư Gift Coin, chuỗi điểm danh Streak, lịch sử sổ cái (coin_ledger) & số lượng bản ghi DLQ",
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "example": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Thông tin ví và lịch sử giao dịch"
+          }
+        }
+      }
+    },
+    "/api/v1/wallet/checkin": {
+      "post": {
+        "tags": [
+          "Subscriptions, Tingee/VietQR & Gift Coin Wallet (M09 & M10)"
+        ],
+        "summary": "M10: Điểm danh hằng ngày nhận Coin (Quy tắc 4xx: Chống điểm danh 2 lần trong cùng 1 ngày -> 409 ALREADY_CHECKED_IN_TODAY)",
+        "responses": {
+          "200": {
+            "description": "Cộng +10/+30 Coin và tăng Streak"
+          },
+          "409": {
+            "description": "ALREADY_CHECKED_IN_TODAY"
+          }
+        }
+      }
+    },
+    "/api/v1/wallet/deduct": {
+      "post": {
+        "tags": [
+          "Subscriptions, Tingee/VietQR & Gift Coin Wallet (M09 & M10)"
+        ],
+        "summary": "M10: Trừ Coin có kiểm tra số dư >= amount (400 INSUFFICIENT_COIN_BALANCE) & chống trừ trùng bằng Idempotency-Key (Phục vụ Saga SVC-3)",
+        "responses": {
+          "200": {
+            "description": "Đã trừ Coin"
+          },
+          "400": {
+            "description": "INSUFFICIENT_COIN_BALANCE"
+          }
+        }
+      }
+    },
+    "/api/v1/wallet/refund": {
+      "post": {
+        "tags": [
+          "Subscriptions, Tingee/VietQR & Gift Coin Wallet (M09 & M10)"
+        ],
+        "summary": "M10: Hoàn trả Coin (Compensating Transaction khi luồng Saga tại SVC-3 gặp lỗi ở bước sau)",
+        "responses": {
+          "200": {
+            "description": "Đã hoàn trả Coin (compensated: true)"
+          }
+        }
+      }
+    },
+    "/api/v1/wallet/events/recipient-completed": {
+      "post": {
+        "tags": [
+          "Subscriptions, Tingee/VietQR & Gift Coin Wallet (M09 & M10)"
+        ],
+        "summary": "M10: Consumer Idempotent nhận sự kiện hoàn thiện hồ sơ người nhận từ SVC-1 (+50 Coin, hỗ trợ định tuyến Poison Message vào Dead-Letter Queue DLQ)",
+        "responses": {
+          "200": {
+            "description": "REWARDED_50_COINS | IGNORED_DUPLICATE_IDEMPOTENT | ROUTED_TO_DLQ"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    },
+    "schemas": {
+      "BusinessErrorResponse": {
+        "type": "object",
+        "properties": {
+          "errorCode": {
+            "type": "string",
+            "example": "FORBIDDEN_FREE_PLAN_LIMIT"
+          },
+          "message": {
+            "type": "string",
+            "example": "Mô tả chi tiết lỗi nghiệp vụ tiếng Việt"
+          }
+        }
+      }
+    }
+  }
+}

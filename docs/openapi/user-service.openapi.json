@@ -1,0 +1,354 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "SVC-1: User & CRM Service OpenAPI (M01, M02, M08)",
+    "description": "Quản lý Xác thực JWT/OAuth (M01), Hồ sơ người nhận quà Gift CRM (M02) và Danh sách yêu thích Wishlist (M08). Phụ trách: Dương Văn Tú — Database riêng: user_db (11 bảng).",
+    "version": "1.0.0",
+    "contact": {
+      "name": "Nhóm GiftMatch — INT1448-20261-01 (PTIT)"
+    }
+  },
+  "servers": [
+    {
+      "url": "http://localhost:3001",
+      "description": "Local user-service (Direct)"
+    },
+    {
+      "url": "http://localhost:8080",
+      "description": "Via API Gateway (:8080)"
+    }
+  ],
+  "tags": [
+    {
+      "name": "Recipients & Wishlists (M02 & M08)",
+      "description": "Quản lý Xác thực JWT/OAuth (M01), Hồ sơ người nhận quà Gift CRM (M02) và Danh sách yêu thích Wishlist (M08). Phụ trách: Dương Văn Tú — Database riêng: user_db (11 bảng)."
+    }
+  ],
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "Kiểm tra trạng thái sức khỏe của SVC-1 (user-service) và kết nối user_db",
+        "responses": {
+          "200": {
+            "description": "Service UP"
+          }
+        }
+      }
+    },
+    "/api/v1/auth/email/login": {
+      "post": {
+        "tags": [
+          "Auth (M01)"
+        ],
+        "summary": "M01: Đăng nhập bằng Email & Mật khẩu, cấp JWT Access Token và Refresh Token",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "email": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Trả về token, refreshToken, tokenExpires và thông tin user"
+          },
+          "422": {
+            "description": "Sai email hoặc mật khẩu"
+          }
+        }
+      }
+    },
+    "/api/v1/auth/email/register": {
+      "post": {
+        "tags": [
+          "Auth (M01)"
+        ],
+        "summary": "M01: Đăng ký tài khoản mới bằng Email",
+        "responses": {
+          "201": {
+            "description": "Đăng ký thành công"
+          },
+          "409": {
+            "description": "Email đã tồn tại"
+          }
+        }
+      }
+    },
+    "/api/v1/recipients": {
+      "get": {
+        "tags": [
+          "Recipients & Wishlists (M02 & M08)"
+        ],
+        "summary": "M02: Danh sách hồ sơ người nhận quà của người dùng",
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "example": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Danh sách hồ sơ người nhận"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Recipients & Wishlists (M02 & M08)"
+        ],
+        "summary": "M02: Tạo hồ sơ người nhận quà (Quy tắc 4xx: Giới hạn 3 hồ sơ với gói FREE -> 403 FORBIDDEN_FREE_PLAN_LIMIT; tự động thưởng +50 Coin qua SVC-5 nếu hoàn thiện >= 80%)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "userId",
+                  "name",
+                  "relationship"
+                ],
+                "properties": {
+                  "userId": {
+                    "type": "integer",
+                    "example": 1
+                  },
+                  "name": {
+                    "type": "string",
+                    "example": "Bố"
+                  },
+                  "relationship": {
+                    "type": "string",
+                    "example": "FATHER"
+                  },
+                  "gender": {
+                    "type": "string",
+                    "example": "MALE"
+                  },
+                  "ageGroup": {
+                    "type": "string",
+                    "example": "46_60"
+                  },
+                  "interestSlugs": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "example": [
+                      "tra-thao-moc",
+                      "do-cong-so"
+                    ]
+                  },
+                  "avoidSlugs": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "example": [
+                      "do-ngot"
+                    ]
+                  },
+                  "budgetMin": {
+                    "type": "number",
+                    "example": 300000
+                  },
+                  "budgetMax": {
+                    "type": "number",
+                    "example": 1500000
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Tạo hồ sơ người nhận thành công kèm trạng thái thưởng Coin"
+          },
+          "400": {
+            "description": "INVALID_BUDGET_RANGE (budgetMin > budgetMax)"
+          },
+          "403": {
+            "description": "FORBIDDEN_FREE_PLAN_LIMIT (Tài khoản gói FREE tạo quá 3 người nhận)"
+          }
+        }
+      }
+    },
+    "/api/v1/recipients/{id}": {
+      "get": {
+        "tags": [
+          "Recipients & Wishlists (M02 & M08)"
+        ],
+        "summary": "M02: Xem chi tiết hồ sơ người nhận (phục vụ cả SVC-3 và SVC-4)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Chi tiết người nhận"
+          },
+          "404": {
+            "description": "RECIPIENT_NOT_FOUND"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Recipients & Wishlists (M02 & M08)"
+        ],
+        "summary": "M02: Cập nhật hồ sơ người nhận quà",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Đã cập nhật"
+          },
+          "404": {
+            "description": "RECIPIENT_NOT_FOUND"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Recipients & Wishlists (M02 & M08)"
+        ],
+        "summary": "M02: Xóa hồ sơ người nhận quà",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Đã xóa"
+          },
+          "404": {
+            "description": "RECIPIENT_NOT_FOUND"
+          }
+        }
+      }
+    },
+    "/api/v1/wishlists": {
+      "get": {
+        "tags": [
+          "Recipients & Wishlists (M02 & M08)"
+        ],
+        "summary": "M08: Xem danh sách Wishlist (gọi sang SVC-2 lấy giá mới nhất, tự động Fallback dùng SNAPSHOT_FALLBACK khi SVC-2 tắt)",
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "example": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Danh sách Wishlist kèm giá realtime hoặc snapshot"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Recipients & Wishlists (M02 & M08)"
+        ],
+        "summary": "M08: Thêm sản phẩm vào Wishlist (chống trùng lặp 400 WISHLIST_ITEM_ALREADY_EXISTS)",
+        "responses": {
+          "201": {
+            "description": "Đã thêm vào Wishlist"
+          },
+          "400": {
+            "description": "WISHLIST_ITEM_ALREADY_EXISTS"
+          }
+        }
+      }
+    },
+    "/api/v1/internal/users/{userId}/subscription-tier": {
+      "patch": {
+        "tags": [
+          "Internal Sync"
+        ],
+        "summary": "API nội bộ để SVC-5 (Billing Service) nâng hạn mức hồ sơ người nhận từ 3 lên 50/100 khi thanh toán gói VIP thành công",
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Đã nâng cấp hạn mức người nhận"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    },
+    "schemas": {
+      "BusinessErrorResponse": {
+        "type": "object",
+        "properties": {
+          "errorCode": {
+            "type": "string",
+            "example": "FORBIDDEN_FREE_PLAN_LIMIT"
+          },
+          "message": {
+            "type": "string",
+            "example": "Mô tả chi tiết lỗi nghiệp vụ tiếng Việt"
+          }
+        }
+      }
+    }
+  }
+}
