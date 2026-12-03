@@ -81,4 +81,6 @@ export class CreateUserDto {
   referredByCode?: string | null;
 
   avatarUrl?: string | null;
+
+  isOnboarded?: boolean;
 }
