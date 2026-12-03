@@ -64,6 +64,14 @@ export class UserEntity extends EntityRelationalHelper {
   @JoinColumn({ name: 'photo_id' })
   photo?: FileEntity | null;
 
+  @ApiProperty({
+    type: String,
+    example: 'https://lh3.googleusercontent.com/a/xyz=s96-c',
+    nullable: true,
+  })
+  @Column({ name: 'avatar_url', type: 'text', nullable: true })
+  avatarUrl?: string | null;
+
   @ApiProperty({ type: () => RoleEntity })
   @ManyToOne(() => RoleEntity, { eager: true })
   @JoinColumn({ name: 'role_id' })

@@ -234,6 +234,7 @@ export class AuthGoogleService {
         firstName: data.given_name,
         lastName: data.family_name,
         fullName: data.name,
+        picture: data.picture,
       };
     } catch (error: unknown) {
       if (error instanceof HttpException) {
