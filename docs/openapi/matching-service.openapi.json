@@ -1,0 +1,234 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "SVC-3: Gift Matching Service OpenAPI (M04 & Saga Orchestrator)",
+    "description": "Gợi ý quà tặng thông minh 2 tầng và điều phối luồng nghiệp vụ nhiều bước Saga (SVC-3 -> SVC-5 -> SVC-1 -> SVC-2) kèm cơ chế hoàn tác Coin tự động. Phụ trách: Đỗ Văn Minh — Database riêng: matching_db (3 bảng).",
+    "version": "1.0.0",
+    "contact": {
+      "name": "Nhóm GiftMatch — INT1448-20261-01 (PTIT)"
+    }
+  },
+  "servers": [
+    {
+      "url": "http://localhost:3003",
+      "description": "Local matching-service (Direct)"
+    },
+    {
+      "url": "http://localhost:8080",
+      "description": "Via API Gateway (:8080)"
+    }
+  ],
+  "tags": [
+    {
+      "name": "Gift Matching & Saga (M04)",
+      "description": "Gợi ý quà tặng thông minh 2 tầng và điều phối luồng nghiệp vụ nhiều bước Saga (SVC-3 -> SVC-5 -> SVC-1 -> SVC-2) kèm cơ chế hoàn tác Coin tự động. Phụ trách: Đỗ Văn Minh — Database riêng: matching_db (3 bảng)."
+    }
+  ],
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "Kiểm tra trạng thái sức khỏe của SVC-3 (matching-service) và kết nối matching_db",
+        "responses": {
+          "200": {
+            "description": "Service UP"
+          }
+        }
+      }
+    },
+    "/api/v1/matching/sessions": {
+      "post": {
+        "tags": [
+          "Gift Matching & Saga (M04)"
+        ],
+        "summary": "M04: Tạo phiên gợi ý quà 2 tầng (Luồng Saga 4 bước: SVC-3 -> SVC-5 trừ 10 Coin -> SVC-1 lấy người nhận -> SVC-2 lấy sản phẩm; hoàn tác +10 Coin nếu SVC-2 lỗi)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "userId",
+                  "recipientId",
+                  "relationship",
+                  "budgetMin",
+                  "budgetMax"
+                ],
+                "properties": {
+                  "userId": {
+                    "type": "integer",
+                    "example": 1
+                  },
+                  "recipientId": {
+                    "type": "integer",
+                    "example": 1
+                  },
+                  "relationship": {
+                    "type": "string",
+                    "example": "MOTHER"
+                  },
+                  "occasionSlug": {
+                    "type": "string",
+                    "example": "sinh-nhat"
+                  },
+                  "meaningSlugs": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "example": [
+                      "suc-khoe",
+                      "biet-on"
+                    ]
+                  },
+                  "budgetMin": {
+                    "type": "number",
+                    "example": 200000
+                  },
+                  "budgetMax": {
+                    "type": "number",
+                    "example": 1200000
+                  },
+                  "useCoinBoost": {
+                    "type": "boolean",
+                    "example": true
+                  },
+                  "simulateCatalogFailure": {
+                    "type": "boolean",
+                    "example": false
+                  },
+                  "simulateCatalogDelayMs": {
+                    "type": "number",
+                    "example": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Phiên gợi ý hoàn tất (COMPLETED) kèm danh sách sản phẩm đã chấm điểm 2 tầng và telemetry"
+          },
+          "400": {
+            "description": "INVALID_BUDGET_RANGE (budgetMax < 50.000đ hoặc budgetMin > budgetMax)"
+          },
+          "503": {
+            "description": "MATCHING_SAGA_FAILED_AND_COMPENSATED (Đã hoàn tác trả lại 10 Coin tại SVC-5)"
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "Gift Matching & Saga (M04)"
+        ],
+        "summary": "M04: Xem lịch sử các phiên gợi ý quà của người dùng",
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "example": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Danh sách phiên gợi ý"
+          }
+        }
+      }
+    },
+    "/api/v1/matching/sessions/{id}": {
+      "get": {
+        "tags": [
+          "Gift Matching & Saga (M04)"
+        ],
+        "summary": "M04: Xem chi tiết kết quả 1 phiên gợi ý quà",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Chi tiết phiên gợi ý"
+          },
+          "404": {
+            "description": "MATCHING_SESSION_NOT_FOUND"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Gift Matching & Saga (M04)"
+        ],
+        "summary": "M04: Xóa phiên gợi ý quà",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Đã xóa phiên gợi ý"
+          },
+          "404": {
+            "description": "MATCHING_SESSION_NOT_FOUND"
+          }
+        }
+      }
+    },
+    "/api/v1/matching/saved-products": {
+      "post": {
+        "tags": [
+          "Gift Matching & Saga (M04)"
+        ],
+        "summary": "M04: Lưu món quà được gợi ý vào lịch sử đề xuất của người nhận",
+        "responses": {
+          "201": {
+            "description": "Lưu thành công"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    },
+    "schemas": {
+      "BusinessErrorResponse": {
+        "type": "object",
+        "properties": {
+          "errorCode": {
+            "type": "string",
+            "example": "FORBIDDEN_FREE_PLAN_LIMIT"
+          },
+          "message": {
+            "type": "string",
+            "example": "Mô tả chi tiết lỗi nghiệp vụ tiếng Việt"
+          }
+        }
+      }
+    }
+  }
+}

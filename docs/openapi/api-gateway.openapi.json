@@ -1,0 +1,144 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "GiftMatch — API Gateway OpenAPI",
+    "description": "Điểm vào duy nhất (:8080) thực hiện định tuyến Reverse Proxy tới 5 Microservices, kiểm tra JWT tập trung (+0.25đ), Rate Limiting (120 req/phút/IP) và tổng hợp Health Check.",
+    "version": "1.0.0",
+    "contact": {
+      "name": "Nhóm GiftMatch — INT1448-20261-01 (PTIT)"
+    }
+  },
+  "servers": [
+    {
+      "url": "http://localhost:8080",
+      "description": "Local api-gateway (Direct)"
+    },
+    {
+      "url": "http://localhost:8080",
+      "description": "Via API Gateway (:8080)"
+    }
+  ],
+  "tags": [
+    {
+      "name": "API Gateway (Routing, JWT Policy & Health)",
+      "description": "Điểm vào duy nhất (:8080) thực hiện định tuyến Reverse Proxy tới 5 Microservices, kiểm tra JWT tập trung (+0.25đ), Rate Limiting (120 req/phút/IP) và tổng hợp Health Check."
+    }
+  ],
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": [
+          "API Gateway (Routing, JWT Policy & Health)"
+        ],
+        "summary": "Kiểm tra trạng thái API Gateway và tổng hợp sức khỏe của 5 Microservices phía sau",
+        "responses": {
+          "200": {
+            "description": "Trạng thái Gateway, Circuit Breakers và 5 Downstream Services"
+          }
+        }
+      }
+    },
+    "/api/v1/gateway/routes": {
+      "get": {
+        "tags": [
+          "API Gateway (Routing, JWT Policy & Health)"
+        ],
+        "summary": "Xem bảng định tuyến (Routing Table) từ API Gateway tới 5 Services",
+        "responses": {
+          "200": {
+            "description": "Danh sách 13 tiền tố route ánh xạ tới 5 Microservices"
+          }
+        }
+      }
+    },
+    "/api/v1/{proxyPath}": {
+      "get": {
+        "tags": [
+          "API Gateway (Routing, JWT Policy & Health)"
+        ],
+        "summary": "Chuyển tiếp GET request qua ResilientHttpService tới Microservice đích",
+        "parameters": [
+          {
+            "name": "proxyPath",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Phản hồi từ Microservice đích kèm header x-routed-service, x-gateway-duration-ms"
+          },
+          "401": {
+            "description": "GATEWAY_MISSING_JWT / GATEWAY_INVALID_JWT"
+          },
+          "429": {
+            "description": "GATEWAY_RATE_LIMIT_EXCEEDED (Vượt quá 120 req/phút/IP)"
+          },
+          "503": {
+            "description": "CIRCUIT_BREAKER_OPEN / DOWNSTREAM_UNAVAILABLE"
+          },
+          "504": {
+            "description": "DOWNSTREAM_TIMEOUT"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "API Gateway (Routing, JWT Policy & Health)"
+        ],
+        "summary": "Chuyển tiếp POST request qua ResilientHttpService tới Microservice đích",
+        "parameters": [
+          {
+            "name": "proxyPath",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Thành công"
+          },
+          "201": {
+            "description": "Tạo bản ghi thành công"
+          },
+          "401": {
+            "description": "GATEWAY_MISSING_JWT / GATEWAY_INVALID_JWT"
+          },
+          "429": {
+            "description": "GATEWAY_RATE_LIMIT_EXCEEDED"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    },
+    "schemas": {
+      "BusinessErrorResponse": {
+        "type": "object",
+        "properties": {
+          "errorCode": {
+            "type": "string",
+            "example": "FORBIDDEN_FREE_PLAN_LIMIT"
+          },
+          "message": {
+            "type": "string",
+            "example": "Mô tả chi tiết lỗi nghiệp vụ tiếng Việt"
+          }
+        }
+      }
+    }
+  }
+}

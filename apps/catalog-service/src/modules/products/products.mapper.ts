@@ -1,0 +1,72 @@
+import { GiftMeaningEntity, ProductEntity, TagEntity } from '../../entities';
+import {
+  CatalogMeaningSummary,
+  CatalogTagSummary,
+} from '../taxonomy/dto/taxonomy.dto';
+import { CatalogProductItem } from './dto/products.dto';
+
+export function toCatalogProductItem(
+  entity: ProductEntity,
+  includeInactive = false,
+): CatalogProductItem {
+  const activeTags: CatalogTagSummary[] = (entity.productTags ?? [])
+    .map((pt) => pt.tag)
+    .filter((tag): tag is TagEntity =>
+      Boolean(tag && (includeInactive || tag.isActive)),
+    )
+    .map((tag) => ({
+      id: tag.id,
+      name: tag.name,
+      slug: tag.slug,
+      category: tag.category,
+      isActive: tag.isActive,
+    }));
+
+  const activeMeanings: CatalogMeaningSummary[] = (entity.productMeanings ?? [])
+    .map((pm) => pm.meaning)
+    .filter((meaning): meaning is GiftMeaningEntity =>
+      Boolean(meaning && (includeInactive || meaning.isActive)),
+    )
+    .map((meaning) => ({
+      id: meaning.id,
+      name: meaning.name,
+      slug: meaning.slug,
+      description: meaning.description,
+      defaultQuote: meaning.defaultQuote,
+      isActive: meaning.isActive,
+    }));
+
+  const normalizedImages =
+    Array.isArray(entity.images) && entity.images.length > 0
+      ? entity.images
+      : [entity.thumbnailUrl];
+
+  return {
+    id: entity.id,
+    sku: entity.sku,
+    name: entity.name,
+    slug: entity.slug,
+    description: entity.description ?? null,
+    price: Number(entity.price),
+    originalPrice:
+      entity.originalPrice !== null && entity.originalPrice !== undefined
+        ? Number(entity.originalPrice)
+        : null,
+    thumbnailUrl: entity.thumbnailUrl,
+    images: normalizedImages,
+    affiliateUrl: entity.affiliateUrl,
+    merchantSource: entity.merchantSource,
+    externalItemId: entity.externalItemId ?? null,
+    customMeaningText: entity.customMeaningText ?? '',
+    rating: Number(entity.rating),
+    reviewCount: Number(entity.reviewCount),
+    clickCount: Number(entity.clickCount),
+    status: entity.status,
+    tagSlugs: activeTags.map((t) => t.slug),
+    meaningSlugs: activeMeanings.map((m) => m.slug),
+    tags: activeTags,
+    meanings: activeMeanings,
+    createdAt: entity.createdAt?.toISOString?.(),
+    updatedAt: entity.updatedAt?.toISOString?.(),
+  };
+}

@@ -20,6 +20,7 @@ export interface MicroserviceBootstrapOptions {
   description: string;
   defaultPort: number;
   portEnvKey: string;
+  rawBody?: boolean;
   tags?: Array<{ name: string; description: string }>;
   enableStandardResponse?: boolean;
 }
@@ -29,7 +30,9 @@ export async function bootstrapMicroservice(
   options: MicroserviceBootstrapOptions,
 ): Promise<INestApplication> {
   const logger = new Logger(options.serviceName);
-  const app = await NestFactory.create(rootModule, { rawBody: true });
+  const app = await NestFactory.create(rootModule, {
+    rawBody: options.rawBody ?? true,
+  });
 
   app.use(
     helmet({

@@ -25,10 +25,10 @@ export interface CircuitBreakerStatus {
 export interface ResilientRequestOptions {
   serviceName: string;
   url: string;
-  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD' | 'OPTIONS';
   body?: unknown;
   /** Body thô chuyển tiếp nguyên vẹn byte/UTF-8 (dùng cho proxy webhook ký số qua Gateway). */
-  rawBody?: string | Buffer;
+  rawBody?: string | Buffer | Uint8Array;
   headers?: Record<string, string>;
   timeoutMs?: number;
   maxRetries?: number;
@@ -36,6 +36,7 @@ export interface ResilientRequestOptions {
 }
 
 export interface ResilientCallResult<T> {
+  status?: number;
   data: T;
   telemetry: {
     serviceName: string;
@@ -144,7 +145,9 @@ export class ResilientHttpService {
           rawBody !== undefined
             ? typeof rawBody === 'string'
               ? rawBody
-              : new Uint8Array(rawBody)
+              : ((Buffer.isBuffer(rawBody)
+                  ? rawBody
+                  : Buffer.from(rawBody)) as unknown as BodyInit)
             : body !== undefined
               ? JSON.stringify(body)
               : undefined;
@@ -211,6 +214,7 @@ export class ResilientHttpService {
         // Thành công -> đóng Circuit Breaker về CLOSED
         this.recordSuccess(serviceName);
         return {
+          status: response.status,
           data: parsedBody as T,
           telemetry: {
             serviceName,
