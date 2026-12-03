@@ -345,6 +345,9 @@ export class UsersService {
     if (updateUserDto.avatarUrl !== undefined) {
       entity.avatarUrl = updateUserDto.avatarUrl;
     }
+    if (updateUserDto.isOnboarded !== undefined) {
+      entity.isOnboarded = updateUserDto.isOnboarded;
+    }
 
     return this.usersRepository.save(entity);
   }
