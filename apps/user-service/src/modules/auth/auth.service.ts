@@ -43,6 +43,7 @@ export interface SocialPayload {
   fullName?: string;
   email?: string;
   emailVerified?: boolean;
+  picture?: string;
 }
 
 /**
@@ -159,6 +160,8 @@ export class AuthService {
         .trim() ||
       null;
 
+    const socialAvatarUrl = socialData.picture?.trim() || null;
+
     const [userByEmail, userBySocial] = await Promise.all([
       this.usersService.findByEmail(socialEmail),
       this.usersService.findBySocialIdAndProvider({
@@ -191,6 +194,9 @@ export class AuthService {
       if (!user.fullName && resolvedFullName) {
         patch.fullName = resolvedFullName;
       }
+      if (!user.avatarUrl && socialAvatarUrl) {
+        patch.avatarUrl = socialAvatarUrl;
+      }
 
       if (Object.keys(patch).length > 0) {
         user = (await this.usersService.update(user.id, patch)) ?? user;
@@ -213,10 +219,18 @@ export class AuthService {
           ...(!user.fullName && resolvedFullName
             ? { fullName: resolvedFullName }
             : {}),
+          ...(!user.avatarUrl && socialAvatarUrl
+            ? { avatarUrl: socialAvatarUrl }
+            : {}),
         };
         user =
           (await this.usersService.update(user.id, activationPatch)) ?? user;
         await this.notifyBillingReferralRegistered(user);
+      } else if (!user.avatarUrl && socialAvatarUrl) {
+        user =
+          (await this.usersService.update(user.id, {
+            avatarUrl: socialAvatarUrl,
+          })) ?? user;
       }
     } else {
       const created = await this.usersService.create({
@@ -224,6 +238,7 @@ export class AuthService {
         firstName: socialData.firstName ?? null,
         lastName: socialData.lastName ?? null,
         fullName: resolvedFullName,
+        avatarUrl: socialAvatarUrl,
         socialId,
         provider: authProvider,
         role: { id: RoleEnum.user },
