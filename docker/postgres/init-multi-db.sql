@@ -61,6 +61,8 @@ ALTER TABLE "user"
   ADD COLUMN IF NOT EXISTS full_name VARCHAR(200);
 ALTER TABLE "user"
   ADD COLUMN IF NOT EXISTS referred_by_code VARCHAR(32);
+ALTER TABLE "user"
+  ADD COLUMN IF NOT EXISTS avatar_url TEXT;
 CREATE INDEX IF NOT EXISTS idx_user_full_name ON "user"(full_name);
 
 CREATE TABLE IF NOT EXISTS "session" (

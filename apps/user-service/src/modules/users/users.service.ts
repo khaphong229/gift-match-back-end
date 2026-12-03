@@ -130,6 +130,7 @@ export class UsersService {
       otpCode: createUserDto.otpCode,
       otpExpiresAt: createUserDto.otpExpiresAt,
       referredByCode: createUserDto.referredByCode ?? null,
+      avatarUrl: createUserDto.avatarUrl ?? null,
     });
 
     return this.usersRepository.save(entity);
@@ -340,6 +341,12 @@ export class UsersService {
     }
     if (updateUserDto.otpExpiresAt !== undefined) {
       entity.otpExpiresAt = updateUserDto.otpExpiresAt;
+    }
+    if (updateUserDto.avatarUrl !== undefined) {
+      entity.avatarUrl = updateUserDto.avatarUrl;
+    }
+    if (updateUserDto.isOnboarded !== undefined) {
+      entity.isOnboarded = updateUserDto.isOnboarded;
     }
 
     return this.usersRepository.save(entity);
