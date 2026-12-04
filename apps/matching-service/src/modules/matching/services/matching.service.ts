@@ -96,7 +96,10 @@ export class MatchingService {
       );
       await this.recommendationRepo.save(recommendationEntities);
 
-      // 5. Cập nhật phiên thành COMPLETED
+      // 5. Cập nhật phiên thành COMPLETED (đồng bộ recipientId nếu được tự động tạo/nhận diện)
+      if (!savedSession.recipientId && sagaResult.resolvedRecipientId) {
+        savedSession.recipientId = sagaResult.resolvedRecipientId;
+      }
       savedSession.status = 'COMPLETED';
       savedSession.walletTxRef = sagaResult.walletTxRef ?? null;
       await this.sessionRepo.save(savedSession);
