@@ -70,6 +70,12 @@ const SAFE_PASSTHROUGH_KEYS = new Set([
   'request_fingerprint',
   'sourceoftruth',
   'source_of_truth',
+  'billimageurl',
+  'bill_image_url',
+  'receiptimageurl',
+  'receipt_image_url',
+  'billpublicid',
+  'bill_public_id',
 ]);
 
 const CONTAINER_OBJECT_KEYS = new Set([

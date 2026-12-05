@@ -46,6 +46,7 @@ import fileConfig from './modules/files/config/file.config';
                 ALTER TABLE "user" ADD COLUMN IF NOT EXISTS full_name VARCHAR(200);
                 ALTER TABLE "user" ADD COLUMN IF NOT EXISTS referred_by_code VARCHAR(32);
                 CREATE INDEX IF NOT EXISTS idx_user_full_name ON "user"(full_name);
+                ALTER TABLE "user" ADD COLUMN IF NOT EXISTS referred_by_code VARCHAR(32);
                 UPDATE "user"
                 SET full_name = NULLIF(TRIM(CONCAT_WS(' ', first_name, last_name)), '')
                 WHERE full_name IS NULL

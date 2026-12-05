@@ -94,8 +94,9 @@ export class AdminPaymentsReportController {
   @ApiResponse({ status: 403, description: 'FORBIDDEN_ROLE' })
   listPayments(
     @Query() query: AdminListPaymentsQueryDto,
+    @Headers('authorization') authorizationHeader?: string,
   ): Promise<AdminPaymentListResponseDto> {
-    return this.reportingService.listAdminPayments(query);
+    return this.reportingService.listAdminPayments(query, authorizationHeader);
   }
 }
 
@@ -121,8 +122,12 @@ export class AdminSubscriptionsReportController {
   @ApiResponse({ status: 403, description: 'FORBIDDEN_ROLE' })
   listSubscriptions(
     @Query() query: AdminListSubscriptionsQueryDto,
+    @Headers('authorization') authorizationHeader?: string,
   ): Promise<AdminSubscriptionListResponseDto> {
-    return this.reportingService.listAdminSubscriptions(query);
+    return this.reportingService.listAdminSubscriptions(
+      query,
+      authorizationHeader,
+    );
   }
 }
 
@@ -172,8 +177,9 @@ export class AdminWalletsReportController {
   @ApiResponse({ status: 403, description: 'FORBIDDEN_ROLE' })
   listWallets(
     @Query() query: AdminListWalletsQueryDto,
+    @Headers('authorization') authorizationHeader?: string,
   ): Promise<AdminWalletListResponseDto> {
-    return this.reportingService.listAdminWallets(query);
+    return this.reportingService.listAdminWallets(query, authorizationHeader);
   }
 }
 
@@ -199,7 +205,11 @@ export class AdminWalletLedgerReportController {
   @ApiResponse({ status: 403, description: 'FORBIDDEN_ROLE' })
   listWalletLedger(
     @Query() query: AdminListWalletLedgerQueryDto,
+    @Headers('authorization') authorizationHeader?: string,
   ): Promise<AdminWalletLedgerListResponseDto> {
-    return this.reportingService.listAdminWalletLedger(query);
+    return this.reportingService.listAdminWalletLedger(
+      query,
+      authorizationHeader,
+    );
   }
 }

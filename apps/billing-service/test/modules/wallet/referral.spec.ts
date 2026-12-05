@@ -521,4 +521,193 @@ describe('Referral (Prompt 25 — M10 Referral Code, Apply, Eligible Event & Rew
       refereeCoinsGranted: 5000,
     });
   });
+
+  it('should immediately reward both accounts on apply using admin configured coins when user exists in user-service even if inactive', async () => {
+    const referrerId = 5701;
+    const refereeId = 5702;
+
+    // 1. Admin bật referral và cấu hình số xu (không truyền eligibleStage -> mặc định REGISTERED)
+    const settingsRes = await request(ctx.app.getHttpServer())
+      .put('/api/v1/admin/coin-settings')
+      .set({ Authorization: bearer(ADMIN_1) })
+      .send({
+        expectedVersion: 1,
+        referral: {
+          enabled: true,
+          referrerRewardCoin: 5000,
+          refereeRewardCoin: 3000,
+        },
+        changeReason: 'Bật thưởng mời bạn bè ngay khi đăng nhập',
+      })
+      .expect(200);
+    expect(settingsRes.body.activeSettings.referral).toMatchObject({
+      enabled: true,
+      eligibleStage: 'REGISTERED',
+      referrerRewardCoin: 5000,
+      refereeRewardCoin: 3000,
+    });
+
+    const meRes = await request(ctx.app.getHttpServer())
+      .get(`/api/v1/referrals/me?userId=${referrerId}`)
+      .set(userAuthHeaders(referrerId))
+      .expect(200);
+    const referralCode = meRes.body.referralCode as string;
+
+    const httpSpy = jest.spyOn(ctx.http, 'request').mockResolvedValue({
+      data: {
+        userId: refereeId,
+        exists: true,
+        isActive: false,
+        referredByCode: referralCode,
+      },
+      telemetry: {
+        serviceName: 'user-service',
+        attempts: 1,
+        durationMs: 3,
+        circuitState: 'CLOSED',
+      },
+    });
+
+    try {
+      // 2. Bạn bè đã đăng nhập (JWT hợp lệ, status_id=2 chưa verify OTP) áp mã -> cộng ngay cho cả hai
+      const applyRes = await request(ctx.app.getHttpServer())
+        .post('/api/v1/referrals/apply')
+        .set(userAuthHeaders(refereeId))
+        .send({
+          userId: refereeId,
+          referralCode,
+        })
+        .expect(200);
+
+      expect(applyRes.body).toMatchObject({
+        referredUserId: refereeId,
+        referrerUserId: referrerId,
+        referralCode,
+        rewardStage: 'REGISTERED',
+        status: 'REWARDED',
+        coinsGrantedNow: 3000,
+      });
+
+      // 3. Cả hai ví đều nhận đúng số xu admin cấu hình
+      const referrerWallet = await request(ctx.app.getHttpServer())
+        .get(`/api/v1/wallet?userId=${referrerId}`)
+        .set(userAuthHeaders(referrerId))
+        .expect(200);
+      expect(referrerWallet.body.coinBalance).toBe(5000);
+
+      const refereeWallet = await request(ctx.app.getHttpServer())
+        .get(`/api/v1/wallet?userId=${refereeId}`)
+        .set(userAuthHeaders(refereeId))
+        .expect(200);
+      expect(refereeWallet.body.coinBalance).toBe(3000);
+
+      // 4. Áp lại lần 2 sau khi đã REWARDED -> 409 REFERRAL_ALREADY_APPLIED, không cộng trùng
+      const retryRes = await request(ctx.app.getHttpServer())
+        .post('/api/v1/referrals/apply')
+        .set(userAuthHeaders(refereeId))
+        .send({
+          userId: refereeId,
+          referralCode,
+        })
+        .expect(409);
+      expect(retryRes.body.errorCode).toBe('REFERRAL_ALREADY_APPLIED');
+    } finally {
+      httpSpy.mockRestore();
+    }
+  });
+
+  it('should settle pending APPLIED referral when user retries apply or logs in later', async () => {
+    const referrerId = 5801;
+    const retryRefereeId = 5802;
+    const loginRefereeId = 5803;
+
+    await request(ctx.app.getHttpServer())
+      .put('/api/v1/admin/coin-settings')
+      .set({ Authorization: bearer(ADMIN_1) })
+      .send({
+        expectedVersion: 1,
+        referral: {
+          enabled: true,
+          eligibleStage: 'REGISTERED',
+          referrerRewardCoin: 4000,
+          refereeRewardCoin: 2500,
+        },
+      })
+      .expect(200);
+
+    const meRes = await request(ctx.app.getHttpServer())
+      .get(`/api/v1/referrals/me?userId=${referrerId}`)
+      .set(userAuthHeaders(referrerId))
+      .expect(200);
+    const referralCode = meRes.body.referralCode as string;
+
+    // 1. Lần đầu user-service tạm lỗi -> cả hai bạn đều rơi về PENDING_ELIGIBILITY
+    const httpSpy = jest
+      .spyOn(ctx.http, 'request')
+      .mockRejectedValue(new Error('ECONNREFUSED'));
+
+    try {
+      const firstApply1 = await request(ctx.app.getHttpServer())
+        .post('/api/v1/referrals/apply')
+        .set(userAuthHeaders(retryRefereeId))
+        .send({ userId: retryRefereeId, referralCode })
+        .expect(200);
+      expect(firstApply1.body.status).toBe('PENDING_ELIGIBILITY');
+
+      const firstApply2 = await request(ctx.app.getHttpServer())
+        .post('/api/v1/referrals/apply')
+        .set(userAuthHeaders(loginRefereeId))
+        .send({ userId: loginRefereeId, referralCode })
+        .expect(200);
+      expect(firstApply2.body.status).toBe('PENDING_ELIGIBILITY');
+
+      // 2. Khi user-service hồi phục -> retryRefereeId bấm áp lại đúng mã sẽ chốt thưởng ngay
+      httpSpy.mockResolvedValue({
+        data: { userId: retryRefereeId, exists: true, isActive: false },
+        telemetry: {
+          serviceName: 'user-service',
+          attempts: 1,
+          durationMs: 2,
+          circuitState: 'CLOSED',
+        },
+      });
+
+      const settledRetry = await request(ctx.app.getHttpServer())
+        .post('/api/v1/referrals/apply')
+        .set(userAuthHeaders(retryRefereeId))
+        .send({ userId: retryRefereeId, referralCode })
+        .expect(200);
+      expect(settledRetry.body).toMatchObject({
+        status: 'REWARDED',
+        rewardStage: 'REGISTERED',
+        coinsGrantedNow: 2500,
+      });
+
+      // 3. loginRefereeId đăng nhập lại -> user-service gửi REGISTERED không kèm referralCode -> khớp bản ghi PENDING và cộng xu cả hai
+      const settledLogin = await request(ctx.app.getHttpServer())
+        .post('/api/v1/internal/referrals/eligible-event')
+        .set(USER_SERVICE_HEADERS)
+        .send({
+          eventId: `user-registered:${loginRefereeId}`,
+          referredUserId: loginRefereeId,
+          stage: 'REGISTERED',
+        })
+        .expect(200);
+      expect(settledLogin.body).toMatchObject({
+        status: 'REWARDED',
+        referrerUserId: referrerId,
+        referredUserId: loginRefereeId,
+        referrerCoinsGranted: 4000,
+        refereeCoinsGranted: 2500,
+      });
+
+      const referrerWallet = await request(ctx.app.getHttpServer())
+        .get(`/api/v1/wallet?userId=${referrerId}`)
+        .set(userAuthHeaders(referrerId))
+        .expect(200);
+      expect(referrerWallet.body.coinBalance).toBe(8000);
+    } finally {
+      httpSpy.mockRestore();
+    }
+  });
 });

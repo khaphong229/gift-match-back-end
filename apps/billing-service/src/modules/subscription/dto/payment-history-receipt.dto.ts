@@ -10,6 +10,7 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
+import { AdminEnrichedUserSummaryDto } from '../../../common/utils/user-profile-enrichment.util';
 import {
   SUBSCRIPTION_TIERS,
   SubscriptionEntitlementSnapshot,
@@ -674,6 +675,20 @@ export class AdminPaymentDetailResponseDto {
 
   @ApiProperty({ example: 7 })
   userId!: number;
+
+  @ApiPropertyOptional({
+    type: AdminEnrichedUserSummaryDto,
+    nullable: true,
+    description:
+      'Thông tin tên thật & email người dùng làm giàu qua HTTP sang user-service (null nếu SVC-1 tạm gián đoạn)',
+  })
+  user?: AdminEnrichedUserSummaryDto | null;
+
+  @ApiPropertyOptional({ example: 'Phúc Mai', nullable: true })
+  userFullName?: string | null;
+
+  @ApiPropertyOptional({ example: 'maidinhphuc2005@gmail.com', nullable: true })
+  userEmail?: string | null;
 
   @ApiProperty({ example: 12, nullable: true })
   subscriptionId!: number | null;
