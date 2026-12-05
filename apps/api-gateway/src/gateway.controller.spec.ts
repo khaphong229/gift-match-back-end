@@ -33,6 +33,7 @@ import {
   TEST_PAYOS_CLIENT_ID,
   USER_7,
 } from '../../billing-service/test/billing-test-app';
+import { WalletModule } from '../../billing-service/src/modules/wallet/wallet.module';
 import { GatewayController } from './gateway.controller';
 import { GatewayModule } from './gateway.module';
 
@@ -806,7 +807,7 @@ describe('API Gateway -> Billing Service payOS Webhook Routing & Verification', 
     );
 
     const billingHarness = await createBillingTestApp({
-      imports: [BillingAuthModule, SubscriptionModule],
+      imports: [BillingAuthModule, SubscriptionModule, WalletModule],
       dataSource,
       env: {
         BILLING_RETURN_URL_ALLOWED_HOSTS: 'app.giftmatch.vn,localhost:3000',
@@ -1002,5 +1003,44 @@ describe('API Gateway -> Billing Service payOS Webhook Routing & Verification', 
 
     expect(spoofAttempt.status).toBe(401);
     expect(spoofAttempt.body.errorCode).toBe('WEBHOOK_SIGNATURE_MISSING');
+  });
+
+  it('should forward Bearer Authorization to billing-service on /api/v1/wallet even when Gateway AUTH_JWT_SECRET differs and preserve INVALID_JWT instead of MISSING_JWT', async () => {
+    const gatewayServer = gatewayApp.getHttpServer() as Parameters<
+      typeof request
+    >[0];
+    const previousSecret = process.env.AUTH_JWT_SECRET;
+    process.env.AUTH_JWT_SECRET =
+      'different-gateway-secret-that-does-not-match-billing';
+
+    try {
+      // 1. Valid Billing JWT with lowercase "bearer" prefix still succeeds through Gateway
+      const lowercaseBearer = bearer(USER_7).replace(/^Bearer /, 'bearer ');
+      const okRes = await request(gatewayServer)
+        .get('/api/v1/wallet')
+        .set('Authorization', lowercaseBearer);
+      expect(okRes.status).toBe(200);
+      expect(okRes.body).toMatchObject({ userId: USER_7.id });
+
+      // 2. Invalid JWT is forwarded so billing-service returns INVALID_JWT (NOT misleading MISSING_JWT)
+      const invalidRes = await request(gatewayServer)
+        .get('/api/v1/wallet')
+        .set('Authorization', 'Bearer invalid.jwt.token');
+      expect(invalidRes.status).toBe(401);
+      expect(invalidRes.body.errorCode).toBe('INVALID_JWT');
+
+      // 3. Enforced route (/api/v1/admin/*) still rejects mismatched JWT at Gateway
+      const enforcedRes = await request(gatewayServer)
+        .get('/api/v1/admin/coin-settings')
+        .set('Authorization', bearer(USER_7));
+      expect(enforcedRes.status).toBe(401);
+      expect(enforcedRes.body.errorCode).toBe('GATEWAY_INVALID_JWT');
+    } finally {
+      if (previousSecret === undefined) {
+        delete process.env.AUTH_JWT_SECRET;
+      } else {
+        process.env.AUTH_JWT_SECRET = previousSecret;
+      }
+    }
   });
 });

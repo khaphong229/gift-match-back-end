@@ -1251,4 +1251,194 @@ describe('Prompt 37 — Admin Dashboard, Payments, Subscriptions, Referrals, Wal
       requestId: 'req-referral-cfg-37',
     });
   });
+
+  it('should enrich user fullName and email via HTTP user-service across admin payments, subscriptions, withdrawals, and voucher redemptions with safe fallback', async () => {
+    const adminToken = bearer(ADMIN_1);
+    const profiles: Record<number, { fullName: string; email: string }> = {
+      1: { fullName: 'Dương Văn Tú', email: 'tu.user@giftmatch.vn' },
+      2: { fullName: 'Admin Phong', email: 'admin@giftmatch.vn' },
+      7: { fullName: 'Phúc Mai', email: 'maidinhphuc2005@gmail.com' },
+    };
+
+    const requestSpy = jest
+      .spyOn(ctx.http, 'request')
+      .mockImplementation((opts) => {
+        const match = /\/api\/v1\/users\/(\d+)$/.exec(opts.url);
+        const uid = match ? Number(match[1]) : 0;
+        const profile = profiles[uid];
+        if (profile && opts.headers?.Authorization === adminToken) {
+          return Promise.resolve({
+            data: {
+              success: true,
+              statusCode: 200,
+              message: 'Thành công',
+              data: {
+                id: uid,
+                fullName: profile.fullName,
+                email: profile.email,
+              },
+            },
+            telemetry: {
+              serviceName: 'user-service',
+              attempts: 1,
+              durationMs: 3,
+              circuitState: 'CLOSED',
+            },
+          });
+        }
+        return Promise.reject(new Error(`Unexpected SVC-1 call: ${opts.url}`));
+      });
+
+    try {
+      const paymentsRes = await request(ctx.app.getHttpServer())
+        .get('/api/v1/admin/payments')
+        .query({ userId: 7 })
+        .set('Authorization', adminToken)
+        .expect(200);
+      expect(paymentsRes.body.items[0]).toMatchObject({
+        userId: 7,
+        userFullName: 'Phúc Mai',
+        userEmail: 'maidinhphuc2005@gmail.com',
+        user: {
+          userId: 7,
+          fullName: 'Phúc Mai',
+          email: 'maidinhphuc2005@gmail.com',
+        },
+      });
+
+      const paymentDetailRes = await request(ctx.app.getHttpServer())
+        .get(`/api/v1/admin/payments/${paymentNovInitialId}`)
+        .set('Authorization', adminToken)
+        .expect(200);
+      expect(paymentDetailRes.body).toMatchObject({
+        userId: 7,
+        userFullName: 'Phúc Mai',
+        userEmail: 'maidinhphuc2005@gmail.com',
+        user: {
+          userId: 7,
+          fullName: 'Phúc Mai',
+          email: 'maidinhphuc2005@gmail.com',
+        },
+      });
+
+      // Unified payment search by #userId, planCode, userFullName, and userEmail
+      const searchByUserIdRes = await request(ctx.app.getHttpServer())
+        .get('/api/v1/admin/payments')
+        .query({ search: '#7' })
+        .set('Authorization', adminToken)
+        .expect(200);
+      expect(searchByUserIdRes.body.items.length).toBeGreaterThan(0);
+      expect(
+        searchByUserIdRes.body.items.every(
+          (item: { userId: number }) => item.userId === 7,
+        ),
+      ).toBe(true);
+
+      const searchByPlanCodeRes = await request(ctx.app.getHttpServer())
+        .get('/api/v1/admin/payments')
+        .query({ search: 'PRO_YEARLY' })
+        .set('Authorization', adminToken)
+        .expect(200);
+      expect(searchByPlanCodeRes.body.items.length).toBeGreaterThan(0);
+      expect(
+        searchByPlanCodeRes.body.items.every(
+          (item: { planCode: string }) => item.planCode === 'PRO_YEARLY',
+        ),
+      ).toBe(true);
+
+      const searchByUserNameRes = await request(ctx.app.getHttpServer())
+        .get('/api/v1/admin/payments')
+        .query({ search: 'Phúc Mai' })
+        .set('Authorization', adminToken)
+        .expect(200);
+      expect(searchByUserNameRes.body.items.length).toBeGreaterThan(0);
+      expect(
+        searchByUserNameRes.body.items.every(
+          (item: { userId: number }) => item.userId === 7,
+        ),
+      ).toBe(true);
+
+      const searchByUserEmailRes = await request(ctx.app.getHttpServer())
+        .get('/api/v1/admin/payments')
+        .query({ search: 'maidinhphuc2005@gmail.com' })
+        .set('Authorization', adminToken)
+        .expect(200);
+      expect(searchByUserEmailRes.body.items.length).toBeGreaterThan(0);
+      expect(
+        searchByUserEmailRes.body.items.every(
+          (item: { userId: number }) => item.userId === 7,
+        ),
+      ).toBe(true);
+
+      const subsRes = await request(ctx.app.getHttpServer())
+        .get('/api/v1/admin/subscriptions')
+        .query({ userId: 7 })
+        .set('Authorization', adminToken)
+        .expect(200);
+      expect(subsRes.body.items[0]).toMatchObject({
+        userId: 7,
+        userFullName: 'Phúc Mai',
+        userEmail: 'maidinhphuc2005@gmail.com',
+      });
+
+      const withdrawalsRes = await request(ctx.app.getHttpServer())
+        .get('/api/v1/admin/withdrawals')
+        .query({ userId: 7 })
+        .set('Authorization', adminToken)
+        .expect(200);
+      expect(withdrawalsRes.body.items[0]).toMatchObject({
+        userId: 7,
+        userFullName: 'Phúc Mai',
+        userEmail: 'maidinhphuc2005@gmail.com',
+        user: {
+          userId: 7,
+          fullName: 'Phúc Mai',
+          email: 'maidinhphuc2005@gmail.com',
+        },
+      });
+
+      const withdrawalDetailRes = await request(ctx.app.getHttpServer())
+        .get(`/api/v1/admin/withdrawals/${withdrawalPendingId}`)
+        .set('Authorization', adminToken)
+        .expect(200);
+      expect(withdrawalDetailRes.body).toMatchObject({
+        userId: 7,
+        userFullName: 'Phúc Mai',
+        userEmail: 'maidinhphuc2005@gmail.com',
+      });
+
+      const redemptionsRes = await request(ctx.app.getHttpServer())
+        .get('/api/v1/admin/voucher-redemptions')
+        .query({ userId: 7 })
+        .set('Authorization', adminToken)
+        .expect(200);
+      expect(redemptionsRes.body.items[0]).toMatchObject({
+        userId: 7,
+        userFullName: 'Phúc Mai',
+        userEmail: 'maidinhphuc2005@gmail.com',
+        user: {
+          userId: 7,
+          fullName: 'Phúc Mai',
+          email: 'maidinhphuc2005@gmail.com',
+        },
+      });
+
+      // Fallback safely when SVC-1 is unreachable
+      requestSpy.mockRejectedValue(new Error('ECONNREFUSED user-service:3001'));
+
+      const fallbackRedemptionsRes = await request(ctx.app.getHttpServer())
+        .get('/api/v1/admin/voucher-redemptions')
+        .query({ userId: 7 })
+        .set('Authorization', adminToken)
+        .expect(200);
+      expect(fallbackRedemptionsRes.body.items[0]).toMatchObject({
+        userId: 7,
+        user: null,
+        userFullName: null,
+        userEmail: null,
+      });
+    } finally {
+      requestSpy.mockRestore();
+    }
+  });
 });

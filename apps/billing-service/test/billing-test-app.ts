@@ -2824,7 +2824,21 @@ function executeAdminReportQuery(
         const providerTxMatch = (pt.provider_tx_id ?? '')
           .toLowerCase()
           .includes(search);
-        if (!orderMatch && !providerTxMatch) {
+        const paymentIdMatch = pt.id.toLowerCase().includes(search);
+        const planCodeMatch = plan.code.toLowerCase().includes(search);
+        const planNameMatch = plan.name.toLowerCase().includes(search);
+        const normalizedUserSearch = search.trim().replace(/^#+/, '');
+        const userIdMatch =
+          normalizedUserSearch.length > 0 &&
+          String(pt.user_id) === normalizedUserSearch;
+        if (
+          !orderMatch &&
+          !providerTxMatch &&
+          !paymentIdMatch &&
+          !planCodeMatch &&
+          !planNameMatch &&
+          !userIdMatch
+        ) {
           return [];
         }
       }

@@ -2,19 +2,33 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   HttpCode,
   HttpStatus,
   Param,
   Post,
   Query,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
-import { ApiOperation, ApiParam, ApiResponse, ApiTags } from '@nestjs/swagger';
+import { FileInterceptor } from '@nestjs/platform-express';
+import {
+  ApiBody,
+  ApiConsumes,
+  ApiOperation,
+  ApiParam,
+  ApiResponse,
+  ApiTags,
+} from '@nestjs/swagger';
 import { AdminAuth } from '../../common/decorators/auth.decorators';
 import { EffectiveUserId } from '../../common/decorators/principal.decorator';
 import { SWAGGER_TAG_WALLET } from '../../common/swagger-tags';
+import type { UploadedMultipartVideoFile } from './cloudinary/cloudinary-video.service';
 import {
   AdminApproveWithdrawalDto,
+  AdminConfirmManualTransferDto,
   AdminListWithdrawalsQueryDto,
+  AdminManualTransferInfoResponseDto,
   AdminMarkPaidWithdrawalDto,
   AdminRejectWithdrawalDto,
   AdminStartPayoutWithdrawalDto,
@@ -42,8 +56,9 @@ export class AdminWithdrawalController {
   @ApiResponse({ status: 403, description: 'FORBIDDEN_ROLE' })
   listWithdrawals(
     @Query() query: AdminListWithdrawalsQueryDto,
+    @Headers('authorization') authorizationHeader?: string,
   ): Promise<AdminWithdrawalListResponseDto> {
-    return this.walletService.listAdminWithdrawals(query);
+    return this.walletService.listAdminWithdrawals(query, authorizationHeader);
   }
 
   @Post('auto-reject-expired')
@@ -79,8 +94,12 @@ export class AdminWithdrawalController {
   @ApiResponse({ status: 404, description: 'WITHDRAWAL_NOT_FOUND' })
   getWithdrawalDetail(
     @Param('id') withdrawalId: string,
+    @Headers('authorization') authorizationHeader?: string,
   ): Promise<AdminWithdrawalItemDto> {
-    return this.walletService.getAdminWithdrawalDetail(withdrawalId);
+    return this.walletService.getAdminWithdrawalDetail(
+      withdrawalId,
+      authorizationHeader,
+    );
   }
 
   @Post(':id/approve')
@@ -208,6 +227,120 @@ export class AdminWithdrawalController {
       Number(adminUserId),
       withdrawalId,
       dto,
+    );
+  }
+
+  @Get(':id/manual-transfer-info')
+  @ApiOperation({
+    summary:
+      'M10: [ADMIN] Lấy thông tin tài khoản thụ hưởng và sinh mã VietQR đúng số tiền để Admin chuyển tiền thủ công',
+    description:
+      'Chỉ dành cho ADMIN. Giải mã tài khoản thụ hưởng từ snapshot đã xác minh và tạo URL VietQR chuẩn NAPAS 247 theo đúng số tiền thực nhận (netVnd) kèm nội dung chuyển khoản; ghi audit log đầy đủ.',
+  })
+  @ApiParam({
+    name: 'id',
+    description: 'UUID của yêu cầu rút tiền',
+    example: '99999999-9999-4999-8999-999999999991',
+  })
+  @ApiResponse({ status: 200, type: AdminManualTransferInfoResponseDto })
+  @ApiResponse({ status: 403, description: 'FORBIDDEN_ROLE' })
+  @ApiResponse({ status: 404, description: 'WITHDRAWAL_NOT_FOUND' })
+  @ApiResponse({
+    status: 409,
+    description:
+      'WITHDRAWAL_ALREADY_PAID / INVALID_WITHDRAWAL_STATE_TRANSITION',
+  })
+  getManualTransferInfo(
+    @EffectiveUserId() adminUserId: number,
+    @Param('id') withdrawalId: string,
+    @Headers('authorization') authorizationHeader?: string,
+  ): Promise<AdminManualTransferInfoResponseDto> {
+    return this.walletService.getAdminManualTransferInfo(
+      Number(adminUserId),
+      withdrawalId,
+      authorizationHeader,
+    );
+  }
+
+  @Post(':id/manual-transfer/confirm')
+  @HttpCode(HttpStatus.OK)
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: {
+        fileSize: 11 * 1024 * 1024,
+      },
+    }),
+  )
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['file'],
+      properties: {
+        file: {
+          type: 'string',
+          format: 'binary',
+          description:
+            'Hình ảnh bill/chứng từ đã chuyển khoản thủ công (BẮT BUỘC — JPG, PNG hoặc WebP tối đa 10 MB; chỉ lưu ở Admin)',
+        },
+        bankTransferReference: {
+          type: 'string',
+          description:
+            'Mã giao dịch ngân hàng (tùy chọn; tự sinh mã duy nhất nếu bỏ trống)',
+        },
+        paidAt: {
+          type: 'string',
+          format: 'date-time',
+          description: 'Thời điểm chuyển khoản thành công (ISO 8601, tùy chọn)',
+        },
+        note: {
+          type: 'string',
+          description: 'Ghi chú nội bộ của Admin (tùy chọn)',
+        },
+        expectedVersion: {
+          type: 'integer',
+          description: 'Version kỳ vọng của đơn rút (tùy chọn)',
+        },
+      },
+    },
+  })
+  @ApiOperation({
+    summary:
+      'M10: [ADMIN] Xác nhận đã chuyển khoản thủ công kèm tải lên bắt buộc hình ảnh bill chuyển khoản',
+    description:
+      'Chỉ dành cho ADMIN. Bắt buộc đính kèm ảnh bill (file) hợp lệ mới cho phép chuyển trạng thái sang PAID, trừ dứt điểm xu đang khóa và ghi phương thức chuyển khoản Thủ công (MANUAL). Ảnh bill chỉ lưu trữ và hiển thị ở phía Admin.',
+  })
+  @ApiParam({
+    name: 'id',
+    description: 'UUID của yêu cầu rút tiền',
+    example: '99999999-9999-4999-8999-999999999991',
+  })
+  @ApiResponse({ status: 200, type: AdminWithdrawalItemDto })
+  @ApiResponse({
+    status: 400,
+    description:
+      'MANUAL_TRANSFER_BILL_IMAGE_REQUIRED / INVALID_BILL_IMAGE_MIME_TYPE / BILL_IMAGE_FILE_TOO_LARGE',
+  })
+  @ApiResponse({ status: 403, description: 'FORBIDDEN_ROLE' })
+  @ApiResponse({ status: 404, description: 'WITHDRAWAL_NOT_FOUND' })
+  @ApiResponse({
+    status: 409,
+    description:
+      'WITHDRAWAL_ALREADY_PAID / DUPLICATE_BANK_TRANSFER_REFERENCE / INVALID_WITHDRAWAL_STATE_TRANSITION',
+  })
+  confirmManualTransfer(
+    @EffectiveUserId() adminUserId: number,
+    @Param('id') withdrawalId: string,
+    @Body() dto: AdminConfirmManualTransferDto,
+    @UploadedFile() file?: UploadedMultipartVideoFile,
+    @Headers('authorization') authorizationHeader?: string,
+  ): Promise<AdminWithdrawalItemDto> {
+    return this.walletService.confirmAdminManualTransfer(
+      Number(adminUserId),
+      withdrawalId,
+      dto,
+      file,
+      authorizationHeader,
     );
   }
 }

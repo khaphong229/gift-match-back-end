@@ -597,6 +597,9 @@ export class GatewayController {
                 'JWT Token không hợp lệ hoặc đã hết hạn (chặn tại API Gateway).',
             });
           }
+          // Không âm thầm xóa Authorization trên route requiresJwt=false (như /wallet, /referrals):
+          // chuyển tiếp nguyên Bearer (không kèm x-user-id/x-user-role) để service đích tự xác minh và trả đúng mã lỗi (JWT_EXPIRED/INVALID_JWT).
+          forwardHeaders['authorization'] = `Bearer ${token}`;
         }
       }
     } else if (enforceJwt) {
