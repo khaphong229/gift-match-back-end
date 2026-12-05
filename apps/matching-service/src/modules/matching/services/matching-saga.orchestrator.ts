@@ -1,13 +1,16 @@
 import {
   Injectable,
   Logger,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ResilientHttpService } from '@app/common';
 import { MatchingConfig } from '../../../config/matching-config.type';
 import { CreateMatchingSessionDto } from '../dto/create-matching-session.dto';
+import { ChatRecipientResolution } from '../dto/parse-ai-intent.dto';
 import { MatchingRuleConfigEntity } from '../entities/matching-rule-config.entity';
+import { ChatRecipientResolverService } from './chat-recipient-resolver.service';
 import {
   CandidateProduct,
   MatchingEngineService,
@@ -18,6 +21,8 @@ import {
 export interface SagaExecutionResult {
   recommendations: ScoredRecommendation[];
   walletTxRef?: string;
+  resolvedRecipientId?: number | null;
+  recipientResolution?: ChatRecipientResolution;
   telemetry?: Record<string, unknown>;
 }
 
@@ -29,6 +34,8 @@ export class MatchingSagaOrchestrator {
     private readonly resilientHttp: ResilientHttpService,
     private readonly matchingEngine: MatchingEngineService,
     private readonly configService: ConfigService<MatchingConfig, true>,
+    @Optional()
+    private readonly chatRecipientResolver?: ChatRecipientResolverService,
   ) {}
 
   async execute(
@@ -78,6 +85,8 @@ export class MatchingSagaOrchestrator {
         `[Saga Step 2] Fetching recipient profile #${dto.recipientId ?? 'ad-hoc'} from SVC-1`,
       );
       let recipient: RecipientProfileData;
+      let resolvedRecipientId: number | null | undefined = dto.recipientId;
+      let recipientResolution: ChatRecipientResolution | undefined;
       let userServiceTelemetry: Record<string, unknown> | undefined;
 
       const RELATIONSHIP_NAME_MAP: Record<string, string> = {
@@ -104,21 +113,78 @@ export class MatchingSagaOrchestrator {
       };
 
       if (!dto.recipientId) {
-        // Tìm quà tự do (Ad-hoc) không qua hồ sơ CRM
-        recipient = {
-          id: 0,
-          name:
-            dto.recipientName ??
-            RELATIONSHIP_NAME_MAP[dto.relationship.toUpperCase()] ??
-            'Người nhận',
-          relationship: dto.relationship,
-          interestSlugs:
-            dto.interestSlugs && dto.interestSlugs.length > 0
-              ? dto.interestSlugs
-              : (DEFAULT_REL_INTERESTS[dto.relationship.toUpperCase()] ?? []),
-          avoidSlugs: [],
-        };
-        userServiceTelemetry = { status: 'AD_HOC_PROFILE' };
+        let resolvedProfile: RecipientProfileData | undefined;
+        if (dto.autoCreateRecipient && this.chatRecipientResolver) {
+          const normalizedGender = dto.gender?.toLowerCase();
+          recipientResolution =
+            await this.chatRecipientResolver.resolveFromCriteria({
+              userId: dto.userId,
+              autoCreate: true,
+              criteria: {
+                relationship: dto.relationship.toLowerCase(),
+                recipientName: dto.recipientName,
+                gender:
+                  normalizedGender === 'male' || normalizedGender === 'female'
+                    ? normalizedGender
+                    : 'unknown',
+                interestSlugs: dto.interestSlugs,
+                budgetMin: dto.budgetMin,
+                budgetMax: dto.budgetMax,
+                occasion: dto.occasionSlug,
+              },
+            });
+
+          if (
+            recipientResolution.recipientId &&
+            recipientResolution.recipient
+          ) {
+            const crmRec = recipientResolution.recipient;
+            resolvedRecipientId = recipientResolution.recipientId;
+            resolvedProfile = {
+              id: crmRec.id,
+              name: crmRec.name,
+              relationship: crmRec.relationship,
+              gender: crmRec.gender,
+              interestSlugs: Array.from(
+                new Set([
+                  ...(crmRec.interestSlugs ?? []),
+                  ...(dto.interestSlugs ?? []),
+                ]),
+              ),
+              avoidSlugs: crmRec.avoidSlugs ?? [],
+            };
+            userServiceTelemetry = {
+              status: recipientResolution.status,
+              autoCreated: recipientResolution.autoCreated,
+              recipientId: recipientResolution.recipientId,
+            };
+          }
+        }
+
+        if (resolvedProfile) {
+          recipient = resolvedProfile;
+        } else {
+          // Tìm quà tự do (Ad-hoc) không qua hồ sơ CRM
+          recipient = {
+            id: 0,
+            name:
+              dto.recipientName ??
+              RELATIONSHIP_NAME_MAP[dto.relationship.toUpperCase()] ??
+              'Người nhận',
+            relationship: dto.relationship,
+            interestSlugs:
+              dto.interestSlugs && dto.interestSlugs.length > 0
+                ? dto.interestSlugs
+                : (DEFAULT_REL_INTERESTS[dto.relationship.toUpperCase()] ?? []),
+            avoidSlugs: [],
+          };
+          userServiceTelemetry = recipientResolution
+            ? {
+                status: 'AD_HOC_PROFILE',
+                recipientResolutionStatus: recipientResolution.status,
+              }
+            : { status: 'AD_HOC_PROFILE' };
+        }
       } else {
         try {
           const recipientRes =
@@ -247,6 +313,8 @@ export class MatchingSagaOrchestrator {
       return {
         recommendations,
         walletTxRef,
+        resolvedRecipientId,
+        recipientResolution,
         telemetry: {
           userServiceTelemetry,
           catalogServiceTelemetry: candidatesRes.telemetry,

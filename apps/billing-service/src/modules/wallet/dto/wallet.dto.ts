@@ -1,6 +1,8 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  IsArray,
   IsBoolean,
   IsIn,
   IsInt,
@@ -688,4 +690,34 @@ export class RecipientCompletedResponseDto {
       'Kích thước hàng đợi DLQ demo (chỉ có mặt khi status = ROUTED_TO_DLQ ở môi trường non-prod)',
   })
   dlqSize?: number;
+}
+
+export class CheckinTodayStatusBatchDto {
+  @ApiProperty({
+    example: [1, 2, 5],
+    description:
+      'Danh sách userId cần kiểm tra đã điểm danh hôm nay chưa (tối đa 1000 / lần, Asia/Ho_Chi_Minh)',
+    type: [Number],
+  })
+  @IsArray()
+  @ArrayMaxSize(1000)
+  @Type(() => Number)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  userIds: number[];
+}
+
+export class CheckinTodayStatusBatchResponseDto {
+  @ApiProperty({
+    example: '2026-11-29',
+    description: 'Ngày điểm danh (giờ VN)',
+  })
+  date: string;
+
+  @ApiProperty({
+    example: [1, 5],
+    type: [Number],
+    description: 'Các userId trong danh sách đã điểm danh hôm nay',
+  })
+  checkedInUserIds: number[];
 }

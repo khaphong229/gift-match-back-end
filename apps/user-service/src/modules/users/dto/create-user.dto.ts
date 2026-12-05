@@ -79,4 +79,8 @@ export class CreateUserDto {
   otpExpiresAt?: Date | null;
 
   referredByCode?: string | null;
+
+  avatarUrl?: string | null;
+
+  isOnboarded?: boolean;
 }

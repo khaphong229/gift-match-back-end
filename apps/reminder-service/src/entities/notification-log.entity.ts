@@ -26,6 +26,15 @@ export class NotificationLog {
   @Column({ name: 'event_id', type: 'int', nullable: true })
   eventId?: number | null;
 
+  /** Thông báo hàng loạt: 'DAILY_CHECKIN' | 'NATIONAL_HOLIDAY'; null với nhắc sự kiện cá nhân */
+  @Column({ type: 'varchar', length: 30, nullable: true })
+  @Index('idx_notification_campaign')
+  campaign?: string | null;
+
+  /** Mã ngày lễ cả nước (VD: NHA_GIAO_VIET_NAM) khi log là nhắc ngày lễ, null với nhắc sự kiện cá nhân */
+  @Column({ name: 'holiday_key', type: 'varchar', length: 40, nullable: true })
+  holidayKey?: string | null;
+
   @Column({ name: 'occurrence_date', type: 'date', nullable: true })
   occurrenceDate?: string | null;
 

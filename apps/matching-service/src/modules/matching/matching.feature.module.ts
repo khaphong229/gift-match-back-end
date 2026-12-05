@@ -7,6 +7,7 @@ import { MatchingRecommendationEntity } from './entities/matching-recommendation
 import { MatchingRuleConfigEntity } from './entities/matching-rule-config.entity';
 import { MatchingSessionEntity } from './entities/matching-session.entity';
 import { RecipientSavedProductEntity } from './entities/recipient-saved-product.entity';
+import { ChatRecipientResolverService } from './services/chat-recipient-resolver.service';
 import { GigiAiService } from './services/gigi-ai.service';
 import { MatchingAdminService } from './services/matching-admin.service';
 import { MatchingEngineService } from './services/matching-engine.service';
@@ -29,6 +30,7 @@ import { MatchingService } from './services/matching.service';
     MatchingSagaOrchestrator,
     MatchingEngineService,
     GigiAiService,
+    ChatRecipientResolverService,
     ResilientHttpService,
   ],
   exports: [
@@ -37,6 +39,7 @@ import { MatchingService } from './services/matching.service';
     MatchingSagaOrchestrator,
     MatchingEngineService,
     GigiAiService,
+    ChatRecipientResolverService,
   ],
 })
 export class MatchingFeatureModule {}

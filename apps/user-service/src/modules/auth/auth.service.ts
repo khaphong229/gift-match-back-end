@@ -14,7 +14,7 @@ import { randomStringGenerator } from '@nestjs/common/utils/random-string-genera
 import { JwtService } from '@nestjs/jwt';
 import bcrypt from 'bcryptjs';
 import { ConfigService } from '@nestjs/config';
-import { ResilientHttpService } from '@app/common';
+import { ResilientHttpService, throwBusinessRuleError } from '@app/common';
 
 import { AuthEmailLoginDto } from './dto/auth-email-login.dto';
 import { AuthUpdateDto } from './dto/auth-update.dto';
@@ -26,6 +26,7 @@ import { LoginResponseDto } from './dto/login-response.dto';
 import { JwtRefreshPayloadType } from './strategies/types/jwt-refresh-payload.type';
 import { JwtPayloadType } from './strategies/types/jwt-payload.type';
 import { UsersService } from '../users/users.service';
+import { UpdateUserDto } from '../users/dto/update-user.dto';
 import { AllConfigType } from '../../config/config.type';
 import { MailService } from '../mail/mail.service';
 import { RoleEnum } from '../roles/roles.enum';
@@ -41,8 +42,10 @@ export interface SocialPayload {
   id: string;
   firstName?: string;
   lastName?: string;
+  fullName?: string;
   email?: string;
   emailVerified?: boolean;
+  picture?: string;
 }
 
 /**
@@ -134,69 +137,146 @@ export class AuthService {
   }
 
   /**
-   * Đăng nhập một chạm bằng mạng xã hội (Google OAuth)
-   * Tự động đăng ký tài khoản mới nếu chưa tồn tại, hoặc liên kết với tài khoản có sẵn.
+   * Đăng nhập một chạm bằng mạng xã hội (Google OAuth 2.0)
+   * Tự động đăng ký tài khoản mới nếu chưa tồn tại, hoặc liên kết / kích hoạt tài khoản có sẵn.
    */
   async validateSocialLogin(
     authProvider: string,
     socialData: SocialPayload,
     referralCode?: string,
   ): Promise<LoginResponseDto> {
-    const socialEmail = socialData.email?.toLowerCase();
     const normalizedReferralCode = referralCode?.trim().toUpperCase() || null;
-
-    if (socialEmail && !socialData.emailVerified) {
-      throw new UnprocessableEntityException({
-        status: HttpStatus.UNPROCESSABLE_ENTITY,
-        errors: { email: 'emailNotVerified' },
-      });
+    const socialId = socialData.id?.trim();
+    if (!socialId) {
+      throwBusinessRuleError(
+        HttpStatus.UNPROCESSABLE_ENTITY,
+        'INVALID_SOCIAL_PROFILE',
+        'Không thể xác định danh tính tài khoản Google.',
+      );
     }
 
-    let userByEmail: NullableType<UserEntity> = null;
-    let user: NullableType<UserEntity> = null;
-
-    if (socialEmail) {
-      userByEmail = await this.usersService.findByEmail(socialEmail);
+    const socialEmail = socialData.email?.trim().toLowerCase();
+    if (!socialEmail) {
+      throwBusinessRuleError(
+        HttpStatus.UNPROCESSABLE_ENTITY,
+        'GOOGLE_EMAIL_MISSING',
+        'Tài khoản Google không cung cấp địa chỉ email.',
+      );
     }
 
-    if (socialData.id) {
-      user = await this.usersService.findBySocialIdAndProvider({
-        socialId: socialData.id,
+    if (!socialData.emailVerified) {
+      throwBusinessRuleError(
+        HttpStatus.UNPROCESSABLE_ENTITY,
+        'GOOGLE_EMAIL_NOT_VERIFIED',
+        'Email Google chưa được xác minh.',
+      );
+    }
+
+    const resolvedFullName =
+      socialData.fullName?.trim() ||
+      [socialData.firstName, socialData.lastName]
+        .filter(Boolean)
+        .join(' ')
+        .trim() ||
+      null;
+
+    const socialAvatarUrl = socialData.picture?.trim() || null;
+
+    const [userByEmail, userBySocial] = await Promise.all([
+      this.usersService.findByEmail(socialEmail),
+      this.usersService.findBySocialIdAndProvider({
+        socialId,
         provider: authProvider,
-      });
-    }
+      }),
+    ]);
+
+    let user: NullableType<UserEntity> = userBySocial;
 
     if (user) {
-      if (socialEmail && !userByEmail) {
-        user.email = socialEmail;
+      if (user.status?.id?.toString() === StatusEnum.inactive.toString()) {
+        throwBusinessRuleError(
+          HttpStatus.FORBIDDEN,
+          'ACCOUNT_INACTIVE',
+          'Tài khoản đã bị vô hiệu hóa.',
+        );
       }
-      await this.usersService.update(user.id, user);
+
+      const patch: UpdateUserDto = {};
+      if (!user.email && !userByEmail) {
+        patch.email = socialEmail;
+      }
+      if (!user.firstName && socialData.firstName) {
+        patch.firstName = socialData.firstName;
+      }
+      if (!user.lastName && socialData.lastName) {
+        patch.lastName = socialData.lastName;
+      }
+      if (!user.fullName && resolvedFullName) {
+        patch.fullName = resolvedFullName;
+      }
+      if (!user.avatarUrl && socialAvatarUrl) {
+        patch.avatarUrl = socialAvatarUrl;
+      }
+
+      if (Object.keys(patch).length > 0) {
+        user = (await this.usersService.update(user.id, patch)) ?? user;
+      }
     } else if (userByEmail) {
       user = userByEmail;
       if (user.status?.id?.toString() === StatusEnum.inactive.toString()) {
-        user.provider = authProvider;
-        user.socialId = socialData.id;
-        await this.usersService.update(user.id, user);
+        const activationPatch: UpdateUserDto = {
+          provider: authProvider,
+          socialId,
+          status: { id: StatusEnum.active } as StatusEntity,
+          otpCode: null,
+          otpExpiresAt: null,
+          ...(!user.firstName && socialData.firstName
+            ? { firstName: socialData.firstName }
+            : {}),
+          ...(!user.lastName && socialData.lastName
+            ? { lastName: socialData.lastName }
+            : {}),
+          ...(!user.fullName && resolvedFullName
+            ? { fullName: resolvedFullName }
+            : {}),
+          ...(!user.avatarUrl && socialAvatarUrl
+            ? { avatarUrl: socialAvatarUrl }
+            : {}),
+        };
+        user =
+          (await this.usersService.update(user.id, activationPatch)) ?? user;
+        await this.notifyBillingReferralRegistered(user);
+      } else if (!user.avatarUrl && socialAvatarUrl) {
+        user =
+          (await this.usersService.update(user.id, {
+            avatarUrl: socialAvatarUrl,
+          })) ?? user;
       }
-    } else if (socialData.id) {
-      user = await this.usersService.create({
-        email: socialEmail ?? null,
+    } else {
+      const created = await this.usersService.create({
+        email: socialEmail,
         firstName: socialData.firstName ?? null,
         lastName: socialData.lastName ?? null,
-        socialId: socialData.id,
+        fullName: resolvedFullName,
+        avatarUrl: socialAvatarUrl,
+        socialId,
         provider: authProvider,
         role: { id: RoleEnum.user },
         status: { id: StatusEnum.active },
         referredByCode: normalizedReferralCode,
       });
-      user = await this.usersService.findById(user.id);
+      user = await this.usersService.findById(created.id);
+      if (user) {
+        await this.notifyBillingReferralRegistered(user);
+      }
     }
 
     if (!user) {
-      throw new UnprocessableEntityException({
-        status: HttpStatus.UNPROCESSABLE_ENTITY,
-        errors: { user: 'userNotFound' },
-      });
+      throwBusinessRuleError(
+        HttpStatus.UNPROCESSABLE_ENTITY,
+        'USER_NOT_FOUND',
+        'Không tìm thấy hoặc không thể tạo tài khoản người dùng.',
+      );
     }
 
     if (normalizedReferralCode && !user.referredByCode) {
@@ -484,7 +564,7 @@ export class AuthService {
       }
       throw new UnprocessableEntityException({
         status: HttpStatus.UNPROCESSABLE_ENTITY,
-        errors: { email: 'emailNotExists' },
+        errors: { email: 'Email không tồn tại trong hệ thống' },
       });
     }
 
@@ -501,10 +581,18 @@ export class AuthService {
       },
     );
 
-    await this.mailService.forgotPassword({
-      to: email,
-      data: { hash, tokenExpires },
-    });
+    // Gửi email khôi phục mật khẩu bất đồng bộ (non-blocking)
+    void this.mailService
+      .forgotPassword({
+        to: email,
+        data: { hash, tokenExpires },
+      })
+      .catch((error: unknown) => {
+        const errorMsg = error instanceof Error ? error.stack : String(error);
+        this.logger.error(
+          `[Background Email Error] Không thể gửi liên kết đặt lại mật khẩu tới ${email}: ${errorMsg}`,
+        );
+      });
   }
 
   /**
@@ -534,7 +622,9 @@ export class AuthService {
     if (!user) {
       throw new UnprocessableEntityException({
         status: HttpStatus.UNPROCESSABLE_ENTITY,
-        errors: { hash: 'invalidHash' },
+        errors: {
+          hash: 'Liên kết đặt lại mật khẩu không hợp lệ hoặc đã hết hạn',
+        },
       });
     }
 
@@ -546,7 +636,9 @@ export class AuthService {
     } catch {
       throw new UnprocessableEntityException({
         status: HttpStatus.UNPROCESSABLE_ENTITY,
-        errors: { hash: 'invalidHash' },
+        errors: {
+          hash: 'Liên kết đặt lại mật khẩu không hợp lệ hoặc đã hết hạn',
+        },
       });
     }
 

@@ -1,0 +1,242 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "SVC-2: Catalog & Discovery Service OpenAPI (M03, M07)",
+    "description": "Quản lý Danh mục quà tặng, Tag, Ý nghĩa món quà, Affiliate Click (M03) và Trang chủ khám phá Daily Discovery (M07). Phụ trách: Nguyễn Khả Phong — Database riêng: catalog_db (8 bảng).",
+    "version": "1.0.0",
+    "contact": {
+      "name": "Nhóm GiftMatch — INT1448-20261-01 (PTIT)"
+    }
+  },
+  "servers": [
+    {
+      "url": "http://localhost:3002",
+      "description": "Local catalog-service (Direct)"
+    },
+    {
+      "url": "http://localhost:8080",
+      "description": "Via API Gateway (:8080)"
+    }
+  ],
+  "tags": [
+    {
+      "name": "Catalog & Discovery (M03 & M07)",
+      "description": "Quản lý Danh mục quà tặng, Tag, Ý nghĩa món quà, Affiliate Click (M03) và Trang chủ khám phá Daily Discovery (M07). Phụ trách: Nguyễn Khả Phong — Database riêng: catalog_db (8 bảng)."
+    }
+  ],
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "Kiểm tra trạng thái sức khỏe của SVC-2 (catalog-service) và kết nối catalog_db",
+        "responses": {
+          "200": {
+            "description": "Service UP"
+          }
+        }
+      }
+    },
+    "/api/v1/products": {
+      "get": {
+        "tags": [
+          "Catalog & Discovery (M03 & M07)"
+        ],
+        "summary": "M03: Danh sách & lọc sản phẩm trong Catalog theo giá tối đa (maxPrice) và tag",
+        "parameters": [
+          {
+            "name": "maxPrice",
+            "in": "query",
+            "schema": {
+              "type": "number",
+              "example": 800000
+            }
+          },
+          {
+            "name": "tag",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "example": "tra-thao-moc"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Danh sách sản phẩm đang hoạt động"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Catalog & Discovery (M03 & M07)"
+        ],
+        "summary": "M03: Thêm sản phẩm mới (Quy tắc 4xx: Giá <= 0 trả 422 INVALID_PRODUCT_PRICE; trùng mã SKU trả 409 DUPLICATE_SKU)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "sku",
+                  "name",
+                  "price",
+                  "customMeaningText",
+                  "affiliateUrl"
+                ],
+                "properties": {
+                  "sku": {
+                    "type": "string",
+                    "example": "GM-TEA-101"
+                  },
+                  "name": {
+                    "type": "string",
+                    "example": "Bộ quà Trà Thảo Mộc Đông Trùng Hạ Thảo"
+                  },
+                  "price": {
+                    "type": "number",
+                    "example": 650000
+                  },
+                  "customMeaningText": {
+                    "type": "string",
+                    "example": "Chúc sức khỏe và bình an"
+                  },
+                  "affiliateUrl": {
+                    "type": "string",
+                    "example": "https://shopee.vn/giftmatch-tea-101"
+                  },
+                  "tagSlugs": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Tạo sản phẩm thành công"
+          },
+          "409": {
+            "description": "DUPLICATE_SKU (Mã SKU đã tồn tại trong catalog_db)"
+          },
+          "422": {
+            "description": "INVALID_PRODUCT_PRICE (Giá bán <= 0 VND)"
+          }
+        }
+      }
+    },
+    "/api/v1/products/{id}": {
+      "get": {
+        "tags": [
+          "Catalog & Discovery (M03 & M07)"
+        ],
+        "summary": "M03: Xem chi tiết sản phẩm & Ý nghĩa món quà",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "example": 101
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Chi tiết sản phẩm"
+          },
+          "404": {
+            "description": "PRODUCT_NOT_FOUND"
+          }
+        }
+      }
+    },
+    "/api/v1/products/{id}/affiliate-click": {
+      "post": {
+        "tags": [
+          "Catalog & Discovery (M03 & M07)"
+        ],
+        "summary": "M03: Ghi nhận lượt click mở link mua hàng Affiliate & trả URL chuyển hướng",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "example": 101
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tăng clickCount và trả về redirectUrl"
+          },
+          "404": {
+            "description": "PRODUCT_NOT_FOUND"
+          }
+        }
+      }
+    },
+    "/api/v1/discovery/home": {
+      "get": {
+        "tags": [
+          "Catalog & Discovery (M03 & M07)"
+        ],
+        "summary": "M07: Trang chủ Daily Discovery (Today's Meaning, Featured Deals, Trending Products, Bộ sưu tập dưới 500k)",
+        "responses": {
+          "200": {
+            "description": "Dữ liệu trang chủ khám phá"
+          }
+        }
+      }
+    },
+    "/api/v1/internal/products/candidates": {
+      "post": {
+        "tags": [
+          "Internal & Chaos Testing"
+        ],
+        "summary": "API nội bộ cung cấp ứng viên sản phẩm cho SVC-3 & SVC-4 (Hỗ trợ cờ simulateDelayMs và simulateFail phục vụ Chaos Testing)",
+        "responses": {
+          "200": {
+            "description": "Danh sách sản phẩm ứng viên"
+          },
+          "503": {
+            "description": "SIMULATED_CATALOG_OUTAGE"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    },
+    "schemas": {
+      "BusinessErrorResponse": {
+        "type": "object",
+        "properties": {
+          "errorCode": {
+            "type": "string",
+            "example": "FORBIDDEN_FREE_PLAN_LIMIT"
+          },
+          "message": {
+            "type": "string",
+            "example": "Mô tả chi tiết lỗi nghiệp vụ tiếng Việt"
+          }
+        }
+      }
+    }
+  }
+}

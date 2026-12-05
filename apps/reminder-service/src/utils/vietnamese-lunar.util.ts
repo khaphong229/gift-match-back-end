@@ -337,9 +337,10 @@ export function calculateNextOccurrenceSolar(
   const todayStr = referenceDate.toISOString().slice(0, 10);
 
   if (calendarType === 'SOLAR') {
-    // Nếu có năm cụ thể và không lặp hàng năm
-    if (year && !repeatYearly) {
-      return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    // Nếu không lặp hàng năm: giữ nguyên năm được chỉ định hoặc năm hiện tại
+    if (!repeatYearly) {
+      const targetYear = year ?? currentYear;
+      return `${targetYear}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
     }
 
     // Sự kiện Dương lịch lặp hàng năm

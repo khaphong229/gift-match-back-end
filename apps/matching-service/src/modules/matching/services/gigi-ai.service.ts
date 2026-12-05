@@ -110,6 +110,132 @@ const MEANING_TAG_MAP: Record<string, string> = {
   'thang-tien': 'Thăng tiến & Thành công',
 };
 
+const VI_NON_NAME_STOPWORDS = new Set([
+  'tầm',
+  'khoảng',
+  'thích',
+  'muốn',
+  'dịp',
+  'sinh',
+  'nhật',
+  'quà',
+  'nam',
+  'nữ',
+  'về',
+  'hưu',
+  'cấp',
+  'đang',
+  'rất',
+  'hay',
+  'nhỏ',
+  'lớn',
+  'yêu',
+  'thân',
+  'ruột',
+  'của',
+  'mình',
+  'tôi',
+  'mới',
+  'quen',
+  'nhé',
+  'nha',
+  'ạ',
+  'ơi',
+  'giá',
+  'dưới',
+  'trên',
+  'từ',
+  'đến',
+  'và',
+  'hoặc',
+  'cho',
+  'tặng',
+  'mua',
+  'tìm',
+  'ở',
+  'làm',
+  'công',
+  'ty',
+  'cũ',
+  'trai',
+  'gái',
+  'bè',
+  'nhân',
+  'ngày',
+  'lễ',
+  'tết',
+  'noel',
+  'giáng',
+  'tan',
+  'gia',
+  'tri',
+  'ân',
+]);
+
+function capitalizeNameWords(raw: string): string {
+  return raw
+    .trim()
+    .split(/\s+/)
+    .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : ''))
+    .filter(Boolean)
+    .join(' ');
+}
+
+/**
+ * Bóc tách tên riêng cụ thể (VD: "Mẹ Lan", "Bạn thân Hùng", "Sếp Tuấn") từ câu gốc
+ * nếu người dùng có nhắc tên riêng đi kèm vai trò.
+ */
+function extractSpecificRecipientName(
+  originalMessage: string,
+  baseLabel: string,
+  rolePatterns: string[],
+): string | undefined {
+  const trimmed = originalMessage.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+
+  const escapedRoles = [...rolePatterns]
+    .sort((a, b) => b.length - a.length)
+    .map((r) => r.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const roleGroup = escapedRoles.join('|');
+  const boundaryBefore = '(?<=^|[^\\p{L}\\p{N}])';
+
+  // 1. Trường hợp nói rõ "tên [là] <Tên>"
+  const explicitRegex = new RegExp(
+    `${boundaryBefore}(?:${roleGroup})(?:\\s+(?:là|đang|mới|cũ|nam|nữ))*\\s+tên\\s+(?:là\\s+)?([\\p{L}]{2,}(?:\\s+[\\p{L}]{2,})?)`,
+    'iu',
+  );
+  const explicitMatch = trimmed.match(explicitRegex);
+  if (explicitMatch?.[1]) {
+    const tokens = explicitMatch[1]
+      .trim()
+      .split(/\s+/)
+      .filter((t) => !VI_NON_NAME_STOPWORDS.has(t.toLowerCase()));
+    if (tokens.length > 0) {
+      return `${baseLabel} ${capitalizeNameWords(tokens.slice(0, 2).join(' '))}`;
+    }
+  }
+
+  // 2. Trường hợp "<vai trò> <Tên viết hoa>" (VD: "mẹ Lan", "sếp Tuấn", "bạn Minh Anh")
+  const titleCaseRegex = new RegExp(
+    `${boundaryBefore}(?:${roleGroup})\\s+(\\p{Lu}\\p{L}+(?:\\s+\\p{Lu}\\p{L}+)?)`,
+    'u',
+  );
+  const titleMatch = trimmed.match(titleCaseRegex);
+  if (titleMatch?.[1]) {
+    const tokens = titleMatch[1]
+      .trim()
+      .split(/\s+/)
+      .filter((t) => !VI_NON_NAME_STOPWORDS.has(t.toLowerCase()));
+    if (tokens.length > 0) {
+      return `${baseLabel} ${tokens.slice(0, 2).join(' ')}`;
+    }
+  }
+
+  return undefined;
+}
+
 /**
  * Kiểm tra xem văn bản có chứa cụm từ tiếng Việt không (chuẩn hóa ranh giới từ Unicode)
  */
@@ -152,7 +278,7 @@ QUY TẮC BẢO VỆ PHẠM VI (STRICT DOMAIN GUARDRAILS):
      "isGiftRelated": true,
      "extractedCriteria": {
        "relationship": "mother" | "father" | "parent" | "lover" | "friend" | "colleague" | "boss" | "partner" | "child" | "teacher" | "other",
-       "recipientName": "string (VD: 'Cô chủ nhiệm', 'Mẹ', 'Bạn thân' - TUYỆT ĐỐI KHÔNG copy cả câu dài của người dùng)",
+       "recipientName": "string (VD: 'Mẹ Lan', 'Bạn thân Hùng', 'Sếp Tuấn', 'Cô chủ nhiệm', 'Mẹ' - giữ tên riêng nếu user có nhắc tên, TUYỆT ĐỐI KHÔNG copy cả câu dài của người dùng)",
        "occasion": "string (VD: 'Nghỉ hưu & Kỷ niệm', '20/11', 'Sinh nhật')",
        "occasionSlug": "20-10" | "20-11" | "sinh-nhat" | "8-3" | "tet" | "giang-sinh" | "tan-gia" | "ky-niem" | "ky-hop-dong",
        "budgetMin": number | null, // VND (tối thiểu 50000). CHỈ điền khi người dùng có đề cập ngân sách, KHÔNG nói thì để null
@@ -471,7 +597,15 @@ export class GigiAiService {
       ])
     ) {
       extracted.relationship = 'mother';
-      extracted.recipientName = 'Mẹ';
+      extracted.recipientName =
+        extractSpecificRecipientName(text, 'Mẹ', [
+          'mẹ yêu',
+          'mẹ ruột',
+          'mẹ',
+          'má',
+          'mom',
+          'mother',
+        ]) ?? 'Mẹ';
     } else if (
       containsVietnamesePhrase(lower, [
         'bố',
@@ -484,7 +618,16 @@ export class GigiAiService {
       ])
     ) {
       extracted.relationship = 'father';
-      extracted.recipientName = 'Bố';
+      extracted.recipientName =
+        extractSpecificRecipientName(text, 'Bố', [
+          'bố yêu',
+          'bố',
+          'ba',
+          'cha',
+          'tía',
+          'dad',
+          'father',
+        ]) ?? 'Bố';
     } else if (
       containsVietnamesePhrase(lower, [
         'người yêu',
@@ -500,7 +643,19 @@ export class GigiAiService {
       ])
     ) {
       extracted.relationship = 'lover';
-      extracted.recipientName = 'Người yêu';
+      extracted.recipientName =
+        extractSpecificRecipientName(text, 'Người yêu', [
+          'người yêu',
+          'bạn gái',
+          'bạn trai',
+          'crush',
+          'bà xã',
+          'ông xã',
+          'vợ',
+          'chồng',
+          'ny',
+          'lover',
+        ]) ?? 'Người yêu';
     } else if (
       containsVietnamesePhrase(lower, [
         'sếp',
@@ -511,15 +666,31 @@ export class GigiAiService {
       ])
     ) {
       extracted.relationship = 'boss';
-      extracted.recipientName = 'Sếp';
+      extracted.recipientName =
+        extractSpecificRecipientName(text, 'Sếp', [
+          'sếp',
+          'boss',
+          'cấp trên',
+          'trưởng phòng',
+          'giám đốc',
+        ]) ?? 'Sếp';
     } else if (
       containsVietnamesePhrase(lower, ['đối tác', 'khách hàng', 'partner'])
     ) {
       extracted.relationship = 'partner';
-      extracted.recipientName = 'Đối tác';
+      extracted.recipientName =
+        extractSpecificRecipientName(text, 'Đối tác', [
+          'đối tác',
+          'khách hàng',
+          'partner',
+        ]) ?? 'Đối tác';
     } else if (containsVietnamesePhrase(lower, ['đồng nghiệp', 'colleague'])) {
       extracted.relationship = 'colleague';
-      extracted.recipientName = 'Đồng nghiệp';
+      extracted.recipientName =
+        extractSpecificRecipientName(text, 'Đồng nghiệp', [
+          'đồng nghiệp',
+          'colleague',
+        ]) ?? 'Đồng nghiệp';
     } else if (
       containsVietnamesePhrase(lower, [
         'bạn thân',
@@ -530,7 +701,17 @@ export class GigiAiService {
       ])
     ) {
       extracted.relationship = 'friend';
-      extracted.recipientName = 'Bạn bè';
+      const friendBase = containsVietnamesePhrase(lower, ['bạn thân'])
+        ? 'Bạn thân'
+        : 'Bạn';
+      extracted.recipientName =
+        extractSpecificRecipientName(text, friendBase, [
+          'bạn thân',
+          'bạn bè',
+          'bạn',
+          'tri kỷ',
+          'friend',
+        ]) ?? 'Bạn bè';
     } else if (
       containsVietnamesePhrase(lower, [
         'bé',
@@ -545,7 +726,15 @@ export class GigiAiService {
       ])
     ) {
       extracted.relationship = 'child';
-      extracted.recipientName = 'Bé yêu';
+      extracted.recipientName =
+        extractSpecificRecipientName(text, 'Bé', [
+          'em bé',
+          'con gái',
+          'con trai',
+          'bé',
+          'cháu',
+          'con',
+        ]) ?? 'Bé yêu';
     } else if (
       containsVietnamesePhrase(lower, [
         'cô chủ nhiệm',
@@ -563,13 +752,24 @@ export class GigiAiService {
       if (lower.includes('cô chủ nhiệm')) {
         extracted.recipientName = lower.includes('cấp 3')
           ? 'Cô chủ nhiệm cấp 3'
-          : 'Cô chủ nhiệm';
+          : (extractSpecificRecipientName(text, 'Cô chủ nhiệm', [
+              'cô chủ nhiệm',
+            ]) ?? 'Cô chủ nhiệm');
       } else if (lower.includes('thầy chủ nhiệm')) {
-        extracted.recipientName = 'Thầy chủ nhiệm';
+        extracted.recipientName =
+          extractSpecificRecipientName(text, 'Thầy chủ nhiệm', [
+            'thầy chủ nhiệm',
+          ]) ?? 'Thầy chủ nhiệm';
       } else if (lower.includes('cô')) {
-        extracted.recipientName = 'Cô giáo';
+        extracted.recipientName =
+          extractSpecificRecipientName(text, 'Cô giáo', ['cô giáo', 'cô']) ??
+          'Cô giáo';
       } else if (lower.includes('thầy')) {
-        extracted.recipientName = 'Thầy giáo';
+        extracted.recipientName =
+          extractSpecificRecipientName(text, 'Thầy giáo', [
+            'thầy giáo',
+            'thầy',
+          ]) ?? 'Thầy giáo';
       } else {
         extracted.recipientName = 'Thầy cô';
       }

@@ -1,5 +1,12 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsBoolean, IsOptional } from 'class-validator';
+import {
+  IsBoolean,
+  IsInt,
+  IsOptional,
+  Matches,
+  Max,
+  Min,
+} from 'class-validator';
 
 export class UpdateNotificationSettingDto {
   @ApiPropertyOptional({
@@ -84,12 +91,59 @@ export class UpdateNotificationSettingDto {
   dailyCheckinReminder?: boolean;
 
   @ApiPropertyOptional({
+    description:
+      'Giờ nhắc điểm danh nhận Xu GiGi hằng ngày, định dạng HH:mm giờ Việt Nam (mặc định 21:00)',
+    default: '21:00',
+    example: '21:00',
+  })
+  @IsOptional()
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/, {
+    message: 'dailyCheckinRemindTime phải có định dạng HH:mm (00:00 - 23:59)',
+  })
+  dailyCheckinRemindTime?: string;
+
+  @ApiPropertyOptional({
     description: 'Nhắc quà quay may mắn Lucky Spin',
     default: true,
   })
   @IsOptional()
   @IsBoolean()
   luckySpinReminder?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      'Bật/tắt thông báo sự kiện đặc biệt & ngày lễ cả nước (như 20/11, 20/10, 8/3, Tết...)',
+    default: true,
+  })
+  @IsOptional()
+  @IsBoolean()
+  remindSpecialHolidays?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      'Khung giờ nhắc riêng cho sự kiện đặc biệt cả nước, định dạng HH:mm giờ Việt Nam (mặc định 08:00)',
+    default: '08:00',
+    example: '08:00',
+  })
+  @IsOptional()
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/, {
+    message: 'specialHolidayRemindTime phải có định dạng HH:mm (00:00 - 23:59)',
+  })
+  specialHolidayRemindTime?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Số ngày nhắc trước riêng cho sự kiện đặc biệt cả nước, 0 = đúng ngày (mặc định trước 3 ngày)',
+    default: 3,
+    example: 3,
+    minimum: 0,
+    maximum: 30,
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(30)
+  specialHolidayDaysBefore?: number;
 
   @ApiPropertyOptional({
     description: 'Kênh thông báo Web Push',

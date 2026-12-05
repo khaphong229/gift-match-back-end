@@ -4,7 +4,7 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { FindOptionsWhere, In, IsNull, Repository } from 'typeorm';
+import { FindOptionsWhere, In, IsNull, Not, Repository } from 'typeorm';
 import bcrypt from 'bcryptjs';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
@@ -130,6 +130,7 @@ export class UsersService {
       otpCode: createUserDto.otpCode,
       otpExpiresAt: createUserDto.otpExpiresAt,
       referredByCode: createUserDto.referredByCode ?? null,
+      avatarUrl: createUserDto.avatarUrl ?? null,
     });
 
     return this.usersRepository.save(entity);
@@ -163,6 +164,24 @@ export class UsersService {
         {},
       ),
     });
+  }
+
+  /**
+   * Danh sách người dùng có email (chỉ id + email) theo trang, sắp theo id tăng dần —
+   * phục vụ reminder-service gửi thông báo hàng loạt (nhắc điểm danh, ngày lễ).
+   */
+  async findNotificationTargets(page: number, limit: number) {
+    const rows = await this.usersRepository.find({
+      select: { id: true, email: true },
+      where: { email: Not(IsNull()) },
+      order: { id: 'ASC' },
+      skip: (page - 1) * limit,
+      take: limit + 1,
+    });
+    return {
+      items: rows.slice(0, limit).map((u) => ({ id: u.id, email: u.email })),
+      hasNextPage: rows.length > limit,
+    };
   }
 
   findById(id: UserEntity['id']): Promise<NullableType<UserEntity>> {
@@ -325,6 +344,12 @@ export class UsersService {
     }
     if (updateUserDto.referredByCode !== undefined) {
       entity.referredByCode = updateUserDto.referredByCode;
+    }
+    if (updateUserDto.avatarUrl !== undefined) {
+      entity.avatarUrl = updateUserDto.avatarUrl;
+    }
+    if (updateUserDto.isOnboarded !== undefined) {
+      entity.isOnboarded = updateUserDto.isOnboarded;
     }
 
     return this.usersRepository.save(entity);
