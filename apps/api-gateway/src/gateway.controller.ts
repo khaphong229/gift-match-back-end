@@ -299,16 +299,21 @@ export class GatewayController {
     const isWebhookPath =
       fullPath === '/api/v1/payments/webhook' ||
       fullPath.startsWith('/api/v1/payments/payos/');
+    const bearerMatch =
+      typeof authHeader === 'string'
+        ? /^Bearer\s+(.+)$/i.exec(authHeader.trim())
+        : null;
 
-    if (authHeader?.startsWith('Bearer ')) {
-      const token = authHeader.slice(7).trim();
+    if (bearerMatch) {
+      const token = bearerMatch[1].trim();
+      const normalizedAuthHeader = `Bearer ${token}`;
       try {
         const secret =
-          process.env.AUTH_JWT_SECRET ?? 'secret_jwt_giftmatch_mvp';
+          process.env.AUTH_JWT_SECRET?.trim() || 'secret_jwt_giftmatch_mvp';
         const payload = this.jwtService.verify<Record<string, unknown>>(token, {
           secret,
         });
-        forwardHeaders['authorization'] = authHeader;
+        forwardHeaders['authorization'] = normalizedAuthHeader;
         if (payload?.id !== undefined) {
           forwardHeaders['x-user-id'] = String(payload.id);
         }
@@ -323,15 +328,21 @@ export class GatewayController {
               'JWT Token không hợp lệ hoặc đã hết hạn (chặn tại API Gateway).',
           });
         }
-        if (isWebhookPath) {
-          forwardHeaders['authorization'] = authHeader;
-        }
+        // Không âm thầm xóa Authorization trên route requiresJwt=false (như /wallet, /referrals, /auth/refresh):
+        // chuyển tiếp nguyên Bearer (không kèm x-user-id/x-user-role) để service đích tự xác minh và trả đúng mã lỗi (JWT_EXPIRED/INVALID_JWT).
+        forwardHeaders['authorization'] = normalizedAuthHeader;
       }
     } else if (enforceJwt) {
       throw new UnauthorizedException({
         errorCode: 'GATEWAY_MISSING_JWT',
         message: 'Endpoint này yêu cầu Bearer JWT Token tại API Gateway.',
       });
+    } else if (
+      isWebhookPath &&
+      typeof authHeader === 'string' &&
+      authHeader.trim() !== ''
+    ) {
+      forwardHeaders['authorization'] = authHeader;
     }
 
     // 3. Định tuyến sang Microservice đích thông qua ResilientHttpService

@@ -71,6 +71,9 @@ services:
     container_name: giftmatch-user-service
     ports:
       - "3001:3001"
+    env_file:
+      - path: .env
+        required: false
     environment:
       SERVICE_ENTRY: user-service
       USER_SERVICE_PORT: 3001
@@ -82,7 +85,9 @@ services:
       DATABASE_NAME: user_db
       CATALOG_SERVICE_URL: http://catalog-service:3002
       BILLING_SERVICE_URL: http://billing-service:3005
-      BILLING_INTERNAL_SERVICE_TOKEN: ${BILLING_INTERNAL_SERVICE_TOKEN:-giftmatch-local-user-service-internal-token-32chars}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-secret_jwt_giftmatch_mvp}
+      BILLING_INTERNAL_SERVICE_TOKEN: ${BILLING_INTERNAL_SERVICE_TOKEN:-}
+      BILLING_INTERNAL_SERVICE_TOKENS: ${BILLING_INTERNAL_SERVICE_TOKENS:-user-service:giftmatch-local-user-service-internal-token-32chars}
       RABBITMQ_URL: amqp://rabbitmq:5672
       FRONTEND_DOMAIN: ${FRONTEND_DOMAIN:-http://localhost:3000}
       MAIL_HOST: ${MAIL_HOST:-maildev}
@@ -108,6 +113,9 @@ services:
     container_name: giftmatch-catalog-service
     ports:
       - "3002:3002"
+    env_file:
+      - path: .env
+        required: false
     environment:
       SERVICE_ENTRY: catalog-service
       CATALOG_SERVICE_PORT: 3002
@@ -130,12 +138,17 @@ services:
     container_name: giftmatch-matching-service
     ports:
       - "3003:3003"
+    env_file:
+      - path: .env
+        required: false
     environment:
       SERVICE_ENTRY: matching-service
       MATCHING_SERVICE_PORT: 3003
       MATCHING_DATABASE_NAME: matching_db
       DATABASE_HOST: postgres
       DATABASE_PORT: 5432
+      DATABASE_USERNAME: ${DATABASE_USERNAME:-postgres}
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD:-secret}
       USER_SERVICE_URL: http://user-service:3001
       CATALOG_SERVICE_URL: http://catalog-service:3002
       BILLING_SERVICE_URL: http://billing-service:3005
@@ -158,12 +171,17 @@ services:
     container_name: giftmatch-reminder-service
     ports:
       - "3004:3004"
+    env_file:
+      - path: .env
+        required: false
     environment:
       SERVICE_ENTRY: reminder-service
       REMINDER_SERVICE_PORT: 3004
       REMINDER_DATABASE_NAME: reminder_db
       DATABASE_HOST: postgres
       DATABASE_PORT: 5432
+      DATABASE_USERNAME: ${DATABASE_USERNAME:-postgres}
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD:-secret}
       USER_SERVICE_URL: http://user-service:3001
       CATALOG_SERVICE_URL: http://catalog-service:3002
       MATCHING_SERVICE_URL: http://matching-service:3003
@@ -183,6 +201,9 @@ services:
     container_name: giftmatch-billing-service
     ports:
       - "3005:3005"
+    env_file:
+      - path: .env
+        required: false
     environment:
       SERVICE_ENTRY: billing-service
       BILLING_SERVICE_PORT: 3005
@@ -190,9 +211,13 @@ services:
       BILLING_DATABASE_MIGRATIONS_RUN: ${BILLING_DATABASE_MIGRATIONS_RUN:-true}
       DATABASE_HOST: postgres
       DATABASE_PORT: 5432
+      DATABASE_USERNAME: ${DATABASE_USERNAME:-postgres}
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD:-secret}
       USER_SERVICE_URL: http://user-service:3001
       FRONTEND_DOMAIN: ${FRONTEND_DOMAIN:-http://localhost:3000}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-secret_jwt_giftmatch_mvp}
       BILLING_INTERNAL_SERVICE_TOKENS: ${BILLING_INTERNAL_SERVICE_TOKENS:-user-service:giftmatch-local-user-service-internal-token-32chars}
+      BILLING_REFERRAL_ELIGIBLE_STAGE: ${BILLING_REFERRAL_ELIGIBLE_STAGE:-REGISTERED}
       RABBITMQ_URL: amqp://rabbitmq:5672
       BILLING_RENEWAL_REMINDER_DAYS_BEFORE: ${BILLING_RENEWAL_REMINDER_DAYS_BEFORE:-3}
       BILLING_SUBSCRIPTION_VAT_RATE: ${BILLING_SUBSCRIPTION_VAT_RATE:-0.1}
@@ -236,6 +261,9 @@ services:
     container_name: giftmatch-api-gateway
     ports:
       - "${GATEWAY_PORT:-8080}:8080"
+    env_file:
+      - path: .env
+        required: false
     environment:
       SERVICE_ENTRY: api-gateway
       GATEWAY_PORT: 8080

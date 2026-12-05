@@ -1,4 +1,5 @@
 import {
+  HttpException,
   HttpStatus,
   Injectable,
   Logger,
@@ -34,6 +35,7 @@ import { StatusEnum } from '../statuses/statuses.enum';
 import { UserEntity } from '../users/entities/user.entity';
 import { RoleEntity } from '../roles/entities/role.entity';
 import { StatusEntity } from '../statuses/entities/status.entity';
+import { resolveBillingInternalServiceToken } from '../../utils/billing-internal-token.util';
 
 export interface SocialPayload {
   id: string;
@@ -93,6 +95,17 @@ export class AuthService {
       });
     }
 
+    const normalizedLoginReferralCode = loginDto.referralCode
+      ?.trim()
+      .toUpperCase();
+    if (normalizedLoginReferralCode && !user.referredByCode) {
+      await this.usersService.setReferredByCodeIfEmpty(
+        user.id,
+        normalizedLoginReferralCode,
+      );
+      user.referredByCode = normalizedLoginReferralCode;
+    }
+
     const sessionHash = this.generateSessionHash();
     const session = await this.sessionService.create({
       user,
@@ -105,6 +118,12 @@ export class AuthService {
       sessionId: session.id,
       hash: sessionHash,
     });
+
+    if (Number(user.role?.id) !== Number(RoleEnum.admin)) {
+      await this.notifyBillingReferralRegistered(user, {
+        allowAttributionLookup: true,
+      });
+    }
 
     return {
       token: tokens.token,
@@ -121,8 +140,10 @@ export class AuthService {
   async validateSocialLogin(
     authProvider: string,
     socialData: SocialPayload,
+    referralCode?: string,
   ): Promise<LoginResponseDto> {
     const socialEmail = socialData.email?.toLowerCase();
+    const normalizedReferralCode = referralCode?.trim().toUpperCase() || null;
 
     if (socialEmail && !socialData.emailVerified) {
       throw new UnprocessableEntityException({
@@ -166,6 +187,7 @@ export class AuthService {
         provider: authProvider,
         role: { id: RoleEnum.user },
         status: { id: StatusEnum.active },
+        referredByCode: normalizedReferralCode,
       });
       user = await this.usersService.findById(user.id);
     }
@@ -175,6 +197,14 @@ export class AuthService {
         status: HttpStatus.UNPROCESSABLE_ENTITY,
         errors: { user: 'userNotFound' },
       });
+    }
+
+    if (normalizedReferralCode && !user.referredByCode) {
+      await this.usersService.setReferredByCodeIfEmpty(
+        user.id,
+        normalizedReferralCode,
+      );
+      user.referredByCode = normalizedReferralCode;
     }
 
     const sessionHash = this.generateSessionHash();
@@ -189,6 +219,12 @@ export class AuthService {
       sessionId: session.id,
       hash: sessionHash,
     });
+
+    if (Number(user.role?.id) !== Number(RoleEnum.admin)) {
+      await this.notifyBillingReferralRegistered(user, {
+        allowAttributionLookup: true,
+      });
+    }
 
     return {
       token: tokens.token,
@@ -288,21 +324,25 @@ export class AuthService {
   }
 
   /**
-   * Gửi sự kiện xác thực đăng ký (`REGISTERED`) sang SVC-5 (`billing-service`) để ghi nhận/cộng thưởng giới thiệu.
+   * Gửi sự kiện xác thực đăng ký / đăng nhập (`REGISTERED`) sang SVC-5 (`billing-service`) để ghi nhận/cộng thưởng giới thiệu.
    */
   private async notifyBillingReferralRegistered(
     user: UserEntity,
+    options?: { allowAttributionLookup?: boolean },
   ): Promise<void> {
     const referralCode = user.referredByCode?.trim().toUpperCase();
-    if (!referralCode || !this.resilientHttp) {
+    const allowAttributionLookup = options?.allowAttributionLookup === true;
+    if ((!referralCode && !allowAttributionLookup) || !this.resilientHttp) {
       return;
     }
 
-    const serviceToken = process.env.BILLING_INTERNAL_SERVICE_TOKEN?.trim();
+    const serviceToken = resolveBillingInternalServiceToken();
     if (!serviceToken) {
-      this.logger.warn(
-        `[Referral Sync] Bỏ qua gửi sự kiện REGISTERED cho userId=${user.id} vì thiếu BILLING_INTERNAL_SERVICE_TOKEN.`,
-      );
+      if (referralCode) {
+        this.logger.warn(
+          `[Referral Sync] Bỏ qua gửi sự kiện REGISTERED cho userId=${user.id} vì thiếu BILLING_INTERNAL_SERVICE_TOKEN/BILLING_INTERNAL_SERVICE_TOKENS.`,
+        );
+      }
       return;
     }
 
@@ -322,16 +362,23 @@ export class AuthService {
         body: {
           eventId: `user-registered:${user.id}`,
           referredUserId: user.id,
-          referralCode,
+          ...(referralCode ? { referralCode } : {}),
           stage: 'REGISTERED',
           occurredAt: new Date().toISOString(),
         },
-        timeoutMs: 2500,
-        maxRetries: 1,
+        timeoutMs: referralCode ? 2500 : 1500,
+        maxRetries: referralCode ? 1 : 0,
       });
     } catch (error: unknown) {
+      if (
+        !referralCode &&
+        error instanceof HttpException &&
+        error.getStatus() === HttpStatus.NOT_FOUND
+      ) {
+        return;
+      }
       this.logger.warn(
-        `[Referral Sync] Không thể đồng bộ sự kiện REGISTERED cho userId=${user.id} (code=${referralCode}): ${
+        `[Referral Sync] Không thể đồng bộ sự kiện REGISTERED cho userId=${user.id}${referralCode ? ` (code=${referralCode})` : ''}: ${
           error instanceof Error ? error.message : String(error)
         }`,
       );

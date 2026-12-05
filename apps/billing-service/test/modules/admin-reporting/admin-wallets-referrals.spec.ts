@@ -329,4 +329,115 @@ describe('Admin Wallets Summary (/api/v1/admin/wallets) & Referrals HTTP Enrichm
       referredFullName: null,
     });
   });
+
+  it('should unwrap standard TransformResponseInterceptor { success, data } payload from user-service across referrals, wallets, and wallet ledger', async () => {
+    const appCtx = await setupApp();
+    const server = appCtx.app.getHttpServer();
+    const adminToken = bearer(ADMIN_1);
+
+    jest.spyOn(appCtx.http, 'request').mockImplementation((opts) => {
+      if (opts.url.endsWith('/api/v1/users/7')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            statusCode: 200,
+            message: 'Thành công',
+            data: {
+              id: 7,
+              email: 'maidinhphuc2005@gmail.com',
+              fullName: 'Phúc Mai',
+            },
+          },
+          telemetry: {
+            serviceName: 'user-service',
+            attempts: 1,
+            durationMs: 3,
+            circuitState: 'CLOSED',
+          },
+        });
+      }
+      if (opts.url.endsWith('/api/v1/users/19')) {
+        return Promise.resolve({
+          data: {
+            success: true,
+            statusCode: 200,
+            message: 'Thành công',
+            data: {
+              id: 19,
+              email: 'maidinhphuc1010@gmail.com',
+              firstName: 'Phuc',
+              lastName: 'Mai',
+            },
+          },
+          telemetry: {
+            serviceName: 'user-service',
+            attempts: 1,
+            durationMs: 3,
+            circuitState: 'CLOSED',
+          },
+        });
+      }
+      return Promise.reject(new Error(`Unexpected URL: ${opts.url}`));
+    });
+
+    const refRes = await request(server)
+      .get('/api/v1/admin/referrals')
+      .set('Authorization', adminToken)
+      .expect(200);
+    expect((refRes.body.items as AdminReferralItemBody[])[0]).toMatchObject({
+      referrerUserId: 7,
+      referredUserId: 19,
+      referrerFullName: 'Phúc Mai',
+      referrerEmail: 'maidinhphuc2005@gmail.com',
+      referredFullName: 'Phuc Mai',
+      referredEmail: 'maidinhphuc1010@gmail.com',
+      referrerUser: {
+        userId: 7,
+        fullName: 'Phúc Mai',
+        email: 'maidinhphuc2005@gmail.com',
+      },
+      referredUser: {
+        userId: 19,
+        fullName: 'Phuc Mai',
+        email: 'maidinhphuc1010@gmail.com',
+      },
+    });
+
+    const walletsRes = await request(server)
+      .get('/api/v1/admin/wallets')
+      .set('Authorization', adminToken)
+      .query({ sort: 'coinBalance:desc' })
+      .expect(200);
+    expect(walletsRes.body.items[0]).toMatchObject({
+      userId: 7,
+      userFullName: 'Phúc Mai',
+      userEmail: 'maidinhphuc2005@gmail.com',
+      user: {
+        userId: 7,
+        fullName: 'Phúc Mai',
+        email: 'maidinhphuc2005@gmail.com',
+      },
+    });
+    expect(walletsRes.body.items[1]).toMatchObject({
+      userId: 19,
+      userFullName: 'Phuc Mai',
+      userEmail: 'maidinhphuc1010@gmail.com',
+    });
+
+    const ledgerRes = await request(server)
+      .get('/api/v1/admin/wallet/ledger')
+      .set('Authorization', adminToken)
+      .query({ userId: 7 })
+      .expect(200);
+    expect(ledgerRes.body.items[0]).toMatchObject({
+      userId: 7,
+      userFullName: 'Phúc Mai',
+      userEmail: 'maidinhphuc2005@gmail.com',
+      user: {
+        userId: 7,
+        fullName: 'Phúc Mai',
+        email: 'maidinhphuc2005@gmail.com',
+      },
+    });
+  });
 });

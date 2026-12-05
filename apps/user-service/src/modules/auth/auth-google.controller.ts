@@ -41,6 +41,7 @@ export class AuthGoogleController {
     return this.authService.validateSocialLogin(
       AuthProvidersEnum.google,
       socialData,
+      loginDto.referralCode,
     );
   }
 }

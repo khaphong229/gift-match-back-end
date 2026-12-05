@@ -492,8 +492,12 @@ export class AdminPaymentController {
   @ApiResponse({ status: 404, description: 'PAYMENT_NOT_FOUND' })
   getAdminPaymentDetail(
     @Param('paymentId') paymentId: string,
+    @Headers('authorization') authorizationHeader?: string,
   ): Promise<AdminPaymentDetailResponseDto> {
-    return this.subscriptionService.getAdminPaymentDetail(paymentId);
+    return this.subscriptionService.getAdminPaymentDetail(
+      paymentId,
+      authorizationHeader,
+    );
   }
 }
 

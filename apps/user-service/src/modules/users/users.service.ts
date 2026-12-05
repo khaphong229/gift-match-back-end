@@ -4,7 +4,7 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { FindOptionsWhere, In, Repository } from 'typeorm';
+import { FindOptionsWhere, In, IsNull, Repository } from 'typeorm';
 import bcrypt from 'bcryptjs';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
@@ -323,8 +323,27 @@ export class UsersService {
     if (updateUserDto.otpExpiresAt !== undefined) {
       entity.otpExpiresAt = updateUserDto.otpExpiresAt;
     }
+    if (updateUserDto.referredByCode !== undefined) {
+      entity.referredByCode = updateUserDto.referredByCode;
+    }
 
     return this.usersRepository.save(entity);
+  }
+
+  async setReferredByCodeIfEmpty(
+    id: UserEntity['id'],
+    referralCode: string,
+  ): Promise<boolean> {
+    const normalizedId = Number(id);
+    const cleaned = referralCode.trim().toUpperCase();
+    if (!Number.isInteger(normalizedId) || normalizedId <= 0 || !cleaned) {
+      return false;
+    }
+    const result = await this.usersRepository.update(
+      { id: normalizedId, referredByCode: IsNull() },
+      { referredByCode: cleaned },
+    );
+    return (result.affected ?? 0) > 0;
   }
 
   async updateSubscriptionTier(
