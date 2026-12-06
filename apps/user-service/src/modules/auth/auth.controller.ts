@@ -15,6 +15,8 @@ import {
   ApiBearerAuth,
   ApiOkResponse,
   ApiOperation,
+  ApiResponse,
+  ApiUnprocessableEntityResponse,
   ApiTags,
 } from '@nestjs/swagger';
 import { AuthGuard } from '@nestjs/passport';
@@ -95,7 +97,18 @@ export class AuthController {
    * Xác thực mã OTP 6 số để kích hoạt tài khoản
    */
   @Post('email/verify-otp')
-  @ApiOperation({ summary: 'Xác thực mã OTP 6 số để kích hoạt tài khoản' })
+  @ApiOperation({
+    summary:
+      'Xác thực mã OTP 6 số để kích hoạt tài khoản (sai quá 5 lần bị khóa 15 phút)',
+  })
+  @ApiUnprocessableEntityResponse({
+    description: 'INVALID_OTP (kèm details.remainingAttempts) hoặc OTP hết hạn',
+  })
+  @ApiResponse({
+    status: HttpStatus.TOO_MANY_REQUESTS,
+    description:
+      'OTP_TOO_MANY_ATTEMPTS: sai OTP quá 5 lần, kèm details.retryAfterSeconds',
+  })
   @HttpCode(HttpStatus.NO_CONTENT)
   async verifyOtp(@Body() verifyOtpDto: AuthVerifyOtpDto): Promise<void> {
     return this.service.verifyOtp(verifyOtpDto);
@@ -141,6 +154,15 @@ export class AuthController {
   @ApiOkResponse({
     description: 'Đã gửi liên kết khôi phục mật khẩu qua email',
   })
+  @ApiUnprocessableEntityResponse({
+    description:
+      'Email không tồn tại, hoặc SOCIAL_ACCOUNT_NO_PASSWORD: tài khoản đăng nhập bằng Google không có mật khẩu để đặt lại',
+  })
+  @ApiResponse({
+    status: HttpStatus.TOO_MANY_REQUESTS,
+    description:
+      'PASSWORD_RESET_TOO_MANY_REQUESTS: gửi lại trong vòng 60 giây hoặc quá 5 lần/15 phút, kèm details.retryAfterSeconds',
+  })
   @HttpCode(HttpStatus.OK)
   async forgotPassword(
     @Body() forgotPasswordDto: AuthForgotPasswordDto,
@@ -159,6 +181,10 @@ export class AuthController {
   @ApiOperation({ summary: 'Đặt lại mật khẩu mới bằng mã hash khôi phục' })
   @ApiOkResponse({
     description: 'Đặt lại mật khẩu thành công',
+  })
+  @ApiUnprocessableEntityResponse({
+    description:
+      'Liên kết không hợp lệ/hết hạn, hoặc SOCIAL_ACCOUNT_NO_PASSWORD với tài khoản Google',
   })
   @HttpCode(HttpStatus.OK)
   resetPassword(@Body() resetPasswordDto: AuthResetPasswordDto): Promise<void> {
