@@ -157,7 +157,6 @@ CREATE TABLE IF NOT EXISTS recipient_saved_product (
 CREATE TABLE IF NOT EXISTS wishlist_item (
   id SERIAL PRIMARY KEY,
   user_id INT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
-  recipient_id INT REFERENCES recipient(id) ON DELETE SET NULL,
   product_id INT NOT NULL,
   product_name_snapshot VARCHAR(200) NOT NULL,
   product_thumbnail_snapshot VARCHAR(500),
@@ -165,7 +164,7 @@ CREATE TABLE IF NOT EXISTS wishlist_item (
   merchant_source_snapshot VARCHAR(50) DEFAULT 'SHOPEE',
   saved_price NUMERIC(12,0) NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  CONSTRAINT uq_wishlist_user_product_recipient UNIQUE (user_id, product_id, recipient_id)
+  CONSTRAINT uq_wishlist_item_user_product UNIQUE (user_id, product_id)
 );
 
 CREATE TABLE IF NOT EXISTS wishlist_share (
@@ -206,9 +205,9 @@ VALUES
   (2, 'my-pham', 'Mỹ phẩm chính hãng', 'INTEREST')
 ON CONFLICT DO NOTHING;
 
-INSERT INTO wishlist_item (id, user_id, recipient_id, product_id, product_name_snapshot, saved_price, affiliate_url_snapshot, merchant_source_snapshot)
+INSERT INTO wishlist_item (id, user_id, product_id, product_name_snapshot, saved_price, affiliate_url_snapshot, merchant_source_snapshot)
 VALUES
-  (1, 1, 1, 101, 'Bộ quà Trà Thảo Mộc Đông Trùng Hạ Thảo Thượng Hạng', 650000, 'https://shopee.vn/giftmatch-tea-101', 'SHOPEE')
+  (1, 1, 101, 'Bộ quà Trà Thảo Mộc Đông Trùng Hạ Thảo Thượng Hạng', 650000, 'https://shopee.vn/giftmatch-tea-101', 'SHOPEE')
 ON CONFLICT (id) DO NOTHING;
 SELECT setval(pg_get_serial_sequence('wishlist_item', 'id'), GREATEST((SELECT MAX(id) FROM wishlist_item), 1));
 

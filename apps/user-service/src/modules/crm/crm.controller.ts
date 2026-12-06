@@ -10,58 +10,19 @@ import {
   Param,
   Patch,
   Post,
-  Query,
 } from '@nestjs/common';
-import { ApiOperation, ApiProperty, ApiTags } from '@nestjs/swagger';
-import { IsInt, IsOptional } from 'class-validator';
-import { ResilientHttpService } from '@app/common';
+import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { MailService } from '../mail/mail.service';
 import { UsersService } from '../users/users.service';
 
-export class AddWishlistItemDto {
-  @ApiProperty({ example: 1 })
-  @IsInt()
-  userId: number;
-
-  @ApiProperty({ example: 101 })
-  @IsInt()
-  productId: number;
-
-  @ApiProperty({ example: 1, required: false })
-  @IsOptional()
-  @IsInt()
-  recipientId?: number;
-}
-
-@ApiTags('Wishlists (M08) & Internal Sync')
+@ApiTags('Internal Sync')
 @Controller({ version: '1' })
 export class CrmController {
   private defaultFreeMaxRecipientsQuota = 3;
 
-  private readonly wishlists: Array<{
-    id: number;
-    userId: number;
-    recipientId?: number;
-    productId: number;
-    productNameSnapshot: string;
-    savedPrice: number;
-    createdAt: string;
-  }> = [
-    {
-      id: 1,
-      userId: 1,
-      recipientId: 1,
-      productId: 101,
-      productNameSnapshot: 'Bộ quà Trà Thảo Mộc Đông Trùng Hạ Thảo Thượng Hạng',
-      savedPrice: 650000,
-      createdAt: new Date().toISOString(),
-    },
-  ];
-
   private readonly logger = new Logger(CrmController.name);
 
   constructor(
-    private readonly resilientHttp: ResilientHttpService,
     @Optional() private readonly usersService?: UsersService,
     @Optional() private readonly mailService?: MailService,
   ) {}
@@ -264,100 +225,5 @@ export class CrmController {
       expiresAt: body.expiresAt,
       sentAt: new Date().toISOString(),
     };
-  }
-
-  @Get('wishlists')
-  @ApiOperation({
-    summary:
-      'M08: Xem danh sách Wishlist (gọi sang SVC-2 lấy giá mới nhất, có Fallback khi SVC-2 tắt)',
-  })
-  async listWishlist(@Query('userId') userId?: string) {
-    const uid = userId ? Number(userId) : 1;
-    const items = this.wishlists.filter((w) => w.userId === uid);
-    const catalogUrl =
-      process.env.CATALOG_SERVICE_URL ?? 'http://localhost:3002';
-
-    const enriched = await Promise.all(
-      items.map(async (item) => {
-        try {
-          const res = await this.resilientHttp.request<{
-            price: number;
-            status: string;
-          }>({
-            serviceName: 'catalog-service',
-            url: `${catalogUrl}/api/v1/products/${item.productId}`,
-            method: 'GET',
-            timeoutMs: 1500,
-            maxRetries: 1,
-          });
-          return {
-            ...item,
-            currentPrice: res.data.price,
-            priceDrop: Math.max(0, item.savedPrice - res.data.price),
-            catalogStatus: res.data.status,
-            source: 'LIVE_CATALOG',
-          };
-        } catch {
-          return {
-            ...item,
-            currentPrice: item.savedPrice,
-            priceDrop: 0,
-            catalogStatus: 'FALLBACK_SNAPSHOT',
-            source: 'SNAPSHOT_FALLBACK',
-          };
-        }
-      }),
-    );
-
-    return { userId: uid, items: enriched };
-  }
-
-  @Post('wishlists')
-  @HttpCode(HttpStatus.CREATED)
-  @ApiOperation({ summary: 'M08: Thêm sản phẩm vào Wishlist' })
-  async addWishlistItem(@Body() dto: AddWishlistItemDto) {
-    const duplicate = this.wishlists.find(
-      (w) => w.userId === dto.userId && w.productId === dto.productId,
-    );
-    if (duplicate) {
-      throw new BadRequestException({
-        errorCode: 'WISHLIST_ITEM_ALREADY_EXISTS',
-        message: 'Sản phẩm này đã có trong Wishlist của bạn.',
-      });
-    }
-
-    const catalogUrl =
-      process.env.CATALOG_SERVICE_URL ?? 'http://localhost:3002';
-    let productName = `Sản phẩm #${dto.productId}`;
-    let price = 500000;
-
-    try {
-      const res = await this.resilientHttp.request<{
-        name: string;
-        price: number;
-      }>({
-        serviceName: 'catalog-service',
-        url: `${catalogUrl}/api/v1/products/${dto.productId}`,
-        method: 'GET',
-        timeoutMs: 1500,
-        maxRetries: 1,
-      });
-      productName = res.data.name;
-      price = res.data.price;
-    } catch {
-      // Fallback nếu SVC-2 không phản hồi
-    }
-
-    const item = {
-      id: this.wishlists.length + 1,
-      userId: dto.userId,
-      recipientId: dto.recipientId,
-      productId: dto.productId,
-      productNameSnapshot: productName,
-      savedPrice: price,
-      createdAt: new Date().toISOString(),
-    };
-    this.wishlists.push(item);
-    return item;
   }
 }
