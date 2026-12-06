@@ -10,6 +10,7 @@ import { MailModule } from './modules/mail/mail.module';
 import { HomeModule } from './modules/home/home.module';
 import { CrmModule } from './modules/crm/crm.module';
 import { RecipientsModule } from './modules/recipients/recipients.module';
+import { WishlistsModule } from './modules/wishlists/wishlists.module';
 import { TypeOrmConfigService } from './database/typeorm-config.service';
 import databaseConfig from './database/config/database.config';
 import authConfig from './modules/auth/config/auth.config';
@@ -67,6 +68,7 @@ import fileConfig from './modules/files/config/file.config';
     HomeModule,
     CrmModule,
     RecipientsModule,
+    WishlistsModule,
   ],
 })
 export class AppModule {}
