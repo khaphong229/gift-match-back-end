@@ -47,6 +47,11 @@ const PASSWORD_RESET_COOLDOWN_SECONDS = 60;
 const PASSWORD_RESET_MAX_REQUESTS = 5;
 const PASSWORD_RESET_WINDOW_MINUTES = 15;
 
+/** Chống spam mail gửi lại OTP: cách nhau tối thiểu 60 giây, tối đa 5 lần mỗi 15 phút. */
+const OTP_RESEND_COOLDOWN_SECONDS = 60;
+const OTP_RESEND_MAX_REQUESTS = 5;
+const OTP_RESEND_WINDOW_MINUTES = 15;
+
 export interface SocialPayload {
   id: string;
   firstName?: string;
@@ -355,6 +360,7 @@ export class AuthService {
       status: { id: StatusEnum.inactive },
       otpCode: otp,
       otpExpiresAt,
+      otpLastSentAt: new Date(),
       referredByCode: dto.referralCode ?? null,
     });
 
@@ -450,6 +456,23 @@ export class AuthService {
       errors: { email: message },
       details: { provider },
     });
+  }
+
+  private throwMailRateLimited(
+    errorCode: string,
+    reason: string,
+    retryAfterSeconds: number,
+  ): never {
+    const waitText =
+      retryAfterSeconds < 60
+        ? `${retryAfterSeconds} giây`
+        : `${Math.ceil(retryAfterSeconds / 60)} phút`;
+    return throwBusinessRuleError(
+      HttpStatus.TOO_MANY_REQUESTS,
+      errorCode,
+      `${reason} Vui lòng thử lại sau ${waitText}.`,
+      { retryAfterSeconds },
+    );
   }
 
   private throwOtpLocked(lockedUntil: Date | null): never {
@@ -549,6 +572,19 @@ export class AuthService {
         status: HttpStatus.UNPROCESSABLE_ENTITY,
         errors: { email: 'Tài khoản này đã được kích hoạt từ trước' },
       });
+    }
+
+    const slot = await this.usersService.reserveOtpResendSlot(user.id, {
+      cooldownSeconds: OTP_RESEND_COOLDOWN_SECONDS,
+      maxRequests: OTP_RESEND_MAX_REQUESTS,
+      windowSeconds: OTP_RESEND_WINDOW_MINUTES * 60,
+    });
+    if (!slot.allowed) {
+      this.throwMailRateLimited(
+        'OTP_RESEND_TOO_MANY_REQUESTS',
+        'Bạn đã yêu cầu gửi lại mã OTP quá nhiều lần.',
+        slot.retryAfterSeconds,
+      );
     }
 
     const otp = crypto.randomInt(100000, 999999).toString();
@@ -652,16 +688,10 @@ export class AuthService {
       windowSeconds: PASSWORD_RESET_WINDOW_MINUTES * 60,
     });
     if (!slot.allowed) {
-      const retryAfterMinutes = Math.ceil(slot.retryAfterSeconds / 60);
-      const waitText =
-        slot.retryAfterSeconds < 60
-          ? `${slot.retryAfterSeconds} giây`
-          : `${retryAfterMinutes} phút`;
-      throwBusinessRuleError(
-        HttpStatus.TOO_MANY_REQUESTS,
+      this.throwMailRateLimited(
         'PASSWORD_RESET_TOO_MANY_REQUESTS',
-        `Bạn đã yêu cầu đặt lại mật khẩu quá nhiều lần. Vui lòng thử lại sau ${waitText}.`,
-        { retryAfterSeconds: slot.retryAfterSeconds },
+        'Bạn đã yêu cầu đặt lại mật khẩu quá nhiều lần.',
+        slot.retryAfterSeconds,
       );
     }
 

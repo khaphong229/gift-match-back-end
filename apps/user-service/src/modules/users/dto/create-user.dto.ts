@@ -78,6 +78,8 @@ export class CreateUserDto {
 
   otpExpiresAt?: Date | null;
 
+  otpLastSentAt?: Date | null;
+
   otpFailedAttempts?: number;
 
   otpLockedUntil?: Date | null;

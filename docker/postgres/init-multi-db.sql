@@ -68,6 +68,12 @@ ALTER TABLE "user"
 ALTER TABLE "user"
   ADD COLUMN IF NOT EXISTS otp_locked_until TIMESTAMPTZ;
 ALTER TABLE "user"
+  ADD COLUMN IF NOT EXISTS otp_resend_count INT NOT NULL DEFAULT 0;
+ALTER TABLE "user"
+  ADD COLUMN IF NOT EXISTS otp_resend_window_started_at TIMESTAMPTZ;
+ALTER TABLE "user"
+  ADD COLUMN IF NOT EXISTS otp_last_sent_at TIMESTAMPTZ;
+ALTER TABLE "user"
   ADD COLUMN IF NOT EXISTS password_reset_request_count INT NOT NULL DEFAULT 0;
 ALTER TABLE "user"
   ADD COLUMN IF NOT EXISTS password_reset_window_started_at TIMESTAMPTZ;

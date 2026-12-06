@@ -119,7 +119,15 @@ export class AuthController {
    * Gửi lại mã OTP mới qua Email
    */
   @Post('email/resend-otp')
-  @ApiOperation({ summary: 'Gửi lại mã OTP mới qua Email' })
+  @ApiOperation({
+    summary:
+      'Gửi lại mã OTP mới qua Email (cách nhau tối thiểu 60 giây, tối đa 5 lần/15 phút)',
+  })
+  @ApiResponse({
+    status: HttpStatus.TOO_MANY_REQUESTS,
+    description:
+      'OTP_RESEND_TOO_MANY_REQUESTS: gửi lại quá nhanh hoặc quá 5 lần/15 phút, kèm details.retryAfterSeconds',
+  })
   @HttpCode(HttpStatus.NO_CONTENT)
   async resendOtp(@Body() resendOtpDto: AuthResendOtpDto): Promise<void> {
     return this.service.resendOtp(resendOtpDto);

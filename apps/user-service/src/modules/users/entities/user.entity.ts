@@ -123,6 +123,22 @@ export class UserEntity extends EntityRelationalHelper {
   otpLockedUntil?: Date | null;
 
   @Exclude({ toPlainOnly: true })
+  @Column({ name: 'otp_resend_count', type: 'int', default: 0 })
+  otpResendCount: number;
+
+  @Exclude({ toPlainOnly: true })
+  @Column({
+    name: 'otp_resend_window_started_at',
+    type: 'timestamptz',
+    nullable: true,
+  })
+  otpResendWindowStartedAt?: Date | null;
+
+  @Exclude({ toPlainOnly: true })
+  @Column({ name: 'otp_last_sent_at', type: 'timestamptz', nullable: true })
+  otpLastSentAt?: Date | null;
+
+  @Exclude({ toPlainOnly: true })
   @Column({ name: 'password_reset_request_count', type: 'int', default: 0 })
   passwordResetRequestCount: number;
 
