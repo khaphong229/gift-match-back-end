@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "SVC-1: User & CRM Service OpenAPI (M01, M02, M08)",
-    "description": "Quản lý Xác thực JWT/OAuth (M01), Hồ sơ người nhận quà Gift CRM (M02) và Danh sách yêu thích Wishlist (M08). Phụ trách: Dương Văn Tú — Database riêng: user_db (11 bảng).",
+    "description": "Quản lý Xác thực JWT/OAuth (M01), Hồ sơ người nhận quà Gift CRM (M02) và Danh sách yêu thích Wishlist (M08). Phụ trách: Dương Văn Tú — Database riêng: user_db (12 bảng).",
     "version": "1.0.0",
     "contact": {
       "name": "Nhóm GiftMatch — INT1448-20261-01 (PTIT)"
@@ -21,7 +21,7 @@
   "tags": [
     {
       "name": "Recipients & Wishlists (M02 & M08)",
-      "description": "Quản lý Xác thực JWT/OAuth (M01), Hồ sơ người nhận quà Gift CRM (M02) và Danh sách yêu thích Wishlist (M08). Phụ trách: Dương Văn Tú — Database riêng: user_db (11 bảng)."
+      "description": "Quản lý Xác thực JWT/OAuth (M01), Hồ sơ người nhận quà Gift CRM (M02) và Danh sách yêu thích Wishlist (M08). Phụ trách: Dương Văn Tú — Database riêng: user_db (12 bảng)."
     }
   ],
   "paths": {

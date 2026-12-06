@@ -1,6 +1,6 @@
 -- =============================================================================
 -- GIFTMATCH MVP — KHỞI TẠO 5 DATABASES ĐỘC LẬP (DATABASE-PER-SERVICE)
--- Tổng cộng: 34 bảng (30 bảng thực thể chính + 4 bảng nối N-N) kèm dữ liệu mẫu
+-- Tổng cộng: 35 bảng (31 bảng thực thể chính + 4 bảng nối N-N) kèm dữ liệu mẫu
 -- Chạy tự động khi khởi tạo container postgres hoặc chạy lại bất cứ lúc nào:
 -- docker exec -i giftmatch-postgres psql -U postgres < docker/postgres/init-multi-db.sql
 -- =============================================================================
@@ -12,7 +12,7 @@ SELECT 'CREATE DATABASE reminder_db' WHERE NOT EXISTS (SELECT FROM pg_database W
 SELECT 'CREATE DATABASE billing_db' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'billing_db')\gexec
 
 -- =============================================================================
--- 1. DATABASE: user_db — SVC-1: USER & CRM SERVICE (Phụ trách: Tú — 11 bảng)
+-- 1. DATABASE: user_db — SVC-1: USER & CRM SERVICE (Phụ trách: Tú — 12 bảng)
 -- =============================================================================
 \connect user_db
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
@@ -63,17 +63,30 @@ ALTER TABLE "user"
   ADD COLUMN IF NOT EXISTS referred_by_code VARCHAR(32);
 ALTER TABLE "user"
   ADD COLUMN IF NOT EXISTS avatar_url TEXT;
+-- Bộ đếm chống spam OTP / mail đặt lại mật khẩu đã chuyển sang bảng auth_rate_limit:
+-- dọn các cột cũ nếu DB từng chạy bản trước.
 ALTER TABLE "user"
-  ADD COLUMN IF NOT EXISTS otp_failed_attempts INT NOT NULL DEFAULT 0;
-ALTER TABLE "user"
-  ADD COLUMN IF NOT EXISTS otp_locked_until TIMESTAMPTZ;
-ALTER TABLE "user"
-  ADD COLUMN IF NOT EXISTS password_reset_request_count INT NOT NULL DEFAULT 0;
-ALTER TABLE "user"
-  ADD COLUMN IF NOT EXISTS password_reset_window_started_at TIMESTAMPTZ;
-ALTER TABLE "user"
-  ADD COLUMN IF NOT EXISTS password_reset_last_sent_at TIMESTAMPTZ;
+  DROP COLUMN IF EXISTS otp_failed_attempts,
+  DROP COLUMN IF EXISTS otp_locked_until,
+  DROP COLUMN IF EXISTS otp_resend_count,
+  DROP COLUMN IF EXISTS otp_resend_window_started_at,
+  DROP COLUMN IF EXISTS otp_last_sent_at,
+  DROP COLUMN IF EXISTS password_reset_request_count,
+  DROP COLUMN IF EXISTS password_reset_window_started_at,
+  DROP COLUMN IF EXISTS password_reset_last_sent_at;
 CREATE INDEX IF NOT EXISTS idx_user_full_name ON "user"(full_name);
+
+-- Bộ đếm chống spam / brute-force cho thao tác xác thực, mỗi dòng là một cặp (thao tác, đối tượng)
+CREATE TABLE IF NOT EXISTS auth_rate_limit (
+  action VARCHAR(40) NOT NULL,
+  subject_key VARCHAR(255) NOT NULL,
+  count INT NOT NULL DEFAULT 0,
+  window_started_at TIMESTAMPTZ,
+  last_attempt_at TIMESTAMPTZ,
+  locked_until TIMESTAMPTZ,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT "PK_auth_rate_limit" PRIMARY KEY (action, subject_key)
+);
 
 CREATE TABLE IF NOT EXISTS "session" (
   id SERIAL PRIMARY KEY,

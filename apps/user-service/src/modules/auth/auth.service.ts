@@ -36,6 +36,10 @@ import { StatusEnum } from '../statuses/statuses.enum';
 import { UserEntity } from '../users/entities/user.entity';
 import { RoleEntity } from '../roles/entities/role.entity';
 import { StatusEntity } from '../statuses/entities/status.entity';
+import {
+  AuthRateLimitAction,
+  AuthRateLimitService,
+} from '../auth-rate-limit/auth-rate-limit.service';
 import { resolveBillingInternalServiceToken } from '../../utils/billing-internal-token.util';
 
 /** Sai OTP quá số lần này sẽ bị khóa xác thực OTP trong `OTP_LOCK_MINUTES` phút. */
@@ -46,6 +50,11 @@ const OTP_LOCK_MINUTES = 15;
 const PASSWORD_RESET_COOLDOWN_SECONDS = 60;
 const PASSWORD_RESET_MAX_REQUESTS = 5;
 const PASSWORD_RESET_WINDOW_MINUTES = 15;
+
+/** Chống spam mail gửi lại OTP: cách nhau tối thiểu 60 giây, tối đa 5 lần mỗi 15 phút. */
+const OTP_RESEND_COOLDOWN_SECONDS = 60;
+const OTP_RESEND_MAX_REQUESTS = 5;
+const OTP_RESEND_WINDOW_MINUTES = 15;
 
 export interface SocialPayload {
   id: string;
@@ -71,6 +80,7 @@ export class AuthService {
     private readonly sessionService: SessionService,
     private readonly mailService: MailService,
     private readonly configService: ConfigService<AllConfigType>,
+    private readonly rateLimit: AuthRateLimitService,
     @Optional() private readonly resilientHttp?: ResilientHttpService,
   ) {}
 
@@ -105,6 +115,25 @@ export class AuthService {
       throw this.invalidLoginException({
         password: 'Mật khẩu không chính xác',
       });
+    }
+
+    // Kiểm tra trạng thái SAU khi đúng mật khẩu, để người lạ không dò được email nào chưa kích hoạt.
+    if (user.status?.id?.toString() !== StatusEnum.active.toString()) {
+      // Chưa xác thực email: còn mã OTP (mã chỉ bị xóa khi kích hoạt). Tài khoản bị
+      // vô hiệu hóa là tài khoản đã kích hoạt trước đó nên không còn mã OTP.
+      if (user.otpCode) {
+        throwBusinessRuleError(
+          HttpStatus.FORBIDDEN,
+          'EMAIL_NOT_VERIFIED',
+          'Tài khoản chưa xác thực email. Vui lòng nhập mã OTP đã gửi tới email hoặc yêu cầu gửi lại mã.',
+          { email: user.email },
+        );
+      }
+      throwBusinessRuleError(
+        HttpStatus.FORBIDDEN,
+        'ACCOUNT_INACTIVE',
+        'Tài khoản đã bị vô hiệu hóa.',
+      );
     }
 
     const normalizedLoginReferralCode = loginDto.referralCode
@@ -345,7 +374,7 @@ export class AuthService {
       }
     }
 
-    await this.usersService.create({
+    const createdUser = await this.usersService.create({
       ...dto,
       fullName: dto.fullName,
       firstName,
@@ -357,6 +386,20 @@ export class AuthService {
       otpExpiresAt,
       referredByCode: dto.referralCode ?? null,
     });
+
+    // Mail OTP lúc đăng ký cũng bắt đầu tính cooldown cho nút "gửi lại mã".
+    try {
+      await this.rateLimit.markAttempt(
+        AuthRateLimitAction.OTP_RESEND,
+        AuthRateLimitService.userKey(createdUser.id),
+      );
+    } catch (error: unknown) {
+      this.logger.warn(
+        `Không ghi được mốc gửi OTP cho userId=${createdUser.id}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
 
     // Gửi email OTP bất đồng bộ ở background, không chặn luồng phản hồi HTTP
     void this.mailService
@@ -390,13 +433,19 @@ export class AuthService {
       return;
     }
 
-    if (user.otpLockedUntil && new Date(user.otpLockedUntil) > new Date()) {
-      this.throwOtpLocked(new Date(user.otpLockedUntil));
+    const otpSubject = AuthRateLimitService.userKey(user.id);
+    const activeLock = await this.rateLimit.getActiveLock(
+      AuthRateLimitAction.OTP_VERIFY,
+      otpSubject,
+    );
+    if (activeLock) {
+      this.throwOtpLocked(activeLock);
     }
 
     if (!user.otpCode || user.otpCode !== dto.otp) {
-      const failure = await this.usersService.registerOtpFailure(
-        user.id,
+      const failure = await this.rateLimit.registerFailure(
+        AuthRateLimitAction.OTP_VERIFY,
+        otpSubject,
         OTP_MAX_FAILED_ATTEMPTS,
         OTP_LOCK_MINUTES * 60,
       );
@@ -432,10 +481,9 @@ export class AuthService {
     user.status = { id: StatusEnum.active } as StatusEntity;
     user.otpCode = null;
     user.otpExpiresAt = null;
-    user.otpFailedAttempts = 0;
-    user.otpLockedUntil = null;
 
     await this.usersService.update(user.id, user);
+    await this.rateLimit.reset(AuthRateLimitAction.OTP_VERIFY, otpSubject);
     await this.notifyBillingReferralRegistered(user);
   }
 
@@ -450,6 +498,23 @@ export class AuthService {
       errors: { email: message },
       details: { provider },
     });
+  }
+
+  private throwMailRateLimited(
+    errorCode: string,
+    reason: string,
+    retryAfterSeconds: number,
+  ): never {
+    const waitText =
+      retryAfterSeconds < 60
+        ? `${retryAfterSeconds} giây`
+        : `${Math.ceil(retryAfterSeconds / 60)} phút`;
+    return throwBusinessRuleError(
+      HttpStatus.TOO_MANY_REQUESTS,
+      errorCode,
+      `${reason} Vui lòng thử lại sau ${waitText}.`,
+      { retryAfterSeconds },
+    );
   }
 
   private throwOtpLocked(lockedUntil: Date | null): never {
@@ -551,6 +616,23 @@ export class AuthService {
       });
     }
 
+    const slot = await this.rateLimit.consumeWindow(
+      AuthRateLimitAction.OTP_RESEND,
+      AuthRateLimitService.userKey(user.id),
+      {
+        cooldownSeconds: OTP_RESEND_COOLDOWN_SECONDS,
+        maxRequests: OTP_RESEND_MAX_REQUESTS,
+        windowSeconds: OTP_RESEND_WINDOW_MINUTES * 60,
+      },
+    );
+    if (!slot.allowed) {
+      this.throwMailRateLimited(
+        'OTP_RESEND_TOO_MANY_REQUESTS',
+        'Bạn đã yêu cầu gửi lại mã OTP quá nhiều lần.',
+        slot.retryAfterSeconds,
+      );
+    }
+
     const otp = crypto.randomInt(100000, 999999).toString();
     const otpExpiresAt = new Date(Date.now() + 5 * 60 * 1000);
 
@@ -646,22 +728,20 @@ export class AuthService {
       this.throwSocialAccountNoPassword(user.provider);
     }
 
-    const slot = await this.usersService.reservePasswordResetSlot(user.id, {
-      cooldownSeconds: PASSWORD_RESET_COOLDOWN_SECONDS,
-      maxRequests: PASSWORD_RESET_MAX_REQUESTS,
-      windowSeconds: PASSWORD_RESET_WINDOW_MINUTES * 60,
-    });
+    const slot = await this.rateLimit.consumeWindow(
+      AuthRateLimitAction.PASSWORD_RESET,
+      AuthRateLimitService.userKey(user.id),
+      {
+        cooldownSeconds: PASSWORD_RESET_COOLDOWN_SECONDS,
+        maxRequests: PASSWORD_RESET_MAX_REQUESTS,
+        windowSeconds: PASSWORD_RESET_WINDOW_MINUTES * 60,
+      },
+    );
     if (!slot.allowed) {
-      const retryAfterMinutes = Math.ceil(slot.retryAfterSeconds / 60);
-      const waitText =
-        slot.retryAfterSeconds < 60
-          ? `${slot.retryAfterSeconds} giây`
-          : `${retryAfterMinutes} phút`;
-      throwBusinessRuleError(
-        HttpStatus.TOO_MANY_REQUESTS,
+      this.throwMailRateLimited(
         'PASSWORD_RESET_TOO_MANY_REQUESTS',
-        `Bạn đã yêu cầu đặt lại mật khẩu quá nhiều lần. Vui lòng thử lại sau ${waitText}.`,
-        { retryAfterSeconds: slot.retryAfterSeconds },
+        'Bạn đã yêu cầu đặt lại mật khẩu quá nhiều lần.',
+        slot.retryAfterSeconds,
       );
     }
 

@@ -12,6 +12,7 @@ import { MailModule } from '../mail/mail.module';
 import { SessionModule } from '../session/session.module';
 import { UsersModule } from '../users/users.module';
 import { CrmModule } from '../crm/crm.module';
+import { AuthRateLimitModule } from '../auth-rate-limit/auth-rate-limit.module';
 
 @Module({
   imports: [
@@ -20,6 +21,7 @@ import { CrmModule } from '../crm/crm.module';
     PassportModule,
     MailModule,
     CrmModule,
+    AuthRateLimitModule,
     JwtModule.register({}),
   ],
   controllers: [AuthController, AuthGoogleController],

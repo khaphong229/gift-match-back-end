@@ -114,34 +114,6 @@ export class UserEntity extends EntityRelationalHelper {
   @Column({ name: 'otp_expires_at', type: 'timestamptz', nullable: true })
   otpExpiresAt?: Date | null;
 
-  @Exclude({ toPlainOnly: true })
-  @Column({ name: 'otp_failed_attempts', type: 'int', default: 0 })
-  otpFailedAttempts: number;
-
-  @Exclude({ toPlainOnly: true })
-  @Column({ name: 'otp_locked_until', type: 'timestamptz', nullable: true })
-  otpLockedUntil?: Date | null;
-
-  @Exclude({ toPlainOnly: true })
-  @Column({ name: 'password_reset_request_count', type: 'int', default: 0 })
-  passwordResetRequestCount: number;
-
-  @Exclude({ toPlainOnly: true })
-  @Column({
-    name: 'password_reset_window_started_at',
-    type: 'timestamptz',
-    nullable: true,
-  })
-  passwordResetWindowStartedAt?: Date | null;
-
-  @Exclude({ toPlainOnly: true })
-  @Column({
-    name: 'password_reset_last_sent_at',
-    type: 'timestamptz',
-    nullable: true,
-  })
-  passwordResetLastSentAt?: Date | null;
-
   @ApiProperty({ type: String, example: 'GM0000045D7E5E', nullable: true })
   @Column({
     name: 'referred_by_code',
