@@ -266,43 +266,6 @@
         }
       }
     },
-    "/api/v1/wishlists": {
-      "get": {
-        "tags": [
-          "Recipients & Wishlists (M02 & M08)"
-        ],
-        "summary": "M08: Xem danh sách Wishlist (gọi sang SVC-2 lấy giá mới nhất, tự động Fallback dùng SNAPSHOT_FALLBACK khi SVC-2 tắt)",
-        "parameters": [
-          {
-            "name": "userId",
-            "in": "query",
-            "schema": {
-              "type": "integer",
-              "example": 1
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Danh sách Wishlist kèm giá realtime hoặc snapshot"
-          }
-        }
-      },
-      "post": {
-        "tags": [
-          "Recipients & Wishlists (M02 & M08)"
-        ],
-        "summary": "M08: Thêm sản phẩm vào Wishlist (chống trùng lặp 400 WISHLIST_ITEM_ALREADY_EXISTS)",
-        "responses": {
-          "201": {
-            "description": "Đã thêm vào Wishlist"
-          },
-          "400": {
-            "description": "WISHLIST_ITEM_ALREADY_EXISTS"
-          }
-        }
-      }
-    },
     "/api/v1/internal/users/{userId}/subscription-tier": {
       "patch": {
         "tags": [
@@ -324,6 +287,333 @@
             "description": "Đã nâng cấp hạn mức người nhận"
           }
         }
+      }
+    },
+    "/api/v1/wishlists/me": {
+      "get": {
+        "operationId": "WishlistsController_getMyWishlist_v1",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyWishlistResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Thiếu hoặc sai Bearer JWT"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "FR-13: Xem wishlist của tôi (giá mới nhất từ catalog, catalog tắt thì dùng giá đã lưu) kèm trạng thái chia sẻ",
+        "tags": [
+          "Wishlists (M08)"
+        ]
+      }
+    },
+    "/api/v1/wishlists": {
+      "get": {
+        "deprecated": true,
+        "operationId": "WishlistsController_getMyWishlistLegacy_v1",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyWishlistResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Thiếu hoặc sai Bearer JWT"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Tương thích client cũ: giống GET /wishlists/me, tham số userId (nếu có) bị bỏ qua",
+        "tags": [
+          "Wishlists (M08)"
+        ]
+      },
+      "post": {
+        "deprecated": true,
+        "operationId": "WishlistsController_addItemLegacy_v1",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddWishlistItemDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WishlistItemResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Thiếu hoặc sai Bearer JWT"
+          },
+          "404": {
+            "description": "PRODUCT_NOT_FOUND"
+          },
+          "409": {
+            "description": "WISHLIST_ITEM_ALREADY_EXISTS"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Tương thích client cũ: giống POST /wishlists/items, userId và recipientId trong body bị bỏ qua",
+        "tags": [
+          "Wishlists (M08)"
+        ]
+      }
+    },
+    "/api/v1/wishlists/items": {
+      "post": {
+        "operationId": "WishlistsController_addItem_v1",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddWishlistItemDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WishlistItemResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Thiếu hoặc sai Bearer JWT"
+          },
+          "404": {
+            "description": "PRODUCT_NOT_FOUND"
+          },
+          "409": {
+            "description": "WISHLIST_ITEM_ALREADY_EXISTS"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "FR-13: Thêm sản phẩm vào wishlist (mỗi sản phẩm chỉ 1 lần, chụp lại tên/ảnh/giá từ catalog)",
+        "tags": [
+          "Wishlists (M08)"
+        ]
+      }
+    },
+    "/api/v1/wishlists/items/{productId}": {
+      "delete": {
+        "operationId": "WishlistsController_removeItem_v1",
+        "parameters": [
+          {
+            "name": "productId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteWishlistItemResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_PRODUCT_ID"
+          },
+          "401": {
+            "description": "Thiếu hoặc sai Bearer JWT"
+          },
+          "404": {
+            "description": "WISHLIST_ITEM_NOT_FOUND"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "FR-13: Xóa sản phẩm khỏi wishlist",
+        "tags": [
+          "Wishlists (M08)"
+        ]
+      }
+    },
+    "/api/v1/wishlists/share": {
+      "get": {
+        "operationId": "WishlistsController_getShareStatus_v1",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WishlistShareStatusDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Thiếu hoặc sai Bearer JWT"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "FR-14: Xem trạng thái chia sẻ wishlist",
+        "tags": [
+          "Wishlists (M08)"
+        ]
+      },
+      "post": {
+        "operationId": "WishlistsController_enableShare_v1",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnableWishlistShareDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WishlistShareStatusDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Thiếu hoặc sai Bearer JWT"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "FR-14: Bật chia sẻ wishlist, sinh link /w/{token} mới (link cũ hết hiệu lực, lượt xem đặt lại 0)",
+        "tags": [
+          "Wishlists (M08)"
+        ]
+      },
+      "delete": {
+        "operationId": "WishlistsController_disableShare_v1",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WishlistShareStatusDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Thiếu hoặc sai Bearer JWT"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "FR-14: Tắt chia sẻ wishlist, link công khai hết hiệu lực ngay",
+        "tags": [
+          "Wishlists (M08)"
+        ]
+      }
+    },
+    "/api/v1/wishlists/public/{token}": {
+      "get": {
+        "operationId": "WishlistsController_getPublicWishlist_v1",
+        "parameters": [
+          {
+            "name": "token",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicWishlistResponseDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "WISHLIST_NOT_SHARED"
+          }
+        },
+        "summary": "FR-15: Khách xem wishlist công khai qua link chia sẻ, không cần đăng nhập (BRL-05)",
+        "tags": [
+          "Wishlists (M08)"
+        ]
       }
     }
   },
@@ -348,6 +638,251 @@
             "example": "Mô tả chi tiết lỗi nghiệp vụ tiếng Việt"
           }
         }
+      },
+      "AddWishlistItemDto": {
+        "type": "object",
+        "properties": {
+          "productId": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "example": 101,
+            "description": "ID sản phẩm bên catalog-service"
+          }
+        },
+        "required": [
+          "productId"
+        ]
+      },
+      "DeleteWishlistItemResponseDto": {
+        "type": "object",
+        "properties": {
+          "deleted": {
+            "type": "boolean",
+            "example": true
+          },
+          "productId": {
+            "type": "number",
+            "example": 101
+          }
+        },
+        "required": [
+          "deleted",
+          "productId"
+        ]
+      },
+      "EnableWishlistShareDto": {
+        "type": "object",
+        "properties": {
+          "publicTitle": {
+            "type": "string",
+            "maxLength": 150,
+            "example": "Sinh nhật của Tú",
+            "description": "Tiêu đề hiển thị cho khách khi mở link chia sẻ"
+          }
+        }
+      },
+      "MyWishlistResponseDto": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WishlistItemResponseDto"
+            }
+          },
+          "share": {
+            "$ref": "#/components/schemas/WishlistShareStatusDto"
+          }
+        },
+        "required": [
+          "items",
+          "share"
+        ]
+      },
+      "PublicWishlistItemDto": {
+        "type": "object",
+        "properties": {
+          "productId": {
+            "type": "number",
+            "example": 101
+          },
+          "productName": {
+            "type": "string",
+            "example": "Tai nghe Sony WH-CH520"
+          },
+          "thumbnailUrl": {
+            "type": "string",
+            "nullable": true,
+            "example": "https://cf.shopee.vn/file/abc.jpg"
+          },
+          "affiliateUrl": {
+            "type": "string",
+            "nullable": true,
+            "example": "https://s.shopee.vn/abc"
+          },
+          "merchantSource": {
+            "type": "string",
+            "nullable": true,
+            "example": "SHOPEE"
+          },
+          "currentPrice": {
+            "type": "number",
+            "example": 1090000
+          },
+          "priceSource": {
+            "type": "string",
+            "example": "LIVE_CATALOG",
+            "enum": [
+              "LIVE_CATALOG",
+              "SNAPSHOT_FALLBACK"
+            ]
+          }
+        },
+        "required": [
+          "productId",
+          "productName",
+          "thumbnailUrl",
+          "affiliateUrl",
+          "merchantSource",
+          "currentPrice",
+          "priceSource"
+        ]
+      },
+      "PublicWishlistResponseDto": {
+        "type": "object",
+        "properties": {
+          "ownerName": {
+            "type": "string",
+            "example": "Dương Văn Tú",
+            "description": "Tên hiển thị của chủ wishlist"
+          },
+          "publicTitle": {
+            "type": "string",
+            "nullable": true,
+            "example": "Sinh nhật của Tú"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicWishlistItemDto"
+            }
+          }
+        },
+        "required": [
+          "ownerName",
+          "publicTitle",
+          "items"
+        ]
+      },
+      "WishlistItemResponseDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "number",
+            "example": 1
+          },
+          "productId": {
+            "type": "number",
+            "example": 101
+          },
+          "productName": {
+            "type": "string",
+            "example": "Tai nghe Sony WH-CH520"
+          },
+          "thumbnailUrl": {
+            "type": "string",
+            "nullable": true,
+            "example": "https://cf.shopee.vn/file/abc.jpg"
+          },
+          "affiliateUrl": {
+            "type": "string",
+            "nullable": true,
+            "example": "https://s.shopee.vn/abc"
+          },
+          "merchantSource": {
+            "type": "string",
+            "nullable": true,
+            "example": "SHOPEE"
+          },
+          "savedPrice": {
+            "type": "number",
+            "example": 1200000,
+            "description": "Giá lúc lưu vào wishlist"
+          },
+          "currentPrice": {
+            "type": "number",
+            "example": 1090000,
+            "description": "Giá hiện tại trên catalog (bằng savedPrice khi catalog tắt)"
+          },
+          "priceDrop": {
+            "type": "number",
+            "example": 110000,
+            "description": "Số tiền đã giảm so với lúc lưu (không âm)"
+          },
+          "priceSource": {
+            "type": "string",
+            "example": "LIVE_CATALOG",
+            "enum": [
+              "LIVE_CATALOG",
+              "SNAPSHOT_FALLBACK"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "example": "2026-12-06T08:00:00.000Z"
+          }
+        },
+        "required": [
+          "id",
+          "productId",
+          "productName",
+          "thumbnailUrl",
+          "affiliateUrl",
+          "merchantSource",
+          "savedPrice",
+          "currentPrice",
+          "priceDrop",
+          "priceSource",
+          "createdAt"
+        ]
+      },
+      "WishlistShareStatusDto": {
+        "type": "object",
+        "properties": {
+          "isActive": {
+            "type": "boolean",
+            "example": true
+          },
+          "shareToken": {
+            "type": "string",
+            "nullable": true,
+            "example": "q7Xn0cV2...",
+            "description": "Chỉ có khi đang bật chia sẻ"
+          },
+          "shareUrl": {
+            "type": "string",
+            "nullable": true,
+            "example": "https://giftmatch.vn/w/q7Xn0cV2...",
+            "description": "Link công khai, chỉ có khi đang bật chia sẻ"
+          },
+          "publicTitle": {
+            "type": "string",
+            "nullable": true,
+            "example": "Sinh nhật của Tú"
+          },
+          "viewCount": {
+            "type": "number",
+            "example": 12
+          }
+        },
+        "required": [
+          "isActive",
+          "shareToken",
+          "shareUrl",
+          "publicTitle",
+          "viewCount"
+        ]
       }
     }
   }

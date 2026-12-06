@@ -8,7 +8,9 @@ Kế thừa quy tắc gốc tại [`../../CLAUDE.md`](../../CLAUDE.md) và hư�
 - **Các bảng thuộc quyền sở hữu của `user_db` (12 bảng)**: `user`, `session`, `role`, `status`, `file`, `auth_rate_limit`, `recipient`, `recipient_tag`, `recipient_gift_history`, `recipient_saved_product`, `wishlist_item`, `wishlist_share`.
 - **File chính**:
   - `src/modules/auth/*`, `src/modules/users/*`: Đăng ký, đăng nhập Email/Google OAuth, JWT & Refresh Token.
-  - `src/modules/crm/crm.controller.ts`: API quản lý hồ sơ người nhận (`/api/v1/recipients`) và Wishlist (`/api/v1/wishlists`).
+  - `src/modules/recipients/*`: API hồ sơ người nhận (`/api/v1/recipients`).
+  - `src/modules/wishlists/*`: API wishlist và chia sẻ công khai (`/api/v1/wishlists`, `/api/v1/wishlists/public/:token`).
+  - `src/modules/crm/crm.controller.ts`: API nội bộ cho billing-service (`/api/v1/internal/users/*`).
 
 ## Quy tắc nghiệp vụ & Giao tiếp liên Service
 - **Rule 4xx bắt buộc**: Tài khoản gói `FREE` chỉ được tạo tối đa 3 hồ sơ người nhận (`maxRecipientsQuota = 3`). Tạo hồ sơ thứ 4 phải trả lỗi `403 Forbidden` (`FORBIDDEN_FREE_PLAN_LIMIT`).

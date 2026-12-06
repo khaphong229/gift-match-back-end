@@ -53,14 +53,18 @@ sequenceDiagram
 - **Các bảng trong `user_db` (12 bảng)**: `user`, `session`, `role`, `status`, `file`, `auth_rate_limit`, `recipient`, `recipient_tag` *(khóa theo `tag_slug`)*, `recipient_gift_history`, `recipient_saved_product`, `wishlist_item`, `wishlist_share`.
 - **Đã có sẵn trong code**:
   - `src/modules/auth/*` & `src/modules/users/*`: Đăng ký, đăng nhập Email, đăng nhập Google OAuth, quên mật khẩu, JWT Refresh Token, quản lý User, Upload ảnh (`files`), gửi mail (`mail`).
-  - `src/modules/crm/crm.controller.ts`:
+  - `src/modules/recipients/*`:
     - `GET /api/v1/recipients`, `GET /api/v1/recipients/:id`, `POST /api/v1/recipients`, `PUT /api/v1/recipients/:id`, `DELETE /api/v1/recipients/:id`.
     - **Quy tắc lỗi `4xx` đã cài sẵn**: Tài khoản gói `FREE` tạo quá 3 hồ sơ người nhận sẽ bị chặn với lỗi `403 FORBIDDEN_FREE_PLAN_LIMIT`.
     - **Gọi liên service đã cài sẵn**: Khi tạo hồ sơ đạt độ hoàn thiện `>= 80%`, tự động gọi sang `SVC-5 (billing-service)` để cộng thưởng `+50 Coin`.
-    - `GET /api/v1/wishlists` & `POST /api/v1/wishlists`: Quản lý Wishlist, tự động gọi sang `SVC-2 (catalog-service)` lấy giá sản phẩm mới nhất (nếu `SVC-2` tắt vẫn hiển thị được tên và giá lúc lưu nhờ cơ chế `SNAPSHOT_FALLBACK`).
+  - `src/modules/wishlists/*` (M08, lưu `wishlist_item` + `wishlist_share`, chủ wishlist lấy từ JWT):
+    - `GET /api/v1/wishlists/me`, `POST /api/v1/wishlists/items`, `DELETE /api/v1/wishlists/items/:productId`: xem/thêm/xóa món. Mỗi sản phẩm chỉ 1 lần (`409 WISHLIST_ITEM_ALREADY_EXISTS`), sản phẩm không tồn tại trả `404 PRODUCT_NOT_FOUND`.
+    - `GET|POST|DELETE /api/v1/wishlists/share`: xem/bật/tắt chia sẻ. Mỗi lần bật sinh token mới, link cũ hết hiệu lực.
+    - `GET /api/v1/wishlists/public/:token` (công khai): khách xem wishlist; đã tắt chia sẻ hoặc token sai trả `404 WISHLIST_NOT_SHARED`.
+    - Gọi `SVC-2 (catalog-service)` lấy tên/giá mới nhất; `SVC-2` tắt thì dùng dữ liệu đã lưu (`priceSource: SNAPSHOT_FALLBACK`).
+    - `GET /api/v1/wishlists` và `POST /api/v1/wishlists` giữ lại để tương thích client cũ (bỏ qua `userId` gửi lên).
 - **Việc Tú cần làm tiếp theo Sprint**:
-  - Chuyển dần dữ liệu mẫu trong `crm.controller.ts` sang các TypeORM Entity (`recipient.entity.ts`, `wishlist-item.entity.ts`, `wishlist-share.entity.ts`) và tạo migration lưu vào `user_db`.
-  - Bổ sung API tạo/xem link chia sẻ công khai `/api/v1/wishlists/shared/:shareToken`.
+  - Frontend nối trang wishlist (`/danh-sach-uoc`) và trang công khai `/w/[token]` vào các API wishlist mới.
 
 ---
 
