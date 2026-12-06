@@ -11,8 +11,13 @@ import {
   Post,
   Query,
   Req,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import {
+  ApiBody,
+  ApiConsumes,
   ApiCreatedResponse,
   ApiHeader,
   ApiOkResponse,
@@ -30,6 +35,7 @@ import {
 import { EffectiveUserId } from '../../common/decorators/principal.decorator';
 import { BillingRequest } from '../../common/guards/billing-request.type';
 import { SWAGGER_TAG_SUBSCRIPTION } from '../../common/swagger-tags';
+import type { UploadedMultipartVideoFile } from '../wallet/cloudinary/cloudinary-video.service';
 import {
   AdminBankItemDto,
   AdminBankListResponseDto,
@@ -39,6 +45,7 @@ import {
   AdminDeleteBankResponseDto,
   AdminListBanksQueryDto,
   AdminUpdateBankDto,
+  UploadAdminBankLogoResponseDto,
 } from './dto/admin-bank.dto';
 import {
   AdminCreateSubscriptionPlanDto,
@@ -606,6 +613,51 @@ export class AdminBankController {
     @EffectiveUserId() adminId: number,
   ): Promise<AdminBankItemDto> {
     return this.subscriptionService.createAdminBank(adminId, dto);
+  }
+
+  @Post('upload-logo')
+  @HttpCode(HttpStatus.CREATED)
+  @AdminAuth()
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: {
+        fileSize: 6 * 1024 * 1024,
+      },
+    }),
+  )
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['file'],
+      properties: {
+        file: {
+          type: 'string',
+          format: 'binary',
+          description: 'Tệp ảnh logo ngân hàng (JPG, PNG, WebP tối đa 5 MB)',
+        },
+      },
+    },
+  })
+  @ApiOperation({
+    summary:
+      'M09/M10: Tải tệp ảnh logo ngân hàng hỗ trợ lên Cloudinary / Local fallback dành cho Admin',
+  })
+  @ApiCreatedResponse({ type: UploadAdminBankLogoResponseDto })
+  @ApiResponse({
+    status: 400,
+    description:
+      'BANK_LOGO_FILE_REQUIRED, INVALID_BANK_LOGO_MIME_TYPE hoặc BANK_LOGO_FILE_TOO_LARGE',
+  })
+  @ApiResponse({
+    status: 503,
+    description: 'CLOUDINARY_NOT_CONFIGURED',
+  })
+  uploadBankLogo(
+    @EffectiveUserId() adminId: number,
+    @UploadedFile() file?: UploadedMultipartVideoFile,
+  ): Promise<UploadAdminBankLogoResponseDto> {
+    return this.subscriptionService.uploadAdminBankLogo(adminId, file);
   }
 
   @Post('bulk')

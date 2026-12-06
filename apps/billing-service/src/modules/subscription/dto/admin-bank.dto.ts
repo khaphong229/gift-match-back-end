@@ -49,6 +49,9 @@ export function normalizeBankBinString(raw: unknown): string | null {
   return trimmed;
 }
 
+const LOCAL_BANK_LOGO_PATH_REGEX =
+  /^\/api\/v1\/videos\/media\/bank_logo_[A-Za-z0-9_-]{6,80}\.(?:jpg|jpeg|png|webp|svg)$/;
+
 export function isValidBankLogoUrl(raw: unknown): boolean {
   if (raw === null || raw === undefined || raw === '') {
     return true;
@@ -60,9 +63,22 @@ export function isValidBankLogoUrl(raw: unknown): boolean {
   if (trimmed.length === 0 || trimmed.length > 500) {
     return false;
   }
+  if (LOCAL_BANK_LOGO_PATH_REGEX.test(trimmed)) {
+    return true;
+  }
   try {
     const parsed = new URL(trimmed);
-    return parsed.protocol === 'https:';
+    if (parsed.protocol === 'https:') {
+      return true;
+    }
+    if (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') &&
+      LOCAL_BANK_LOGO_PATH_REGEX.test(parsed.pathname)
+    ) {
+      return true;
+    }
+    return false;
   } catch {
     return false;
   }
@@ -466,4 +482,30 @@ export class AdminDeleteBankResponseDto {
 
   @ApiPropertyOptional({ example: '2026-11-27T10:00:00.000Z', nullable: true })
   deletedAt!: string | null;
+}
+
+export class UploadAdminBankLogoResponseDto {
+  @ApiProperty({
+    example:
+      'https://res.cloudinary.com/demo/image/upload/v1/bank-logos/vcb.png',
+    description:
+      'URL ảnh logo ngân hàng sau khi tải lên Cloudinary / Local fallback',
+  })
+  logoUrl!: string;
+
+  @ApiProperty({
+    example: 'giftmatch/reward-videos/bank-logos/vcb',
+    description:
+      'Mã định danh tài nguyên trên Cloudinary hoặc local:<filename>',
+  })
+  cloudinaryPublicId!: string;
+
+  @ApiProperty({ example: 24576 })
+  bytes!: number;
+
+  @ApiProperty({ example: 'png' })
+  format!: string;
+
+  @ApiProperty({ enum: ['CLOUDINARY', 'LOCAL'], example: 'CLOUDINARY' })
+  storageDriver!: 'CLOUDINARY' | 'LOCAL';
 }

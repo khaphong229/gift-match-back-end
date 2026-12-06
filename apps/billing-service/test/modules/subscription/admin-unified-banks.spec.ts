@@ -18,6 +18,7 @@ interface AdminBankItemBody {
   bankCode: string;
   bankName: string;
   shortName: string | null;
+  logoUrl: string | null;
   source: string;
   enabled: boolean;
   supportsWithdrawal: boolean;
@@ -411,5 +412,112 @@ describe('Unified Admin Banks CRUD, Bulk Upsert, Soft-Delete & User Sync (/api/v
     expect((unknownSourceRes.body as AdminBankItemBody).source).toBe(
       'MANUAL_ADMIN_ENTRY',
     );
+  });
+
+  it('should upload bank logo image via /api/v1/admin/banks/upload-logo and persist logoUrl in single & bulk bank upsert', async () => {
+    const appCtx = await setupApp();
+    const server = appCtx.app.getHttpServer();
+
+    const tinyPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+      'base64',
+    );
+
+    // Non-admin rejected
+    await request(server)
+      .post('/api/v1/admin/banks/upload-logo')
+      .set('Authorization', bearer(USER_7))
+      .attach('file', tinyPng, {
+        filename: 'vcb.png',
+        contentType: 'image/png',
+      })
+      .expect(403);
+
+    // Missing file rejected
+    const missingRes = await request(server)
+      .post('/api/v1/admin/banks/upload-logo')
+      .set('Authorization', bearer(ADMIN_1))
+      .expect(400);
+    expect(missingRes.body.errorCode).toBe('BANK_LOGO_FILE_REQUIRED');
+
+    // Invalid MIME rejected
+    const badMimeRes = await request(server)
+      .post('/api/v1/admin/banks/upload-logo')
+      .set('Authorization', bearer(ADMIN_1))
+      .attach('file', Buffer.from('not-an-image'), {
+        filename: 'script.txt',
+        contentType: 'text/plain',
+      })
+      .expect(400);
+    expect(badMimeRes.body.errorCode).toBe('INVALID_BANK_LOGO_MIME_TYPE');
+
+    // Valid PNG uploads (local fallback when Cloudinary env is omitted in Jest)
+    const uploadRes = await request(server)
+      .post('/api/v1/admin/banks/upload-logo')
+      .set('Authorization', bearer(ADMIN_1))
+      .attach('file', tinyPng, {
+        filename: 'vcb-logo.png',
+        contentType: 'image/png',
+      })
+      .expect(201);
+
+    const uploadedLogoUrl = String(uploadRes.body.logoUrl);
+    expect(uploadedLogoUrl).toMatch(
+      /^http:\/\/localhost:\d+\/api\/v1\/videos\/media\/bank_logo_[a-zA-Z0-9_-]+\.png$/,
+    );
+    expect(uploadRes.body.storageDriver).toBe('LOCAL');
+    expect(uploadRes.body.format).toBe('png');
+
+    // Persist uploaded logoUrl via single bank create
+    const createdRes = await request(server)
+      .post('/api/v1/admin/banks')
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        bankBin: '970436',
+        bankCode: 'VCB',
+        bankName: 'Vietcombank',
+        logoUrl: uploadedLogoUrl,
+        enabled: true,
+        supportsWithdrawal: true,
+      })
+      .expect(201);
+    expect((createdRes.body as AdminBankItemBody).logoUrl).toBe(
+      uploadedLogoUrl,
+    );
+
+    // Persist HTTPS logoUrl via bulk upsert
+    const bulkRes = await request(server)
+      .post('/api/v1/admin/banks/bulk')
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        banks: [
+          {
+            bankBin: '970422',
+            bankCode: 'MB',
+            bankName: 'MB Bank',
+            logoUrl: 'https://api.vietqr.io/img/MB.png',
+            enabled: true,
+            supportsWithdrawal: true,
+          },
+        ],
+      })
+      .expect(200);
+    const bulkBody = bulkRes.body as AdminBulkUpsertBody;
+    expect(bulkBody.items[0]?.logoUrl).toBe('https://api.vietqr.io/img/MB.png');
+
+    // Non-local plain HTTP external URL is still rejected
+    const badUrlRes = await request(server)
+      .post('/api/v1/admin/banks')
+      .set('Authorization', bearer(ADMIN_1))
+      .send({
+        bankBin: '970415',
+        bankCode: 'ICB',
+        bankName: 'VietinBank',
+        logoUrl: 'http://example.com/logo.png',
+        enabled: true,
+        supportsWithdrawal: true,
+      })
+      .expect(400);
+    expect(badUrlRes.body.errorCode).toBe('INVALID_BANK_LOGO_URL');
   });
 });

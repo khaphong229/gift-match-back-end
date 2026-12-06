@@ -3,6 +3,11 @@ import { HttpAdapterHost } from '@nestjs/core';
 import { BillingAuthModule } from '../../common/auth/billing-auth.module';
 import { enableExpressRawBodyCapture } from '../../common/http/raw-body.util';
 import { PaymentAdaptersModule } from '../payments/adapters/payment-adapters.module';
+import {
+  CLOUDINARY_HTTP_TRANSPORT,
+  FetchCloudinaryHttpTransport,
+} from '../wallet/cloudinary/cloudinary-http.transport';
+import { CloudinaryVideoService } from '../wallet/cloudinary/cloudinary-video.service';
 import { CoinLedgerService } from '../wallet/coin-ledger.service';
 import { BillingPaymentProviderAdapter } from './payment-provider.adapter';
 import {
@@ -32,6 +37,11 @@ import { SubscriptionService } from './subscription.service';
     SubscriptionRepository,
     BillingPaymentProviderAdapter,
     CoinLedgerService,
+    {
+      provide: CLOUDINARY_HTTP_TRANSPORT,
+      useClass: FetchCloudinaryHttpTransport,
+    },
+    CloudinaryVideoService,
   ],
   exports: [
     SubscriptionService,
