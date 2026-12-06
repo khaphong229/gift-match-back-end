@@ -9,6 +9,7 @@ import { SessionModule } from './modules/session/session.module';
 import { MailModule } from './modules/mail/mail.module';
 import { HomeModule } from './modules/home/home.module';
 import { CrmModule } from './modules/crm/crm.module';
+import { RecipientsModule } from './modules/recipients/recipients.module';
 import { TypeOrmConfigService } from './database/typeorm-config.service';
 import databaseConfig from './database/config/database.config';
 import authConfig from './modules/auth/config/auth.config';
@@ -64,6 +65,7 @@ import fileConfig from './modules/files/config/file.config';
     MailModule,
     HomeModule,
     CrmModule,
+    RecipientsModule,
   ],
 })
 export class AppModule {}
