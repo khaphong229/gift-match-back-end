@@ -299,6 +299,9 @@ export class GatewayController {
     const isWebhookPath =
       fullPath === '/api/v1/payments/webhook' ||
       fullPath.startsWith('/api/v1/payments/payos/');
+    // Refresh Token ký bằng AUTH_REFRESH_SECRET nên Gateway không verify được bằng secret của Access Token;
+    // vẫn chuyển tiếp nguyên header để user-service tự xác thực (AuthGuard('jwt-refresh')).
+    const isRefreshTokenPath = fullPath === '/api/v1/auth/refresh';
 
     if (authHeader?.startsWith('Bearer ')) {
       const token = authHeader.slice(7).trim();
@@ -323,7 +326,7 @@ export class GatewayController {
               'JWT Token không hợp lệ hoặc đã hết hạn (chặn tại API Gateway).',
           });
         }
-        if (isWebhookPath) {
+        if (isWebhookPath || isRefreshTokenPath) {
           forwardHeaders['authorization'] = authHeader;
         }
       }
