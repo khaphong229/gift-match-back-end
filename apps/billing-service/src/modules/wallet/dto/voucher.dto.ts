@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
+import { AdminEnrichedUserSummaryDto } from '../../../common/utils/user-profile-enrichment.util';
 import {
   IsArray,
   IsBoolean,
@@ -818,6 +819,15 @@ export class AdminVoucherRedemptionItemDto {
 
   @ApiProperty({ example: 7 })
   userId!: number;
+
+  @ApiPropertyOptional({ type: AdminEnrichedUserSummaryDto, nullable: true })
+  user?: AdminEnrichedUserSummaryDto | null;
+
+  @ApiPropertyOptional({ example: 'Phúc Mai', nullable: true })
+  userFullName?: string | null;
+
+  @ApiPropertyOptional({ example: 'maidinhphuc2005@gmail.com', nullable: true })
+  userEmail?: string | null;
 
   @ApiProperty({ example: 100 })
   costCoin!: number;

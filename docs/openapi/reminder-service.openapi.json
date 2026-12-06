@@ -1,0 +1,270 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "SVC-4: Reminder & Notification Service OpenAPI (M06)",
+    "description": "Quản lý Lịch sự kiện Âm/Dương lịch, Nhắc hẹn trước 7/3/1 ngày và Thông báo kèm gợi ý quà (có Graceful Degradation khi SVC-2 tắt). Phụ trách: Hoàng Thị Hòa — Database riêng: reminder_db (3 bảng).",
+    "version": "1.0.0",
+    "contact": {
+      "name": "Nhóm GiftMatch — INT1448-20261-01 (PTIT)"
+    }
+  },
+  "servers": [
+    {
+      "url": "http://localhost:3004",
+      "description": "Local reminder-service (Direct)"
+    },
+    {
+      "url": "http://localhost:8080",
+      "description": "Via API Gateway (:8080)"
+    }
+  ],
+  "tags": [
+    {
+      "name": "Events & Reminders (M06)",
+      "description": "Quản lý Lịch sự kiện Âm/Dương lịch, Nhắc hẹn trước 7/3/1 ngày và Thông báo kèm gợi ý quà (có Graceful Degradation khi SVC-2 tắt). Phụ trách: Hoàng Thị Hòa — Database riêng: reminder_db (3 bảng)."
+    }
+  ],
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "Kiểm tra trạng thái sức khỏe của SVC-4 (reminder-service) và kết nối reminder_db",
+        "responses": {
+          "200": {
+            "description": "Service UP"
+          }
+        }
+      }
+    },
+    "/api/v1/events/upcoming": {
+      "get": {
+        "tags": [
+          "Events & Reminders (M06)"
+        ],
+        "summary": "M06: Danh sách sự kiện sắp tới của người dùng (Dương lịch & Âm lịch)",
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "example": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Danh sách sự kiện sắp tới"
+          }
+        }
+      }
+    },
+    "/api/v1/events": {
+      "post": {
+        "tags": [
+          "Events & Reminders (M06)"
+        ],
+        "summary": "M06: Tạo sự kiện nhắc quà (Quy tắc 4xx: Kiểm tra ngày Âm lịch <= 30 và tháng 2 Dương lịch <= 29 -> 400 INVALID_CALENDAR_DATE)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "userId",
+                  "recipientId",
+                  "title",
+                  "eventType",
+                  "calendarType",
+                  "eventDay",
+                  "eventMonth"
+                ],
+                "properties": {
+                  "userId": {
+                    "type": "integer",
+                    "example": 1
+                  },
+                  "recipientId": {
+                    "type": "integer",
+                    "example": 1
+                  },
+                  "title": {
+                    "type": "string",
+                    "example": "Sinh nhật Mẹ"
+                  },
+                  "eventType": {
+                    "type": "string",
+                    "example": "BIRTHDAY"
+                  },
+                  "calendarType": {
+                    "type": "string",
+                    "enum": [
+                      "SOLAR",
+                      "LUNAR"
+                    ],
+                    "example": "LUNAR"
+                  },
+                  "eventDay": {
+                    "type": "integer",
+                    "example": 15
+                  },
+                  "eventMonth": {
+                    "type": "integer",
+                    "example": 8
+                  },
+                  "remindDaysBefore": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer"
+                    },
+                    "example": [
+                      7,
+                      3,
+                      1
+                    ]
+                  },
+                  "repeatYearly": {
+                    "type": "boolean",
+                    "example": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Tạo sự kiện thành công kèm snapshot tên người nhận từ SVC-1"
+          },
+          "400": {
+            "description": "INVALID_CALENDAR_DATE (Ngày Âm lịch > 30 hoặc ngày 30/02 Dương lịch)"
+          }
+        }
+      }
+    },
+    "/api/v1/events/{id}": {
+      "patch": {
+        "tags": [
+          "Events & Reminders (M06)"
+        ],
+        "summary": "M06: Cập nhật cấu hình lịch nhắc trước 7, 3, 1 ngày",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cập nhật thành công"
+          },
+          "404": {
+            "description": "EVENT_NOT_FOUND"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Events & Reminders (M06)"
+        ],
+        "summary": "M06: Xóa sự kiện nhắc quà",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Đã xóa"
+          },
+          "404": {
+            "description": "EVENT_NOT_FOUND"
+          }
+        }
+      }
+    },
+    "/api/v1/events/{id}/trigger-reminder": {
+      "post": {
+        "tags": [
+          "Events & Reminders (M06)"
+        ],
+        "summary": "M06: Gửi thông báo nhắc quà kèm 3 gợi ý quà từ SVC-2 (Tự động chuyển sang SENT_WITH_FALLBACK nếu SVC-2 tắt/timeout)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "example": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Trả về bản ghi thông báo với sendStatus = SENT hoặc SENT_WITH_FALLBACK"
+          }
+        }
+      }
+    },
+    "/api/v1/notifications": {
+      "get": {
+        "tags": [
+          "Events & Reminders (M06)"
+        ],
+        "summary": "M06: Trung tâm thông báo & lịch sử nhắc hẹn",
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "example": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Danh sách lịch sử thông báo"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    },
+    "schemas": {
+      "BusinessErrorResponse": {
+        "type": "object",
+        "properties": {
+          "errorCode": {
+            "type": "string",
+            "example": "FORBIDDEN_FREE_PLAN_LIMIT"
+          },
+          "message": {
+            "type": "string",
+            "example": "Mô tả chi tiết lỗi nghiệp vụ tiếng Việt"
+          }
+        }
+      }
+    }
+  }
+}

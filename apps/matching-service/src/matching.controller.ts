@@ -4,6 +4,7 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   HttpCode,
   HttpStatus,
   Inject,
@@ -23,13 +24,17 @@ import {
 } from './modules/matching/dto/filter-recommendations.dto';
 import { QueryMatchingSessionsDto } from './modules/matching/dto/query-matching-sessions.dto';
 import { SaveRecommendationDto } from './modules/matching/dto/save-recommendation.dto';
-import { ParseAiIntentDto } from './modules/matching/dto/parse-ai-intent.dto';
+import {
+  GigiAiParsedResult,
+  ParseAiIntentDto,
+} from './modules/matching/dto/parse-ai-intent.dto';
 import {
   CandidateProduct,
   MatchingEngineService,
   RecipientProfileData,
   ScoredRecommendation,
 } from './modules/matching/services/matching-engine.service';
+import { ChatRecipientResolverService } from './modules/matching/services/chat-recipient-resolver.service';
 import { MatchingService } from './modules/matching/services/matching.service';
 import { GigiAiService } from './modules/matching/services/gigi-ai.service';
 
@@ -70,6 +75,7 @@ export class MatchingController {
   private readonly matchingService?: MatchingService;
   private readonly resilientHttp?: ResilientHttpService;
   private readonly gigiAiService?: GigiAiService;
+  private readonly chatRecipientResolver?: ChatRecipientResolverService;
   private readonly engine: MatchingEngineService = new MatchingEngineService();
   private readonly standaloneSessions: MatchingSessionRecord[] = [];
   private readonly standaloneSaved: Array<{
@@ -89,6 +95,7 @@ export class MatchingController {
     matchingService?: MatchingService,
     resilientHttp?: ResilientHttpService,
     gigiAiService?: GigiAiService,
+    chatRecipientResolver?: ChatRecipientResolverService,
   );
   constructor(
     @Optional()
@@ -100,6 +107,9 @@ export class MatchingController {
     @Optional()
     @Inject(GigiAiService)
     gigiAiService?: GigiAiService,
+    @Optional()
+    @Inject(ChatRecipientResolverService)
+    chatRecipientResolver?: ChatRecipientResolverService,
   ) {
     if (
       serviceOrHttp &&
@@ -115,22 +125,59 @@ export class MatchingController {
     if (gigiAiService) {
       this.gigiAiService = gigiAiService;
     }
+    if (chatRecipientResolver) {
+      this.chatRecipientResolver = chatRecipientResolver;
+    }
   }
 
   @Post('ai/parse-intent')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary:
-      'GiGi AI: Bóc tách tiêu chí tìm quà từ ngôn ngữ tự nhiên (Semantic Extractor & Guardrails)',
+      'GiGi AI: Bóc tách tiêu chí tìm quà từ ngôn ngữ tự nhiên, nhận diện & tự động tạo hồ sơ người nhận nếu mới',
   })
-  async parseAiIntent(@Body() dto: ParseAiIntentDto) {
-    if (this.gigiAiService) {
-      return this.gigiAiService.parseUserIntent(dto.message);
+  async parseAiIntent(
+    @Body() dto: ParseAiIntentDto,
+    @Headers('x-user-id') xUserId?: string,
+  ): Promise<GigiAiParsedResult> {
+    const parser =
+      this.gigiAiService ??
+      new GigiAiService({
+        get: () => undefined,
+      } as any);
+    const parsed = await parser.parseUserIntent(dto.message);
+
+    // Clone shallow để tuyệt đối không làm biến đổi object nằm trong intentCache của GigiAiService
+    const result: GigiAiParsedResult = {
+      ...parsed,
+      extractedCriteria: { ...parsed.extractedCriteria },
+    };
+
+    const headerUid = xUserId ? Number(xUserId) : NaN;
+    const effectiveUserId =
+      Number.isInteger(headerUid) && headerUid > 0
+        ? headerUid
+        : dto.userId && Number.isInteger(dto.userId) && dto.userId > 0
+          ? dto.userId
+          : undefined;
+
+    if (result.isGiftRelated && effectiveUserId && this.chatRecipientResolver) {
+      const resolution = await this.chatRecipientResolver.resolveFromCriteria({
+        userId: effectiveUserId,
+        criteria: result.extractedCriteria,
+        autoCreate: dto.autoCreateRecipient ?? true,
+        rawMessage: dto.message,
+      });
+      result.recipientResolution = resolution;
+      if (resolution.recipientId) {
+        result.extractedCriteria.recipientId = resolution.recipientId;
+        if (resolution.recipient?.name) {
+          result.extractedCriteria.recipientName = resolution.recipient.name;
+        }
+      }
     }
-    const fallbackService = new GigiAiService({
-      get: () => undefined,
-    } as any);
-    return fallbackService.parseUserIntent(dto.message);
+
+    return result;
   }
 
   @Post('sessions')

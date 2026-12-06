@@ -138,4 +138,14 @@ export class CreateMatchingSessionDto {
   @IsOptional()
   @IsString()
   relationshipStage?: string;
+
+  @ApiProperty({
+    example: false,
+    required: false,
+    description:
+      'Nếu chưa truyền recipientId, cho phép tự đối chiếu CRM / tạo hồ sơ người nhận mới tại SVC-1',
+  })
+  @IsOptional()
+  @IsBoolean()
+  autoCreateRecipient?: boolean;
 }

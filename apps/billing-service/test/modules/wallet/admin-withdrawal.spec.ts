@@ -3,6 +3,7 @@ import {
   PAYOS_CLIENT,
   PayosClient,
 } from '../../../src/modules/payos/payos.client';
+import { CloudinaryVideoService } from '../../../src/modules/wallet/cloudinary/cloudinary-video.service';
 import { WalletModule } from '../../../src/modules/wallet/wallet.module';
 import {
   ADMIN_1,
@@ -768,6 +769,8 @@ describe('AdminWithdrawalController (Prompt 29: Admin Withdrawal Approve/Reject/
       .expect(200);
 
     expect(approvedProcRes.body.status).toBe('PROCESSING_PAYOUT');
+    expect(approvedProcRes.body.payoutMethod).toBe('AUTO');
+    expect(approvedProcRes.body.payoutMethodLabel).toBe('Tự động (payOS)');
     expect(approvedProcRes.body.coinLocked).toBe(true);
     expect(approvedProcRes.body.walletBalance).toEqual({
       availableCoin: 120,
@@ -810,6 +813,16 @@ describe('AdminWithdrawalController (Prompt 29: Admin Withdrawal Approve/Reject/
       withdrawalStatus: 'FAILED',
     });
 
+    const userAutoDetailRes = await request(httpServer)
+      .get(`/api/v1/wallet/withdrawals/${wdFailId}`)
+      .set('Authorization', bearer(USER_8))
+      .expect(200);
+    expect(userAutoDetailRes.body).toMatchObject({
+      status: 'FAILED',
+      payoutMethod: 'AUTO',
+      payoutMethodLabel: 'Tự động (payOS)',
+    });
+
     const walletAfterRefund = await request(httpServer)
       .get('/api/v1/wallet')
       .set('Authorization', bearer(USER_8))
@@ -837,5 +850,184 @@ describe('AdminWithdrawalController (Prompt 29: Admin Withdrawal Approve/Reject/
       lockedCoin: 0,
       totalCoin: 200,
     });
+  });
+
+  it('should generate VietQR manual transfer info, require bill image upload to mark PAID, keep bill only on Admin, and expose MANUAL payoutMethod to User', async () => {
+    const httpServer = ctx.app.getHttpServer();
+    const rawAccountNumber = '19036889900123';
+    const withdrawalId = await createPendingWithdrawalForUser(
+      USER_7,
+      100,
+      rawAccountNumber,
+    );
+
+    // 1. Non-admin bị chặn tuyệt đối (403)
+    await request(httpServer)
+      .get(`/api/v1/admin/withdrawals/${withdrawalId}/manual-transfer-info`)
+      .set('Authorization', bearer(USER_7))
+      .expect(403);
+
+    await request(httpServer)
+      .post(`/api/v1/admin/withdrawals/${withdrawalId}/manual-transfer/confirm`)
+      .set('Authorization', bearer(USER_7))
+      .attach('file', Buffer.from('fake-png-bytes'), {
+        filename: 'bill.png',
+        contentType: 'image/png',
+      })
+      .expect(403);
+
+    // 2. Admin lấy thông tin tài khoản thật & mã VietQR theo đúng số tiền thực nhận
+    const qrInfoRes = await request(httpServer)
+      .get(`/api/v1/admin/withdrawals/${withdrawalId}/manual-transfer-info`)
+      .set('Authorization', bearer(ADMIN_1))
+      .expect(200);
+
+    expect(qrInfoRes.body).toMatchObject({
+      withdrawalId,
+      userId: USER_7.id,
+      status: 'PENDING',
+      statusLabel: 'Chờ duyệt',
+      coinAmount: 100,
+      netVnd: 100000,
+      bankBIN: '970407',
+      accountNumber: rawAccountNumber,
+      maskedAccount: '****0123',
+      payoutMethod: 'MANUAL',
+      payoutMethodLabel: 'Thủ công',
+    });
+    expect(String(qrInfoRes.body.vietQrImageUrl)).toContain(
+      `https://img.vietqr.io/image/970407-${rawAccountNumber}-compact2.png?`,
+    );
+    expect(String(qrInfoRes.body.vietQrImageUrl)).toContain('amount=100000');
+
+    // 3. Bắt buộc tải lên hình ảnh bill — thiếu file phải từ chối 400 và giữ nguyên trạng thái PENDING
+    const missingBillRes = await request(httpServer)
+      .post(`/api/v1/admin/withdrawals/${withdrawalId}/manual-transfer/confirm`)
+      .set('Authorization', bearer(ADMIN_1))
+      .field('bankTransferReference', 'MB-MANUAL-20261205-001')
+      .expect(400);
+    expect(missingBillRes.body.errorCode).toBe(
+      'MANUAL_TRANSFER_BILL_IMAGE_REQUIRED',
+    );
+
+    // 4. Từ chối định dạng file không phải ảnh (text/plain)
+    const invalidMimeRes = await request(httpServer)
+      .post(`/api/v1/admin/withdrawals/${withdrawalId}/manual-transfer/confirm`)
+      .set('Authorization', bearer(ADMIN_1))
+      .attach('file', Buffer.from('not-an-image'), {
+        filename: 'bill.txt',
+        contentType: 'text/plain',
+      })
+      .expect(400);
+    expect(invalidMimeRes.body.errorCode).toBe('INVALID_BILL_IMAGE_MIME_TYPE');
+
+    // 5. Upload ảnh bill hợp lệ -> chuyển thẳng PENDING -> PAID, trừ xu đang khóa 1 lần, lưu ảnh ở Admin
+    const uploadedUrl =
+      'https://res.cloudinary.com/demo/image/upload/v1796446184/giftmatch/withdrawal-bills/wd_bill_001.png';
+    const cloudinaryService = ctx.app.get(CloudinaryVideoService);
+    const uploadSpy = jest
+      .spyOn(cloudinaryService, 'uploadWithdrawalBillImage')
+      .mockResolvedValue({
+        billImageUrl: uploadedUrl,
+        cloudinaryPublicId: 'giftmatch/withdrawal-bills/wd_bill_001',
+        bytes: 4096,
+        format: 'png',
+        storageDriver: 'CLOUDINARY',
+      });
+
+    try {
+      const confirmRes = await request(httpServer)
+        .post(
+          `/api/v1/admin/withdrawals/${withdrawalId}/manual-transfer/confirm`,
+        )
+        .set('Authorization', bearer(ADMIN_1))
+        .field('bankTransferReference', 'MB-MANUAL-20261205-001')
+        .field('note', 'Đã chuyển khoản thủ công bằng VietQR')
+        .attach('file', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]), {
+          filename: 'bill.png',
+          contentType: 'image/png',
+        })
+        .expect(200);
+
+      expect(uploadSpy).toHaveBeenCalledTimes(1);
+      expect(confirmRes.body).toMatchObject({
+        id: withdrawalId,
+        status: 'PAID',
+        statusLabel: 'Đã chi trả',
+        payoutMethod: 'MANUAL',
+        payoutMethodLabel: 'Thủ công',
+        payoutExecuted: true,
+        bankTransferReference: 'MB-MANUAL-20261205-001',
+        billImageUrl: uploadedUrl,
+        walletBalance: {
+          availableCoin: 200,
+          lockedCoin: 0,
+          totalCoin: 200,
+        },
+      });
+      expect(confirmRes.body.payoutEvidence).toMatchObject({
+        payoutMethod: 'MANUAL',
+        billImageUrl: uploadedUrl,
+        confirmedManualBankTransfer: true,
+      });
+
+      // Xác nhận lại lần 2 phải bị chặn 409 WITHDRAWAL_ALREADY_PAID
+      const replayConfirmRes = await request(httpServer)
+        .post(
+          `/api/v1/admin/withdrawals/${withdrawalId}/manual-transfer/confirm`,
+        )
+        .set('Authorization', bearer(ADMIN_1))
+        .attach('file', Buffer.from([0x89, 0x50, 0x4e, 0x47]), {
+          filename: 'bill2.png',
+          contentType: 'image/png',
+        })
+        .expect(409);
+      expect(replayConfirmRes.body.errorCode).toBe('WITHDRAWAL_ALREADY_PAID');
+
+      // 6. Kiểm tra Admin detail vẫn thấy đầy đủ billImageUrl nguyên vẹn (không bị redact timestamp 10 chữ số)
+      const adminDetailRes = await request(httpServer)
+        .get(`/api/v1/admin/withdrawals/${withdrawalId}`)
+        .set('Authorization', bearer(ADMIN_1))
+        .expect(200);
+      expect(adminDetailRes.body).toMatchObject({
+        status: 'PAID',
+        payoutMethod: 'MANUAL',
+        payoutMethodLabel: 'Thủ công',
+        billImageUrl: uploadedUrl,
+      });
+
+      // 7. Kiểm tra User detail: chỉ thông báo thanh toán thành công + phương thức Thủ công, TUYỆT ĐỐI KHÔNG lộ ảnh bill hay STK thật
+      const userDetailRes = await request(httpServer)
+        .get(`/api/v1/wallet/withdrawals/${withdrawalId}`)
+        .set('Authorization', bearer(USER_7))
+        .expect(200);
+      expect(userDetailRes.body).toMatchObject({
+        id: withdrawalId,
+        status: 'PAID',
+        statusLabel: 'Đã chi trả',
+        payoutMethod: 'MANUAL',
+        payoutMethodLabel: 'Thủ công',
+        payoutExecuted: true,
+      });
+      expect(userDetailRes.body.paidAt).toBeTruthy();
+      expect(userDetailRes.body.billImageUrl).toBeUndefined();
+      expect(userDetailRes.body.payoutEvidence).toBeUndefined();
+      expect(
+        userDetailRes.body.timeline[userDetailRes.body.timeline.length - 1],
+      ).toMatchObject({
+        status: 'PAID',
+        statusLabel: 'Đã chi trả',
+        action: 'Chuyển khoản thủ công thành công',
+        actionCode: 'ADMIN_MANUAL_TRANSFER_PAID',
+      });
+
+      const serializedUserPayload = JSON.stringify(userDetailRes.body);
+      expect(serializedUserPayload).not.toContain(uploadedUrl);
+      expect(serializedUserPayload).not.toContain('res.cloudinary.com');
+      expect(serializedUserPayload).not.toContain('billImageUrl');
+      expect(serializedUserPayload).not.toContain(rawAccountNumber);
+    } finally {
+      uploadSpy.mockRestore();
+    }
   });
 });

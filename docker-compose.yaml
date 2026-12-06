@@ -85,7 +85,8 @@ services:
       DATABASE_NAME: user_db
       CATALOG_SERVICE_URL: http://catalog-service:3002
       BILLING_SERVICE_URL: http://billing-service:3005
-      BILLING_INTERNAL_SERVICE_TOKEN: ${BILLING_INTERNAL_SERVICE_TOKEN:-giftmatch-local-user-service-internal-token-32chars}
+      BILLING_INTERNAL_SERVICE_TOKEN: ${BILLING_INTERNAL_SERVICE_TOKEN:-}
+      BILLING_INTERNAL_SERVICE_TOKENS: ${BILLING_INTERNAL_SERVICE_TOKENS:-user-service:giftmatch-local-user-service-internal-token-32chars}
       RABBITMQ_URL: amqp://rabbitmq:5672
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
       FRONTEND_DOMAIN: ${FRONTEND_DOMAIN:-http://localhost:3000}
@@ -118,10 +119,12 @@ services:
       SERVICE_ENTRY: catalog-service
       CATALOG_SERVICE_PORT: 3002
       CATALOG_DATABASE_NAME: catalog_db
+      CATALOG_DATABASE_MIGRATIONS_RUN: ${CATALOG_DATABASE_MIGRATIONS_RUN:-true}
       DATABASE_HOST: postgres
       DATABASE_PORT: 5432
       DATABASE_USERNAME: ${DATABASE_USERNAME:-postgres}
       DATABASE_PASSWORD: ${DATABASE_PASSWORD:-secret}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-secret}
     depends_on:
       postgres:
         condition: service_healthy
@@ -212,7 +215,9 @@ services:
       DATABASE_PASSWORD: ${DATABASE_PASSWORD:-secret}
       USER_SERVICE_URL: http://user-service:3001
       FRONTEND_DOMAIN: ${FRONTEND_DOMAIN:-http://localhost:3000}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-secret}
       BILLING_INTERNAL_SERVICE_TOKENS: ${BILLING_INTERNAL_SERVICE_TOKENS:-user-service:giftmatch-local-user-service-internal-token-32chars}
+      BILLING_REFERRAL_ELIGIBLE_STAGE: ${BILLING_REFERRAL_ELIGIBLE_STAGE:-REGISTERED}
       RABBITMQ_URL: amqp://rabbitmq:5672
       BILLING_RENEWAL_REMINDER_DAYS_BEFORE: ${BILLING_RENEWAL_REMINDER_DAYS_BEFORE:-3}
       BILLING_SUBSCRIPTION_VAT_RATE: ${BILLING_SUBSCRIPTION_VAT_RATE:-0.1}

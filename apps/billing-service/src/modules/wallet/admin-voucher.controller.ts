@@ -234,7 +234,11 @@ export class AdminVoucherController {
   @ApiResponse({ status: 403, description: 'FORBIDDEN_ROLE' })
   listAdminVoucherRedemptions(
     @Query() query: AdminListVoucherRedemptionsQueryDto,
+    @Headers('authorization') authorizationHeader?: string,
   ): Promise<AdminVoucherRedemptionListResponseDto> {
-    return this.walletService.listAdminVoucherRedemptions(query);
+    return this.walletService.listAdminVoucherRedemptions(
+      query,
+      authorizationHeader,
+    );
   }
 }

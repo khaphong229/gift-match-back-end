@@ -1,6 +1,8 @@
 import {
   All,
+  BadRequestException,
   Controller,
+  ForbiddenException,
   Get,
   HttpException,
   HttpStatus,
@@ -11,34 +13,54 @@ import {
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtService } from '@nestjs/jwt';
 import { Request, Response } from 'express';
-import { ResilientHttpService } from '@app/common';
+import {
+  BEARER_HEADER_PATTERN,
+  extractVerifiedSubjectId,
+  isAdminRoleClaim,
+  ResilientHttpService,
+  resolveAuthJwtSecret,
+} from '@app/common';
+
+type GatewayRequest = Request & { rawBody?: Buffer | string };
 
 interface RouteTarget {
   prefix: string;
+  rewritePrefix?: string;
   serviceName: string;
   baseUrlEnv: string;
   defaultBaseUrl: string;
   requiresJwt: boolean;
+  requiresAdmin?: boolean;
 }
 
-type GatewayRequest = Request & { rawBody?: Buffer | string };
+const ADMIN_PROTECTED_MUTATION_METHODS = new Set([
+  'POST',
+  'PUT',
+  'PATCH',
+  'DELETE',
+]);
+const PUBLIC_AFFILIATE_CLICK_PATTERN =
+  /^\/api\/v1\/products\/[1-9]\d*\/affiliate-click$/;
+const DISALLOWED_RAW_PATH_PATTERN = /\\|%2f|%5c|%2e|%00/i;
+const RAW_DOT_SEGMENT_PATTERN = /(?:^|\/)\.\.?(?:\/|$)/;
 
-/**
- * Danh sách trắng header kỹ thuật được phép chuyển tiếp qua API Gateway
- * (tuyệt đối KHÔNG chuyển tiếp `x-user-id`, `x-user-role`, `x-internal-service-*`, `x-legacy-mock-webhook` từ bên ngoài).
- */
 const SAFE_PASSTHROUGH_HEADERS = [
   'content-type',
   'range',
   'if-none-match',
   'if-modified-since',
+  'idempotency-key',
+  'x-idempotency-key',
+  'accept-language',
+  'x-custom-lang',
+  'x-request-id',
+] as const;
+
+const WEBHOOK_PASSTHROUGH_HEADERS = [
   'webhook-type',
   'x-signature',
   'x-request-timestamp',
   'x-client-id',
-  'x-request-id',
-  'idempotency-key',
-  'x-idempotency-key',
 ] as const;
 
 const BINARY_RESPONSE_PASSTHROUGH_HEADERS = [
@@ -53,6 +75,86 @@ const BINARY_RESPONSE_PASSTHROUGH_HEADERS = [
 
 const MAX_GATEWAY_MULTIPART_BYTES = 110 * 1024 * 1024;
 
+function parseCanonicalGatewayUrl(originalUrl: string): {
+  fullPath: string;
+  search: string;
+} {
+  const rawPath = originalUrl.split('?')[0] ?? '';
+  if (
+    !rawPath.startsWith('/') ||
+    rawPath.includes('//') ||
+    DISALLOWED_RAW_PATH_PATTERN.test(rawPath) ||
+    RAW_DOT_SEGMENT_PATTERN.test(rawPath)
+  ) {
+    throw new BadRequestException({
+      errorCode: 'INVALID_REQUEST_PATH',
+      message:
+        'Đường dẫn truy vấn không hợp lệ hoặc chứa ký tự điều hướng bị cấm.',
+    });
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(originalUrl, 'http://gateway.internal');
+  } catch {
+    throw new BadRequestException({
+      errorCode: 'INVALID_REQUEST_PATH',
+      message: 'Đường dẫn URL gửi tới API Gateway không hợp lệ.',
+    });
+  }
+
+  if (
+    parsed.pathname.includes('//') ||
+    DISALLOWED_RAW_PATH_PATTERN.test(parsed.pathname) ||
+    RAW_DOT_SEGMENT_PATTERN.test(parsed.pathname)
+  ) {
+    throw new BadRequestException({
+      errorCode: 'INVALID_REQUEST_PATH',
+      message:
+        'Đường dẫn truy vấn không hợp lệ hoặc chứa ký tự điều hướng bị cấm.',
+    });
+  }
+
+  const normalizedPath =
+    parsed.pathname.length > 1
+      ? parsed.pathname.replace(/\/+$/, '')
+      : parsed.pathname;
+
+  return {
+    fullPath: normalizedPath,
+    search: parsed.search,
+  };
+}
+
+function isProtectedCatalogMutation(method: string, fullPath: string): boolean {
+  if (!ADMIN_PROTECTED_MUTATION_METHODS.has(method)) {
+    return false;
+  }
+  if (
+    fullPath !== '/api/v1/products' &&
+    !fullPath.startsWith('/api/v1/products/')
+  ) {
+    return false;
+  }
+  if (method === 'POST' && PUBLIC_AFFILIATE_CLICK_PATTERN.test(fullPath)) {
+    return false;
+  }
+  return true;
+}
+
+function resolveClientHeader(
+  headerValue: string | string[] | undefined,
+): string | undefined {
+  if (typeof headerValue === 'string' && headerValue.trim().length > 0) {
+    return headerValue.trim();
+  }
+  if (Array.isArray(headerValue) && headerValue.length > 0) {
+    const first = headerValue[0]?.trim();
+    return first && first.length > 0 ? first : undefined;
+  }
+  return undefined;
+}
+
 @ApiTags('API Gateway (Routing, JWT Policy & Health)')
 @Controller()
 export class GatewayController {
@@ -62,6 +164,105 @@ export class GatewayController {
   >();
 
   private readonly routeTable: RouteTarget[] = [
+    // Tiền tố quản trị cụ thể đặt trước fallback /api/v1/admin
+    {
+      prefix: '/api/v1/admin/products',
+      serviceName: 'catalog-service',
+      baseUrlEnv: 'CATALOG_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3002',
+      requiresJwt: true,
+      requiresAdmin: true,
+    },
+    {
+      prefix: '/api/v1/admin/tags',
+      serviceName: 'catalog-service',
+      baseUrlEnv: 'CATALOG_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3002',
+      requiresJwt: true,
+      requiresAdmin: true,
+    },
+    {
+      prefix: '/api/v1/admin/meanings',
+      serviceName: 'catalog-service',
+      baseUrlEnv: 'CATALOG_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3002',
+      requiresJwt: true,
+      requiresAdmin: true,
+    },
+    {
+      prefix: '/api/v1/admin/discovery',
+      serviceName: 'catalog-service',
+      baseUrlEnv: 'CATALOG_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3002',
+      requiresJwt: true,
+      requiresAdmin: true,
+    },
+    {
+      prefix: '/api/v1/admin/catalog',
+      serviceName: 'catalog-service',
+      baseUrlEnv: 'CATALOG_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3002',
+      requiresJwt: true,
+      requiresAdmin: true,
+    },
+    {
+      prefix: '/api/v1/admin/affiliate',
+      serviceName: 'catalog-service',
+      baseUrlEnv: 'CATALOG_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3002',
+      requiresJwt: true,
+      requiresAdmin: true,
+    },
+    {
+      prefix: '/api/v1/admin/users',
+      rewritePrefix: '/api/v1/users',
+      serviceName: 'user-service',
+      baseUrlEnv: 'USER_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3001',
+      requiresJwt: true,
+      requiresAdmin: true,
+    },
+    {
+      prefix: '/api/v1/admin/matching',
+      serviceName: 'matching-service',
+      baseUrlEnv: 'MATCHING_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3003',
+      requiresJwt: true,
+      requiresAdmin: true,
+    },
+    {
+      prefix: '/api/v1/admin/reminders',
+      serviceName: 'reminder-service',
+      baseUrlEnv: 'REMINDER_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3004',
+      requiresJwt: true,
+      requiresAdmin: true,
+    },
+    {
+      prefix: '/api/v1/admin/events',
+      serviceName: 'reminder-service',
+      baseUrlEnv: 'REMINDER_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3004',
+      requiresJwt: true,
+      requiresAdmin: true,
+    },
+    {
+      prefix: '/api/v1/admin/notifications',
+      serviceName: 'reminder-service',
+      baseUrlEnv: 'REMINDER_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3004',
+      requiresJwt: true,
+      requiresAdmin: true,
+    },
+    {
+      prefix: '/api/v1/admin',
+      serviceName: 'billing-service',
+      baseUrlEnv: 'BILLING_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3005',
+      requiresJwt: true,
+      requiresAdmin: true,
+    },
+    // Route người dùng & công khai
     {
       prefix: '/api/v1/auth',
       serviceName: 'user-service',
@@ -75,6 +276,7 @@ export class GatewayController {
       baseUrlEnv: 'USER_SERVICE_URL',
       defaultBaseUrl: 'http://localhost:3001',
       requiresJwt: true,
+      requiresAdmin: true,
     },
     {
       prefix: '/api/v1/files',
@@ -174,13 +376,6 @@ export class GatewayController {
       defaultBaseUrl: 'http://localhost:3005',
       requiresJwt: false,
     },
-    {
-      prefix: '/api/v1/admin',
-      serviceName: 'billing-service',
-      baseUrlEnv: 'BILLING_SERVICE_URL',
-      defaultBaseUrl: 'http://localhost:3005',
-      requiresJwt: true,
-    },
   ];
 
   constructor(
@@ -256,9 +451,11 @@ export class GatewayController {
   listRoutes() {
     return this.routeTable.map((r) => ({
       prefix: r.prefix,
+      ...(r.rewritePrefix ? { rewritePrefix: r.rewritePrefix } : {}),
       serviceName: r.serviceName,
       targetBaseUrl: process.env[r.baseUrlEnv] ?? r.defaultBaseUrl,
       requiresJwt: r.requiresJwt,
+      requiresAdmin: Boolean(r.requiresAdmin),
     }));
   }
 
@@ -268,13 +465,14 @@ export class GatewayController {
       'Reverse Proxy chuyển tiếp mọi request /api/v1/* tới đúng Microservice đích',
   })
   async proxyRequest(@Req() req: GatewayRequest, @Res() res: Response) {
-    // 1. Chính sách Rate Limit tại Gateway
     this.enforceRateLimitPolicy(req.ip ?? 'unknown');
 
-    const fullPath = req.originalUrl.split('?')[0];
-    const matched = this.routeTable.find((r) => fullPath.startsWith(r.prefix));
+    const { fullPath, search } = parseCanonicalGatewayUrl(req.originalUrl);
 
-    if (!matched) {
+    if (
+      fullPath === '/api/v1/internal' ||
+      fullPath.startsWith('/api/v1/internal/')
+    ) {
       res.status(HttpStatus.NOT_FOUND).json({
         errorCode: 'GATEWAY_ROUTE_NOT_FOUND',
         message: `API Gateway không tìm thấy service đích cho đường dẫn '${fullPath}'`,
@@ -282,23 +480,61 @@ export class GatewayController {
       return;
     }
 
-    // 2. Chính sách xác thực JWT tại API Gateway  & bảo toàn header chữ ký Webhook
+    const isAdminNamespace =
+      fullPath === '/api/v1/admin' || fullPath.startsWith('/api/v1/admin/');
+    const matched = this.routeTable.find(
+      (r) => fullPath === r.prefix || fullPath.startsWith(`${r.prefix}/`),
+    );
+
+    if (!matched && !isAdminNamespace) {
+      res.status(HttpStatus.NOT_FOUND).json({
+        errorCode: 'GATEWAY_ROUTE_NOT_FOUND',
+        message: `API Gateway không tìm thấy service đích cho đường dẫn '${fullPath}'`,
+      });
+      return;
+    }
+
+    const method = req.method.toUpperCase() as
+      | 'GET'
+      | 'POST'
+      | 'PUT'
+      | 'PATCH'
+      | 'DELETE'
+      | 'HEAD'
+      | 'OPTIONS';
+    const requiresAdmin =
+      isAdminNamespace ||
+      Boolean(matched?.requiresAdmin) ||
+      isProtectedCatalogMutation(method, fullPath);
+    const enforceJwt =
+      Boolean(matched?.requiresJwt) ||
+      requiresAdmin ||
+      process.env.GATEWAY_ENFORCE_JWT === 'true';
+
+    // Luôn dựng mới forwardHeaders từ whitelist, loại bỏ mọi header danh tính giả mạo từ client
     const forwardHeaders: Record<string, string> = {};
+    const userAgent = resolveClientHeader(req.headers['user-agent']);
+    if (userAgent) {
+      forwardHeaders['user-agent'] = userAgent;
+    }
+    const forwardedFor =
+      resolveClientHeader(req.headers['x-forwarded-for']) ?? req.ip;
+    if (forwardedFor) {
+      forwardHeaders['x-forwarded-for'] = forwardedFor;
+    }
     for (const headerName of SAFE_PASSTHROUGH_HEADERS) {
-      const headerVal = req.headers[headerName];
-      if (typeof headerVal === 'string' && headerVal.trim() !== '') {
-        forwardHeaders[headerName] = headerVal;
-      } else if (Array.isArray(headerVal) && headerVal.length > 0) {
-        forwardHeaders[headerName] = headerVal[0];
+      const value = resolveClientHeader(req.headers[headerName]);
+      if (value) {
+        forwardHeaders[headerName] = value;
       }
     }
 
-    const authHeader = req.headers.authorization;
-    const enforceJwt =
-      matched.requiresJwt || process.env.GATEWAY_ENFORCE_JWT === 'true';
-    const isWebhookPath =
+    const isWebhookRoute =
       fullPath === '/api/v1/payments/webhook' ||
       fullPath.startsWith('/api/v1/payments/payos/');
+    // Refresh Token ký bằng AUTH_REFRESH_SECRET nên Gateway không verify được bằng secret của Access Token;
+    // vẫn chuyển tiếp nguyên header để user-service tự xác thực (AuthGuard('jwt-refresh')).
+    const isRefreshTokenPath = fullPath === '/api/v1/auth/refresh';
 
     if (authHeader?.startsWith('Bearer ')) {
       const token = authHeader.slice(7).trim();
@@ -312,10 +548,21 @@ export class GatewayController {
         if (payload?.id !== undefined) {
           forwardHeaders['x-user-id'] = String(payload.id);
         }
-        if (payload?.role !== undefined) {
-          forwardHeaders['x-user-role'] = JSON.stringify(payload.role);
-        }
-      } catch {
+      }
+    }
+
+    const isAuthRefreshRoute =
+      fullPath === '/api/v1/auth/refresh' && !enforceJwt;
+    const authHeader = resolveClientHeader(req.headers.authorization);
+    let verifiedPayload: Record<string, unknown> | null = null;
+
+    if (isAuthRefreshRoute || isWebhookRoute) {
+      if (authHeader) {
+        forwardHeaders['authorization'] = authHeader;
+      }
+    } else if (authHeader) {
+      const bearerMatch = BEARER_HEADER_PATTERN.exec(authHeader);
+      if (!bearerMatch) {
         if (enforceJwt) {
           throw new UnauthorizedException({
             errorCode: 'GATEWAY_INVALID_JWT',
@@ -323,29 +570,56 @@ export class GatewayController {
               'JWT Token không hợp lệ hoặc đã hết hạn (chặn tại API Gateway).',
           });
         }
-        if (isWebhookPath) {
+        if (isWebhookPath || isRefreshTokenPath) {
           forwardHeaders['authorization'] = authHeader;
+          forwardHeaders['x-user-id'] = verifiedUserId;
+          if (payload?.role !== undefined && payload?.role !== null) {
+            forwardHeaders['x-user-role'] = JSON.stringify(payload.role);
+          }
+        } catch {
+          if (enforceJwt) {
+            throw new UnauthorizedException({
+              errorCode: 'GATEWAY_INVALID_JWT',
+              message:
+                'JWT Token không hợp lệ hoặc đã hết hạn (chặn tại API Gateway).',
+            });
+          }
+          // Không âm thầm xóa Authorization trên route requiresJwt=false (như /wallet, /referrals):
+          // chuyển tiếp nguyên Bearer (không kèm x-user-id/x-user-role) để service đích tự xác minh và trả đúng mã lỗi (JWT_EXPIRED/INVALID_JWT).
+          forwardHeaders['authorization'] = `Bearer ${token}`;
         }
       }
     } else if (enforceJwt) {
+      resolveAuthJwtSecret();
       throw new UnauthorizedException({
         errorCode: 'GATEWAY_MISSING_JWT',
         message: 'Endpoint này yêu cầu Bearer JWT Token tại API Gateway.',
       });
     }
 
-    // 3. Định tuyến sang Microservice đích thông qua ResilientHttpService
+    if (requiresAdmin && !isAdminRoleClaim(verifiedPayload?.role)) {
+      throw new ForbiddenException({
+        errorCode: 'FORBIDDEN_ADMIN_ONLY',
+        message: 'Chức năng này chỉ dành cho Quản trị viên (ADMIN).',
+      });
+    }
+
+    if (!matched) {
+      res.status(HttpStatus.NOT_FOUND).json({
+        errorCode: 'GATEWAY_ROUTE_NOT_FOUND',
+        message: `API Gateway không tìm thấy service đích cho đường dẫn '${fullPath}'`,
+      });
+      return;
+    }
+
     const targetBaseUrl =
       process.env[matched.baseUrlEnv] ?? matched.defaultBaseUrl;
-    const targetUrl = `${targetBaseUrl}${req.originalUrl}`;
+    const downstreamPath = matched.rewritePrefix
+      ? `${matched.rewritePrefix}${fullPath.slice(matched.prefix.length)}`
+      : fullPath;
+    const targetUrl = `${targetBaseUrl}${downstreamPath}${search}`;
 
     try {
-      const method = req.method.toUpperCase() as
-        | 'GET'
-        | 'POST'
-        | 'PUT'
-        | 'PATCH'
-        | 'DELETE';
       const contentTypeHeader = (
         forwardHeaders['content-type'] ?? ''
       ).toLowerCase();
@@ -394,7 +668,9 @@ export class GatewayController {
         );
       } else if (
         hasBody &&
-        (Buffer.isBuffer(req.rawBody) || typeof req.rawBody === 'string')
+        isWebhookRoute &&
+        (Buffer.isBuffer(req.rawBody) || typeof req.rawBody === 'string') &&
+        req.rawBody.length > 0
       ) {
         rawBody = req.rawBody;
       }
@@ -410,6 +686,7 @@ export class GatewayController {
       );
       const isExternalProviderRoute =
         /^\/api\/v\d+\/auth\/google(?:\/.*)?$/i.test(fullPath) ||
+        /^\/api\/v\d+\/admin\/affiliate\/sync$/i.test(fullPath) ||
         /^\/api\/v\d+\/wallet\/bank-accounts\/(?:lookup|supported-banks|[^/]+\/verify)$/i.test(
           fullPath,
         ) ||
@@ -422,7 +699,10 @@ export class GatewayController {
         serviceName: matched.serviceName,
         url: targetUrl,
         method,
-        body: hasBody && !isMultipart ? req.body : undefined,
+        body:
+          hasBody && !isMultipart && rawBody === undefined
+            ? req.body
+            : undefined,
         rawBody,
         headers: forwardHeaders,
         timeoutMs: isMultipart
@@ -432,8 +712,7 @@ export class GatewayController {
             : targetUrl.includes('/ai/')
               ? 10000
               : defaultTimeoutMs,
-        maxRetries:
-          isMultipart || isExternalProviderRoute ? 0 : method === 'GET' ? 2 : 1,
+        maxRetries: method === 'GET' ? 2 : 0,
       });
 
       res.setHeader('x-routed-service', matched.serviceName);
@@ -442,7 +721,16 @@ export class GatewayController {
         'x-gateway-duration-ms',
         String(result.telemetry.durationMs),
       );
-      res.status(HttpStatus.OK).json(result.data);
+      const downstreamStatus = result.status ?? HttpStatus.OK;
+      if (
+        method === 'HEAD' ||
+        downstreamStatus === HttpStatus.NO_CONTENT ||
+        downstreamStatus === HttpStatus.RESET_CONTENT
+      ) {
+        res.status(downstreamStatus).end();
+        return;
+      }
+      res.status(downstreamStatus).json(result.data);
     } catch (error: unknown) {
       if (error instanceof HttpException) {
         res.status(error.getStatus()).json(error.getResponse());
@@ -498,6 +786,13 @@ export class GatewayController {
   private enforceRateLimitPolicy(clientIp: string): void {
     const maxPerMinute = Number(process.env.GATEWAY_RATE_LIMIT_PER_MIN ?? 120);
     const now = Date.now();
+    if (this.rateLimitBuckets.size >= 1_000) {
+      for (const [ipKey, entry] of this.rateLimitBuckets.entries()) {
+        if (now - entry.windowStart > 60_000) {
+          this.rateLimitBuckets.delete(ipKey);
+        }
+      }
+    }
     const record = this.rateLimitBuckets.get(clientIp);
 
     if (!record || now - record.windowStart > 60_000) {

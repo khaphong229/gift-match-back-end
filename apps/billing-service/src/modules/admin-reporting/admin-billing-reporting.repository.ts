@@ -673,6 +673,10 @@ export class AdminBillingReportingRepository {
             $7::text IS NULL
             OR LOWER(pt.order_code) LIKE '%' || LOWER($7) || '%'
             OR LOWER(COALESCE(pt.provider_tx_id, '')) LIKE '%' || LOWER($7) || '%'
+            OR LOWER(pt.id::text) LIKE '%' || LOWER($7) || '%'
+            OR LOWER(sp.code) LIKE '%' || LOWER($7) || '%'
+            OR LOWER(COALESCE(sp.name, '')) LIKE '%' || LOWER($7) || '%'
+            OR pt.user_id::text = LTRIM(TRIM($7), '#')
           )
       AND ($8::timestamptz IS NULL OR pt.created_at >= $8)
       AND ($9::timestamptz IS NULL OR pt.created_at <= $9)

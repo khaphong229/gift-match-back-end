@@ -1,4 +1,5 @@
 import {
+  HttpException,
   HttpStatus,
   Injectable,
   Logger,
@@ -35,6 +36,16 @@ import { StatusEnum } from '../statuses/statuses.enum';
 import { UserEntity } from '../users/entities/user.entity';
 import { RoleEntity } from '../roles/entities/role.entity';
 import { StatusEntity } from '../statuses/entities/status.entity';
+import { resolveBillingInternalServiceToken } from '../../utils/billing-internal-token.util';
+
+/** Sai OTP quá số lần này sẽ bị khóa xác thực OTP trong `OTP_LOCK_MINUTES` phút. */
+const OTP_MAX_FAILED_ATTEMPTS = 5;
+const OTP_LOCK_MINUTES = 15;
+
+/** Chống spam mail đặt lại mật khẩu: cách nhau tối thiểu 60 giây, tối đa 5 lần mỗi 15 phút. */
+const PASSWORD_RESET_COOLDOWN_SECONDS = 60;
+const PASSWORD_RESET_MAX_REQUESTS = 5;
+const PASSWORD_RESET_WINDOW_MINUTES = 15;
 
 export interface SocialPayload {
   id: string;
@@ -96,6 +107,17 @@ export class AuthService {
       });
     }
 
+    const normalizedLoginReferralCode = loginDto.referralCode
+      ?.trim()
+      .toUpperCase();
+    if (normalizedLoginReferralCode && !user.referredByCode) {
+      await this.usersService.setReferredByCodeIfEmpty(
+        user.id,
+        normalizedLoginReferralCode,
+      );
+      user.referredByCode = normalizedLoginReferralCode;
+    }
+
     const sessionHash = this.generateSessionHash();
     const session = await this.sessionService.create({
       user,
@@ -108,6 +130,12 @@ export class AuthService {
       sessionId: session.id,
       hash: sessionHash,
     });
+
+    if (Number(user.role?.id) !== Number(RoleEnum.admin)) {
+      await this.notifyBillingReferralRegistered(user, {
+        allowAttributionLookup: true,
+      });
+    }
 
     return {
       token: tokens.token,
@@ -126,6 +154,7 @@ export class AuthService {
     socialData: SocialPayload,
     referralCode?: string,
   ): Promise<LoginResponseDto> {
+    const normalizedReferralCode = referralCode?.trim().toUpperCase() || null;
     const socialId = socialData.id?.trim();
     if (!socialId) {
       throwBusinessRuleError(
@@ -243,7 +272,7 @@ export class AuthService {
         provider: authProvider,
         role: { id: RoleEnum.user },
         status: { id: StatusEnum.active },
-        referredByCode: referralCode ?? null,
+        referredByCode: normalizedReferralCode,
       });
       user = await this.usersService.findById(created.id);
       if (user) {
@@ -259,6 +288,14 @@ export class AuthService {
       );
     }
 
+    if (normalizedReferralCode && !user.referredByCode) {
+      await this.usersService.setReferredByCodeIfEmpty(
+        user.id,
+        normalizedReferralCode,
+      );
+      user.referredByCode = normalizedReferralCode;
+    }
+
     const sessionHash = this.generateSessionHash();
     const session = await this.sessionService.create({
       user,
@@ -271,6 +308,12 @@ export class AuthService {
       sessionId: session.id,
       hash: sessionHash,
     });
+
+    if (Number(user.role?.id) !== Number(RoleEnum.admin)) {
+      await this.notifyBillingReferralRegistered(user, {
+        allowAttributionLookup: true,
+      });
+    }
 
     return {
       token: tokens.token,
@@ -347,10 +390,35 @@ export class AuthService {
       return;
     }
 
+    if (user.otpLockedUntil && new Date(user.otpLockedUntil) > new Date()) {
+      this.throwOtpLocked(new Date(user.otpLockedUntil));
+    }
+
     if (!user.otpCode || user.otpCode !== dto.otp) {
+      const failure = await this.usersService.registerOtpFailure(
+        user.id,
+        OTP_MAX_FAILED_ATTEMPTS,
+        OTP_LOCK_MINUTES * 60,
+      );
+      // `null`: một request song song vừa khóa tài khoản trước request này.
+      if (!failure) {
+        this.throwOtpLocked(null);
+      }
+      if (failure.lockedUntil && failure.lockedUntil > new Date()) {
+        this.throwOtpLocked(failure.lockedUntil);
+      }
+
+      const remainingAttempts = Math.max(
+        0,
+        OTP_MAX_FAILED_ATTEMPTS - failure.failedAttempts,
+      );
       throw new UnprocessableEntityException({
         status: HttpStatus.UNPROCESSABLE_ENTITY,
-        errors: { otp: 'Mã OTP không chính xác' },
+        errorCode: 'INVALID_OTP',
+        errors: {
+          otp: `Mã OTP không chính xác. Bạn còn ${remainingAttempts} lần thử.`,
+        },
+        details: { remainingAttempts },
       });
     }
 
@@ -364,27 +432,62 @@ export class AuthService {
     user.status = { id: StatusEnum.active } as StatusEntity;
     user.otpCode = null;
     user.otpExpiresAt = null;
+    user.otpFailedAttempts = 0;
+    user.otpLockedUntil = null;
 
     await this.usersService.update(user.id, user);
     await this.notifyBillingReferralRegistered(user);
   }
 
+  private throwSocialAccountNoPassword(provider: string): never {
+    const providerName =
+      provider === AuthProvidersEnum.google.toString() ? 'Google' : provider;
+    const message = `Tài khoản này đăng nhập bằng ${providerName}, vui lòng dùng nút Đăng nhập với ${providerName}.`;
+    throw new UnprocessableEntityException({
+      status: HttpStatus.UNPROCESSABLE_ENTITY,
+      errorCode: 'SOCIAL_ACCOUNT_NO_PASSWORD',
+      message,
+      errors: { email: message },
+      details: { provider },
+    });
+  }
+
+  private throwOtpLocked(lockedUntil: Date | null): never {
+    const retryAfterSeconds = lockedUntil
+      ? Math.max(1, Math.ceil((lockedUntil.getTime() - Date.now()) / 1000))
+      : OTP_LOCK_MINUTES * 60;
+    const retryAfterMinutes = Math.ceil(retryAfterSeconds / 60);
+    return throwBusinessRuleError(
+      HttpStatus.TOO_MANY_REQUESTS,
+      'OTP_TOO_MANY_ATTEMPTS',
+      `Bạn đã nhập sai OTP quá ${OTP_MAX_FAILED_ATTEMPTS} lần. Vui lòng thử lại sau ${retryAfterMinutes} phút.`,
+      {
+        retryAfterSeconds,
+        lockedUntil: lockedUntil ? lockedUntil.toISOString() : null,
+      },
+    );
+  }
+
   /**
-   * Gửi sự kiện xác thực đăng ký (`REGISTERED`) sang SVC-5 (`billing-service`) để ghi nhận/cộng thưởng giới thiệu.
+   * Gửi sự kiện xác thực đăng ký / đăng nhập (`REGISTERED`) sang SVC-5 (`billing-service`) để ghi nhận/cộng thưởng giới thiệu.
    */
   private async notifyBillingReferralRegistered(
     user: UserEntity,
+    options?: { allowAttributionLookup?: boolean },
   ): Promise<void> {
     const referralCode = user.referredByCode?.trim().toUpperCase();
-    if (!referralCode || !this.resilientHttp) {
+    const allowAttributionLookup = options?.allowAttributionLookup === true;
+    if ((!referralCode && !allowAttributionLookup) || !this.resilientHttp) {
       return;
     }
 
-    const serviceToken = process.env.BILLING_INTERNAL_SERVICE_TOKEN?.trim();
+    const serviceToken = resolveBillingInternalServiceToken();
     if (!serviceToken) {
-      this.logger.warn(
-        `[Referral Sync] Bỏ qua gửi sự kiện REGISTERED cho userId=${user.id} vì thiếu BILLING_INTERNAL_SERVICE_TOKEN.`,
-      );
+      if (referralCode) {
+        this.logger.warn(
+          `[Referral Sync] Bỏ qua gửi sự kiện REGISTERED cho userId=${user.id} vì thiếu BILLING_INTERNAL_SERVICE_TOKEN/BILLING_INTERNAL_SERVICE_TOKENS.`,
+        );
+      }
       return;
     }
 
@@ -404,16 +507,23 @@ export class AuthService {
         body: {
           eventId: `user-registered:${user.id}`,
           referredUserId: user.id,
-          referralCode,
+          ...(referralCode ? { referralCode } : {}),
           stage: 'REGISTERED',
           occurredAt: new Date().toISOString(),
         },
-        timeoutMs: 2500,
-        maxRetries: 1,
+        timeoutMs: referralCode ? 2500 : 1500,
+        maxRetries: referralCode ? 1 : 0,
       });
     } catch (error: unknown) {
+      if (
+        !referralCode &&
+        error instanceof HttpException &&
+        error.getStatus() === HttpStatus.NOT_FOUND
+      ) {
+        return;
+      }
       this.logger.warn(
-        `[Referral Sync] Không thể đồng bộ sự kiện REGISTERED cho userId=${user.id} (code=${referralCode}): ${
+        `[Referral Sync] Không thể đồng bộ sự kiện REGISTERED cho userId=${user.id}${referralCode ? ` (code=${referralCode})` : ''}: ${
           error instanceof Error ? error.message : String(error)
         }`,
       );
@@ -523,6 +633,38 @@ export class AuthService {
       });
     }
 
+    // Tài khoản đăng nhập bằng mạng xã hội không dùng mật khẩu (validateLogin chỉ nhận
+    // provider = email), nên không gửi liên kết đặt lại mật khẩu vô tác dụng.
+    if (user.provider !== AuthProvidersEnum.email) {
+      const uniformErrors = this.configService.getOrThrow(
+        'auth.uniformErrors',
+        { infer: true },
+      );
+      if (uniformErrors) {
+        return;
+      }
+      this.throwSocialAccountNoPassword(user.provider);
+    }
+
+    const slot = await this.usersService.reservePasswordResetSlot(user.id, {
+      cooldownSeconds: PASSWORD_RESET_COOLDOWN_SECONDS,
+      maxRequests: PASSWORD_RESET_MAX_REQUESTS,
+      windowSeconds: PASSWORD_RESET_WINDOW_MINUTES * 60,
+    });
+    if (!slot.allowed) {
+      const retryAfterMinutes = Math.ceil(slot.retryAfterSeconds / 60);
+      const waitText =
+        slot.retryAfterSeconds < 60
+          ? `${slot.retryAfterSeconds} giây`
+          : `${retryAfterMinutes} phút`;
+      throwBusinessRuleError(
+        HttpStatus.TOO_MANY_REQUESTS,
+        'PASSWORD_RESET_TOO_MANY_REQUESTS',
+        `Bạn đã yêu cầu đặt lại mật khẩu quá nhiều lần. Vui lòng thử lại sau ${waitText}.`,
+        { retryAfterSeconds: slot.retryAfterSeconds },
+      );
+    }
+
     const tokenExpiresIn = this.configService.getOrThrow('auth.forgotExpires', {
       infer: true,
     });
@@ -595,6 +737,11 @@ export class AuthService {
           hash: 'Liên kết đặt lại mật khẩu không hợp lệ hoặc đã hết hạn',
         },
       });
+    }
+
+    // Chặn cả liên kết đã phát hành trước đó cho tài khoản mạng xã hội.
+    if (user.provider !== AuthProvidersEnum.email) {
+      this.throwSocialAccountNoPassword(user.provider);
     }
 
     user.password = password;

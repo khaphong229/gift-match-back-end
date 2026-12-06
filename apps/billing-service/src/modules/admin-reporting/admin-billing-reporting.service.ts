@@ -16,6 +16,7 @@ import {
 } from '../../common/utils/admin-redaction.util';
 import { BILLING_CALENDAR_TIME_ZONE } from '../../common/utils/date.util';
 import { normalizeDbNumeric } from '../../common/utils/numeric.transformer';
+import { resolveAdminUsersViaHttp } from '../../common/utils/user-profile-enrichment.util';
 import { BillingConfig } from '../../config/billing-config.type';
 import { sanitizeLedgerDescription } from '../wallet/wallet.repository';
 import {
@@ -45,7 +46,6 @@ import {
   AdminPaymentListResponseDto,
   AdminReferralListItemDto,
   AdminReferralListResponseDto,
-  AdminReferralUserSummaryDto,
   AdminReportingPaginationMetaDto,
   AdminSubscriptionListItemDto,
   AdminSubscriptionListResponseDto,
@@ -349,6 +349,7 @@ export class AdminBillingReportingService {
 
   async listAdminPayments(
     query: AdminListPaymentsQueryDto = {},
+    authorizationHeader?: string,
   ): Promise<AdminPaymentListResponseDto> {
     const page = this.normalizePage(query.page);
     const limit = this.normalizeLimit(query.limit);
@@ -362,29 +363,37 @@ export class AdminBillingReportingService {
       query.to ?? query.toDate,
     );
 
+    const searchFilter = this.normalizeTrimmedFilter(query.search);
+    const baseFilter = {
+      userId:
+        query.userId !== undefined && Number(query.userId) > 0
+          ? Number(query.userId)
+          : null,
+      status: this.normalizeUpperFilter(query.status),
+      provider: this.normalizeUpperFilter(query.provider),
+      transactionType: this.normalizeUpperFilter(query.transactionType),
+      paymentMethod: this.normalizeUpperFilter(query.paymentMethod),
+      planCode: this.normalizeUpperFilter(query.planCode),
+      fromUtc,
+      toUtc,
+      sort,
+    };
+
     const { rows, total } =
       await this.reportingRepository.findAdminPaymentsPage(
         this.dataSource.manager,
         {
-          userId:
-            query.userId !== undefined && Number(query.userId) > 0
-              ? Number(query.userId)
-              : null,
-          status: this.normalizeUpperFilter(query.status),
-          provider: this.normalizeUpperFilter(query.provider),
-          transactionType: this.normalizeUpperFilter(query.transactionType),
-          paymentMethod: this.normalizeUpperFilter(query.paymentMethod),
-          planCode: this.normalizeUpperFilter(query.planCode),
-          search: this.normalizeTrimmedFilter(query.search),
-          fromUtc,
-          toUtc,
-          sort,
+          ...baseFilter,
+          search: searchFilter,
           page,
           limit,
         },
       );
 
-    const items: AdminPaymentListItemDto[] = rows.map((row) => {
+    const mapPaymentRow = (
+      row: (typeof rows)[number],
+      userMap: Awaited<ReturnType<typeof resolveAdminUsersViaHttp>>,
+    ): AdminPaymentListItemDto => {
       const paymentData =
         row.payment_data && typeof row.payment_data === 'object'
           ? row.payment_data
@@ -403,11 +412,16 @@ export class AdminBillingReportingService {
         .toUpperCase();
       const isVerifiedPaid =
         normalizedStatus === 'PAID' || normalizedStatus === 'PAID_PENDING_SYNC';
+      const userId = Number(row.user_id);
+      const user = userMap.get(userId) ?? null;
 
       return {
         paymentId: row.id,
         orderCode: row.order_code,
-        userId: Number(row.user_id),
+        userId,
+        user,
+        userFullName: user?.fullName ?? null,
+        userEmail: user?.email ?? null,
         subscriptionId:
           row.subscription_id !== null && row.subscription_id !== undefined
             ? Number(row.subscription_id)
@@ -442,7 +456,60 @@ export class AdminBillingReportingService {
           toIsoOrNull(row.created_at) ??
           new Date().toISOString(),
       };
-    });
+    };
+
+    if (searchFilter && total === 0) {
+      const { rows: candidateRows } =
+        await this.reportingRepository.findAdminPaymentsPage(
+          this.dataSource.manager,
+          {
+            ...baseFilter,
+            search: null,
+            page: 1,
+            limit: 1000,
+          },
+        );
+      if (candidateRows.length > 0) {
+        const candidateUserMap = await resolveAdminUsersViaHttp(
+          this.httpService,
+          candidateRows.map((row) => Number(row.user_id)),
+          authorizationHeader,
+          this.logger,
+          'AdminPayments',
+        );
+        const needle = searchFilter.toLowerCase();
+        const matchedItems = candidateRows
+          .map((row) => mapPaymentRow(row, candidateUserMap))
+          .filter(
+            (item) =>
+              (item.userFullName?.toLowerCase().includes(needle) ?? false) ||
+              (item.userEmail?.toLowerCase().includes(needle) ?? false),
+          );
+        const offset = (page - 1) * limit;
+        return {
+          sourceOfTruth: 'billing_db.payment_transaction',
+          items: matchedItems.slice(offset, offset + limit),
+          meta: this.buildPaginationMeta(
+            page,
+            limit,
+            matchedItems.length,
+            sort,
+          ),
+        };
+      }
+    }
+
+    const userMap = await resolveAdminUsersViaHttp(
+      this.httpService,
+      rows.map((row) => Number(row.user_id)),
+      authorizationHeader,
+      this.logger,
+      'AdminPayments',
+    );
+
+    const items: AdminPaymentListItemDto[] = rows.map((row) =>
+      mapPaymentRow(row, userMap),
+    );
 
     return {
       sourceOfTruth: 'billing_db.payment_transaction',
@@ -453,6 +520,7 @@ export class AdminBillingReportingService {
 
   async listAdminSubscriptions(
     query: AdminListSubscriptionsQueryDto = {},
+    authorizationHeader?: string,
   ): Promise<AdminSubscriptionListResponseDto> {
     const page = this.normalizePage(query.page);
     const limit = this.normalizeLimit(query.limit);
@@ -487,9 +555,18 @@ export class AdminBillingReportingService {
         },
       );
 
+    const userMap = await resolveAdminUsersViaHttp(
+      this.httpService,
+      rows.map((row) => Number(row.user_id)),
+      authorizationHeader,
+      this.logger,
+      'AdminSubscriptions',
+    );
+
     const items: AdminSubscriptionListItemDto[] = rows.map((row) => {
       const subId = Number(row.id);
       const userId = Number(row.user_id);
+      const user = userMap.get(userId) ?? null;
       const matchedMandate = this.selectMandateForSubscription(
         mandates,
         subId,
@@ -500,6 +577,9 @@ export class AdminBillingReportingService {
       return {
         subscriptionId: subId,
         userId,
+        user,
+        userFullName: user?.fullName ?? null,
+        userEmail: user?.email ?? null,
         planId: Number(row.plan_id),
         planCode: String(row.plan_code).trim().toUpperCase(),
         planName: String(row.plan_name),
@@ -550,6 +630,7 @@ export class AdminBillingReportingService {
       query.from ?? query.fromDate,
       query.to ?? query.toDate,
     );
+    const searchFilter = this.normalizeTrimmedFilter(query.search);
 
     const { summary, rows, total } =
       await this.reportingRepository.findAdminReferralsPage(
@@ -571,27 +652,23 @@ export class AdminBillingReportingService {
           fromUtc,
           toUtc,
           sort,
-          page,
-          limit,
+          page: searchFilter ? 1 : page,
+          limit: searchFilter ? 1000 : limit,
         },
       );
 
-    const uniqueUserIds = Array.from(
-      new Set(
-        rows
-          .flatMap((row) => [
-            Number(row.referrer_user_id),
-            Number(row.referred_user_id),
-          ])
-          .filter((id) => Number.isInteger(id) && id > 0),
-      ),
-    );
-    const userMap = await this.resolveReferralUsersViaHttp(
-      uniqueUserIds,
+    const userMap = await resolveAdminUsersViaHttp(
+      this.httpService,
+      rows.flatMap((row) => [
+        Number(row.referrer_user_id),
+        Number(row.referred_user_id),
+      ]),
       authorizationHeader,
+      this.logger,
+      'AdminReferrals',
     );
 
-    const items: AdminReferralListItemDto[] = rows.map((row) => {
+    const allItems: AdminReferralListItemDto[] = rows.map((row) => {
       const referrerUserId = Number(row.referrer_user_id);
       const referredUserId = Number(row.referred_user_id);
       const referrerUser = userMap.get(referrerUserId) ?? null;
@@ -642,6 +719,25 @@ export class AdminBillingReportingService {
       };
     });
 
+    let items = allItems;
+    let effectiveTotal = total;
+    if (searchFilter) {
+      const needle = searchFilter.toLowerCase();
+      const filtered = allItems.filter(
+        (item) =>
+          item.referralCode.toLowerCase().includes(needle) ||
+          (item.referrerFullName ?? '').toLowerCase().includes(needle) ||
+          (item.referrerEmail ?? '').toLowerCase().includes(needle) ||
+          (item.referredFullName ?? '').toLowerCase().includes(needle) ||
+          (item.referredEmail ?? '').toLowerCase().includes(needle) ||
+          String(item.referrerUserId) === searchFilter ||
+          String(item.referredUserId) === searchFilter,
+      );
+      effectiveTotal = filtered.length;
+      const start = (page - 1) * limit;
+      items = filtered.slice(start, start + limit);
+    }
+
     return {
       sourceOfTruth: 'billing_db.referral_reward_record',
       summary: {
@@ -665,12 +761,13 @@ export class AdminBillingReportingService {
         ),
       },
       items,
-      meta: this.buildPaginationMeta(page, limit, total, sort),
+      meta: this.buildPaginationMeta(page, limit, effectiveTotal, sort),
     };
   }
 
   async listAdminWallets(
     query: AdminListWalletsQueryDto = {},
+    authorizationHeader?: string,
   ): Promise<AdminWalletListResponseDto> {
     const page = this.normalizePage(query.page);
     const limit = this.normalizeLimit(query.limit);
@@ -702,8 +799,17 @@ export class AdminBillingReportingService {
         },
       );
 
+    const userMap = await resolveAdminUsersViaHttp(
+      this.httpService,
+      rows.map((row) => Number(row.user_id)),
+      authorizationHeader,
+      this.logger,
+      'AdminWallets',
+    );
+
     const items: AdminWalletSummaryItemDto[] = rows.map((row) => {
       const userId = Number(row.user_id);
+      const user = userMap.get(userId) ?? null;
       const coinBalance = Math.max(0, Number(row.coin_balance ?? 0));
       const lockedCoin = Math.max(0, Number(row.locked_coin ?? 0));
       const availableCoin =
@@ -721,6 +827,9 @@ export class AdminBillingReportingService {
 
       return {
         userId,
+        user,
+        userFullName: user?.fullName ?? null,
+        userEmail: user?.email ?? null,
         coinBalance,
         availableCoin,
         lockedCoin,
@@ -743,83 +852,9 @@ export class AdminBillingReportingService {
     };
   }
 
-  private async resolveReferralUsersViaHttp(
-    userIds: number[],
-    authorizationHeader?: string,
-  ): Promise<Map<number, AdminReferralUserSummaryDto>> {
-    const result = new Map<number, AdminReferralUserSummaryDto>();
-    if (!this.httpService || userIds.length === 0) {
-      return result;
-    }
-
-    const baseUrl = getServiceUrl('user-service').replace(/\/+$/, '');
-    const headers: Record<string, string> | undefined =
-      typeof authorizationHeader === 'string' &&
-      authorizationHeader.trim().length > 0
-        ? { Authorization: authorizationHeader.trim() }
-        : undefined;
-
-    await Promise.all(
-      userIds.map(async (uid) => {
-        try {
-          const response = await this.httpService!.request<
-            Record<string, unknown>
-          >({
-            serviceName: 'user-service',
-            url: `${baseUrl}/api/v1/users/${uid}`,
-            method: 'GET',
-            headers,
-            timeoutMs: 1200,
-            maxRetries: 0,
-          });
-          const data =
-            response.data && typeof response.data === 'object'
-              ? response.data
-              : null;
-          if (!data) {
-            return;
-          }
-          const email =
-            typeof data.email === 'string' && data.email.trim().length > 0
-              ? data.email.trim()
-              : null;
-          let fullName: string | null = null;
-          if (
-            typeof data.fullName === 'string' &&
-            data.fullName.trim().length > 0
-          ) {
-            fullName = data.fullName.trim();
-          } else {
-            const parts = [data.firstName, data.lastName]
-              .filter(
-                (part): part is string =>
-                  typeof part === 'string' && part.trim().length > 0,
-              )
-              .map((part) => part.trim());
-            if (parts.length > 0) {
-              fullName = parts.join(' ');
-            }
-          }
-          result.set(uid, {
-            userId: uid,
-            email,
-            fullName,
-          });
-        } catch (error: unknown) {
-          const reason =
-            error instanceof Error ? error.message : 'SVC-1 user lookup failed';
-          this.logger.debug(
-            `[AdminReferrals] Optional SVC-1 user enrichment skipped for userId=${uid}: ${reason}`,
-          );
-        }
-      }),
-    );
-
-    return result;
-  }
-
   async listAdminWalletLedger(
     query: AdminListWalletLedgerQueryDto = {},
+    authorizationHeader?: string,
   ): Promise<AdminWalletLedgerListResponseDto> {
     const page = this.normalizePage(query.page);
     const limit = this.normalizeLimit(query.limit);
@@ -870,12 +905,25 @@ export class AdminBillingReportingService {
         },
       );
 
+    const userMap = await resolveAdminUsersViaHttp(
+      this.httpService,
+      rows.map((row) => Number(row.user_id)),
+      authorizationHeader,
+      this.logger,
+      'AdminWalletLedger',
+    );
+
     const items: AdminWalletLedgerItemDto[] = rows.map((row) => {
+      const userId = Number(row.user_id);
+      const user = userMap.get(userId) ?? null;
       const numericAmount = Number(row.amount);
       const cleanedDesc = sanitizeLedgerDescription(row.description);
       return {
         id: normalizeDbNumeric(row.id),
-        userId: Number(row.user_id),
+        userId,
+        user,
+        userFullName: user?.fullName ?? null,
+        userEmail: user?.email ?? null,
         type: numericAmount > 0 ? 'CREDIT' : 'DEBIT',
         amount: numericAmount,
         balanceAfter: Number(row.balance_after),
