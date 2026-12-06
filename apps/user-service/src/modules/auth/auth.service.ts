@@ -117,6 +117,25 @@ export class AuthService {
       });
     }
 
+    // Kiểm tra trạng thái SAU khi đúng mật khẩu, để người lạ không dò được email nào chưa kích hoạt.
+    if (user.status?.id?.toString() !== StatusEnum.active.toString()) {
+      // Chưa xác thực email: còn mã OTP (mã chỉ bị xóa khi kích hoạt). Tài khoản bị
+      // vô hiệu hóa là tài khoản đã kích hoạt trước đó nên không còn mã OTP.
+      if (user.otpCode) {
+        throwBusinessRuleError(
+          HttpStatus.FORBIDDEN,
+          'EMAIL_NOT_VERIFIED',
+          'Tài khoản chưa xác thực email. Vui lòng nhập mã OTP đã gửi tới email hoặc yêu cầu gửi lại mã.',
+          { email: user.email },
+        );
+      }
+      throwBusinessRuleError(
+        HttpStatus.FORBIDDEN,
+        'ACCOUNT_INACTIVE',
+        'Tài khoản đã bị vô hiệu hóa.',
+      );
+    }
+
     const normalizedLoginReferralCode = loginDto.referralCode
       ?.trim()
       .toUpperCase();

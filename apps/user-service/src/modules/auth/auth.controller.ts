@@ -62,6 +62,11 @@ export class AuthController {
   @Post('email/login')
   @ResponseMessage('Đăng nhập thành công')
   @ApiOperation({ summary: 'Đăng nhập bằng Email & Mật khẩu (M01)' })
+  @ApiResponse({
+    status: HttpStatus.FORBIDDEN,
+    description:
+      'EMAIL_NOT_VERIFIED: tài khoản chưa xác thực OTP (kèm details.email để chuyển sang màn OTP), hoặc ACCOUNT_INACTIVE: tài khoản bị vô hiệu hóa',
+  })
   @ApiOkResponse({
     type: LoginResponseDto,
   })
