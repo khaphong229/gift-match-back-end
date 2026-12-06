@@ -531,22 +531,20 @@ export class GatewayController {
 
     const isWebhookRoute =
       fullPath === '/api/v1/payments/webhook' ||
-      fullPath.startsWith('/api/v1/payments/payos/');
-    // Refresh Token ký bằng AUTH_REFRESH_SECRET nên Gateway không verify được bằng secret của Access Token;
-    // vẫn chuyển tiếp nguyên header để user-service tự xác thực (AuthGuard('jwt-refresh')).
-    const isRefreshTokenPath = fullPath === '/api/v1/auth/refresh';
+      fullPath.startsWith('/api/v1/payments/webhook/') ||
+      fullPath.startsWith('/api/v1/payments/payos/') ||
+      fullPath.startsWith('/api/v1/payments/tingee/') ||
+      fullPath.startsWith('/api/v1/wallet/tingee/');
+    const allowWebhookHeaders =
+      isWebhookRoute ||
+      fullPath === '/api/v1/payments' ||
+      fullPath.startsWith('/api/v1/payments/');
 
-    if (authHeader?.startsWith('Bearer ')) {
-      const token = authHeader.slice(7).trim();
-      try {
-        const secret =
-          process.env.AUTH_JWT_SECRET ?? 'secret_jwt_giftmatch_mvp';
-        const payload = this.jwtService.verify<Record<string, unknown>>(token, {
-          secret,
-        });
-        forwardHeaders['authorization'] = authHeader;
-        if (payload?.id !== undefined) {
-          forwardHeaders['x-user-id'] = String(payload.id);
+    if (allowWebhookHeaders) {
+      for (const headerName of WEBHOOK_PASSTHROUGH_HEADERS) {
+        const value = resolveClientHeader(req.headers[headerName]);
+        if (value) {
+          forwardHeaders[headerName] = value;
         }
       }
     }
@@ -570,7 +568,22 @@ export class GatewayController {
               'JWT Token không hợp lệ hoặc đã hết hạn (chặn tại API Gateway).',
           });
         }
-        if (isWebhookPath || isRefreshTokenPath) {
+      } else {
+        const token = bearerMatch[1];
+        const secret = resolveAuthJwtSecret();
+        try {
+          const payload = this.jwtService.verify<Record<string, unknown>>(
+            token,
+            {
+              secret,
+              algorithms: ['HS256'],
+            },
+          );
+          const verifiedUserId = extractVerifiedSubjectId(payload?.id);
+          if (!verifiedUserId) {
+            throw new Error('JWT missing valid subject id');
+          }
+          verifiedPayload = payload;
           forwardHeaders['authorization'] = authHeader;
           forwardHeaders['x-user-id'] = verifiedUserId;
           if (payload?.role !== undefined && payload?.role !== null) {
