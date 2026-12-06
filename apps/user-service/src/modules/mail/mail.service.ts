@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { MailData } from './interfaces/mail-data.interface';
 import { MailerService } from './mailer.service';
+import { Attachment } from 'nodemailer/lib/mailer';
 import { AllConfigType } from '../../config/config.type';
 
 @Injectable()
@@ -69,6 +70,15 @@ export class MailService {
     return candidates[0];
   }
 
+  /** Logo nhúng dạng CID (`src="cid:gigi-mark"`), hiển thị ngay cả khi client chặn ảnh từ URL ngoài. */
+  private getLogoAttachment(): Attachment {
+    return {
+      filename: 'gigi-mark.png',
+      path: this.getImagePath('gigi-mark.png'),
+      cid: 'gigi-mark',
+    };
+  }
+
   async sendSignUpOtp(
     mailData: MailData<{ otp: string; minutes: number }>,
   ): Promise<void> {
@@ -79,13 +89,14 @@ export class MailService {
       subject: emailTitle,
       text: `Mã xác thực GiftMatch của bạn là: ${mailData.data.otp}. Mã này có hiệu lực trong vòng ${mailData.data.minutes} phút và chỉ có thể sử dụng một lần.`,
       templatePath: this.getTemplatePath('activation-otp.hbs'),
+      attachments: [this.getLogoAttachment()],
       context: {
         title: emailTitle,
         otp: mailData.data.otp,
         digits: mailData.data.otp.split(''),
         minutes: mailData.data.minutes,
-        app_name:
-          this.configService.get('app.name', { infer: true }) ?? 'GiftMatch',
+        // Email gửi người dùng cuối hiển thị tên thương hiệu, không dùng APP_NAME ("GiftMatch API").
+        app_name: 'GiftMatch',
       },
     });
   }
@@ -124,12 +135,12 @@ export class MailService {
   async forgotPassword(
     mailData: MailData<{ hash: string; tokenExpires: number }>,
   ): Promise<void> {
-    const resetPasswordTitle = 'Đặt lại mật khẩu — GiftMatch';
-    const text1 = 'Bạn vừa yêu cầu đặt lại mật khẩu?';
-    const text2 = 'Nhấn vào nút bên dưới để tạo mật khẩu mới cho tài khoản';
-    const text3 = 'của bạn.';
-    const text4 =
-      'Nếu bạn không yêu cầu đặt lại mật khẩu, vui lòng bỏ qua email này.';
+    const resetPasswordTitle = '[GiftMatch] Đặt lại mật khẩu';
+    // Thời hạn liên kết theo AUTH_FORGOT_TOKEN_EXPIRES_IN, làm tròn lên theo phút để hiển thị.
+    const minutes = Math.max(
+      1,
+      Math.ceil((mailData.data.tokenExpires - Date.now()) / 60_000),
+    );
 
     const resetPath =
       process.env.FRONTEND_RESET_PASSWORD_PATH ?? '/password-change';
@@ -145,19 +156,14 @@ export class MailService {
     await this.mailerService.sendMail({
       to: mailData.to,
       subject: resetPasswordTitle,
-      text: `${url.toString()} ${resetPasswordTitle}`,
+      text: `Bạn vừa yêu cầu đặt lại mật khẩu GiftMatch. Mở liên kết sau để tạo mật khẩu mới (hiệu lực ${minutes} phút): ${url.toString()}. Nếu bạn không yêu cầu, hãy bỏ qua email này.`,
       templatePath: this.getTemplatePath('reset-password.hbs'),
+      attachments: [this.getLogoAttachment()],
       context: {
         title: resetPasswordTitle,
         url: url.toString(),
-        actionTitle: resetPasswordTitle,
-        app_name: this.configService.get('app.name', {
-          infer: true,
-        }),
-        text1,
-        text2,
-        text3,
-        text4,
+        minutes,
+        app_name: 'GiftMatch',
       },
     });
   }
