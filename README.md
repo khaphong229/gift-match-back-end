@@ -51,7 +51,7 @@ gift-match-back-end/
 | **Quản trị Database (Adminer Dark)** | `8085` | [http://localhost:8085](http://localhost:8085) | Xem toàn bộ 5 Database (User: `postgres` / Pass: `secret`) |
 | **Quản trị RabbitMQ** | `15672` | [http://localhost:15672](http://localhost:15672) | User: `guest` / Pass: `guest` |
 | **Hộp thư thử nghiệm (MailDev)** | `1080` | [http://localhost:1080](http://localhost:1080) | Xem email gửi ra từ hệ thống |
-| **User Service (SVC-1)** | `3001` | [http://localhost:3001/docs](http://localhost:3001/docs) | **Tú** phụ trách (`user_db` — **11 bảng** — `M01, M02, M08`) |
+| **User Service (SVC-1)** | `3001` | [http://localhost:3001/docs](http://localhost:3001/docs) | **Tú** phụ trách (`user_db` — **12 bảng** — `M01, M02, M08`) |
 | **Catalog Service (SVC-2)** | `3002` | [http://localhost:3002/docs](http://localhost:3002/docs) | **Phong** phụ trách (`catalog_db` — **8 bảng** — `M03, M07`) |
 | **Matching Service (SVC-3)** | `3003` | [http://localhost:3003/docs](http://localhost:3003/docs) | **Minh** phụ trách (`matching_db` — **3 bảng** — `M04`) |
 | **Reminder Service (SVC-4)** | `3004` | [http://localhost:3004/docs](http://localhost:3004/docs) | **Hòa** phụ trách (`reminder_db` — **3 bảng** — `M06`) |
@@ -95,7 +95,7 @@ npm install
 # 2. Bật riêng PostgreSQL, Adminer, RabbitMQ và Maildev dưới nền bằng Docker
 docker compose up -d postgres adminer rabbitmq maildev
 
-# 3. Khởi tạo toàn bộ 34 bảng + dữ liệu mẫu cho cả 5 Databases (user_db, catalog_db, matching_db, reminder_db, billing_db)
+# 3. Khởi tạo toàn bộ 35 bảng + dữ liệu mẫu cho cả 5 Databases (user_db, catalog_db, matching_db, reminder_db, billing_db)
 npm run db:init:docker
 
 # 4. Ai phụ trách service nào thì mở terminal chạy service đó:
@@ -111,8 +111,8 @@ npm run start:billing:dev    # Phúc chạy SVC-5 (Port 3005)
 
 ## 4. 🗄️ Hướng dẫn truy cập xem 5 Cơ sở dữ liệu (Adminer Web UI)
 
-Dự án áp dụng mô hình **Database-per-Service** gồm **5 Database riêng biệt (tổng cộng 34 bảng = 30 bảng thực thể + 4 bảng nối N-N kèm dữ liệu mẫu)**:
-1. Khởi động hạ tầng và nạp cấu trúc 34 bảng (nếu máy bạn đã chạy container postgres từ trước):
+Dự án áp dụng mô hình **Database-per-Service** gồm **5 Database riêng biệt (tổng cộng 35 bảng = 31 bảng thực thể + 4 bảng nối N-N kèm dữ liệu mẫu)**:
+1. Khởi động hạ tầng và nạp cấu trúc 35 bảng (nếu máy bạn đã chạy container postgres từ trước):
    ```bash
    docker compose up -d postgres adminer
    npm run db:init:docker
@@ -125,7 +125,7 @@ Dự án áp dụng mô hình **Database-per-Service** gồm **5 Database riêng
    - **Mật khẩu (Password):** `secret`
    - **Cơ sở dữ liệu (Database):** Để trống ➔ Bấm **Đăng nhập**.
 4. Chọn database tương ứng cần xem ở menu góc trên bên trái:
-   - `user_db` (**11 bảng** — Tú): `role`, `status`, `file`, `user`, `session`, `recipient`, `recipient_tag`, `recipient_gift_history`, `recipient_saved_product`, `wishlist_item`, `wishlist_share`.
+   - `user_db` (**12 bảng** — Tú): `role`, `status`, `file`, `user`, `session`, `auth_rate_limit`, `recipient`, `recipient_tag`, `recipient_gift_history`, `recipient_saved_product`, `wishlist_item`, `wishlist_share`.
    - `catalog_db` (**8 bảng** — Phong): `tag`, `gift_meaning`, `product`, `product_tag`, `product_meaning`, `affiliate_click`, `discovery_collection`, `discovery_collection_item`.
    - `matching_db` (**3 bảng** — Minh): `matching_rule_config`, `matching_session`, `matching_recommendation`.
    - `reminder_db` (**3 bảng** — Hòa): `recipient_event`, `push_subscription`, `notification_log`.

@@ -13,6 +13,7 @@ import { UserEntity } from '../users/entities/user.entity';
 import { UsersService } from '../users/users.service';
 import { AuthProvidersEnum } from './auth-providers.enum';
 import { AuthService } from './auth.service';
+import { AuthRateLimitService } from '../auth-rate-limit/auth-rate-limit.service';
 
 describe('AuthService Referral Login Sync & Token Resolution', () => {
   const originalEnv = { ...process.env };
@@ -79,6 +80,7 @@ describe('AuthService Referral Login Sync & Token Resolution', () => {
       sessionService,
       mailService,
       configService,
+      {} as unknown as AuthRateLimitService,
       resilientHttp,
     );
 
@@ -123,7 +125,7 @@ describe('AuthService Referral Login Sync & Token Resolution', () => {
       password: passwordHash,
       provider: AuthProvidersEnum.email,
       role: { id: RoleEnum.user },
-      status: { id: StatusEnum.inactive },
+      status: { id: StatusEnum.active },
       referredByCode: null,
     } as unknown as UserEntity;
 
@@ -172,7 +174,7 @@ describe('AuthService Referral Login Sync & Token Resolution', () => {
       password: passwordHash,
       provider: AuthProvidersEnum.email,
       role: { id: RoleEnum.user },
-      status: { id: StatusEnum.inactive },
+      status: { id: StatusEnum.active },
       referredByCode: null,
     } as unknown as UserEntity;
 
