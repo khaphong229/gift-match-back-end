@@ -36,6 +36,10 @@ import { StatusEnum } from '../statuses/statuses.enum';
 import { UserEntity } from '../users/entities/user.entity';
 import { RoleEntity } from '../roles/entities/role.entity';
 import { StatusEntity } from '../statuses/entities/status.entity';
+import {
+  AuthRateLimitAction,
+  AuthRateLimitService,
+} from '../auth-rate-limit/auth-rate-limit.service';
 import { resolveBillingInternalServiceToken } from '../../utils/billing-internal-token.util';
 
 /** Sai OTP quá số lần này sẽ bị khóa xác thực OTP trong `OTP_LOCK_MINUTES` phút. */
@@ -76,6 +80,7 @@ export class AuthService {
     private readonly sessionService: SessionService,
     private readonly mailService: MailService,
     private readonly configService: ConfigService<AllConfigType>,
+    private readonly rateLimit: AuthRateLimitService,
     @Optional() private readonly resilientHttp?: ResilientHttpService,
   ) {}
 
@@ -350,7 +355,7 @@ export class AuthService {
       }
     }
 
-    await this.usersService.create({
+    const createdUser = await this.usersService.create({
       ...dto,
       fullName: dto.fullName,
       firstName,
@@ -360,9 +365,22 @@ export class AuthService {
       status: { id: StatusEnum.inactive },
       otpCode: otp,
       otpExpiresAt,
-      otpLastSentAt: new Date(),
       referredByCode: dto.referralCode ?? null,
     });
+
+    // Mail OTP lúc đăng ký cũng bắt đầu tính cooldown cho nút "gửi lại mã".
+    try {
+      await this.rateLimit.markAttempt(
+        AuthRateLimitAction.OTP_RESEND,
+        AuthRateLimitService.userKey(createdUser.id),
+      );
+    } catch (error: unknown) {
+      this.logger.warn(
+        `Không ghi được mốc gửi OTP cho userId=${createdUser.id}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
 
     // Gửi email OTP bất đồng bộ ở background, không chặn luồng phản hồi HTTP
     void this.mailService
@@ -396,13 +414,19 @@ export class AuthService {
       return;
     }
 
-    if (user.otpLockedUntil && new Date(user.otpLockedUntil) > new Date()) {
-      this.throwOtpLocked(new Date(user.otpLockedUntil));
+    const otpSubject = AuthRateLimitService.userKey(user.id);
+    const activeLock = await this.rateLimit.getActiveLock(
+      AuthRateLimitAction.OTP_VERIFY,
+      otpSubject,
+    );
+    if (activeLock) {
+      this.throwOtpLocked(activeLock);
     }
 
     if (!user.otpCode || user.otpCode !== dto.otp) {
-      const failure = await this.usersService.registerOtpFailure(
-        user.id,
+      const failure = await this.rateLimit.registerFailure(
+        AuthRateLimitAction.OTP_VERIFY,
+        otpSubject,
         OTP_MAX_FAILED_ATTEMPTS,
         OTP_LOCK_MINUTES * 60,
       );
@@ -438,10 +462,9 @@ export class AuthService {
     user.status = { id: StatusEnum.active } as StatusEntity;
     user.otpCode = null;
     user.otpExpiresAt = null;
-    user.otpFailedAttempts = 0;
-    user.otpLockedUntil = null;
 
     await this.usersService.update(user.id, user);
+    await this.rateLimit.reset(AuthRateLimitAction.OTP_VERIFY, otpSubject);
     await this.notifyBillingReferralRegistered(user);
   }
 
@@ -574,11 +597,15 @@ export class AuthService {
       });
     }
 
-    const slot = await this.usersService.reserveOtpResendSlot(user.id, {
-      cooldownSeconds: OTP_RESEND_COOLDOWN_SECONDS,
-      maxRequests: OTP_RESEND_MAX_REQUESTS,
-      windowSeconds: OTP_RESEND_WINDOW_MINUTES * 60,
-    });
+    const slot = await this.rateLimit.consumeWindow(
+      AuthRateLimitAction.OTP_RESEND,
+      AuthRateLimitService.userKey(user.id),
+      {
+        cooldownSeconds: OTP_RESEND_COOLDOWN_SECONDS,
+        maxRequests: OTP_RESEND_MAX_REQUESTS,
+        windowSeconds: OTP_RESEND_WINDOW_MINUTES * 60,
+      },
+    );
     if (!slot.allowed) {
       this.throwMailRateLimited(
         'OTP_RESEND_TOO_MANY_REQUESTS',
@@ -682,11 +709,15 @@ export class AuthService {
       this.throwSocialAccountNoPassword(user.provider);
     }
 
-    const slot = await this.usersService.reservePasswordResetSlot(user.id, {
-      cooldownSeconds: PASSWORD_RESET_COOLDOWN_SECONDS,
-      maxRequests: PASSWORD_RESET_MAX_REQUESTS,
-      windowSeconds: PASSWORD_RESET_WINDOW_MINUTES * 60,
-    });
+    const slot = await this.rateLimit.consumeWindow(
+      AuthRateLimitAction.PASSWORD_RESET,
+      AuthRateLimitService.userKey(user.id),
+      {
+        cooldownSeconds: PASSWORD_RESET_COOLDOWN_SECONDS,
+        maxRequests: PASSWORD_RESET_MAX_REQUESTS,
+        windowSeconds: PASSWORD_RESET_WINDOW_MINUTES * 60,
+      },
+    );
     if (!slot.allowed) {
       this.throwMailRateLimited(
         'PASSWORD_RESET_TOO_MANY_REQUESTS',

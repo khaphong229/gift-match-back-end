@@ -50,7 +50,7 @@ sequenceDiagram
 
 ### 2.2. `SVC-1: apps/user-service` (Cổng `3001` — Phụ trách: Tú — DB: `user_db`)
 - **Phạm vi nghiệp vụ**: `M01 (Auth & Tài khoản)` + `M02 (Hồ sơ người nhận quà - Gift CRM)` + `M08 (Wishlist & Chia sẻ)`.
-- **Các bảng trong `user_db` (11 bảng)**: `user`, `session`, `role`, `status`, `file`, `recipient`, `recipient_tag` *(khóa theo `tag_slug`)*, `recipient_gift_history`, `recipient_saved_product`, `wishlist_item`, `wishlist_share`.
+- **Các bảng trong `user_db` (12 bảng)**: `user`, `session`, `role`, `status`, `file`, `auth_rate_limit`, `recipient`, `recipient_tag` *(khóa theo `tag_slug`)*, `recipient_gift_history`, `recipient_saved_product`, `wishlist_item`, `wishlist_share`.
 - **Đã có sẵn trong code**:
   - `src/modules/auth/*` & `src/modules/users/*`: Đăng ký, đăng nhập Email, đăng nhập Google OAuth, quên mật khẩu, JWT Refresh Token, quản lý User, Upload ảnh (`files`), gửi mail (`mail`).
   - `src/modules/crm/crm.controller.ts`:

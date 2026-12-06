@@ -8,7 +8,7 @@ paths:
 # Quy Tắc Thiết Kế Entity & Database-per-Service (`*.entity.ts`, `migrations/`)
 
 1. **Ranh giới 5 Databases độc lập (`Database-per-Service`)**:
-   - `apps/user-service` -> chỉ thao tác trên `user_db` (11 bảng: `user`, `session`, `role`, `status`, `file`, `recipient`, `recipient_tag`, `recipient_gift_history`, `recipient_saved_product`, `wishlist_item`, `wishlist_share`).
+   - `apps/user-service` -> chỉ thao tác trên `user_db` (12 bảng: `user`, `session`, `role`, `status`, `file`, `auth_rate_limit`, `recipient`, `recipient_tag`, `recipient_gift_history`, `recipient_saved_product`, `wishlist_item`, `wishlist_share`).
    - `apps/catalog-service` -> chỉ thao tác trên `catalog_db` (8 bảng: `product`, `tag`, `gift_meaning`, `product_tag`, `product_meaning`, `affiliate_click`, `discovery_collection`, `discovery_collection_item`).
    - `apps/matching-service` -> chỉ thao tác trên `matching_db` (3 bảng: `matching_rule_config`, `matching_session`, `matching_recommendation`).
    - `apps/reminder-service` -> chỉ thao tác trên `reminder_db` (`recipient_event`, `push_subscription`, `notification_log`).

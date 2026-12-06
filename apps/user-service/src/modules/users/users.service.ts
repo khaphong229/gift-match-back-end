@@ -20,44 +20,6 @@ import { StatusEnum } from '../statuses/statuses.enum';
 import { NullableType } from '../../utils/types/nullable.type';
 import { IPaginationOptions } from '../../utils/types/pagination-options';
 
-type MailRateLimits = {
-  cooldownSeconds: number;
-  maxRequests: number;
-  windowSeconds: number;
-};
-
-type MailSlotResult =
-  | { allowed: true }
-  | { allowed: false; retryAfterSeconds: number };
-
-/** Cột lưu bộ đếm chống spam cho từng loại mail; tên cột là hằng số nội bộ, không lấy từ input. */
-type MailRateColumns = {
-  countProperty: 'passwordResetRequestCount' | 'otpResendCount';
-  windowProperty: 'passwordResetWindowStartedAt' | 'otpResendWindowStartedAt';
-  lastSentProperty: 'passwordResetLastSentAt' | 'otpLastSentAt';
-  countColumn: string;
-  windowColumn: string;
-  lastSentColumn: string;
-};
-
-const PASSWORD_RESET_MAIL_COLUMNS: MailRateColumns = {
-  countProperty: 'passwordResetRequestCount',
-  windowProperty: 'passwordResetWindowStartedAt',
-  lastSentProperty: 'passwordResetLastSentAt',
-  countColumn: 'password_reset_request_count',
-  windowColumn: 'password_reset_window_started_at',
-  lastSentColumn: 'password_reset_last_sent_at',
-};
-
-const OTP_RESEND_MAIL_COLUMNS: MailRateColumns = {
-  countProperty: 'otpResendCount',
-  windowProperty: 'otpResendWindowStartedAt',
-  lastSentProperty: 'otpLastSentAt',
-  countColumn: 'otp_resend_count',
-  windowColumn: 'otp_resend_window_started_at',
-  lastSentColumn: 'otp_last_sent_at',
-};
-
 @Injectable()
 export class UsersService {
   constructor(
@@ -167,7 +129,6 @@ export class UsersService {
       gender: createUserDto.gender,
       otpCode: createUserDto.otpCode,
       otpExpiresAt: createUserDto.otpExpiresAt,
-      otpLastSentAt: createUserDto.otpLastSentAt,
       referredByCode: createUserDto.referredByCode ?? null,
       avatarUrl: createUserDto.avatarUrl ?? null,
     });
@@ -381,12 +342,6 @@ export class UsersService {
     if (updateUserDto.otpExpiresAt !== undefined) {
       entity.otpExpiresAt = updateUserDto.otpExpiresAt;
     }
-    if (updateUserDto.otpFailedAttempts !== undefined) {
-      entity.otpFailedAttempts = updateUserDto.otpFailedAttempts;
-    }
-    if (updateUserDto.otpLockedUntil !== undefined) {
-      entity.otpLockedUntil = updateUserDto.otpLockedUntil;
-    }
     if (updateUserDto.avatarUrl !== undefined) {
       entity.avatarUrl = updateUserDto.avatarUrl;
     }
@@ -438,136 +393,6 @@ export class UsersService {
       { subscriptionTier: 'FREE' },
       { maxRecipientsQuota: normalizedQuota },
     );
-  }
-
-  /**
-   * Ghi nhận một lần nhập sai OTP bằng một câu UPDATE nguyên tử, để các request sai song song
-   * không thể đếm hụt. Khi chạm `maxAttempts`: khóa `lockSeconds` giây và đặt lại bộ đếm về 0,
-   * để hết khóa người dùng có lại đủ lượt. Trả `null` nếu tài khoản đang bị khóa sẵn.
-   */
-  async registerOtpFailure(
-    id: UserEntity['id'],
-    maxAttempts: number,
-    lockSeconds: number,
-  ): Promise<{ failedAttempts: number; lockedUntil: Date | null } | null> {
-    const max = Math.max(1, Math.trunc(maxAttempts));
-    const lockSecs = Math.max(1, Math.trunc(lockSeconds));
-    const reachesLimit = `otp_failed_attempts + 1 >= ${max}`;
-
-    const result = await this.usersRepository
-      .createQueryBuilder()
-      .update(UserEntity)
-      .set({
-        otpFailedAttempts: () =>
-          `CASE WHEN ${reachesLimit} THEN 0 ELSE otp_failed_attempts + 1 END`,
-        otpLockedUntil: () =>
-          `CASE WHEN ${reachesLimit} THEN now() + interval '${lockSecs} seconds' ELSE otp_locked_until END`,
-      })
-      .where('id = :id', { id: Number(id) })
-      .andWhere('(otp_locked_until IS NULL OR otp_locked_until <= now())')
-      .returning(
-        'otp_failed_attempts AS "failedAttempts", otp_locked_until AS "lockedUntil"',
-      )
-      .execute();
-
-    const rows: unknown = result.raw;
-    if (!Array.isArray(rows) || rows.length === 0) {
-      return null;
-    }
-    const row = rows[0] as { failedAttempts: number; lockedUntil: Date | null };
-    return {
-      failedAttempts: Number(row.failedAttempts),
-      lockedUntil: row.lockedUntil ? new Date(row.lockedUntil) : null,
-    };
-  }
-
-  /**
-   * Giữ một lượt gửi mail đặt lại mật khẩu (xem `reserveMailSlot`).
-   */
-  reservePasswordResetSlot(
-    id: UserEntity['id'],
-    limits: MailRateLimits,
-  ): Promise<MailSlotResult> {
-    return this.reserveMailSlot(id, PASSWORD_RESET_MAIL_COLUMNS, limits);
-  }
-
-  /**
-   * Giữ một lượt gửi lại mail OTP (xem `reserveMailSlot`).
-   */
-  reserveOtpResendSlot(
-    id: UserEntity['id'],
-    limits: MailRateLimits,
-  ): Promise<MailSlotResult> {
-    return this.reserveMailSlot(id, OTP_RESEND_MAIL_COLUMNS, limits);
-  }
-
-  /**
-   * Giữ một lượt gửi mail bằng một câu UPDATE nguyên tử: chỉ thành công khi đã qua
-   * `cooldownSeconds` kể từ lần gửi trước và chưa dùng hết `maxRequests` lượt trong cửa sổ
-   * `windowSeconds`, nên các request song song không thể cùng lọt qua giới hạn.
-   * Trả `{ allowed: false, retryAfterSeconds }` khi bị chặn.
-   */
-  private async reserveMailSlot(
-    id: UserEntity['id'],
-    columns: MailRateColumns,
-    limits: MailRateLimits,
-  ): Promise<MailSlotResult> {
-    const cooldown = Math.max(1, Math.trunc(limits.cooldownSeconds));
-    const max = Math.max(1, Math.trunc(limits.maxRequests));
-    const windowSecs = Math.max(1, Math.trunc(limits.windowSeconds));
-    const { countColumn, windowColumn, lastSentColumn } = columns;
-    const windowExpired = `(${windowColumn} IS NULL OR ${windowColumn} <= now() - interval '${windowSecs} seconds')`;
-
-    const result = await this.usersRepository
-      .createQueryBuilder()
-      .update(UserEntity)
-      .set({
-        [columns.countProperty]: () =>
-          `CASE WHEN ${windowExpired} THEN 1 ELSE ${countColumn} + 1 END`,
-        [columns.windowProperty]: () =>
-          `CASE WHEN ${windowExpired} THEN now() ELSE ${windowColumn} END`,
-        [columns.lastSentProperty]: () => 'now()',
-      })
-      .where('id = :id', { id: Number(id) })
-      .andWhere(
-        `(${lastSentColumn} IS NULL OR ${lastSentColumn} <= now() - interval '${cooldown} seconds')`,
-      )
-      .andWhere(`(${windowExpired} OR ${countColumn} < ${max})`)
-      .returning('id')
-      .execute();
-
-    const rows: unknown = result.raw;
-    if (Array.isArray(rows) && rows.length > 0) {
-      return { allowed: true };
-    }
-
-    const state = await this.usersRepository.findOne({
-      where: { id: Number(id) },
-      select: {
-        id: true,
-        [columns.countProperty]: true,
-        [columns.windowProperty]: true,
-        [columns.lastSentProperty]: true,
-      },
-    });
-    const count = state ? Number(state[columns.countProperty] ?? 0) : 0;
-    const windowStartedAt = state?.[columns.windowProperty] ?? null;
-    const lastSentAt = state?.[columns.lastSentProperty] ?? null;
-
-    const now = Date.now();
-    let waitMs = cooldown * 1000;
-    if (lastSentAt) {
-      waitMs = new Date(lastSentAt).getTime() + cooldown * 1000 - now;
-    }
-    if (windowStartedAt && count >= max) {
-      const windowEndsIn =
-        new Date(windowStartedAt).getTime() + windowSecs * 1000 - now;
-      waitMs = Math.max(waitMs, windowEndsIn);
-    }
-    return {
-      allowed: false,
-      retryAfterSeconds: Math.max(1, Math.ceil(waitMs / 1000)),
-    };
   }
 
   async remove(id: UserEntity['id']): Promise<void> {

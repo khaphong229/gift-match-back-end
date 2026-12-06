@@ -11,6 +11,7 @@ import { UserEntity } from '../users/entities/user.entity';
 import { UsersService } from '../users/users.service';
 import { AuthProvidersEnum } from './auth-providers.enum';
 import { AuthService } from './auth.service';
+import { AuthRateLimitService } from '../auth-rate-limit/auth-rate-limit.service';
 
 function createAuthServiceMocks() {
   const jwtService = {
@@ -55,6 +56,7 @@ function createAuthServiceMocks() {
     sessionService,
     mailService,
     configService,
+    {} as unknown as AuthRateLimitService,
     resilientHttp,
   );
 
