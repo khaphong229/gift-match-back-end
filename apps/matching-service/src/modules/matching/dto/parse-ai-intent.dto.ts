@@ -1,5 +1,13 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsNotEmpty, IsString, MaxLength } from 'class-validator';
+import {
+  IsBoolean,
+  IsInt,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  MaxLength,
+  Min,
+} from 'class-validator';
 
 export class ParseAiIntentDto {
   @ApiProperty({
@@ -12,9 +20,31 @@ export class ParseAiIntentDto {
     message: 'Nội dung tin nhắn không được vượt quá 1000 ký tự',
   })
   message: string;
+
+  @ApiProperty({
+    example: 1,
+    required: false,
+    description:
+      'ID người dùng (fallback khi gọi trực tiếp không qua API Gateway JWT; ưu tiên header x-user-id)',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  userId?: number;
+
+  @ApiProperty({
+    example: true,
+    required: false,
+    description:
+      'Tự động đối chiếu hồ sơ CRM và tạo hồ sơ mới nếu phát hiện người nhận mới (mặc định: true khi có userId)',
+  })
+  @IsOptional()
+  @IsBoolean()
+  autoCreateRecipient?: boolean;
 }
 
 export interface GigiExtractedCriteria {
+  recipientId?: number;
   relationship?: string;
   recipientName?: string;
   gender?: 'male' | 'female' | 'unknown'; // MỚI
@@ -49,9 +79,58 @@ export interface GigiExtractedCriteria {
   greetingAdvice?: string;
 }
 
+export interface CrmRecipientSummary {
+  id: number;
+  userId: number;
+  name: string;
+  relationship: string;
+  gender?: string;
+  ageGroup?: string;
+  interestSlugs?: string[];
+  avoidSlugs?: string[];
+  budgetMin?: number;
+  budgetMax?: number;
+  completenessScore?: number;
+  notes?: string;
+}
+
+export interface SuggestedRecipientPayload {
+  userId: number;
+  name: string;
+  relationship: string;
+  gender: 'MALE' | 'FEMALE' | 'OTHER';
+  ageGroup?: string;
+  interestSlugs: string[];
+  avoidSlugs: string[];
+  budgetMin?: number;
+  budgetMax?: number;
+  notes?: string;
+}
+
+export type ChatRecipientResolutionStatus =
+  | 'MATCHED_EXISTING'
+  | 'CREATED_NEW'
+  | 'AMBIGUOUS'
+  | 'NEEDS_CREATION'
+  | 'QUOTA_EXCEEDED'
+  | 'SKIPPED'
+  | 'UNAVAILABLE';
+
+export interface ChatRecipientResolution {
+  status: ChatRecipientResolutionStatus;
+  autoCreated: boolean;
+  recipientId?: number;
+  recipient?: CrmRecipientSummary;
+  matchReason?: 'NAME_MATCH' | 'RELATIONSHIP_MATCH';
+  candidates?: Array<{ id: number; name: string; relationship: string }>;
+  suggestedProfile?: SuggestedRecipientPayload;
+  message?: string;
+}
+
 export interface GigiAiParsedResult {
   isGiftRelated: boolean;
   refusalMessage?: string;
   extractedCriteria: GigiExtractedCriteria;
+  recipientResolution?: ChatRecipientResolution;
   source: 'gemini' | 'rule_based_fallback' | 'cache';
 }

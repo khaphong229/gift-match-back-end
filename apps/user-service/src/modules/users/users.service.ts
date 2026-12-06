@@ -358,6 +358,22 @@ export class UsersService {
     return this.usersRepository.save(entity);
   }
 
+  async setReferredByCodeIfEmpty(
+    id: UserEntity['id'],
+    referralCode: string,
+  ): Promise<boolean> {
+    const normalizedId = Number(id);
+    const cleaned = referralCode.trim().toUpperCase();
+    if (!Number.isInteger(normalizedId) || normalizedId <= 0 || !cleaned) {
+      return false;
+    }
+    const result = await this.usersRepository.update(
+      { id: normalizedId, referredByCode: IsNull() },
+      { referredByCode: cleaned },
+    );
+    return (result.affected ?? 0) > 0;
+  }
+
   async updateSubscriptionTier(
     id: UserEntity['id'],
     tier: 'FREE' | 'PLUS' | 'PRO',

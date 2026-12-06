@@ -29,6 +29,7 @@ import {
   redactAdminSensitiveData,
   redactAdminText,
 } from '../../common/utils/admin-redaction.util';
+import { resolveAdminUsersViaHttp } from '../../common/utils/user-profile-enrichment.util';
 import type { VerifiedWebhookContext } from '../../common/guards/billing-request.type';
 import {
   BILLING_CALENDAR_TIME_ZONE,
@@ -41,6 +42,7 @@ import {
 } from '../../common/utils/mandate-crypto.util';
 import {
   buildPayoutTransferContent,
+  buildVietQrQuickLinkUrl,
   extractPayoutReferenceFromContent,
   generatePayoutReferenceCode,
 } from '../../common/utils/transfer-content.util';
@@ -52,6 +54,13 @@ import {
   BankAccountVerificationService,
   normalizeBankHolderNameForComparison,
 } from './bank-account-verification.service';
+import {
+  formatViInteger,
+  formatWithdrawalTimelineNoteVi,
+  getWithdrawalActionLabelVi,
+  getWithdrawalPayoutMethodLabelVi,
+  getWithdrawalStatusLabelVi,
+} from './withdrawal-timeline-vi.util';
 import {
   CheckinRewardPolicy,
   CheckinRewardScheduleItem,
@@ -175,7 +184,9 @@ import {
 } from './dto/bank-account.dto';
 import {
   AdminApproveWithdrawalDto,
+  AdminConfirmManualTransferDto,
   AdminListWithdrawalsQueryDto,
+  AdminManualTransferInfoResponseDto,
   AdminMarkPaidWithdrawalDto,
   AdminPayoutTransactionSnapshotDto,
   AdminRejectWithdrawalDto,
@@ -195,6 +206,7 @@ import {
   WithdrawalBankSnapshotPublicDto,
   WithdrawalItemDto,
   WithdrawalListResponseDto,
+  WithdrawalPayoutMethod,
   WithdrawalStatus,
   WithdrawalTimelineEntryDto,
 } from './dto/withdrawal.dto';
@@ -4301,6 +4313,13 @@ export class WalletService {
         });
       }
 
+      const policy = await this.resolveEffectiveReferralPolicy(manager);
+      const canAutoSettleRegistered =
+        policy.enabled &&
+        !policy.policyBlocked &&
+        (policy.eligibleStage === 'REGISTERED' ||
+          policy.eligibleStage === 'BOTH');
+
       const existingForReferred =
         await this.walletRepository.findReferralRecordsByReferredUserId(
           manager,
@@ -4311,10 +4330,30 @@ export class WalletService {
           existingForReferred[0].referrer_user_id,
         );
         if (existingReferrerId === referrerUserId) {
-          throw new ConflictException({
-            errorCode: 'REFERRAL_ALREADY_APPLIED',
-            message: 'Bạn đã áp dụng mã giới thiệu này trước đó.',
-          });
+          const hasSettledOrClosedRecord = existingForReferred.some(
+            (record) => record.status !== 'PENDING_ELIGIBILITY',
+          );
+          if (hasSettledOrClosedRecord || !canAutoSettleRegistered) {
+            throw new ConflictException({
+              errorCode: 'REFERRAL_ALREADY_APPLIED',
+              message: 'Bạn đã áp dụng mã giới thiệu này trước đó.',
+            });
+          }
+          const pendingRecord = existingForReferred[0];
+          return {
+            recordId: pendingRecord.id,
+            referredUserId: normalizedUserId,
+            referrerUserId,
+            referralCode: pendingRecord.referral_code,
+            rewardStage: 'APPLIED' as const,
+            status: 'PENDING_ELIGIBILITY' as const,
+            coinsGrantedNow: 0,
+            message:
+              'Đã ghi nhận mã giới thiệu; phần thưởng sẽ được xét duyệt khi nhận sự kiện đủ điều kiện xác thực từ User Service (SVC-1).',
+            createdAt: new Date(pendingRecord.created_at).toISOString(),
+            _canAutoSettleRegistered: true,
+            _wasAlreadyAppliedPending: true,
+          };
         }
         throw new ConflictException({
           errorCode: 'DUPLICATE_REFERRER_FORBIDDEN',
@@ -4329,7 +4368,6 @@ export class WalletService {
         normalizedUserId,
       );
 
-      const policy = await this.resolveEffectiveReferralPolicy(manager);
       const now = new Date();
       const recordId = randomUUID();
 
@@ -4376,21 +4414,28 @@ export class WalletService {
         message:
           'Đã ghi nhận mã giới thiệu; phần thưởng sẽ được xét duyệt khi nhận sự kiện đủ điều kiện xác thực từ User Service (SVC-1).',
         createdAt: new Date(inserted.created_at).toISOString(),
-        _canAutoSettleRegistered:
-          policy.enabled &&
-          !policy.policyBlocked &&
-          (policy.eligibleStage === 'REGISTERED' ||
-            policy.eligibleStage === 'BOTH'),
+        _canAutoSettleRegistered: canAutoSettleRegistered,
+        _wasAlreadyAppliedPending: false,
       };
     }).then(async (appliedResult): Promise<ApplyReferralCodeResponseDto> => {
-      const { _canAutoSettleRegistered, ...publicResult } = appliedResult;
+      const {
+        _canAutoSettleRegistered,
+        _wasAlreadyAppliedPending,
+        ...publicResult
+      } = appliedResult;
       if (!_canAutoSettleRegistered) {
         return publicResult;
       }
 
-      const isVerifiedActiveUser =
+      const isVerifiedUser =
         await this.isReferralUserActiveInUserService(normalizedUserId);
-      if (!isVerifiedActiveUser) {
+      if (!isVerifiedUser) {
+        if (_wasAlreadyAppliedPending) {
+          throw new ConflictException({
+            errorCode: 'REFERRAL_ALREADY_APPLIED',
+            message: 'Bạn đã áp dụng mã giới thiệu này trước đó.',
+          });
+        }
         return publicResult;
       }
 
@@ -4421,6 +4466,13 @@ export class WalletService {
             error instanceof Error ? error.message : String(error)
           }`,
         );
+      }
+
+      if (_wasAlreadyAppliedPending) {
+        throw new ConflictException({
+          errorCode: 'REFERRAL_ALREADY_APPLIED',
+          message: 'Bạn đã áp dụng mã giới thiệu này trước đó.',
+        });
       }
 
       return publicResult;
@@ -5125,7 +5177,7 @@ export class WalletService {
         maxRetries: 0,
       });
       const payload = response.data?.data ?? response.data;
-      return payload?.exists === true && payload?.isActive === true;
+      return payload?.exists === true;
     } catch {
       return false;
     }
@@ -7680,7 +7732,7 @@ export class WalletService {
       });
     }
 
-    const [row, wallet] = await Promise.all([
+    const [row, wallet, payoutTx] = await Promise.all([
       this.walletRepository.findCoinWithdrawalById(
         this.dataSource.manager,
         trimmedId,
@@ -7688,6 +7740,10 @@ export class WalletService {
       this.walletRepository.findWallet(
         this.dataSource.manager,
         normalizedUserId,
+      ),
+      this.walletRepository.findCoinPayoutTransactionByWithdrawalId(
+        this.dataSource.manager,
+        trimmedId,
       ),
     ]);
 
@@ -7706,7 +7762,7 @@ export class WalletService {
       });
     }
 
-    return this.mapWithdrawalItemDto(row, wallet, false);
+    return this.mapWithdrawalItemDto(row, wallet, false, payoutTx);
   }
 
   private assertNoClientWithdrawalOverride(
@@ -7757,6 +7813,7 @@ export class WalletService {
       availableCoin: number;
     } | null,
     idempotentReplay: boolean,
+    payoutTx: CoinPayoutTransactionRow | null = null,
   ): WithdrawalItemDto {
     const rawBank =
       row.bank_account_snapshot && typeof row.bank_account_snapshot === 'object'
@@ -7804,13 +7861,19 @@ export class WalletService {
         ).includes(entryStatusRaw)
           ? (entryStatusRaw as WithdrawalStatus)
           : 'PENDING';
+        const rawActionCode = String(entry.action ?? 'STATUS_UPDATED');
+        const actionLabel = getWithdrawalActionLabelVi(rawActionCode);
+        const rawNote =
+          entry.note !== null && entry.note !== undefined
+            ? String(entry.note)
+            : null;
         return {
           status: entryStatus,
-          action: String(entry.action ?? 'STATUS_UPDATED'),
-          note:
-            entry.note !== null && entry.note !== undefined
-              ? String(entry.note)
-              : null,
+          statusLabel: getWithdrawalStatusLabelVi(entryStatus),
+          action: actionLabel,
+          actionCode: rawActionCode,
+          actionLabel,
+          note: formatWithdrawalTimelineNoteVi(rawNote),
           at: String(
             entry.at ??
               (row.created_at
@@ -7836,6 +7899,8 @@ export class WalletService {
       status === 'APPROVED' ||
       status === 'PROCESSING_PAYOUT';
 
+    const payoutMethod = this.resolveWithdrawalPayoutMethod(row, payoutTx);
+
     return {
       id: row.id,
       withdrawalId: row.id,
@@ -7851,6 +7916,9 @@ export class WalletService {
       feeVnd: Number(row.fee_vnd ?? 0),
       netVnd: Number(row.net_vnd),
       status,
+      statusLabel: getWithdrawalStatusLabelVi(status),
+      payoutMethod,
+      payoutMethodLabel: getWithdrawalPayoutMethodLabelVi(payoutMethod),
       coinLocked: isActiveLock,
       lockedCoinDelta: isActiveLock ? coinAmount : 0,
       walletBalance: {
@@ -7860,13 +7928,14 @@ export class WalletService {
       },
       bankAccountSnapshot,
       timeline,
-      rejectReason: row.reject_reason ?? null,
+      rejectReason: formatWithdrawalTimelineNoteVi(row.reject_reason),
       reviewedAt: row.reviewed_at
         ? new Date(row.reviewed_at).toISOString()
         : null,
       completedAt: row.completed_at
         ? new Date(row.completed_at).toISOString()
         : null,
+      paidAt: row.paid_at ? new Date(row.paid_at).toISOString() : null,
       pendingExpireAt: row.pending_expire_at
         ? new Date(row.pending_expire_at).toISOString()
         : null,
@@ -7881,6 +7950,76 @@ export class WalletService {
     };
   }
 
+  private resolveWithdrawalPayoutMethod(
+    row: CoinWithdrawalRequestRow,
+    payoutTx: CoinPayoutTransactionRow | null = null,
+  ): WithdrawalPayoutMethod | null {
+    const providerRaw = String(payoutTx?.provider ?? '')
+      .trim()
+      .toUpperCase();
+    if (providerRaw === 'MANUAL_BANK_TRANSFER') {
+      return 'MANUAL';
+    }
+    if (providerRaw === 'PAYOS') {
+      return 'AUTO';
+    }
+
+    const evidence =
+      row.payout_evidence && typeof row.payout_evidence === 'object'
+        ? row.payout_evidence
+        : null;
+    if (evidence) {
+      const explicitMethod = String(evidence.payoutMethod ?? '')
+        .trim()
+        .toUpperCase();
+      if (explicitMethod === 'MANUAL' || explicitMethod === 'AUTO') {
+        return explicitMethod;
+      }
+      if (evidence.confirmedManualBankTransfer === true) {
+        return 'MANUAL';
+      }
+      const evidenceProvider = String(evidence.provider ?? evidence.mode ?? '')
+        .trim()
+        .toUpperCase();
+      if (
+        evidenceProvider === 'PAYOS' ||
+        evidenceProvider === 'PAYOS_AUTO_PAYOUT'
+      ) {
+        return 'AUTO';
+      }
+      if (
+        evidenceProvider === 'MANUAL_BANK_TRANSFER' ||
+        evidenceProvider === 'MANUAL_ADMIN_BANK_TRANSFER'
+      ) {
+        return 'MANUAL';
+      }
+    }
+
+    const rawTimeline = Array.isArray(row.timeline) ? row.timeline : [];
+    for (let idx = rawTimeline.length - 1; idx >= 0; idx -= 1) {
+      const entry = rawTimeline[idx];
+      if (!entry || typeof entry !== 'object') {
+        continue;
+      }
+      const actionRaw = String((entry as Record<string, unknown>).action ?? '')
+        .trim()
+        .toUpperCase();
+      if (
+        actionRaw === 'ADMIN_MANUAL_TRANSFER_PAID' ||
+        actionRaw === 'ADMIN_MARKED_WITHDRAWAL_PAID' ||
+        actionRaw === 'ADMIN_STARTED_PAYOUT' ||
+        actionRaw === 'ADMIN_PAYOUT_OUTCOME_UNCERTAIN_HOLD_FOR_RECONCILIATION'
+      ) {
+        return 'MANUAL';
+      }
+      if (actionRaw.startsWith('PAYOS_AUTO_PAYOUT_')) {
+        return 'AUTO';
+      }
+    }
+
+    return null;
+  }
+
   /**
    * M10 (P29): `GET /api/v1/admin/withdrawals`
    * Danh sách yêu cầu rút tiền cho Admin có phân trang và lọc theo `status`, `userId`, `search`.
@@ -7888,6 +8027,7 @@ export class WalletService {
    */
   async listAdminWithdrawals(
     query: AdminListWithdrawalsQueryDto = {},
+    authorizationHeader?: string,
   ): Promise<AdminWithdrawalListResponseDto> {
     const page = Math.max(1, Number(query.page ?? 1));
     const limit = Math.min(100, Math.max(1, Number(query.limit ?? 20)));
@@ -7919,26 +8059,45 @@ export class WalletService {
         },
       );
 
-    const items = await Promise.all(
-      rows.map(async (row) => {
-        const [wallet, payoutTx] = await Promise.all([
-          this.walletRepository.findWallet(
-            this.dataSource.manager,
-            Number(row.user_id),
-          ),
-          this.walletRepository.findCoinPayoutTransactionByWithdrawalId(
-            this.dataSource.manager,
-            row.id,
-          ),
-        ]);
-        return this.mapAdminWithdrawalItemDto(row, wallet, payoutTx, false);
-      }),
-    );
+    const [items, userMap] = await Promise.all([
+      Promise.all(
+        rows.map(async (row) => {
+          const [wallet, payoutTx] = await Promise.all([
+            this.walletRepository.findWallet(
+              this.dataSource.manager,
+              Number(row.user_id),
+            ),
+            this.walletRepository.findCoinPayoutTransactionByWithdrawalId(
+              this.dataSource.manager,
+              row.id,
+            ),
+          ]);
+          return this.mapAdminWithdrawalItemDto(row, wallet, payoutTx, false);
+        }),
+      ),
+      resolveAdminUsersViaHttp(
+        this.http,
+        rows.map((row) => Number(row.user_id)),
+        authorizationHeader,
+        this.logger,
+        'AdminWithdrawals',
+      ),
+    ]);
+
+    const enrichedItems: AdminWithdrawalItemDto[] = items.map((item) => {
+      const user = userMap.get(item.userId) ?? null;
+      return {
+        ...item,
+        user,
+        userFullName: user?.fullName ?? null,
+        userEmail: user?.email ?? null,
+      };
+    });
 
     const totalPages = total === 0 ? 0 : Math.ceil(total / limit);
 
     return {
-      items,
+      items: enrichedItems,
       meta: {
         page,
         limit,
@@ -7956,6 +8115,7 @@ export class WalletService {
    */
   async getAdminWithdrawalDetail(
     withdrawalId: string,
+    authorizationHeader?: string,
   ): Promise<AdminWithdrawalItemDto> {
     const trimmedId =
       typeof withdrawalId === 'string' ? withdrawalId.trim() : '';
@@ -7977,7 +8137,7 @@ export class WalletService {
       });
     }
 
-    const [wallet, payoutTx] = await Promise.all([
+    const [wallet, payoutTx, userMap] = await Promise.all([
       this.walletRepository.findWallet(
         this.dataSource.manager,
         Number(row.user_id),
@@ -7986,9 +8146,23 @@ export class WalletService {
         this.dataSource.manager,
         row.id,
       ),
+      resolveAdminUsersViaHttp(
+        this.http,
+        [Number(row.user_id)],
+        authorizationHeader,
+        this.logger,
+        'AdminWithdrawalDetail',
+      ),
     ]);
 
-    return this.mapAdminWithdrawalItemDto(row, wallet, payoutTx, false);
+    const mapped = this.mapAdminWithdrawalItemDto(row, wallet, payoutTx, false);
+    const user = userMap.get(mapped.userId) ?? null;
+    return {
+      ...mapped,
+      user,
+      userFullName: user?.fullName ?? null,
+      userEmail: user?.email ?? null,
+    };
   }
 
   /**
@@ -8878,6 +9052,543 @@ export class WalletService {
           false,
         );
       });
+    } catch (error: unknown) {
+      if (pgErrorCode(error) === '23505') {
+        throw new ConflictException({
+          errorCode: 'DUPLICATE_BANK_TRANSFER_REFERENCE',
+          message: `Mã tham chiếu giao dịch chuyển khoản ${bankTransferReference} đã được sử dụng cho một yêu cầu rút tiền khác.`,
+          bankTransferReference,
+        });
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * M10: `GET /api/v1/admin/withdrawals/:id/manual-transfer-info`
+   * Lấy thông tin tài khoản thụ hưởng thực tế của người rút tiền (chỉ dành cho ADMIN)
+   * và sinh mã VietQR chuẩn NAPAS 247 theo đúng số tiền thực nhận (`netVnd`).
+   */
+  async getAdminManualTransferInfo(
+    adminUserId: number,
+    withdrawalId: string,
+    authorizationHeader?: string,
+  ): Promise<AdminManualTransferInfoResponseDto> {
+    const normalizedAdminId = this.validateAdminActorId(adminUserId);
+    const trimmedId = this.validateWithdrawalUuid(withdrawalId);
+    const encryptionKey = this.resolveBankAccountEncryptionKey();
+
+    const row = await this.walletRepository.findCoinWithdrawalById(
+      this.dataSource.manager,
+      trimmedId,
+    );
+    if (!row) {
+      throw new NotFoundException({
+        errorCode: 'WITHDRAWAL_NOT_FOUND',
+        message: `Không tìm thấy yêu cầu rút tiền #${trimmedId}.`,
+      });
+    }
+
+    const currentStatus = String(row.status).toUpperCase() as WithdrawalStatus;
+    if (currentStatus === 'PAID') {
+      throw new ConflictException({
+        errorCode: 'WITHDRAWAL_ALREADY_PAID',
+        message: 'Yêu cầu rút tiền này đã được thanh toán trước đó.',
+        currentStatus,
+      });
+    }
+    if (
+      currentStatus !== 'PENDING' &&
+      currentStatus !== 'APPROVED' &&
+      currentStatus !== 'PROCESSING_PAYOUT'
+    ) {
+      throw new ConflictException({
+        errorCode: 'INVALID_WITHDRAWAL_STATE_TRANSITION',
+        message: `Chỉ có thể tạo mã VietQR chuyển khoản thủ công cho đơn rút đang ở trạng thái Chờ duyệt, Đã duyệt hoặc Đang chi trả (trạng thái hiện tại: ${currentStatus}).`,
+        currentStatus,
+      });
+    }
+
+    const rawBank =
+      row.bank_account_snapshot && typeof row.bank_account_snapshot === 'object'
+        ? row.bank_account_snapshot
+        : {};
+    const encryptedAccountNumber =
+      typeof rawBank.accountNumberEncrypted === 'string'
+        ? rawBank.accountNumberEncrypted
+        : '';
+    if (!isEncryptedMandateSecret(encryptedAccountNumber)) {
+      throw new ServiceUnavailableException({
+        errorCode: 'BANK_ACCOUNT_CIPHERTEXT_CORRUPTED',
+        message:
+          'Snapshot số tài khoản thụ hưởng không hợp lệ; không thể tạo mã VietQR chuyển khoản thủ công.',
+      });
+    }
+
+    const accountNumber = decryptMandateSecret(
+      encryptedAccountNumber,
+      encryptionKey,
+    ).trim();
+    const bankBIN = String(rawBank.bankBIN ?? rawBank.bankBin ?? '').trim();
+    const bankCode =
+      typeof rawBank.bankCode === 'string' && rawBank.bankCode.trim().length > 0
+        ? rawBank.bankCode.trim().toUpperCase()
+        : null;
+    const bankName = String(rawBank.bankName ?? '').trim();
+    const accountName = String(rawBank.accountName ?? '').trim();
+    if (!bankBIN || !accountNumber || !accountName) {
+      throw new UnprocessableEntityException({
+        errorCode: 'INVALID_PAYOUT_BENEFICIARY_SNAPSHOT',
+        message:
+          'Thiếu mã BIN, số tài khoản hoặc tên chủ tài khoản thụ hưởng trong đơn rút tiền.',
+      });
+    }
+
+    const maskedSnapshot = this.extractMaskedBankSnapshot(row);
+    const compactShort = row.id.replace(/-/g, '').slice(0, 10).toUpperCase();
+    const referenceCode = `WD${compactShort}`;
+    const payosCfg = this.configService?.get('payos', { infer: true });
+    const contentPrefix = payosCfg?.transferContentPrefix ?? 'GM';
+    const transferContent = buildPayoutTransferContent({
+      prefix: contentPrefix,
+      referenceCode,
+    });
+    const suggestedBankTransferReference = `MANUAL-${compactShort}`;
+    const netVnd = Math.round(Number(row.net_vnd));
+
+    const vietQrImageUrl = buildVietQrQuickLinkUrl({
+      bankCodeOrBin: bankBIN,
+      accountNumber,
+      amount: netVnd,
+      transferContent,
+      accountName,
+    });
+
+    const userId = Number(row.user_id);
+    const now = new Date();
+    const [userMap] = await Promise.all([
+      resolveAdminUsersViaHttp(
+        this.http,
+        [userId],
+        authorizationHeader,
+        this.logger,
+        'AdminManualTransferInfo',
+      ),
+      this.walletRepository.insertAdminGovernanceAuditLog(
+        this.dataSource.manager,
+        {
+          adminUserId: normalizedAdminId,
+          action: 'VIEW_MANUAL_WITHDRAWAL_VIETQR',
+          entityType: 'COIN_WITHDRAWAL_REQUEST',
+          entityId: row.id,
+          beforeData: {
+            withdrawalId: row.id,
+            status: currentStatus,
+            version: Number(row.version ?? 1),
+          },
+          afterData: {
+            withdrawalId: row.id,
+            payoutMethod: 'MANUAL',
+            netVnd,
+            transferContent,
+            beneficiarySnapshot: maskedSnapshot,
+          },
+          metadata: {
+            withdrawalId: row.id,
+            userId,
+            netVnd,
+            bankBIN,
+            maskedAccount: maskedSnapshot.maskedAccount,
+          },
+          now,
+        },
+      ),
+    ]);
+
+    const user = userMap.get(userId) ?? null;
+
+    return {
+      withdrawalId: row.id,
+      userId,
+      user,
+      userFullName: user?.fullName ?? null,
+      userEmail: user?.email ?? null,
+      status: currentStatus,
+      statusLabel: getWithdrawalStatusLabelVi(currentStatus),
+      version: Number(row.version ?? 1),
+      coinAmount: Number(row.coin_amount),
+      grossVnd: Math.round(Number(row.gross_vnd)),
+      feeVnd: Math.round(Number(row.fee_vnd ?? 0)),
+      netVnd,
+      bankBIN,
+      bankCode,
+      bankName,
+      accountNumber,
+      maskedAccount: maskedSnapshot.maskedAccount,
+      accountName,
+      transferContent,
+      suggestedBankTransferReference,
+      vietQrImageUrl,
+      payoutMethod: 'MANUAL',
+      payoutMethodLabel:
+        getWithdrawalPayoutMethodLabelVi('MANUAL') ?? 'Thủ công',
+    };
+  }
+
+  /**
+   * M10: `POST /api/v1/admin/withdrawals/:id/manual-transfer/confirm`
+   * Xác nhận Admin đã chuyển khoản thủ công theo mã VietQR:
+   * - BẮT BUỘC tải lên hình ảnh bill đã chuyển khoản (`file`: JPG/PNG/WebP tối đa 10 MB).
+   * - Hình ảnh bill CHỈ lưu trữ và hiển thị ở Admin (`billImageUrl` / `payoutEvidence`), tuyệt đối không trả về API người dùng.
+   * - Cho phép xác nhận trực tiếp từ `PENDING`, `APPROVED` hoặc `PROCESSING_PAYOUT` -> `PAID` trong cùng 1 transaction nguyên tử,
+   *   capture xu đang khóa đúng 1 lần và ghi rõ phương thức chuyển khoản `MANUAL` (`Thủ công`).
+   */
+  async confirmAdminManualTransfer(
+    adminUserId: number,
+    withdrawalId: string,
+    dto: AdminConfirmManualTransferDto = {},
+    file?: UploadedMultipartVideoFile,
+    authorizationHeader?: string,
+  ): Promise<AdminWithdrawalItemDto> {
+    const normalizedAdminId = this.validateAdminActorId(adminUserId);
+    const trimmedId = this.validateWithdrawalUuid(withdrawalId);
+
+    if (!file || !Buffer.isBuffer(file.buffer) || file.buffer.length === 0) {
+      throw new BadRequestException({
+        errorCode: 'MANUAL_TRANSFER_BILL_IMAGE_REQUIRED',
+        message:
+          'Bắt buộc tải lên hình ảnh bill đã chuyển khoản trước khi xác nhận đã thanh toán.',
+      });
+    }
+    if (!this.cloudinaryVideoService) {
+      throw new ServiceUnavailableException({
+        errorCode: 'CLOUDINARY_NOT_CONFIGURED',
+        message:
+          'Dịch vụ lưu trữ hình ảnh bill chuyển khoản chưa được cấu hình.',
+      });
+    }
+
+    const parsedPaidAt =
+      typeof dto?.paidAt === 'string' && dto.paidAt.trim().length > 0
+        ? new Date(dto.paidAt.trim())
+        : new Date();
+    if (Number.isNaN(parsedPaidAt.getTime())) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_PAID_AT_TIMESTAMP',
+        message:
+          'Thời điểm chuyển khoản (paidAt) phải là chuỗi ngày giờ ISO 8601 hợp lệ.',
+      });
+    }
+
+    const existingPreview = await this.walletRepository.findCoinWithdrawalById(
+      this.dataSource.manager,
+      trimmedId,
+    );
+    if (!existingPreview) {
+      throw new NotFoundException({
+        errorCode: 'WITHDRAWAL_NOT_FOUND',
+        message: `Không tìm thấy yêu cầu rút tiền #${trimmedId}.`,
+      });
+    }
+
+    const previewStatus = String(
+      existingPreview.status,
+    ).toUpperCase() as WithdrawalStatus;
+    const previewVersion = Number(existingPreview.version ?? 1);
+    if (previewStatus === 'PAID') {
+      throw new ConflictException({
+        errorCode: 'WITHDRAWAL_ALREADY_PAID',
+        message:
+          'Yêu cầu rút tiền này đã được xác nhận chi trả (PAID) trước đó; nghiêm cấm xác nhận trùng lặp.',
+        currentStatus: previewStatus,
+      });
+    }
+    this.assertExpectedWithdrawalStateAndVersion(
+      previewStatus,
+      previewVersion,
+      undefined,
+      dto?.expectedVersion,
+    );
+    if (
+      previewStatus !== 'PENDING' &&
+      previewStatus !== 'APPROVED' &&
+      previewStatus !== 'PROCESSING_PAYOUT'
+    ) {
+      throw new ConflictException({
+        errorCode: 'INVALID_WITHDRAWAL_STATE_TRANSITION',
+        message: `Chỉ có thể xác nhận chuyển khoản thủ công cho đơn rút đang ở trạng thái Chờ duyệt, Đã duyệt hoặc Đang chi trả (trạng thái hiện tại: ${previewStatus}).`,
+        currentStatus: previewStatus,
+        targetStatus: 'PAID',
+      });
+    }
+
+    const compactShort = existingPreview.id
+      .replace(/-/g, '')
+      .slice(0, 10)
+      .toUpperCase();
+    const rawRef =
+      typeof dto?.bankTransferReference === 'string'
+        ? dto.bankTransferReference.trim()
+        : '';
+    if (rawRef.length > 120) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_BANK_TRANSFER_REFERENCE',
+        message:
+          'Mã tham chiếu giao dịch ngân hàng (bankTransferReference) tối đa 120 ký tự.',
+      });
+    }
+    const bankTransferReference =
+      rawRef.length > 0
+        ? rawRef
+        : `MANUAL-${compactShort}-${Date.now().toString(36).toUpperCase()}`;
+
+    const duplicatePreview =
+      await this.walletRepository.findCoinWithdrawalByTransferReference(
+        this.dataSource.manager,
+        bankTransferReference,
+      );
+    if (duplicatePreview && duplicatePreview.id !== existingPreview.id) {
+      throw new ConflictException({
+        errorCode: 'DUPLICATE_BANK_TRANSFER_REFERENCE',
+        message: `Mã tham chiếu giao dịch chuyển khoản ${bankTransferReference} đã được sử dụng cho một yêu cầu rút tiền khác.`,
+        bankTransferReference,
+      });
+    }
+
+    const uploadedBill =
+      await this.cloudinaryVideoService.uploadWithdrawalBillImage(file);
+
+    const reasonNote =
+      (typeof dto?.note === 'string' && dto.note.trim()) ||
+      (typeof dto?.reason === 'string' && dto.reason.trim()) ||
+      `Quản trị viên xác nhận đã chuyển khoản thủ công qua VietQR (mã tham chiếu: ${bankTransferReference}).`;
+
+    const manualEvidence: Record<string, unknown> = {
+      payoutMethod: 'MANUAL',
+      summary: reasonNote,
+      confirmedManualBankTransfer: true,
+      confirmedByAdminId: normalizedAdminId,
+      bankTransferReference,
+      paidAt: parsedPaidAt.toISOString(),
+      billImageUrl: uploadedBill.billImageUrl,
+      billPublicId: uploadedBill.cloudinaryPublicId,
+      billStorageDriver: uploadedBill.storageDriver,
+      billFormat: uploadedBill.format,
+      billBytes: uploadedBill.bytes,
+    };
+
+    try {
+      const settled = await this.inTransaction(async (manager) => {
+        const row = await this.walletRepository.findCoinWithdrawalByIdForUpdate(
+          manager,
+          trimmedId,
+        );
+        if (!row) {
+          throw new NotFoundException({
+            errorCode: 'WITHDRAWAL_NOT_FOUND',
+            message: `Không tìm thấy yêu cầu rút tiền #${trimmedId}.`,
+          });
+        }
+
+        const currentStatus = String(
+          row.status,
+        ).toUpperCase() as WithdrawalStatus;
+        const currentVersion = Number(row.version ?? 1);
+        if (currentStatus === 'PAID') {
+          throw new ConflictException({
+            errorCode: 'WITHDRAWAL_ALREADY_PAID',
+            message:
+              'Yêu cầu rút tiền này đã được xác nhận chi trả (PAID) trước đó; nghiêm cấm xác nhận trùng lặp.',
+            currentStatus,
+          });
+        }
+
+        this.assertExpectedWithdrawalStateAndVersion(
+          currentStatus,
+          currentVersion,
+          undefined,
+          dto?.expectedVersion,
+        );
+
+        if (
+          currentStatus !== 'PENDING' &&
+          currentStatus !== 'APPROVED' &&
+          currentStatus !== 'PROCESSING_PAYOUT'
+        ) {
+          throw new ConflictException({
+            errorCode: 'INVALID_WITHDRAWAL_STATE_TRANSITION',
+            message: `Chỉ có thể xác nhận chuyển khoản thủ công cho đơn rút đang ở trạng thái Chờ duyệt, Đã duyệt hoặc Đang chi trả (trạng thái hiện tại: ${currentStatus}).`,
+            currentStatus,
+            targetStatus: 'PAID',
+          });
+        }
+
+        const existingByRef =
+          await this.walletRepository.findCoinWithdrawalByTransferReference(
+            manager,
+            bankTransferReference,
+          );
+        if (existingByRef && existingByRef.id !== row.id) {
+          throw new ConflictException({
+            errorCode: 'DUPLICATE_BANK_TRANSFER_REFERENCE',
+            message: `Mã tham chiếu giao dịch chuyển khoản ${bankTransferReference} đã được sử dụng cho một yêu cầu rút tiền khác.`,
+            bankTransferReference,
+          });
+        }
+
+        const now = new Date();
+        const ownerUserId = Number(row.user_id);
+        const coinAmount = Number(row.coin_amount);
+        const maskedBeneficiarySnapshot = this.extractMaskedBankSnapshot(row);
+
+        await this.coinLedger.lockWallet(manager, ownerUserId);
+
+        const captured =
+          await this.walletRepository.captureWalletCoinsForPaidWithdrawal(
+            manager,
+            {
+              userId: ownerUserId,
+              reservationId: row.reservation_id,
+              withdrawalId: row.id,
+              coinAmount,
+              bankTransferReference,
+              now,
+            },
+          );
+        if (!captured) {
+          throw new ConflictException({
+            errorCode: 'WITHDRAWAL_RESERVATION_ALREADY_SETTLED',
+            message:
+              'Bản ghi giữ chỗ xu của yêu cầu rút tiền này không còn ở trạng thái đang giữ; nghiêm cấm trừ trùng lặp.',
+          });
+        }
+
+        const payoutTx =
+          await this.walletRepository.upsertCoinPayoutTransaction(manager, {
+            id: randomUUID(),
+            withdrawalId: row.id,
+            userId: ownerUserId,
+            provider: 'MANUAL_BANK_TRANSFER',
+            providerTxId: bankTransferReference,
+            amountVnd: Number(row.net_vnd),
+            status: 'SUCCEEDED',
+            beneficiarySnapshot: { ...maskedBeneficiarySnapshot },
+            providerPayload: manualEvidence,
+            errorCode: null,
+            errorMessage: null,
+            idempotencyKey: `payout-manual-paid:${row.id}`,
+            initiatedAt: now,
+            completedAt: parsedPaidAt,
+            now,
+          });
+
+        const updatedTimeline = this.appendWithdrawalAuditEntry(row.timeline, {
+          status: 'PAID',
+          fromStatus: currentStatus,
+          toStatus: 'PAID',
+          action: 'ADMIN_MANUAL_TRANSFER_PAID',
+          actorAdminId: normalizedAdminId,
+          actorType: 'ADMIN',
+          actorId: `ADMIN:${normalizedAdminId}`,
+          reason: reasonNote,
+          note: `Quản trị viên đã hoàn tất chuyển khoản thủ công ${formatViInteger(Number(row.net_vnd))}đ (mã tham chiếu: ${bankTransferReference}) và trừ ${formatViInteger(coinAmount)} xu.`,
+          at: now.toISOString(),
+        });
+
+        const updated =
+          await this.walletRepository.updateCoinWithdrawalStateCas(manager, {
+            id: row.id,
+            fromStatus: currentStatus,
+            expectedVersion: currentVersion,
+            toStatus: 'PAID',
+            timeline: updatedTimeline,
+            rejectReason: null,
+            reviewedByAdminId:
+              row.reviewed_by_admin_id !== null &&
+              row.reviewed_by_admin_id !== undefined
+                ? Number(row.reviewed_by_admin_id)
+                : normalizedAdminId,
+            reviewedAt: row.reviewed_at ? new Date(row.reviewed_at) : now,
+            completedAt: now,
+            paidAt: parsedPaidAt,
+            bankTransferReference,
+            payoutEvidence: manualEvidence,
+            captureLedgerId: captured.captureLedgerId,
+            now,
+          });
+        if (!updated) {
+          throw new ConflictException({
+            errorCode: 'WITHDRAWAL_CONCURRENT_STATE_CONFLICT',
+            message:
+              'Trạng thái hoặc phiên bản của yêu cầu rút tiền vừa bị thay đổi bởi một tác vụ đồng thời khác.',
+          });
+        }
+
+        await this.walletRepository.insertAdminGovernanceAuditLog(manager, {
+          adminUserId: normalizedAdminId,
+          action: 'MANUAL_TRANSFER_WITHDRAWAL_PAID',
+          entityType: 'COIN_PAYOUT_TRANSACTION',
+          entityId: payoutTx.id,
+          beforeData: {
+            withdrawalId: row.id,
+            withdrawalStatus: currentStatus,
+            version: currentVersion,
+            coinAmount,
+            netVnd: Number(row.net_vnd),
+          },
+          afterData: {
+            withdrawalId: row.id,
+            withdrawalStatus: 'PAID',
+            payoutMethod: 'MANUAL',
+            payoutTransactionId: payoutTx.id,
+            payoutStatus: payoutTx.status,
+            bankTransferReference,
+            billImageUrl: uploadedBill.billImageUrl,
+            paidAt: parsedPaidAt.toISOString(),
+            captureLedgerId: captured.captureLedgerId,
+            beneficiarySnapshot: maskedBeneficiarySnapshot,
+          },
+          metadata: {
+            withdrawalId: row.id,
+            userId: ownerUserId,
+            coinAmount,
+            amountVnd: Number(row.net_vnd),
+            payoutMethod: 'MANUAL',
+            bankTransferReference,
+            billImageUrl: uploadedBill.billImageUrl,
+            billStorageDriver: uploadedBill.storageDriver,
+            captureLedgerId: captured.captureLedgerId,
+            reason: reasonNote,
+          },
+          now,
+        });
+
+        return this.mapAdminWithdrawalItemDto(
+          updated,
+          {
+            coinBalance: captured.coinBalance,
+            lockedCoin: captured.lockedCoin,
+            availableCoin: captured.availableCoin,
+          },
+          payoutTx,
+          false,
+        );
+      });
+
+      const userMap = await resolveAdminUsersViaHttp(
+        this.http,
+        [settled.userId],
+        authorizationHeader,
+        this.logger,
+        'AdminManualTransferConfirm',
+      );
+      const user = userMap.get(settled.userId) ?? null;
+      return {
+        ...settled,
+        user,
+        userFullName: user?.fullName ?? null,
+        userEmail: user?.email ?? null,
+      };
     } catch (error: unknown) {
       if (pgErrorCode(error) === '23505') {
         throw new ConflictException({
@@ -10683,6 +11394,7 @@ export class WalletService {
         });
       }
       return {
+        payoutMethod: 'MANUAL',
         summary: trimmed,
         confirmedManualBankTransfer: true,
         confirmedByAdminId: adminUserId,
@@ -10707,6 +11419,7 @@ export class WalletService {
       }
       return {
         ...evidenceObj,
+        payoutMethod: 'MANUAL',
         confirmedManualBankTransfer: true,
         confirmedByAdminId: adminUserId,
         bankTransferReference,
@@ -11244,7 +11957,12 @@ export class WalletService {
     payoutTx: CoinPayoutTransactionRow | null,
     idempotentReplay: boolean,
   ): AdminWithdrawalItemDto {
-    const baseItem = this.mapWithdrawalItemDto(row, wallet, idempotentReplay);
+    const baseItem = this.mapWithdrawalItemDto(
+      row,
+      wallet,
+      idempotentReplay,
+      payoutTx,
+    );
     const rawTimeline = Array.isArray(row.timeline) ? row.timeline : [];
 
     const auditTrail: AdminWithdrawalAuditEntryDto[] = rawTimeline
@@ -11272,11 +11990,18 @@ export class WalletService {
             ? (fromStatusRaw as WithdrawalStatus)
             : null;
 
+        const rawActionCode = String(entry.action ?? 'STATUS_UPDATED');
+        const rawNote =
+          entry.note !== null && entry.note !== undefined
+            ? String(entry.note)
+            : null;
         return {
           status: toStatus,
+          statusLabel: getWithdrawalStatusLabelVi(toStatus),
           fromStatus,
           toStatus,
-          action: String(entry.action ?? 'STATUS_UPDATED'),
+          action: rawActionCode,
+          actionLabel: getWithdrawalActionLabelVi(rawActionCode),
           actorAdminId:
             entry.actorAdminId !== undefined && entry.actorAdminId !== null
               ? Number(entry.actorAdminId)
@@ -11291,14 +12016,9 @@ export class WalletService {
               : null,
           reason:
             entry.reason !== undefined && entry.reason !== null
-              ? String(entry.reason)
-              : entry.note !== undefined && entry.note !== null
-                ? String(entry.note)
-                : null,
-          note:
-            entry.note !== undefined && entry.note !== null
-              ? String(entry.note)
-              : null,
+              ? formatWithdrawalTimelineNoteVi(String(entry.reason))
+              : formatWithdrawalTimelineNoteVi(rawNote),
+          note: formatWithdrawalTimelineNoteVi(rawNote),
           at: String(entry.at ?? baseItem.createdAt),
         };
       });
@@ -11325,6 +12045,21 @@ export class WalletService {
         }
       : null;
 
+    const redactedEvidence =
+      row.payout_evidence && typeof row.payout_evidence === 'object'
+        ? redactAdminSensitiveData(row.payout_evidence)
+        : null;
+    const rawBillUrl =
+      redactedEvidence && typeof redactedEvidence === 'object'
+        ? (redactedEvidence.billImageUrl ??
+          redactedEvidence.receiptImageUrl ??
+          null)
+        : null;
+    const billImageUrl =
+      typeof rawBillUrl === 'string' && rawBillUrl.trim().length > 0
+        ? rawBillUrl.trim()
+        : null;
+
     return {
       ...baseItem,
       timeline: baseItem.timeline.map((entry) => ({
@@ -11342,10 +12077,8 @@ export class WalletService {
           : null,
       paidAt: row.paid_at ? new Date(row.paid_at).toISOString() : null,
       bankTransferReference: row.bank_transfer_reference ?? null,
-      payoutEvidence:
-        row.payout_evidence && typeof row.payout_evidence === 'object'
-          ? redactAdminSensitiveData(row.payout_evidence)
-          : null,
+      payoutEvidence: redactedEvidence,
+      billImageUrl,
       captureLedgerId:
         row.capture_ledger_id !== null && row.capture_ledger_id !== undefined
           ? String(row.capture_ledger_id)
@@ -13007,6 +13740,7 @@ export class WalletService {
    */
   async listAdminVoucherRedemptions(
     query: AdminListVoucherRedemptionsQueryDto = {},
+    authorizationHeader?: string,
   ): Promise<AdminVoucherRedemptionListResponseDto> {
     const page = Math.max(1, Number(query.page ?? 1));
     const limit = Math.min(100, Math.max(1, Number(query.limit ?? 20)));
@@ -13043,7 +13777,24 @@ export class WalletService {
         },
       );
 
-    const items = rows.map((row) => this.mapAdminVoucherRedemptionItemDto(row));
+    const userMap = await resolveAdminUsersViaHttp(
+      this.http,
+      rows.map((row) => Number(row.user_id)),
+      authorizationHeader,
+      this.logger,
+      'AdminVoucherRedemptions',
+    );
+
+    const items = rows.map((row) => {
+      const mapped = this.mapAdminVoucherRedemptionItemDto(row);
+      const user = userMap.get(mapped.userId) ?? null;
+      return {
+        ...mapped,
+        user,
+        userFullName: user?.fullName ?? null,
+        userEmail: user?.email ?? null,
+      };
+    });
     const totalPages = total === 0 ? 0 : Math.ceil(total / limit);
 
     return {
@@ -14789,9 +15540,9 @@ export class WalletService {
           dto.referral,
           'eligibleStage',
           dto.referralEligibleStage,
-          base
+          isBaseAdminEdited && base
             ? String(base.referral_eligible_stage)
-            : 'FIRST_QUALIFIED_ACTION',
+            : 'REGISTERED',
         );
         const rawReferrerCoin = pickField(
           dto.referral,

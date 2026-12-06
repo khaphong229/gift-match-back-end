@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
+import { AdminEnrichedUserSummaryDto } from '../../../common/utils/user-profile-enrichment.util';
 import {
   IsBoolean,
   IsInt,
@@ -445,6 +446,15 @@ export class AdminPaymentListItemDto {
   @ApiProperty({ example: 7 })
   userId!: number;
 
+  @ApiPropertyOptional({ type: AdminEnrichedUserSummaryDto, nullable: true })
+  user?: AdminEnrichedUserSummaryDto | null;
+
+  @ApiPropertyOptional({ example: 'Phúc Mai', nullable: true })
+  userFullName?: string | null;
+
+  @ApiPropertyOptional({ example: 'maidinhphuc2005@gmail.com', nullable: true })
+  userEmail?: string | null;
+
   @ApiProperty({ example: 12, nullable: true })
   subscriptionId!: number | null;
 
@@ -635,6 +645,15 @@ export class AdminSubscriptionListItemDto {
   @ApiProperty({ example: 7 })
   userId!: number;
 
+  @ApiPropertyOptional({ type: AdminEnrichedUserSummaryDto, nullable: true })
+  user?: AdminEnrichedUserSummaryDto | null;
+
+  @ApiPropertyOptional({ example: 'Phúc Mai', nullable: true })
+  userFullName?: string | null;
+
+  @ApiPropertyOptional({ example: 'maidinhphuc2005@gmail.com', nullable: true })
+  userEmail?: string | null;
+
   @ApiProperty({ example: 2 })
   planId!: number;
 
@@ -739,6 +758,16 @@ export class AdminListReferralsQueryDto {
   @IsString()
   @MaxLength(32)
   referralCode?: string;
+
+  @ApiPropertyOptional({
+    example: 'phuc',
+    description:
+      'Tìm kiếm tự do theo mã giới thiệu, họ tên hoặc email người giới thiệu / người được mời',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  search?: string;
 
   @ApiPropertyOptional({ example: 'REWARDED' })
   @IsOptional()
@@ -999,6 +1028,15 @@ export class AdminWalletLedgerItemDto {
 
   @ApiProperty({ example: 7 })
   userId!: number;
+
+  @ApiPropertyOptional({ type: AdminEnrichedUserSummaryDto, nullable: true })
+  user?: AdminEnrichedUserSummaryDto | null;
+
+  @ApiPropertyOptional({ example: 'Phúc Mai', nullable: true })
+  userFullName?: string | null;
+
+  @ApiPropertyOptional({ example: 'maidinhphuc2005@gmail.com', nullable: true })
+  userEmail?: string | null;
 
   @ApiProperty({ enum: ['CREDIT', 'DEBIT'], example: 'CREDIT' })
   type!: 'CREDIT' | 'DEBIT';
@@ -1283,6 +1321,15 @@ export class AdminListWalletsQueryDto {
 export class AdminWalletSummaryItemDto {
   @ApiProperty({ example: 7 })
   userId!: number;
+
+  @ApiPropertyOptional({ type: AdminEnrichedUserSummaryDto, nullable: true })
+  user?: AdminEnrichedUserSummaryDto | null;
+
+  @ApiPropertyOptional({ example: 'Phúc Mai', nullable: true })
+  userFullName?: string | null;
+
+  @ApiPropertyOptional({ example: 'maidinhphuc2005@gmail.com', nullable: true })
+  userEmail?: string | null;
 
   @ApiProperty({ example: 520 })
   coinBalance!: number;

@@ -1388,7 +1388,12 @@ export class WalletRepository {
            FROM reward_video rv
           WHERE rv.deleted_at IS NULL
             AND ($1::varchar IS NULL OR rv.status = $1)
-            AND ($2::varchar IS NULL OR LOWER(rv.title) LIKE $2)`,
+            AND (
+              $2::varchar IS NULL
+              OR LOWER(rv.title) LIKE $2
+              OR LOWER(COALESCE(rv.description, '')) LIKE $2
+              OR LOWER(rv.id::text) LIKE $2
+            )`,
         [statusParam, searchParam],
       );
 
@@ -1417,7 +1422,12 @@ export class WalletRepository {
            FROM reward_video rv
           WHERE rv.deleted_at IS NULL
             AND ($1::varchar IS NULL OR rv.status = $1)
-            AND ($2::varchar IS NULL OR LOWER(rv.title) LIKE $2)
+            AND (
+              $2::varchar IS NULL
+              OR LOWER(rv.title) LIKE $2
+              OR LOWER(COALESCE(rv.description, '')) LIKE $2
+              OR LOWER(rv.id::text) LIKE $2
+            )
           ORDER BY rv.display_order ASC, rv.created_at DESC, rv.id DESC
           LIMIT $3 OFFSET $4`,
         [statusParam, searchParam, filters.limit, offset],
@@ -1435,7 +1445,12 @@ export class WalletRepository {
         `SELECT COUNT(*)::int AS total
            FROM reward_video rv
           WHERE ($1::varchar IS NULL OR rv.status = $1)
-            AND ($2::varchar IS NULL OR LOWER(rv.title) LIKE $2)`,
+            AND (
+              $2::varchar IS NULL
+              OR LOWER(rv.title) LIKE $2
+              OR LOWER(COALESCE(rv.description, '')) LIKE $2
+              OR LOWER(rv.id::text) LIKE $2
+            )`,
         [statusParam, searchParam],
       );
 
@@ -1460,7 +1475,12 @@ export class WalletRepository {
                 rv.updated_at
            FROM reward_video rv
           WHERE ($1::varchar IS NULL OR rv.status = $1)
-            AND ($2::varchar IS NULL OR LOWER(rv.title) LIKE $2)
+            AND (
+              $2::varchar IS NULL
+              OR LOWER(rv.title) LIKE $2
+              OR LOWER(COALESCE(rv.description, '')) LIKE $2
+              OR LOWER(rv.id::text) LIKE $2
+            )
           ORDER BY rv.display_order ASC, rv.created_at DESC, rv.id DESC
           LIMIT $3 OFFSET $4`,
         [statusParam, searchParam, filters.limit, offset],
@@ -4258,7 +4278,13 @@ export class WalletRepository {
           AND (
             $3::varchar IS NULL
             OR cwr.id::text ILIKE '%' || $3::varchar || '%'
+            OR cwr.quote_id::text ILIKE '%' || $3::varchar || '%'
             OR COALESCE(cwr.bank_transfer_reference, '') ILIKE '%' || $3::varchar || '%'
+            OR COALESCE(cwr.bank_account_snapshot->>'bankName', '') ILIKE '%' || $3::varchar || '%'
+            OR COALESCE(cwr.bank_account_snapshot->>'bankBIN', cwr.bank_account_snapshot->>'bankBin', '') ILIKE '%' || $3::varchar || '%'
+            OR COALESCE(cwr.bank_account_snapshot->>'accountName', '') ILIKE '%' || $3::varchar || '%'
+            OR COALESCE(cwr.bank_account_snapshot->>'maskedAccount', '') ILIKE '%' || $3::varchar || '%'
+            OR COALESCE(cwr.bank_account_snapshot->>'last4', cwr.bank_account_snapshot->>'accountLast4', '') ILIKE '%' || $3::varchar || '%'
           )`,
       [statusParam, userIdParam, searchParam],
     );
@@ -4300,7 +4326,13 @@ export class WalletRepository {
           AND (
             $3::varchar IS NULL
             OR cwr.id::text ILIKE '%' || $3::varchar || '%'
+            OR cwr.quote_id::text ILIKE '%' || $3::varchar || '%'
             OR COALESCE(cwr.bank_transfer_reference, '') ILIKE '%' || $3::varchar || '%'
+            OR COALESCE(cwr.bank_account_snapshot->>'bankName', '') ILIKE '%' || $3::varchar || '%'
+            OR COALESCE(cwr.bank_account_snapshot->>'bankBIN', cwr.bank_account_snapshot->>'bankBin', '') ILIKE '%' || $3::varchar || '%'
+            OR COALESCE(cwr.bank_account_snapshot->>'accountName', '') ILIKE '%' || $3::varchar || '%'
+            OR COALESCE(cwr.bank_account_snapshot->>'maskedAccount', '') ILIKE '%' || $3::varchar || '%'
+            OR COALESCE(cwr.bank_account_snapshot->>'last4', cwr.bank_account_snapshot->>'accountLast4', '') ILIKE '%' || $3::varchar || '%'
           )
         ORDER BY cwr.created_at DESC, cwr.id DESC
         LIMIT $4 OFFSET $5`,

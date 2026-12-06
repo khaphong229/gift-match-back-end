@@ -1,4 +1,6 @@
 import { ConfigService } from '@nestjs/config';
+import { ResilientHttpService } from '@app/common';
+import { ChatRecipientResolverService } from '../services/chat-recipient-resolver.service';
 import { GigiAiService } from '../services/gigi-ai.service';
 import { MatchingController } from '../../../matching.controller';
 
@@ -266,6 +268,26 @@ describe('GigiAiService (Semantic Intent Extractor & Strict Guardrails)', () => 
   });
 
   describe('MatchingController parseAiIntent endpoint', () => {
+    it('should extract specific proper names without breaking generic queries', async () => {
+      const friendRes = await gigiServiceFallback.parseUserIntent(
+        'tìm quà sinh nhật cho bạn thân tên Hùng tầm 500k',
+      );
+      expect(friendRes.extractedCriteria.relationship).toBe('friend');
+      expect(friendRes.extractedCriteria.recipientName).toBe('Bạn thân Hùng');
+
+      const momRes = await gigiServiceFallback.parseUserIntent(
+        'mua quà cho mẹ Lan 500k',
+      );
+      expect(momRes.extractedCriteria.relationship).toBe('mother');
+      expect(momRes.extractedCriteria.recipientName).toBe('Mẹ Lan');
+
+      const bossRes = await gigiServiceFallback.parseUserIntent(
+        'tìm quà cho sếp Tuấn dịp tết 1tr',
+      );
+      expect(bossRes.extractedCriteria.relationship).toBe('boss');
+      expect(bossRes.extractedCriteria.recipientName).toBe('Sếp Tuấn');
+    });
+
     it('should route request through GigiAiService properly', async () => {
       const controller = new MatchingController(
         undefined,
@@ -279,6 +301,80 @@ describe('GigiAiService (Semantic Intent Extractor & Strict Guardrails)', () => 
 
       expect(res.isGiftRelated).toBe(true);
       expect(res.extractedCriteria.relationship).toBe('mother');
+      expect(res.recipientResolution).toBeUndefined();
+    });
+
+    it('should resolve/create recipient via ChatRecipientResolverService without mutating GigiAiService cache across users', async () => {
+      const resilientHttp = new ResilientHttpService();
+      const resolver = new ChatRecipientResolverService(resilientHttp);
+
+      const requestSpy = jest
+        .spyOn(resilientHttp, 'request')
+        // User 1 (header x-user-id): chưa có hồ sơ -> tự tạo id 41
+        .mockResolvedValueOnce({
+          data: [],
+          telemetry: {
+            serviceName: 'user-service',
+            attempts: 1,
+            durationMs: 2,
+            circuitState: 'CLOSED',
+          },
+        })
+        .mockResolvedValueOnce({
+          data: {
+            id: 41,
+            userId: 10,
+            name: 'Sếp Tuấn',
+            relationship: 'BOSS',
+          },
+          telemetry: {
+            serviceName: 'user-service',
+            attempts: 1,
+            durationMs: 3,
+            circuitState: 'CLOSED',
+          },
+        })
+        // User 2 (dto.userId): đã có hồ sơ id 99 -> nhận diện trùng khớp
+        .mockResolvedValueOnce({
+          data: [
+            {
+              id: 99,
+              userId: 20,
+              name: 'Sếp Tuấn',
+              relationship: 'BOSS',
+            },
+          ],
+          telemetry: {
+            serviceName: 'user-service',
+            attempts: 1,
+            durationMs: 2,
+            circuitState: 'CLOSED',
+          },
+        });
+
+      const controller = new MatchingController(
+        undefined,
+        resilientHttp,
+        gigiServiceFallback,
+        resolver,
+      );
+
+      const first = await controller.parseAiIntent(
+        { message: 'Tìm quà cho sếp Tuấn tầm 1tr' },
+        '10',
+      );
+      expect(first.recipientResolution?.status).toBe('CREATED_NEW');
+      expect(first.extractedCriteria.recipientId).toBe(41);
+
+      const second = await controller.parseAiIntent({
+        message: 'Tìm quà cho sếp Tuấn tầm 1tr',
+        userId: 20,
+      });
+      expect(second.source).toBe('cache');
+      expect(second.recipientResolution?.status).toBe('MATCHED_EXISTING');
+      expect(second.extractedCriteria.recipientId).toBe(99);
+      expect(first.extractedCriteria.recipientId).toBe(41);
+      expect(requestSpy).toHaveBeenCalledTimes(3);
     });
   });
 });

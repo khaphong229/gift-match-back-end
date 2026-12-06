@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
+import { AdminEnrichedUserSummaryDto } from '../../../common/utils/user-profile-enrichment.util';
 import {
   IsBoolean,
   IsDateString,
@@ -28,6 +29,10 @@ export const WITHDRAWAL_STATUSES = [
 ] as const;
 
 export type WithdrawalStatus = (typeof WITHDRAWAL_STATUSES)[number];
+
+export const WITHDRAWAL_PAYOUT_METHODS = ['AUTO', 'MANUAL'] as const;
+
+export type WithdrawalPayoutMethod = (typeof WITHDRAWAL_PAYOUT_METHODS)[number];
 
 export class CreateWithdrawalRequestDto {
   @ApiPropertyOptional({
@@ -171,11 +176,33 @@ export class WithdrawalTimelineEntryDto {
   @ApiProperty({ enum: WITHDRAWAL_STATUSES, example: 'PENDING' })
   status!: WithdrawalStatus;
 
-  @ApiProperty({ example: 'WITHDRAWAL_CREATED_AND_COIN_LOCKED' })
+  @ApiPropertyOptional({
+    example: 'Chờ duyệt',
+    description: 'Nhãn trạng thái tiếng Việt hiển thị cho người dùng',
+  })
+  statusLabel?: string;
+
+  @ApiProperty({
+    example: 'Tạo yêu cầu rút tiền & tạm giữ xu',
+    description: 'Tiêu đề tiếng Việt của mốc tiến trình xử lý',
+  })
   action!: string;
 
   @ApiPropertyOptional({
-    example: 'Đã khóa 100 Gift Coin sang locked_coin và chờ Admin xét duyệt.',
+    example: 'WITHDRAWAL_CREATED_AND_COIN_LOCKED',
+    description: 'Mã sự kiện kỹ thuật gốc phục vụ đối soát',
+  })
+  actionCode?: string;
+
+  @ApiPropertyOptional({
+    example: 'Tạo yêu cầu rút tiền & tạm giữ xu',
+    description: 'Nhãn tiếng Việt đầy đủ của sự kiện',
+  })
+  actionLabel?: string;
+
+  @ApiPropertyOptional({
+    example:
+      'Đã tạm giữ 100.000 xu và chuyển sang chờ quản trị viên xét duyệt.',
     nullable: true,
   })
   note!: string | null;
@@ -238,6 +265,29 @@ export class WithdrawalItemDto {
   @ApiProperty({ enum: WITHDRAWAL_STATUSES, example: 'PENDING' })
   status!: WithdrawalStatus;
 
+  @ApiPropertyOptional({
+    example: 'Chờ duyệt',
+    description: 'Nhãn trạng thái tiếng Việt hiển thị cho người dùng',
+  })
+  statusLabel?: string;
+
+  @ApiPropertyOptional({
+    enum: WITHDRAWAL_PAYOUT_METHODS,
+    example: 'MANUAL',
+    nullable: true,
+    description:
+      'Phương thức chuyển khoản chi trả: AUTO (chi hộ tự động payOS) hoặc MANUAL (Admin chuyển khoản thủ công); null nếu chưa phát sinh lệnh chi',
+  })
+  payoutMethod?: WithdrawalPayoutMethod | null;
+
+  @ApiPropertyOptional({
+    example: 'Thủ công',
+    nullable: true,
+    description:
+      'Nhãn tiếng Việt của phương thức chuyển khoản (Tự động (payOS) / Thủ công)',
+  })
+  payoutMethodLabel?: string | null;
+
   @ApiProperty({ example: true })
   coinLocked!: boolean;
 
@@ -261,6 +311,13 @@ export class WithdrawalItemDto {
 
   @ApiPropertyOptional({ example: null, nullable: true })
   completedAt!: string | null;
+
+  @ApiPropertyOptional({
+    example: '2026-04-20T10:15:00.000Z',
+    nullable: true,
+    description: 'Thời điểm hoàn tất chuyển tiền thành công cho người dùng',
+  })
+  paidAt?: string | null;
 
   @ApiPropertyOptional({
     example: null,
@@ -687,6 +744,18 @@ export class AdminWithdrawalAuditEntryDto {
   @ApiProperty({ example: 'ADMIN_APPROVED_WITHDRAWAL' })
   action!: string;
 
+  @ApiPropertyOptional({
+    example: 'Quản trị viên phê duyệt yêu cầu',
+    description: 'Nhãn tiếng Việt của hành động đối soát',
+  })
+  actionLabel?: string;
+
+  @ApiPropertyOptional({
+    example: 'Đã duyệt',
+    description: 'Nhãn trạng thái tiếng Việt',
+  })
+  statusLabel?: string;
+
   @ApiPropertyOptional({ example: 1, nullable: true })
   actorAdminId!: number | null;
 
@@ -721,6 +790,15 @@ export class AdminWithdrawalAuditEntryDto {
 }
 
 export class AdminWithdrawalItemDto extends WithdrawalItemDto {
+  @ApiPropertyOptional({ type: AdminEnrichedUserSummaryDto, nullable: true })
+  user?: AdminEnrichedUserSummaryDto | null;
+
+  @ApiPropertyOptional({ example: 'Phúc Mai', nullable: true })
+  userFullName?: string | null;
+
+  @ApiPropertyOptional({ example: 'maidinhphuc2005@gmail.com', nullable: true })
+  userEmail?: string | null;
+
   @ApiProperty({ example: 1 })
   version!: number;
 
@@ -735,6 +813,15 @@ export class AdminWithdrawalItemDto extends WithdrawalItemDto {
 
   @ApiPropertyOptional({ nullable: true })
   payoutEvidence!: Record<string, unknown> | null;
+
+  @ApiPropertyOptional({
+    example:
+      'https://res.cloudinary.com/demo/image/upload/v1796446184/giftmatch/withdrawal-bills/bill.png',
+    nullable: true,
+    description:
+      'URL hình ảnh bill/chứng từ đã chuyển khoản thủ công (CHỈ lưu và trả về cho Admin, tuyệt đối không trả cho người dùng)',
+  })
+  billImageUrl?: string | null;
 
   @ApiPropertyOptional({ example: '501', nullable: true })
   captureLedgerId!: string | null;
@@ -769,6 +856,151 @@ export class AdminWithdrawalListResponseDto {
 
   @ApiProperty({ type: WithdrawalListMetaDto })
   meta!: WithdrawalListMetaDto;
+}
+
+export class AdminManualTransferInfoResponseDto {
+  @ApiProperty({ example: '99999999-9999-4999-8999-999999999991' })
+  withdrawalId!: string;
+
+  @ApiProperty({ example: 2 })
+  userId!: number;
+
+  @ApiPropertyOptional({ type: AdminEnrichedUserSummaryDto, nullable: true })
+  user?: AdminEnrichedUserSummaryDto | null;
+
+  @ApiPropertyOptional({ example: 'Admin Phong', nullable: true })
+  userFullName?: string | null;
+
+  @ApiPropertyOptional({ example: 'admin@giftmatch.vn', nullable: true })
+  userEmail?: string | null;
+
+  @ApiProperty({ enum: WITHDRAWAL_STATUSES, example: 'PENDING' })
+  status!: WithdrawalStatus;
+
+  @ApiProperty({ example: 'Chờ duyệt' })
+  statusLabel!: string;
+
+  @ApiProperty({ example: 1 })
+  version!: number;
+
+  @ApiProperty({ example: 100000 })
+  coinAmount!: number;
+
+  @ApiProperty({ example: 100000 })
+  grossVnd!: number;
+
+  @ApiProperty({ example: 0 })
+  feeVnd!: number;
+
+  @ApiProperty({ example: 100000 })
+  netVnd!: number;
+
+  @ApiProperty({ example: '970422' })
+  bankBIN!: string;
+
+  @ApiPropertyOptional({ example: 'MB', nullable: true })
+  bankCode!: string | null;
+
+  @ApiProperty({ example: 'Ngân hàng TMCP Quân Đội' })
+  bankName!: string;
+
+  @ApiProperty({
+    example: '09876547777',
+    description:
+      'Số tài khoản thụ hưởng thực tế (chỉ trả cho Admin khi mở luồng chuyển khoản thủ công VietQR và có ghi audit log)',
+  })
+  accountNumber!: string;
+
+  @ApiProperty({ example: '****7777' })
+  maskedAccount!: string;
+
+  @ApiProperty({ example: 'MAI DINH PHUC' })
+  accountName!: string;
+
+  @ApiProperty({ example: 'GIFTMATCH RUTCOIN WDE8BAE457C0' })
+  transferContent!: string;
+
+  @ApiProperty({ example: 'MANUAL-E8BAE457C0' })
+  suggestedBankTransferReference!: string;
+
+  @ApiProperty({
+    example:
+      'https://img.vietqr.io/image/970422-09876547777-compact2.png?amount=100000&addInfo=GIFTMATCH+RUTCOIN+WDE8BAE457C0&accountName=MAI+DINH+PHUC',
+    description:
+      'Đường dẫn ảnh VietQR chuẩn NAPAS 247 đã gắn sẵn số tài khoản, đúng số tiền thực nhận và nội dung chuyển khoản',
+  })
+  vietQrImageUrl!: string;
+
+  @ApiProperty({ enum: WITHDRAWAL_PAYOUT_METHODS, example: 'MANUAL' })
+  payoutMethod!: 'MANUAL';
+
+  @ApiProperty({ example: 'Thủ công' })
+  payoutMethodLabel!: string;
+}
+
+export class AdminConfirmManualTransferDto {
+  @ApiPropertyOptional({
+    example: 'MB-FT2612050001',
+    description:
+      'Mã giao dịch / mã tham chiếu ngân hàng sau khi Admin chuyển khoản (nếu bỏ trống hệ thống sẽ tự sinh mã duy nhất)',
+  })
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' && value.trim() === '' ? undefined : value,
+  )
+  @IsString()
+  @MaxLength(120)
+  bankTransferReference?: string;
+
+  @ApiPropertyOptional({
+    example: '2026-12-05T11:55:00.000Z',
+    description:
+      'Thời điểm chuyển khoản thành công (ISO 8601; nếu bỏ trống mặc định là thời điểm xác nhận)',
+  })
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' && value.trim() === '' ? undefined : value,
+  )
+  @IsDateString()
+  paidAt?: string;
+
+  @ApiPropertyOptional({
+    example: 'Đã chuyển khoản thủ công qua VietQR MB Bank.',
+    description: 'Ghi chú nội bộ / lý do xác nhận của Admin',
+  })
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' && value.trim() === '' ? undefined : value,
+  )
+  @IsString()
+  @MaxLength(500)
+  note?: string;
+
+  @ApiPropertyOptional({
+    example: 'Đã chuyển khoản thủ công qua VietQR MB Bank.',
+    description: 'Alias cho note (tương thích ngược)',
+  })
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' && value.trim() === '' ? undefined : value,
+  )
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+
+  @ApiPropertyOptional({
+    example: 1,
+    description:
+      'Version kỳ vọng của đơn rút để kiểm tra optimistic concurrency',
+  })
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' && value.trim() === '' ? undefined : value,
+  )
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  expectedVersion?: number;
 }
 
 export class RunWithdrawalAutoRejectJobDto {

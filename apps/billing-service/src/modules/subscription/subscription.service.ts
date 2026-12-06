@@ -13,6 +13,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
 import { getServiceUrl, ResilientHttpService } from '@app/common';
 import { redactAdminSensitiveData } from '../../common/utils/admin-redaction.util';
+import { resolveAdminUsersViaHttp } from '../../common/utils/user-profile-enrichment.util';
 import { computeNextSubscriptionCycleEnd } from '../../common/utils/date.util';
 import {
   maskBankAccount,
@@ -5054,6 +5055,7 @@ export class SubscriptionService {
    */
   async getAdminPaymentDetail(
     paymentIdOrOrderCode: string,
+    authorizationHeader?: string,
   ): Promise<AdminPaymentDetailResponseDto> {
     const trimmed = String(paymentIdOrOrderCode ?? '').trim();
     if (!trimmed) {
@@ -5098,16 +5100,26 @@ export class SubscriptionService {
     const currentCatalogPrice = Math.round(Number(tx.plan_price));
     const snapshotPrice = Math.round(Number(snapshot.price));
 
-    const [allInbox, allOutbox, subRenewalAttempts] = await Promise.all([
-      this.subscriptionRepository.findAllInboxMessages(manager),
-      this.subscriptionRepository.findOutboxEvents(manager),
-      tx.subscription_id !== null && tx.subscription_id !== undefined
-        ? this.subscriptionRepository.findAllRenewalAttemptsForSubscription(
-            manager,
-            Number(tx.subscription_id),
-          )
-        : Promise.resolve([]),
-    ]);
+    const userId = Number(tx.user_id);
+    const [allInbox, allOutbox, subRenewalAttempts, userMap] =
+      await Promise.all([
+        this.subscriptionRepository.findAllInboxMessages(manager),
+        this.subscriptionRepository.findOutboxEvents(manager),
+        tx.subscription_id !== null && tx.subscription_id !== undefined
+          ? this.subscriptionRepository.findAllRenewalAttemptsForSubscription(
+              manager,
+              Number(tx.subscription_id),
+            )
+          : Promise.resolve([]),
+        resolveAdminUsersViaHttp(
+          this.resilientHttp,
+          [userId],
+          authorizationHeader,
+          this.logger,
+          'AdminPaymentDetail',
+        ),
+      ]);
+    const user = userMap.get(userId) ?? null;
 
     const relatedInbox = allInbox.filter((msg) => {
       if (msg.message_id.includes(tx.order_code)) {
@@ -5201,7 +5213,10 @@ export class SubscriptionService {
     return {
       paymentId: tx.id,
       orderCode: tx.order_code,
-      userId: Number(tx.user_id),
+      userId,
+      user,
+      userFullName: user?.fullName ?? null,
+      userEmail: user?.email ?? null,
       subscriptionId,
       transactionType: String(tx.transaction_type ?? 'INITIAL')
         .trim()

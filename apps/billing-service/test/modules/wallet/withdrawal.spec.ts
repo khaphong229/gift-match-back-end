@@ -593,6 +593,19 @@ describe('Wallet Coin Withdrawal Create/List/Detail & Atomic Coin Lock (Prompt 2
     });
     expect(Array.isArray(detailARes.body.timeline)).toBe(true);
     expect(detailARes.body.timeline).toHaveLength(1);
+    expect(detailARes.body.statusLabel).toBe('Chờ duyệt');
+    expect(detailARes.body.timeline[0]).toMatchObject({
+      status: 'PENDING',
+      statusLabel: 'Chờ duyệt',
+      action: 'Tạo yêu cầu rút tiền & tạm giữ xu',
+      actionCode: 'WITHDRAWAL_CREATED_AND_COIN_LOCKED',
+      actionLabel: 'Tạo yêu cầu rút tiền & tạm giữ xu',
+      note: 'Đã tạm giữ 100 xu và chuyển sang chờ quản trị viên xét duyệt.',
+    });
+    expect(listARes.body.items[0].timeline[0]).toMatchObject({
+      action: 'Tạo yêu cầu rút tiền & tạm giữ xu',
+      note: 'Đã tạm giữ 100 xu và chuyển sang chờ quản trị viên xét duyệt.',
+    });
 
     const serializedListAndDetail = JSON.stringify({
       create: withdrawARes.body,

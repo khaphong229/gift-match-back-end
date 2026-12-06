@@ -29,6 +29,7 @@ import {
   Min,
 } from 'class-validator';
 import { ResilientHttpService } from '@app/common';
+import { resolveBillingInternalServiceToken } from '../../utils/billing-internal-token.util';
 import { MailService } from '../mail/mail.service';
 import { UsersService } from '../users/users.service';
 
@@ -363,7 +364,7 @@ export class CrmController {
     userId: number,
     recipientId: number,
   ): Promise<void> {
-    const serviceToken = process.env.BILLING_INTERNAL_SERVICE_TOKEN?.trim();
+    const serviceToken = resolveBillingInternalServiceToken();
     if (!serviceToken) {
       return;
     }

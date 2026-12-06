@@ -55,6 +55,14 @@ export interface CloudinaryThumbnailUploadResult {
   storageDriver: UploadStorageDriver;
 }
 
+export interface CloudinaryWithdrawalBillUploadResult {
+  billImageUrl: string;
+  cloudinaryPublicId: string;
+  bytes: number;
+  format: string;
+  storageDriver: UploadStorageDriver;
+}
+
 export interface LocalMediaAssetDescriptor {
   filePath: string;
   contentType: string;
@@ -64,7 +72,7 @@ export interface LocalMediaAssetDescriptor {
 export const DEFAULT_MAX_THUMBNAIL_BYTES = 10 * 1024 * 1024; // 10 MB
 
 export const LOCAL_REWARD_MEDIA_ASSET_REGEX =
-  /^rv_(?:vid|thumb)_[a-zA-Z0-9_-]{6,80}\.(?:mp4|webm|mov|jpg|jpeg|png|webp|svg)$/;
+  /^(?:rv_(?:vid|thumb)|wd_bill)_[a-zA-Z0-9_-]{6,80}\.(?:mp4|webm|mov|jpg|jpeg|png|webp|svg)$/;
 
 const ALLOWED_VIDEO_MIME_TYPES = new Set([
   'video/mp4',
@@ -396,6 +404,156 @@ export class CloudinaryVideoService {
       bytes,
       format,
       storageDriver: 'CLOUDINARY',
+    };
+  }
+
+  /**
+   * Tải ảnh bill/chứng từ chuyển khoản thủ công của Admin lên Cloudinary
+   * (hoặc lưu local fallback trong môi trường dev khi chưa cấu hình Cloudinary).
+   */
+  async uploadWithdrawalBillImage(
+    file: UploadedMultipartVideoFile | undefined,
+  ): Promise<CloudinaryWithdrawalBillUploadResult> {
+    if (!file || !Buffer.isBuffer(file.buffer) || file.buffer.length === 0) {
+      throw new BadRequestException({
+        errorCode: 'MANUAL_TRANSFER_BILL_IMAGE_REQUIRED',
+        message:
+          'Bắt buộc tải lên hình ảnh bill đã chuyển khoản trước khi xác nhận đã thanh toán.',
+      });
+    }
+
+    const mimeType = (file.mimetype || '').trim().toLowerCase();
+    if (!ALLOWED_THUMBNAIL_MIME_TYPES.has(mimeType)) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_BILL_IMAGE_MIME_TYPE',
+        message: `Định dạng ảnh bill không được hỗ trợ (${mimeType || 'unknown'}). Chỉ chấp nhận JPG, PNG hoặc WebP.`,
+      });
+    }
+
+    const maxBytes = Number(
+      process.env.CLOUDINARY_MAX_THUMBNAIL_BYTES ?? DEFAULT_MAX_THUMBNAIL_BYTES,
+    );
+    const effectiveMaxBytes =
+      Number.isFinite(maxBytes) && maxBytes > 0
+        ? maxBytes
+        : DEFAULT_MAX_THUMBNAIL_BYTES;
+    const actualBytes = Math.max(file.size ?? 0, file.buffer.length);
+    if (actualBytes > effectiveMaxBytes) {
+      throw new BadRequestException({
+        errorCode: 'BILL_IMAGE_FILE_TOO_LARGE',
+        message: `Dung lượng ảnh bill vượt quá giới hạn tối đa (${effectiveMaxBytes} bytes).`,
+        maxBillImageBytes: effectiveMaxBytes,
+      });
+    }
+
+    const cfg = this.configService.get('cloudinary', { infer: true });
+    if (!cfg?.cloudName || !cfg.apiKey || !cfg.apiSecret) {
+      if (!this.isLocalFallbackAllowed()) {
+        throw new ServiceUnavailableException({
+          errorCode: 'CLOUDINARY_NOT_CONFIGURED',
+          message:
+            'Chưa cấu hình CLOUDINARY_CLOUD_NAME / CLOUDINARY_API_KEY / CLOUDINARY_API_SECRET cho dịch vụ lưu trữ ảnh bill chuyển khoản.',
+        });
+      }
+      return this.saveLocalWithdrawalBillFallback(file, mimeType, actualBytes);
+    }
+
+    const baseFolder =
+      cfg.rewardVideoFolder || DEFAULT_CLOUDINARY_REWARD_VIDEO_FOLDER;
+    const folder = `${baseFolder}/withdrawal-bills`;
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = this.signParams({ folder, timestamp }, cfg.apiSecret);
+
+    const formData = new FormData();
+    const arrayBuffer = file.buffer.buffer.slice(
+      file.buffer.byteOffset,
+      file.buffer.byteOffset + file.buffer.byteLength,
+    ) as ArrayBuffer;
+    const blob = new Blob([arrayBuffer], { type: mimeType });
+    const defaultExt = IMAGE_EXTENSION_BY_MIME[mimeType] ?? 'jpg';
+    formData.append(
+      'file',
+      blob,
+      file.originalname || `withdrawal-bill.${defaultExt}`,
+    );
+    formData.append('api_key', cfg.apiKey);
+    formData.append('timestamp', timestamp);
+    formData.append('folder', folder);
+    formData.append('signature', signature);
+
+    const uploadUrl = `https://api.cloudinary.com/v1_1/${encodeURIComponent(cfg.cloudName)}/image/upload`;
+    const response = await this.transport.postMultipart({
+      url: uploadUrl,
+      formData,
+      timeoutMs: cfg.timeoutMs ?? DEFAULT_CLOUDINARY_TIMEOUT_MS,
+    });
+
+    const parsed = this.parseJsonRecord(response.bodyText);
+    if (response.status < 200 || response.status >= 300 || !parsed) {
+      const errObj =
+        parsed && typeof parsed.error === 'object' && parsed.error !== null
+          ? (parsed.error as Record<string, unknown>)
+          : null;
+      const providerMessage =
+        errObj && typeof errObj.message === 'string'
+          ? errObj.message
+          : 'Cloudinary từ chối yêu cầu tải ảnh bill chuyển khoản.';
+      throw new BadGatewayException({
+        errorCode: 'CLOUDINARY_UPLOAD_FAILED',
+        message: providerMessage,
+        providerStatus: response.status,
+      });
+    }
+
+    const secureUrl =
+      typeof parsed.secure_url === 'string' ? parsed.secure_url.trim() : '';
+    const publicId =
+      typeof parsed.public_id === 'string' ? parsed.public_id.trim() : '';
+    if (!secureUrl.startsWith('https://') || !publicId) {
+      throw new BadGatewayException({
+        errorCode: 'CLOUDINARY_INVALID_RESPONSE',
+        message: 'Phản hồi từ Cloudinary thiếu secure_url hoặc public_id.',
+      });
+    }
+
+    const bytes = Number.isFinite(Number(parsed.bytes))
+      ? Number(parsed.bytes)
+      : actualBytes;
+    const format =
+      typeof parsed.format === 'string' && parsed.format.trim().length > 0
+        ? parsed.format.trim()
+        : defaultExt;
+
+    return {
+      billImageUrl: secureUrl,
+      cloudinaryPublicId: publicId,
+      bytes,
+      format,
+      storageDriver: 'CLOUDINARY',
+    };
+  }
+
+  private async saveLocalWithdrawalBillFallback(
+    file: UploadedMultipartVideoFile,
+    mimeType: string,
+    actualBytes: number,
+  ): Promise<CloudinaryWithdrawalBillUploadResult> {
+    const baseDir = this.getLocalMediaDir();
+    await mkdir(baseDir, { recursive: true });
+
+    const format = IMAGE_EXTENSION_BY_MIME[mimeType] ?? 'jpg';
+    const token = randomUUID().replace(/-/g, '');
+    const billFilename = `wd_bill_${token}.${format}`;
+
+    await writeFile(resolve(baseDir, billFilename), file.buffer);
+
+    const baseUrl = this.getPublicMediaBaseUrl();
+    return {
+      billImageUrl: `${baseUrl}/api/v1/videos/media/${billFilename}`,
+      cloudinaryPublicId: `local:${billFilename}`,
+      bytes: actualBytes,
+      format,
+      storageDriver: 'LOCAL',
     };
   }
 
