@@ -63,6 +63,16 @@ ALTER TABLE "user"
   ADD COLUMN IF NOT EXISTS referred_by_code VARCHAR(32);
 ALTER TABLE "user"
   ADD COLUMN IF NOT EXISTS avatar_url TEXT;
+ALTER TABLE "user"
+  ADD COLUMN IF NOT EXISTS otp_failed_attempts INT NOT NULL DEFAULT 0;
+ALTER TABLE "user"
+  ADD COLUMN IF NOT EXISTS otp_locked_until TIMESTAMPTZ;
+ALTER TABLE "user"
+  ADD COLUMN IF NOT EXISTS password_reset_request_count INT NOT NULL DEFAULT 0;
+ALTER TABLE "user"
+  ADD COLUMN IF NOT EXISTS password_reset_window_started_at TIMESTAMPTZ;
+ALTER TABLE "user"
+  ADD COLUMN IF NOT EXISTS password_reset_last_sent_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS idx_user_full_name ON "user"(full_name);
 
 CREATE TABLE IF NOT EXISTS "session" (

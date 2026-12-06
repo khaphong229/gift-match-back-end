@@ -342,8 +342,11 @@ export class UsersService {
     if (updateUserDto.otpExpiresAt !== undefined) {
       entity.otpExpiresAt = updateUserDto.otpExpiresAt;
     }
-    if (updateUserDto.referredByCode !== undefined) {
-      entity.referredByCode = updateUserDto.referredByCode;
+    if (updateUserDto.otpFailedAttempts !== undefined) {
+      entity.otpFailedAttempts = updateUserDto.otpFailedAttempts;
+    }
+    if (updateUserDto.otpLockedUntil !== undefined) {
+      entity.otpLockedUntil = updateUserDto.otpLockedUntil;
     }
     if (updateUserDto.avatarUrl !== undefined) {
       entity.avatarUrl = updateUserDto.avatarUrl;
@@ -396,6 +399,123 @@ export class UsersService {
       { subscriptionTier: 'FREE' },
       { maxRecipientsQuota: normalizedQuota },
     );
+  }
+
+  /**
+   * Ghi nhận một lần nhập sai OTP bằng một câu UPDATE nguyên tử, để các request sai song song
+   * không thể đếm hụt. Khi chạm `maxAttempts`: khóa `lockSeconds` giây và đặt lại bộ đếm về 0,
+   * để hết khóa người dùng có lại đủ lượt. Trả `null` nếu tài khoản đang bị khóa sẵn.
+   */
+  async registerOtpFailure(
+    id: UserEntity['id'],
+    maxAttempts: number,
+    lockSeconds: number,
+  ): Promise<{ failedAttempts: number; lockedUntil: Date | null } | null> {
+    const max = Math.max(1, Math.trunc(maxAttempts));
+    const lockSecs = Math.max(1, Math.trunc(lockSeconds));
+    const reachesLimit = `otp_failed_attempts + 1 >= ${max}`;
+
+    const result = await this.usersRepository
+      .createQueryBuilder()
+      .update(UserEntity)
+      .set({
+        otpFailedAttempts: () =>
+          `CASE WHEN ${reachesLimit} THEN 0 ELSE otp_failed_attempts + 1 END`,
+        otpLockedUntil: () =>
+          `CASE WHEN ${reachesLimit} THEN now() + interval '${lockSecs} seconds' ELSE otp_locked_until END`,
+      })
+      .where('id = :id', { id: Number(id) })
+      .andWhere('(otp_locked_until IS NULL OR otp_locked_until <= now())')
+      .returning(
+        'otp_failed_attempts AS "failedAttempts", otp_locked_until AS "lockedUntil"',
+      )
+      .execute();
+
+    const rows: unknown = result.raw;
+    if (!Array.isArray(rows) || rows.length === 0) {
+      return null;
+    }
+    const row = rows[0] as { failedAttempts: number; lockedUntil: Date | null };
+    return {
+      failedAttempts: Number(row.failedAttempts),
+      lockedUntil: row.lockedUntil ? new Date(row.lockedUntil) : null,
+    };
+  }
+
+  /**
+   * Giữ một lượt gửi mail đặt lại mật khẩu bằng một câu UPDATE nguyên tử: chỉ thành công khi
+   * đã qua `cooldownSeconds` kể từ lần gửi trước và chưa dùng hết `maxRequests` lượt trong cửa sổ
+   * `windowSeconds`. Trả `{ allowed: false, retryAfterSeconds }` khi bị chặn.
+   */
+  async reservePasswordResetSlot(
+    id: UserEntity['id'],
+    limits: {
+      cooldownSeconds: number;
+      maxRequests: number;
+      windowSeconds: number;
+    },
+  ): Promise<
+    { allowed: true } | { allowed: false; retryAfterSeconds: number }
+  > {
+    const cooldown = Math.max(1, Math.trunc(limits.cooldownSeconds));
+    const max = Math.max(1, Math.trunc(limits.maxRequests));
+    const windowSecs = Math.max(1, Math.trunc(limits.windowSeconds));
+    const windowExpired = `(password_reset_window_started_at IS NULL OR password_reset_window_started_at <= now() - interval '${windowSecs} seconds')`;
+
+    const result = await this.usersRepository
+      .createQueryBuilder()
+      .update(UserEntity)
+      .set({
+        passwordResetRequestCount: () =>
+          `CASE WHEN ${windowExpired} THEN 1 ELSE password_reset_request_count + 1 END`,
+        passwordResetWindowStartedAt: () =>
+          `CASE WHEN ${windowExpired} THEN now() ELSE password_reset_window_started_at END`,
+        passwordResetLastSentAt: () => 'now()',
+      })
+      .where('id = :id', { id: Number(id) })
+      .andWhere(
+        `(password_reset_last_sent_at IS NULL OR password_reset_last_sent_at <= now() - interval '${cooldown} seconds')`,
+      )
+      .andWhere(`(${windowExpired} OR password_reset_request_count < ${max})`)
+      .returning('id')
+      .execute();
+
+    const rows: unknown = result.raw;
+    if (Array.isArray(rows) && rows.length > 0) {
+      return { allowed: true };
+    }
+
+    const state = await this.usersRepository.findOne({
+      where: { id: Number(id) },
+      select: {
+        id: true,
+        passwordResetRequestCount: true,
+        passwordResetWindowStartedAt: true,
+        passwordResetLastSentAt: true,
+      },
+    });
+    const now = Date.now();
+    let waitMs = cooldown * 1000;
+    if (state?.passwordResetLastSentAt) {
+      waitMs =
+        new Date(state.passwordResetLastSentAt).getTime() +
+        cooldown * 1000 -
+        now;
+    }
+    if (
+      state?.passwordResetWindowStartedAt &&
+      state.passwordResetRequestCount >= max
+    ) {
+      const windowEndsIn =
+        new Date(state.passwordResetWindowStartedAt).getTime() +
+        windowSecs * 1000 -
+        now;
+      waitMs = Math.max(waitMs, windowEndsIn);
+    }
+    return {
+      allowed: false,
+      retryAfterSeconds: Math.max(1, Math.ceil(waitMs / 1000)),
+    };
   }
 
   async remove(id: UserEntity['id']): Promise<void> {
