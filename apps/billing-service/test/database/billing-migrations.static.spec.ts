@@ -113,6 +113,7 @@ describe('Billing migrations (static safety checks)', () => {
       'BillingProductViewMultiTurnPerDay1794096000031',
       'BillingRewardVideoOncePerDayPerUser1794096000032',
       'BillingPayosVietqrAndRenewalReminder1794096000033',
+      'BillingSupportedBankLocalLogoUrl1794096000034',
     ]);
   });
 

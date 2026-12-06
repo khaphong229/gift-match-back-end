@@ -246,16 +246,37 @@ export class UserBankAccountItemDto {
   })
   bankName!: string;
 
+  @ApiPropertyOptional({
+    example: 'MBBank',
+    nullable: true,
+    description: 'Tên viết tắt của ngân hàng thụ hưởng.',
+  })
+  shortName?: string | null;
+
+  @ApiPropertyOptional({
+    example: 'https://api.vietqr.io/img/MB.png',
+    nullable: true,
+    description: 'URL logo của ngân hàng thụ hưởng.',
+  })
+  logoUrl?: string | null;
+
   @ApiProperty({
     example: 'NGUYEN VAN A',
     description: 'Tên chủ tài khoản ngân hàng.',
   })
   accountName!: string;
 
+  @ApiPropertyOptional({
+    example: '00001234',
+    description:
+      'Số tài khoản ngân hàng đầy đủ trả về cho chính chủ sở hữu (bảo toàn chữ số 0 đầu; không bao giờ lộ bản mã hóa).',
+  })
+  accountNumber?: string;
+
   @ApiProperty({
     example: '****1234',
     description:
-      'Số tài khoản đã được che (chỉ hiển thị 4 chữ số cuối; tuyệt đối không trả số tài khoản gốc hoặc bản mã hóa).',
+      'Số tài khoản đã che (4 chữ số cuối, giữ tương thích ngược với các luồng cũ).',
   })
   maskedAccount!: string;
 

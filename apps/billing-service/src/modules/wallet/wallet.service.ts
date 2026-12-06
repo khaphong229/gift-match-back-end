@@ -50,6 +50,7 @@ import { BillingConfig } from '../../config/billing-config.type';
 import { DurableInboxService } from '../integration/durable-inbox.service';
 import { PayosPayoutAdapter } from '../payments/adapters/payos-payout.adapter';
 import { PayosError } from '../payos/payos.errors';
+import { isValidBankLogoUrl } from '../subscription/dto/admin-bank.dto';
 import {
   BankAccountVerificationService,
   normalizeBankHolderNameForComparison,
@@ -313,6 +314,7 @@ import {
   VoucherRedemptionRow,
   VoucherRow,
   WalletRepository,
+  WalletSupportedBankRow,
   WithdrawalSettingsRow,
 } from './wallet.repository';
 
@@ -6140,7 +6142,8 @@ export class WalletService {
                 : (vietQrMeta?.shortName ?? null),
             logoUrl:
               typeof row.logo_url === 'string' &&
-              /^https:\/\//i.test(row.logo_url.trim())
+              row.logo_url.trim().length > 0 &&
+              isValidBankLogoUrl(row.logo_url)
                 ? row.logo_url.trim()
                 : (vietQrMeta?.logoUrl ?? null),
             provider: String(row.provider ?? 'VIETQR'),
@@ -6300,7 +6303,7 @@ export class WalletService {
     }
 
     // Fail-closed nếu thiếu hoặc sai khóa mã hóa tài khoản ngân hàng
-    this.resolveBankAccountEncryptionKey();
+    const encryptionKey = this.resolveBankAccountEncryptionKey();
 
     const includeDisabled = Boolean(query.includeDisabled === true);
     const maxAllowedActiveAccounts = Math.max(
@@ -6308,7 +6311,7 @@ export class WalletService {
       Number(process.env.BILLING_MAX_BANK_ACCOUNTS_PER_USER ?? 5),
     );
 
-    const [rows, activeCount] = await Promise.all([
+    const [rows, activeCount, configuredBanks] = await Promise.all([
       this.walletRepository.findUserBankAccounts(
         this.dataSource.manager,
         normalizedUserId,
@@ -6318,13 +6321,24 @@ export class WalletService {
         this.dataSource.manager,
         normalizedUserId,
       ),
+      this.walletRepository.findAllConfiguredSupportedBanks(
+        this.dataSource.manager,
+      ),
     ]);
+    const supportedByBin = new Map(
+      configuredBanks.map((bank) => [String(bank.bank_bin), bank]),
+    );
 
     return {
       userId: normalizedUserId,
       activeCount,
       maxAllowedActiveAccounts,
-      items: rows.map((row) => this.mapUserBankAccountItem(row)),
+      items: rows.map((row) =>
+        this.mapUserBankAccountItem(row, {
+          encryptionKey,
+          supportedBank: supportedByBin.get(String(row.bank_bin)) ?? null,
+        }),
+      ),
     };
   }
 
@@ -6472,7 +6486,19 @@ export class WalletService {
                 'Idempotency-Key đã được sử dụng cho một thông tin tài khoản ngân hàng khác.',
             });
           }
-          return this.mapUserBankAccountItem(existingByKey);
+          const replayConfiguredBanks =
+            await this.walletRepository.findAllConfiguredSupportedBanks(
+              manager,
+            );
+          const replaySupportedBank =
+            replayConfiguredBanks.find(
+              (bank) =>
+                String(bank.bank_bin) === String(existingByKey.bank_bin),
+            ) ?? null;
+          return this.mapUserBankAccountItem(existingByKey, {
+            encryptionKey,
+            supportedBank: replaySupportedBank,
+          });
         }
       }
 
@@ -6563,7 +6589,10 @@ export class WalletService {
         },
       );
 
-      return this.mapUserBankAccountItem(inserted);
+      return this.mapUserBankAccountItem(inserted, {
+        encryptionKey,
+        supportedBank: matchedSupportedBank,
+      });
     });
   }
 
@@ -6810,8 +6839,19 @@ export class WalletService {
         typeof existing.audit_metadata.verificationSource === 'string'
           ? existing.audit_metadata.verificationSource
           : null;
+      const existingSupportedBanks =
+        await this.walletRepository.findAllConfiguredSupportedBanks(
+          this.dataSource.manager,
+        );
+      const existingSupportedBank =
+        existingSupportedBanks.find(
+          (bank) => String(bank.bank_bin) === String(existing.bank_bin),
+        ) ?? null;
       return {
-        ...this.mapUserBankAccountItem(existing),
+        ...this.mapUserBankAccountItem(existing, {
+          encryptionKey,
+          supportedBank: existingSupportedBank,
+        }),
         verified: true,
         verificationProvider: existingProvider,
         verificationReasonCode: 'ALREADY_VERIFIED',
@@ -6945,8 +6985,20 @@ export class WalletService {
       return persisted ?? locked;
     });
 
+    const updatedSupportedBanks =
+      await this.walletRepository.findAllConfiguredSupportedBanks(
+        this.dataSource.manager,
+      );
+    const updatedSupportedBank =
+      updatedSupportedBanks.find(
+        (bank) => String(bank.bank_bin) === String(updatedRow.bank_bin),
+      ) ?? null;
+
     return {
-      ...this.mapUserBankAccountItem(updatedRow),
+      ...this.mapUserBankAccountItem(updatedRow, {
+        encryptionKey,
+        supportedBank: updatedSupportedBank,
+      }),
       verified: nextIsVerified,
       verificationProvider: inquiry.provider,
       verificationReasonCode,
@@ -7120,8 +7172,55 @@ export class WalletService {
     }
   }
 
+  private resolveUserBankDisplayMeta(
+    configuredBank: WalletSupportedBankRow | null | undefined,
+  ): { shortName: string | null; logoUrl: string | null } {
+    if (!configuredBank) {
+      return { shortName: null, logoUrl: null };
+    }
+    const trimmedShortName =
+      typeof configuredBank.short_name === 'string'
+        ? configuredBank.short_name.trim()
+        : '';
+    const trimmedBankCode =
+      typeof configuredBank.bank_code === 'string'
+        ? configuredBank.bank_code.trim()
+        : '';
+    const shortName =
+      trimmedShortName.length > 0
+        ? trimmedShortName
+        : trimmedBankCode.length > 0
+          ? trimmedBankCode
+          : null;
+    const logoUrl =
+      typeof configuredBank.logo_url === 'string' &&
+      configuredBank.logo_url.trim().length > 0 &&
+      isValidBankLogoUrl(configuredBank.logo_url)
+        ? configuredBank.logo_url.trim()
+        : null;
+    return { shortName, logoUrl };
+  }
+
+  private tryDecryptUserBankAccountNumber(
+    encrypted: string | null | undefined,
+    encryptionKey: string | undefined,
+  ): string | undefined {
+    if (!encryptionKey || !isEncryptedMandateSecret(encrypted)) {
+      return undefined;
+    }
+    try {
+      return decryptMandateSecret(encrypted, encryptionKey);
+    } catch {
+      return undefined;
+    }
+  }
+
   private mapUserBankAccountItem(
     row: UserBankAccountRow,
+    options?: {
+      encryptionKey?: string;
+      supportedBank?: WalletSupportedBankRow | null;
+    },
   ): UserBankAccountItemDto {
     const verificationStatus: BankAccountVerificationStatus =
       row.verification_status === 'PENDING_PROVIDER' ||
@@ -7139,6 +7238,13 @@ export class WalletService {
       /^\*{4,16}[0-9]{4}$/.test(row.masked_account)
         ? row.masked_account
         : `****${last4}`;
+    const { shortName, logoUrl } = this.resolveUserBankDisplayMeta(
+      options?.supportedBank,
+    );
+    const accountNumber = this.tryDecryptUserBankAccountNumber(
+      row.account_number_encrypted,
+      options?.encryptionKey,
+    );
 
     return {
       id: row.id,
@@ -7146,7 +7252,10 @@ export class WalletService {
       bankBIN: String(row.bank_bin),
       bankBin: String(row.bank_bin),
       bankName: row.bank_name,
+      shortName,
+      logoUrl,
       accountName: row.account_name,
+      ...(accountNumber ? { accountNumber } : {}),
       maskedAccount,
       last4,
       accountLast4: last4,
