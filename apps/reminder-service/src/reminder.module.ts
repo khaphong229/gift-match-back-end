@@ -4,9 +4,10 @@ import {
   ReminderController,
   ReminderHealthController,
 } from './reminder.controller';
+import { ReminderPersistenceService } from './reminder-persistence.service';
 
 @Module({
   controllers: [ReminderHealthController, ReminderController],
-  providers: [ResilientHttpService],
+  providers: [ResilientHttpService, ReminderPersistenceService],
 })
 export class ReminderModule {}

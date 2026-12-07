@@ -58,7 +58,7 @@ jobs:
           key: ${{ secrets.SERVER_SSH_KEY }}
           password: ${{ secrets.SERVER_PASSWORD }}
           port: ${{ secrets.SERVER_PORT || 22 }}
-          source: "docker-compose.yaml,docker/postgres/init-multi-db.sql"
+          source: "docker-compose.yaml,docker/postgres/*.sql,scripts/db-manager.mjs"
           target: "/var/www/gift_match/gift-match-back-end"
 
       - name: Executing remote SSH commands using ssh-action
