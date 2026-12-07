@@ -7,6 +7,7 @@ import {
   Logger,
   NotFoundException,
   Optional,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -32,6 +33,10 @@ import { VerifiedWebhookContext } from '../../common/guards/billing-request.type
 import { sha256Hex } from '../../common/guards/webhook-verifiers';
 import { BillingConfig } from '../../config/billing-config.type';
 import {
+  CloudinaryVideoService,
+  UploadedMultipartVideoFile,
+} from '../wallet/cloudinary/cloudinary-video.service';
+import {
   CoinLedgerService,
   pgErrorCode,
   REASON_SUBSCRIPTION_BONUS,
@@ -50,6 +55,7 @@ import {
   isValidBankLogoUrl,
   normalizeBankBinString,
   SupportedBankSource,
+  UploadAdminBankLogoResponseDto,
 } from './dto/admin-bank.dto';
 import {
   AdminBillingCycle,
@@ -428,6 +434,8 @@ export class SubscriptionService {
     private readonly configService?: ConfigService<BillingConfig, true>,
     @Optional()
     coinLedger?: CoinLedgerService,
+    @Optional()
+    private readonly cloudinaryVideoService?: CloudinaryVideoService,
   ) {
     this.providerAdapter =
       paymentProviderAdapter ??
@@ -6700,6 +6708,20 @@ export class SubscriptionService {
         (b) => b.enabled && b.supportsWithdrawal && !b.deletedAt,
       ).length,
     };
+  }
+
+  async uploadAdminBankLogo(
+    adminId: number,
+    file: UploadedMultipartVideoFile | undefined,
+  ): Promise<UploadAdminBankLogoResponseDto> {
+    this.assertValidPositiveUserId(adminId);
+    if (!this.cloudinaryVideoService) {
+      throw new ServiceUnavailableException({
+        errorCode: 'CLOUDINARY_NOT_CONFIGURED',
+        message: 'Dịch vụ lưu trữ ảnh logo ngân hàng chưa được khởi tạo.',
+      });
+    }
+    return this.cloudinaryVideoService.uploadBankLogo(file);
   }
 
   async createAdminBank(

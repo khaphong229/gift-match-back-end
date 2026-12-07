@@ -153,11 +153,11 @@ describe('Wallet User Bank Accounts Encrypted At Rest (Prompt 27)', () => {
     );
   });
 
-  it('should only mask response', async () => {
+  it('should return full accountNumber for owner without leaking ciphertext and keep masked fields', async () => {
     const userId = 7002;
-    const rawAccountNumber = '5566774321';
+    const rawAccountNumber = '005566774321';
 
-    // 1. Tạo tài khoản ngân hàng -> kiểm tra phản hồi chỉ chứa maskedAccount & last4, không lộ số đầy đủ hay bản mã hóa
+    // 1. Tạo tài khoản ngân hàng -> trả accountNumber đầy đủ cho chính chủ cùng maskedAccount/last4, không bao giờ lộ bản mã hóa
     const createRes = await request(ctx.app.getHttpServer())
       .post('/api/v1/wallet/bank-accounts')
       .set(userAuthHeaders(userId))
@@ -170,9 +170,7 @@ describe('Wallet User Bank Accounts Encrypted At Rest (Prompt 27)', () => {
       .expect(200);
 
     const serializedCreate = JSON.stringify(createRes.body);
-    expect(serializedCreate).not.toContain(rawAccountNumber);
     expect(serializedCreate).not.toContain('enc:v1:');
-    expect(createRes.body.accountNumber).toBeUndefined();
     expect(createRes.body.accountNumberEncrypted).toBeUndefined();
     expect(createRes.body).toMatchObject({
       userId,
@@ -180,6 +178,7 @@ describe('Wallet User Bank Accounts Encrypted At Rest (Prompt 27)', () => {
       bankBin: '970422',
       bankName: 'MB Bank',
       accountName: 'TRAN THI B',
+      accountNumber: rawAccountNumber,
       maskedAccount: '****4321',
       last4: '4321',
       accountLast4: '4321',
@@ -189,17 +188,17 @@ describe('Wallet User Bank Accounts Encrypted At Rest (Prompt 27)', () => {
       disabledAt: null,
     });
 
-    // 2. GET /api/v1/wallet/bank-accounts -> chỉ trả maskedAccount & last4
+    // 2. GET /api/v1/wallet/bank-accounts -> trả accountNumber đầy đủ cho chính chủ và không lộ bản mã hóa
     const listRes = await request(ctx.app.getHttpServer())
       .get('/api/v1/wallet/bank-accounts')
       .set(userAuthHeaders(userId))
       .expect(200);
 
     const serializedList = JSON.stringify(listRes.body);
-    expect(serializedList).not.toContain(rawAccountNumber);
     expect(serializedList).not.toContain('enc:v1:');
     expect(listRes.body.activeCount).toBe(1);
     expect(listRes.body.items[0]).toMatchObject({
+      accountNumber: rawAccountNumber,
       maskedAccount: '****4321',
       last4: '4321',
       accountLast4: '4321',
@@ -652,11 +651,12 @@ describe('Wallet User Bank Account Provider Verification & VietQR Directory/Look
     });
 
     const serialized = JSON.stringify(verifyRes.body);
-    expect(serialized).not.toContain(rawAccountNumber);
+    expect(serialized).not.toContain('enc:v1:');
     expect(serialized).not.toContain('test-vietqr-api-key');
     expect(verifyRes.body).toMatchObject({
       id: bankAccountId,
       userId,
+      accountNumber: rawAccountNumber,
       maskedAccount: '****7777',
       isVerified: true,
       verified: true,

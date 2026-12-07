@@ -36,6 +36,7 @@ lerna-debug.log*
 
 .data
 /files
+/uploads
 .env
 .env.*
 !.env.example

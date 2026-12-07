@@ -48,6 +48,7 @@ const EXPECTED_ROUTES = [
   'GET /api/v1/admin/banks',
   'POST /api/v1/admin/banks',
   'POST /api/v1/admin/banks/bulk',
+  'POST /api/v1/admin/banks/upload-logo',
   'PATCH /api/v1/admin/banks/:id',
   'DELETE /api/v1/admin/banks/:id',
   'POST /api/v1/payments/payos/webhook',
