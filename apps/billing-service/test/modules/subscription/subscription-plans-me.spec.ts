@@ -521,8 +521,8 @@ describe('Subscription Plans DB, Me & Entitlement Snapshots (M09 Prompt 11)', ()
   });
 
   it('should isolate owners (require JWT on GET /me, reject cross-user query userId, spoofed headers, and even ADMIN reading another user via /me)', async () => {
-    const startedAt = new Date('2026-11-08T00:00:00.000Z');
-    const expiresAt = new Date('2026-12-08T00:00:00.000Z');
+    const startedAt = new Date(Date.now() - 5 * 86_400_000);
+    const expiresAt = new Date(Date.now() + 25 * 86_400_000);
     await setupApp({
       subscriptions: [
         {

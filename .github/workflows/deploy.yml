@@ -95,6 +95,52 @@ jobs:
             docker compose pull
             docker compose up -d --remove-orphans
 
+            echo "==> Đợi PostgreSQL sẵn sàng và đối soát Schema + 100% Dữ liệu thật (5 Databases)"
+            set -a
+            [ -f .env ] && . ./.env
+            set +a
+            DB_USER="${DATABASE_USERNAME:-postgres}"
+            DB_PASS="${DATABASE_PASSWORD:-secret}"
+
+            for i in $(seq 1 30); do
+              if docker exec giftmatch-postgres pg_isready -U "$DB_USER" >/dev/null 2>&1; then
+                break
+              fi
+              sleep 2
+            done
+
+            # Chỉ chạy init-multi-db.sql nếu có DB chưa được khởi tạo
+            HAS_CATALOG_TABLE=$(docker exec -e PGPASSWORD="$DB_PASS" giftmatch-postgres \
+              psql -tAq -U "$DB_USER" -d catalog_db -c "SELECT to_regclass('public.product') IS NOT NULL;" 2>/dev/null || echo "f")
+            if [ "$HAS_CATALOG_TABLE" != "t" ] && [ -f docker/postgres/init-multi-db.sql ]; then
+              echo "==> Khởi tạo schema 5 DB từ init-multi-db.sql..."
+              docker exec -i -e PGPASSWORD="$DB_PASS" giftmatch-postgres \
+                psql -v ON_ERROR_STOP=1 -U "$DB_USER" -d postgres < docker/postgres/init-multi-db.sql
+            fi
+
+            # Tự động nạp đủ 450 SP Shopee + 180 SP Lazada nếu catalog_db chưa đủ 600 SP thật
+            REAL_PRODUCT_COUNT=$(docker exec -e PGPASSWORD="$DB_PASS" giftmatch-postgres \
+              psql -tAq -U "$DB_USER" -d catalog_db -c "SELECT COUNT(*) FROM product WHERE deleted_at IS NULL AND status = 'ACTIVE' AND sku NOT LIKE 'GM-%';" 2>/dev/null || echo "0")
+            if [ "${REAL_PRODUCT_COUNT:-0}" -lt 600 ]; then
+              echo "==> catalog_db mới có ${REAL_PRODUCT_COUNT:-0} SP thật -> nạp 450 SP Shopee + 180 SP Lazada..."
+              [ -f docker/postgres/seed-catalog-450.sql ] && docker exec -i -e PGPASSWORD="$DB_PASS" giftmatch-postgres \
+                psql -v ON_ERROR_STOP=1 -U "$DB_USER" -d postgres < docker/postgres/seed-catalog-450.sql
+              [ -f docker/postgres/seed-crawled-multiplatform.sql ] && docker exec -i -e PGPASSWORD="$DB_PASS" giftmatch-postgres \
+                psql -v ON_ERROR_STOP=1 -U "$DB_USER" -d postgres < docker/postgres/seed-crawled-multiplatform.sql
+            fi
+
+            # Đối soát idempotent trên cả 5 DB (xóa SP fake GM-*, đồng bộ wishlist_item & reminder_db, 77 ngân hàng VietQR, coin_ledger)
+            if [ -f docker/postgres/seed-real-data.sql ]; then
+              docker exec -i -e PGPASSWORD="$DB_PASS" giftmatch-postgres \
+                psql -v ON_ERROR_STOP=1 -U "$DB_USER" -d postgres < docker/postgres/seed-real-data.sql
+            fi
+
+            echo "==> Xác minh dữ liệu thật trên VPS sau khi deploy:"
+            docker exec -e PGPASSWORD="$DB_PASS" giftmatch-postgres \
+              psql -U "$DB_USER" -d catalog_db -c "SELECT merchant_source, COUNT(*) AS active_products FROM product WHERE deleted_at IS NULL AND status = 'ACTIVE' GROUP BY merchant_source ORDER BY active_products DESC;"
+            docker exec -e PGPASSWORD="$DB_PASS" giftmatch-postgres \
+              psql -U "$DB_USER" -d billing_db -c "SELECT COUNT(*) AS enabled_vietqr_banks FROM supported_bank WHERE deleted_at IS NULL AND enabled = true;" || true
+
             echo "==> Dọn dẹp image cũ để giải phóng dung lượng ổ cứng"
             docker image prune -f
 

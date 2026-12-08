@@ -70,8 +70,11 @@ JOIN tag_pairs tp ON tp.src_slug = src.slug
 JOIN tag dst ON dst.slug = tp.dst_slug
 ON CONFLICT DO NOTHING;
 
--- Nạp lại 5 Bộ sưu tập Discovery Trang chủ hoàn toàn bằng sản phẩm THẬT (ưu tiên đa sàn SHOPEE & TIKI)
-DELETE FROM discovery_collection_item;
+-- Chỉ dọn các mục gắn với sản phẩm không còn ACTIVE/đã xóa mềm; chỉ nạp tự động cho bộ sưu tập nào có ít hơn 4 sản phẩm thật
+DELETE FROM discovery_collection_item dci
+USING product p
+WHERE p.id = dci.product_id
+  AND (p.status <> 'ACTIVE' OR p.deleted_at IS NOT NULL);
 
 -- 1. TODAYS_MEANING (Ý nghĩa Biết ơn & Trân quý)
 INSERT INTO discovery_collection_item (collection_id, product_id, sort_order)
@@ -92,6 +95,7 @@ JOIN (
   LIMIT 12
 ) ranked ON TRUE
 WHERE dc.section_type = 'TODAYS_MEANING'
+  AND (SELECT COUNT(*) FROM discovery_collection_item existing WHERE existing.collection_id = dc.id) < 4
 ON CONFLICT DO NOTHING;
 
 -- 2. FEATURED_DEALS (Ưu đãi giảm giá tốt nhất)
@@ -108,6 +112,7 @@ JOIN (
   LIMIT 12
 ) ranked ON TRUE
 WHERE dc.section_type = 'FEATURED_DEALS'
+  AND (SELECT COUNT(*) FROM discovery_collection_item existing WHERE existing.collection_id = dc.id) < 4
 ON CONFLICT DO NOTHING;
 
 -- 3. UNDER_100K (Dưới 100.000đ tinh tế)
@@ -121,6 +126,7 @@ JOIN (
   LIMIT 12
 ) ranked ON TRUE
 WHERE dc.section_type = 'UNDER_100K'
+  AND (SELECT COUNT(*) FROM discovery_collection_item existing WHERE existing.collection_id = dc.id) < 4
 ON CONFLICT DO NOTHING;
 
 -- 4. UNDER_500K (Gợi ý dưới 500.000đ)
@@ -134,6 +140,7 @@ JOIN (
   LIMIT 12
 ) ranked ON TRUE
 WHERE dc.section_type = 'UNDER_500K'
+  AND (SELECT COUNT(*) FROM discovery_collection_item existing WHERE existing.collection_id = dc.id) < 4
 ON CONFLICT DO NOTHING;
 
 -- 5. TRENDING (Xu hướng đa sàn nổi bật)
@@ -153,6 +160,7 @@ JOIN (
   LIMIT 12
 ) ranked ON TRUE
 WHERE dc.section_type = 'TRENDING'
+  AND (SELECT COUNT(*) FROM discovery_collection_item existing WHERE existing.collection_id = dc.id) < 4
 ON CONFLICT DO NOTHING;
 
 SELECT setval(pg_get_serial_sequence('tag', 'id'), GREATEST(COALESCE((SELECT MAX(id) FROM tag), 1), 1));
@@ -163,10 +171,27 @@ SELECT setval(pg_get_serial_sequence('discovery_collection', 'id'), GREATEST(COA
 COMMIT;
 
 -- =============================================================================
--- 2. USER_DB — Dọn Wishlist trỏ vào link giả GM-TEA-101
+-- 2. USER_DB — Đồng bộ schema Wishlist (PR #37) & dọn Wishlist trỏ vào link giả GM-TEA-101
 -- =============================================================================
 \connect user_db
 BEGIN;
+
+ALTER TABLE wishlist_item DROP CONSTRAINT IF EXISTS uq_wishlist_user_product_recipient;
+DELETE FROM wishlist_item AS newer
+USING wishlist_item AS older
+WHERE newer.user_id = older.user_id
+  AND newer.product_id = older.product_id
+  AND newer.id > older.id;
+ALTER TABLE wishlist_item DROP COLUMN IF EXISTS recipient_id;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'uq_wishlist_item_user_product'
+  ) THEN
+    ALTER TABLE wishlist_item
+      ADD CONSTRAINT uq_wishlist_item_user_product UNIQUE (user_id, product_id);
+  END IF;
+END $$;
 
 DELETE FROM wishlist_item
 WHERE affiliate_url_snapshot LIKE '%giftmatch-%'
