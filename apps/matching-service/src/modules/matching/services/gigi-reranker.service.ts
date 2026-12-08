@@ -101,10 +101,15 @@ export class GigiRerankerService {
     }
 
     const shortlist = candidates.slice(0, 12);
+    const deadlineAt = Date.now() + 8500;
 
     if (this.apiKey) {
       try {
-        const aiPicks = await this.callGeminiReranker(shortlist, context);
+        const aiPicks = await this.callGeminiReranker(
+          shortlist,
+          context,
+          deadlineAt,
+        );
         if (aiPicks) {
           return this.assembleRankedList(candidates, aiPicks, 'gemini');
         }
@@ -117,9 +122,13 @@ export class GigiRerankerService {
       }
     }
 
-    if (this.groqApiKey) {
+    if (this.groqApiKey && deadlineAt - Date.now() >= 1000) {
       try {
-        const groqPicks = await this.callGroqReranker(shortlist, context);
+        const groqPicks = await this.callGroqReranker(
+          shortlist,
+          context,
+          deadlineAt,
+        );
         if (groqPicks) {
           return this.assembleRankedList(candidates, groqPicks, 'groq');
         }
@@ -180,17 +189,27 @@ export class GigiRerankerService {
   private async callGeminiReranker(
     shortlist: ScoredRecommendation[],
     context: RerankContext,
+    deadlineAt = Date.now() + 8500,
   ): Promise<GeminiRerankPick[] | null> {
     const userPrompt = this.buildRerankUserPrompt(shortlist, context);
     const modelsToTry =
-      this.model !== 'gemini-3.5-flash-lite'
-        ? [this.model, 'gemini-3.5-flash-lite']
+      this.model !== 'gemini-3.1-flash-lite'
+        ? [this.model, 'gemini-3.1-flash-lite']
         : [this.model];
 
-    for (const modelName of modelsToTry) {
+    for (let idx = 0; idx < modelsToTry.length; idx++) {
+      const remainingMs = deadlineAt - Date.now();
+      if (idx > 0 && remainingMs < 1500) {
+        break;
+      }
+      const modelName = modelsToTry[idx];
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`;
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 8000);
+      const timeoutMs = Math.max(
+        500,
+        Math.min(idx === 0 ? 2800 : 2000, remainingMs),
+      );
+      const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
       try {
         const res = await fetch(url, {
@@ -250,50 +269,85 @@ export class GigiRerankerService {
   private async callGroqReranker(
     shortlist: ScoredRecommendation[],
     context: RerankContext,
+    deadlineAt = Date.now() + 8500,
   ): Promise<GeminiRerankPick[] | null> {
     const userPrompt = this.buildRerankUserPrompt(shortlist, context);
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 8000);
+    const groqModelsToTry = [
+      ...new Set([this.groqModel, 'openai/gpt-oss-120b']),
+    ];
 
-    try {
-      const res = await fetch(
-        'https://api.groq.com/openai/v1/chat/completions',
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${this.groqApiKey}`,
-          },
-          body: JSON.stringify({
-            model: this.groqModel,
-            temperature: 0.35,
-            response_format: { type: 'json_object' },
-            messages: [
-              { role: 'system', content: RERANK_SYSTEM_PROMPT },
-              { role: 'user', content: userPrompt },
-            ],
-          }),
-          signal: controller.signal,
-        },
-      );
+    for (let idx = 0; idx < groqModelsToTry.length; idx++) {
+      const remainingMs = deadlineAt - Date.now();
+      if (idx > 0 && remainingMs < 2000) {
+        break;
+      }
+      const groqModelName = groqModelsToTry[idx];
+      const controller = new AbortController();
+      const timeoutMs = Math.max(800, Math.min(4500, remainingMs));
+      const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
-      if (!res.ok) {
-        this.logger.warn(`[Tier 3 Re-ranker] Groq status ${res.status}`);
-        return null;
+      const groqPayload: Record<string, unknown> = {
+        model: groqModelName,
+        temperature: 0.3,
+        max_tokens: 800,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: RERANK_SYSTEM_PROMPT },
+          { role: 'user', content: userPrompt },
+        ],
+      };
+      if (groqModelName.startsWith('qwen/')) {
+        groqPayload.reasoning_effort = 'none';
+      } else if (groqModelName.startsWith('openai/gpt-oss')) {
+        groqPayload.reasoning_effort = 'low';
       }
 
-      const data = (await res.json()) as {
-        choices?: Array<{
-          message?: { content?: string };
-        }>;
-      };
-      const rawJson = data.choices?.[0]?.message?.content;
-      if (!rawJson) return null;
+      try {
+        const res = await fetch(
+          'https://api.groq.com/openai/v1/chat/completions',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${this.groqApiKey}`,
+            },
+            body: JSON.stringify(groqPayload),
+            signal: controller.signal,
+          },
+        );
 
-      return this.parseAndValidateRerankJson(rawJson, shortlist);
-    } finally {
-      clearTimeout(timeout);
+        if (!res.ok) {
+          this.logger.warn(
+            `[Tier 3 Re-ranker] Groq (${groqModelName}) status ${res.status}`,
+          );
+          if (idx + 1 < groqModelsToTry.length) {
+            continue;
+          }
+          return null;
+        }
+
+        const data = (await res.json()) as {
+          choices?: Array<{
+            message?: { content?: string };
+          }>;
+        };
+        const rawJson = data.choices?.[0]?.message?.content;
+        if (!rawJson) continue;
+
+        const parsed = this.parseAndValidateRerankJson(rawJson, shortlist);
+        if (parsed) return parsed;
+      } catch (err) {
+        this.logger.warn(
+          `[Tier 3 Re-ranker] Groq (${groqModelName}) error: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      } finally {
+        clearTimeout(timeout);
+      }
     }
+
+    return null;
   }
 
   private parseAndValidateRerankJson(

@@ -122,8 +122,11 @@ export interface GigiExtractedCriteria {
   budgetMax?: number;
   interestSlugs?: string[];
   interests?: string[];
+  removeInterestSlugs?: string[];
+  removeInterests?: string[];
   meaningSlugs?: string[];
   meanings?: string[];
+  contextSummary?: string;
   emotionalTone?: string;
   tone?:
     | 'romantic'

@@ -203,11 +203,110 @@ const OCCASION_ALIAS_MAP: Record<string, string[]> = {
   'ham-nong-tinh-cam': ['ky-niem', 'sinh-nhat', '20-10'],
   'tot-nghiep': ['ky-hop-dong', 'sinh-nhat'],
   'thang-chuc': ['ky-hop-dong', 'sinh-nhat'],
+  'khai-truong': ['ky-hop-dong', 'tan-gia', 'sinh-nhat'],
   'trung-thu': ['tet', 'sinh-nhat'],
   'dam-cuoi': ['ky-niem', 'tan-gia'],
   'tham-om': ['sinh-nhat'],
   'nghi-huu': ['ky-niem', '20-11', 'sinh-nhat'],
 };
+
+const SEMANTIC_OCCASION_SLUG_RULES: Array<{
+  pattern: RegExp;
+  slug: string;
+}> = [
+  {
+    pattern: /\b(20\s*10|20\s*thang\s*10|phu nu viet nam|phu nu vn)\b/,
+    slug: '20-10',
+  },
+  {
+    pattern: /\b(8\s*3|8\s*thang\s*3|quoc te phu nu)\b/,
+    slug: '8-3',
+  },
+  {
+    pattern: /\b(20\s*11|20\s*thang\s*11|nha giao|thay co)\b/,
+    slug: '20-11',
+  },
+  {
+    pattern: /\b(valentine|14\s*2|14\s*thang\s*2|le tinh nhan)\b/,
+    slug: 'valentine',
+  },
+  {
+    pattern: /\b(nghi huu|ve huu|het cong tac)\b/,
+    slug: 'nghi-huu',
+  },
+  {
+    pattern: /\b(xin loi|lam hoa|lam lanh|do danh|gian doi)\b/,
+    slug: 'xin-loi',
+  },
+  {
+    pattern:
+      /\b(tot nghiep|ra truong|nhan bang|bao ve khoa luan|bao ve do an|dau dai hoc|thi do|hoc bong)\b/,
+    slug: 'tot-nghiep',
+  },
+  {
+    pattern: /\b(thang chuc|len chuc|bo nhiem)\b/,
+    slug: 'thang-chuc',
+  },
+  {
+    pattern:
+      /\b(khai truong|mo tiem|mo cua hang|chot deal|ky hop dong|hop dong)\b/,
+    slug: 'ky-hop-dong',
+  },
+  {
+    pattern: /\b(dam cuoi|tan hon|ket hon)\b/,
+    slug: 'dam-cuoi',
+  },
+  {
+    pattern: /\b(trung thu|ram thang 8)\b/,
+    slug: 'trung-thu',
+  },
+  {
+    pattern: /\b(tham om|xuat vien|mau khoe)\b/,
+    slug: 'tham-om',
+  },
+  {
+    pattern: /\b(tan gia|nha moi)\b/,
+    slug: 'tan-gia',
+  },
+  {
+    pattern: /\b(giang sinh|noel|xmas)\b/,
+    slug: 'giang-sinh',
+  },
+  {
+    pattern: /\b(tet nguyen dan|tet am|nam moi|tet)\b/,
+    slug: 'tet',
+  },
+  {
+    pattern:
+      /\b(quen nhau|yeu nhau|hen ho|first date|buoi hen dau|lan dau gap|100 ngay|ky niem|ngay cuoi|ham nong|giu lua|to tinh|cau hon|cam on|tri an)\b/,
+    slug: 'ky-niem',
+  },
+  {
+    pattern: /\b(day thang|thoi noi|sinh nhat|birthday)\b/,
+    slug: 'sinh-nhat',
+  },
+  {
+    pattern: /\b(tang bat ngo|ngay thuong|khong nhan dip|khong co dip)\b/,
+    slug: 'tang-bat-ngo',
+  },
+];
+
+/**
+ * Suy luận occasionSlug chuẩn từ mô tả dịp tự nhiên hoặc có lỗi chính tả nhẹ (không dấu, "nhua" -> "nhau").
+ */
+export function inferOccasionSlugFromText(text?: string): string | undefined {
+  if (!text?.trim()) return undefined;
+  const norm = normalizeVietnameseText(text)
+    .replace(/\bnhua\b/g, 'nhau')
+    .replace(/\bki niem\b/g, 'ky niem');
+  if (!norm) return undefined;
+  for (const rule of SEMANTIC_OCCASION_SLUG_RULES) {
+    if (rule.pattern.test(norm)) {
+      return rule.slug;
+    }
+  }
+  return undefined;
+}
 
 /**
  * Mở rộng occasionSlug thành danh sách [slug chính, ...slug thay thế tương đồng trong catalog].

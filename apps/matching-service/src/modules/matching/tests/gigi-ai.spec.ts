@@ -873,5 +873,142 @@ describe('GigiAiService (Semantic Intent Extractor & Strict Guardrails)', () => 
         'Bearer fake-groq-key',
       );
     });
+
+    it('should understand natural/typo dating milestones and arbitrary custom occasions without misparsing "2 đứa" as budget', async () => {
+      const loverCtx = {
+        currentStep: 'occasion' as const,
+        currentCriteria: {
+          recipientName: 'Kỳ',
+          relationship: 'lover',
+        },
+      };
+
+      const typo1 = await gigiServiceFallback.parseUserIntent(
+        'ngày quen nhua',
+        loverCtx,
+      );
+      expect(typo1.extractedCriteria.occasion).toBe('Kỷ niệm ngày quen nhau');
+      expect(typo1.extractedCriteria.occasionSlug).toBe('ky-niem');
+      expect(typo1.extractedCriteria.budgetMax).toBeUndefined();
+      expect(typo1.extractedCriteria.interests).toEqual([]);
+      expect(typo1.extractedCriteria.tone).toBe('romantic');
+      expect(typo1.nextStep).toBe('budget');
+
+      const typo2 = await gigiServiceFallback.parseUserIntent(
+        'tôi muốn tặng vào dịp ngày 2 đứa quen nhua',
+        loverCtx,
+      );
+      expect(typo2.extractedCriteria.occasion).toBe(
+        'Kỷ niệm ngày 2 đứa quen nhau',
+      );
+      expect(typo2.extractedCriteria.occasionSlug).toBe('ky-niem');
+      expect(typo2.extractedCriteria.budgetMax).toBeUndefined();
+      expect(typo2.extractedCriteria.interests).toEqual([]);
+      expect(typo2.extractedCriteria.tone).toBe('romantic');
+      expect(typo2.nextStep).toBe('budget');
+
+      const exact2Dua = await gigiServiceFallback.parseUserIntent(
+        'ngày 2 đứa quen nhau',
+        {
+          currentStep: 'interests',
+          currentCriteria: {
+            recipientName: 'Kỳ',
+            relationship: 'lover',
+          },
+        },
+      );
+      expect(exact2Dua.extractedCriteria.occasion).toBe(
+        'Kỷ niệm ngày 2 đứa quen nhau',
+      );
+      expect(exact2Dua.extractedCriteria.occasionSlug).toBe('ky-niem');
+      expect(exact2Dua.extractedCriteria.budgetMax).toBeUndefined();
+      expect(exact2Dua.extractedCriteria.interests).toEqual([]);
+      expect(exact2Dua.nextStep).toBe('budget');
+
+      const thesisOccasion = await gigiServiceFallback.parseUserIntent(
+        'mừng bạn bảo vệ khóa luận',
+        {
+          currentStep: 'occasion',
+          currentCriteria: {
+            recipientName: 'Minh',
+            relationship: 'friend',
+          },
+        },
+      );
+      expect(thesisOccasion.extractedCriteria.occasion).toBe(
+        'Mừng bạn bảo vệ khóa luận',
+      );
+      expect(thesisOccasion.extractedCriteria.occasionSlug).toBe('tot-nghiep');
+      expect(thesisOccasion.extractedCriteria.interests).toEqual([]);
+      expect(thesisOccasion.nextStep).toBe('budget');
+    });
+
+    it('should handle negation removal, third-party mentions, uncertainty, and arbitrary slang occasions cleanly', async () => {
+      // Case A: Negation & Interest Removal
+      const negationRes = await gigiServiceFallback.parseUserIntent(
+        'bạn ấy bị dị ứng mùi hương nên đừng chọn nến thơm hay trà nhé',
+        {
+          currentStep: 'interests',
+          currentCriteria: {
+            recipientName: 'Kỳ',
+            relationship: 'lover',
+            occasion: 'Kỷ niệm',
+            budgetMin: 200000,
+            budgetMax: 500000,
+            interests: ['Nến thơm thư giãn', 'Trà thảo mộc'],
+          },
+        },
+      );
+      expect(negationRes.extractedCriteria.interests).toEqual([]);
+      expect(negationRes.extractedCriteria.removeInterests).toEqual(
+        expect.arrayContaining(['Nến thơm thư giãn', 'Trà thảo mộc']),
+      );
+      expect(negationRes.extractedCriteria.avoidNotes).toBeDefined();
+
+      // Case B: Incidental Third-Party Mention
+      const thirdPartyRes = await gigiServiceFallback.parseUserIntent(
+        'mẹ mình bảo nên chọn món nào tinh tế tầm 800k',
+        {
+          currentStep: 'budget',
+          currentCriteria: {
+            recipientName: 'Kỳ',
+            relationship: 'lover',
+            occasion: 'Kỷ niệm',
+          },
+        },
+      );
+      expect(thirdPartyRes.extractedCriteria.relationship).toBeUndefined();
+      expect(thirdPartyRes.extractedCriteria.budgetMax).toBe(800000);
+
+      // Case C: Uncertainty at Occasion Step
+      const uncertainRes = await gigiServiceFallback.parseUserIntent(
+        'mình đang phân vân chưa biết nên tính là dịp gì',
+        {
+          currentStep: 'occasion',
+          currentCriteria: {
+            recipientName: 'Kỳ',
+            relationship: 'lover',
+          },
+        },
+      );
+      expect(uncertainRes.extractedCriteria.occasion).toBeUndefined();
+      expect(uncertainRes.nextStep).toBe('occasion');
+
+      // Case D: Arbitrary Slang Occasion
+      const slangRes = await gigiServiceFallback.parseUserIntent(
+        'mừng thằng bạn thân thoát ế',
+        {
+          currentStep: 'occasion',
+          currentCriteria: {
+            recipientName: 'Nam',
+            relationship: 'friend',
+          },
+        },
+      );
+      expect(slangRes.extractedCriteria.occasion).toBe(
+        'Mừng thằng bạn thân thoát ế',
+      );
+      expect(slangRes.nextStep).toBe('budget');
+    });
   });
 });

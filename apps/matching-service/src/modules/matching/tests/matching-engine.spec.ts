@@ -385,4 +385,49 @@ describe('MatchingEngineService (2-Tier Scoring & Fallback)', () => {
     expect(topItem.scoreBreakdown.vectorSimilarity).toBeGreaterThan(0);
     expect(cheapItem.scoreBreakdown.budgetMinPenalty).toBeLessThan(0);
   });
+
+  it('should NOT treat lover anniversary (ky-niem) as retirement/teacher formal occasion', () => {
+    const loverRecipient: RecipientProfileData = {
+      id: 21,
+      name: 'Kỳ',
+      relationship: 'lover',
+      interestSlugs: ['nen-thom', 'trang-suc'],
+      avoidSlugs: [],
+    };
+
+    const candidates: CandidateProduct[] = [
+      {
+        id: 401,
+        name: 'Dây chuyền trái tim cặp đôi bạc tinh tế',
+        price: 450000,
+        tagSlugs: ['trang-suc', 'ky-niem', 'nguoi-yeu'],
+        meaningSlugs: ['yeu-thuong'],
+        rating: 4.9,
+      },
+      {
+        id: 402,
+        name: 'Bộ ấm trà tri ân thầy cô 20/11',
+        price: 420000,
+        tagSlugs: ['tra-thao-moc', '20-11'],
+        meaningSlugs: ['biet-on'],
+        rating: 4.8,
+      },
+    ];
+
+    const results = service.scoreAndRank(candidates, loverRecipient, {
+      occasionSlug: 'ky-niem',
+      relationship: 'lover',
+      meaningSlugs: ['yeu-thuong'],
+      tone: 'romantic',
+      budgetMin: 200000,
+      budgetMax: 600000,
+    });
+
+    const coupleGift = results.find((r) => r.productId === 401);
+    const teacherGift = results.find((r) => r.productId === 402);
+
+    expect(coupleGift).toBeDefined();
+    expect(teacherGift?.scoreBreakdown.teacherBonus).toBeUndefined();
+    expect(results[0].productId).toBe(401);
+  });
 });
