@@ -9,6 +9,7 @@ import { SessionModule } from './modules/session/session.module';
 import { MailModule } from './modules/mail/mail.module';
 import { HomeModule } from './modules/home/home.module';
 import { CrmModule } from './modules/crm/crm.module';
+import { RecipientGiftsModule } from './modules/recipient-gifts/recipient-gifts.module';
 import { RecipientsModule } from './modules/recipients/recipients.module';
 import { WishlistsModule } from './modules/wishlists/wishlists.module';
 import { TypeOrmConfigService } from './database/typeorm-config.service';
@@ -83,6 +84,7 @@ import fileConfig from './modules/files/config/file.config';
     HomeModule,
     CrmModule,
     RecipientsModule,
+    RecipientGiftsModule,
     WishlistsModule,
   ],
 })

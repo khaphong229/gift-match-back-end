@@ -3,19 +3,13 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { ResilientHttpService } from '@app/common';
 import { UserEntity } from '../users/entities/user.entity';
 import { RecipientEntity } from './entities/recipient.entity';
-import { RecipientGiftHistoryEntity } from './entities/recipient-gift-history.entity';
 import { RecipientTagEntity } from './entities/recipient-tag.entity';
 import { RecipientsController } from './recipients.controller';
 import { RecipientsService } from './recipients.service';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([
-      RecipientEntity,
-      RecipientTagEntity,
-      RecipientGiftHistoryEntity,
-      UserEntity,
-    ]),
+    TypeOrmModule.forFeature([RecipientEntity, RecipientTagEntity, UserEntity]),
   ],
   controllers: [RecipientsController],
   providers: [RecipientsService, ResilientHttpService],
