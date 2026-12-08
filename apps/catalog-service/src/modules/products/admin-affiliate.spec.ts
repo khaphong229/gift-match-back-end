@@ -56,7 +56,7 @@ describe('ProductsService — Affiliate API Sync (R044 / FN-M03-04)', () => {
     };
   };
 
-  it('should list SHOPEE, TIKTOK, and LAZADA affiliate providers with product counts', async () => {
+  it('should list SHOPEE, TIKTOK, LAZADA, and TIKI affiliate providers with product counts', async () => {
     const { service, productRepo } = createMocks();
     const qb = {
       select: jest.fn().mockReturnThis(),
@@ -66,13 +66,14 @@ describe('ProductsService — Affiliate API Sync (R044 / FN-M03-04)', () => {
       getRawMany: jest.fn().mockResolvedValue([
         { merchant: 'SHOPEE', cnt: '150' },
         { merchant: 'TIKTOK', cnt: '80' },
+        { merchant: 'TIKI', cnt: '45' },
       ]),
     };
     productRepo.createQueryBuilder.mockReturnValue(qb as never);
 
     const providers = await service.listAffiliateProviders();
 
-    expect(providers).toHaveLength(3);
+    expect(providers).toHaveLength(4);
     expect(providers[0]).toEqual(
       expect.objectContaining({
         merchantSource: 'SHOPEE',
@@ -83,6 +84,12 @@ describe('ProductsService — Affiliate API Sync (R044 / FN-M03-04)', () => {
       expect.objectContaining({
         merchantSource: 'LAZADA',
         syncedProductsCount: 0,
+      }),
+    );
+    expect(providers[3]).toEqual(
+      expect.objectContaining({
+        merchantSource: 'TIKI',
+        syncedProductsCount: 45,
       }),
     );
   });
@@ -126,16 +133,17 @@ describe('ProductsService — Affiliate API Sync (R044 / FN-M03-04)', () => {
     const { service, productRepo, tagRepo, meaningRepo } = createMocks();
     const existing = {
       id: 501,
-      sku: 'GM-API-SP-9001',
-      externalItemId: 'SHOPEE-API-9001',
+      sku: '41900708696',
+      externalItemId: '41900708696',
       merchantSource: 'SHOPEE',
       name: 'Old Name',
-      slug: 'old-name-gm-api-sp-9001',
-      price: 250_000,
-      originalPrice: 300_000,
-      thumbnailUrl: 'https://images.unsplash.com/photo-1544787219-7f47ccb76574',
+      slug: 'old-name-41900708696',
+      price: 99_000,
+      originalPrice: 99_000,
+      thumbnailUrl:
+        'https://cf.shopee.vn/file/vn-11134207-7ra0g-m9phquc8xli2a7',
       images: [],
-      affiliateUrl: 'https://shopee.vn/old',
+      affiliateUrl: 'https://shopee.vn/product/13560045/41900708696',
       customMeaningText: 'Old',
       rating: 4.8,
       reviewCount: 10,
@@ -150,14 +158,14 @@ describe('ProductsService — Affiliate API Sync (R044 / FN-M03-04)', () => {
       .mockResolvedValueOnce([existing])
       .mockResolvedValueOnce([existing]);
     tagRepo.find.mockResolvedValueOnce([
-      { id: 1, slug: 'tra-thao-moc' } as TagEntity,
+      { id: 1, slug: 'cham-soc-suc-khoe' } as TagEntity,
     ]);
     meaningRepo.find.mockResolvedValueOnce([
       { id: 2, slug: 'suc-khoe' } as GiftMeaningEntity,
     ]);
     productRepo.save
       .mockResolvedValueOnce(existing)
-      .mockResolvedValueOnce({ ...existing, id: 502, sku: 'GM-API-SP-9002' });
+      .mockResolvedValueOnce({ ...existing, id: 502, sku: '29002244380' });
 
     const res = await service.syncAffiliateProducts({
       merchantSource: 'SHOPEE',

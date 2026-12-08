@@ -10,6 +10,7 @@ import {
   NotFoundException,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
   Param,
   Patch,
   Post,
@@ -51,6 +52,7 @@ import {
   NATIONAL_HOLIDAYS,
   type NationalHoliday,
 } from './utils/national-holidays.util';
+import { ReminderPersistenceService } from './reminder-persistence.service';
 
 type SuggestedProduct = { id: number; name: string; price: number };
 
@@ -694,7 +696,10 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
     [5, { ...createDefaultNotificationSettings(), channelWebPush: false }],
   ]);
 
-  constructor(private readonly resilientHttp: ResilientHttpService) {
+  constructor(
+    private readonly resilientHttp: ResilientHttpService,
+    @Optional() private readonly persistence?: ReminderPersistenceService,
+  ) {
     try {
       webpush.setVapidDetails(
         this.vapidSubject,
@@ -799,7 +804,37 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
     return log.sentAt ?? log.scheduledAt ?? log.createdAt;
   }
 
-  onModuleInit() {
+  async onModuleInit() {
+    if (this.persistence && process.env.NODE_ENV !== 'test') {
+      const loaded = await this.persistence.initAndLoad();
+      if (loaded) {
+        this.events.splice(0, this.events.length, ...loaded.events);
+        this.pushSubscriptions.splice(
+          0,
+          this.pushSubscriptions.length,
+          ...loaded.pushSubscriptions,
+        );
+        this.notificationLogs = [...loaded.notificationLogs];
+        this.userSettings.clear();
+        for (const [uid, setting] of loaded.userSettings.entries()) {
+          this.userSettings.set(uid, setting);
+        }
+        this.eventIdSeq = loaded.maxEventId;
+        this.logIdSeq = loaded.maxLogId;
+        this.deliveredKeys.clear();
+        for (const event of this.events) {
+          event.nextOccurrenceSolar = calculateNextOccurrenceSolar(
+            event.calendarType,
+            event.eventDay,
+            event.eventMonth,
+            event.eventYear ?? undefined,
+            event.isLeapLunarMonth ?? false,
+            event.repeatYearly,
+          );
+        }
+      }
+    }
+
     this.logger.log(
       'ReminderService: Khởi động cron scheduler quét nhắc hẹn định kỳ (M06 Background Worker)',
     );
@@ -2130,6 +2165,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
     };
 
     this.events.push(created);
+    await this.persistence?.saveEvent(created);
     this.ensureUpcomingPendingLogs();
     return created;
   }
@@ -2259,6 +2295,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
     this.notificationLogs = this.notificationLogs.filter(
       (l) => !(l.eventId === found.id && l.sendStatus === 'PENDING'),
     );
+    await this.persistence?.saveEvent(found);
     this.ensureUpcomingPendingLogs();
 
     return found;
@@ -2278,6 +2315,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
     this.notificationLogs = this.notificationLogs.filter(
       (l) => !(l.eventId === removed.id && l.sendStatus === 'PENDING'),
     );
+    void this.persistence?.deleteEvent(removed.id);
     return { deleted: true, id: removed.id };
   }
 
@@ -2409,6 +2447,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
         createdAt: new Date().toISOString(),
       };
       this.notificationLogs.unshift(logRecord);
+      await this.persistence?.saveNotificationLog(logRecord);
       createdRecords.push(logRecord);
     }
 
@@ -2443,6 +2482,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       createdAt: new Date().toISOString(),
     };
     this.notificationLogs.unshift(inAppRecord);
+    await this.persistence?.saveNotificationLog(inAppRecord);
     createdRecords.push(inAppRecord);
 
     return createdRecords[0] ?? { success: true };
@@ -2545,6 +2585,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
 
     notif.isRead = true;
     notif.readAt = new Date().toISOString();
+    void this.persistence?.markLogRead(notif.id, notif.readAt);
     return notif;
   }
 
@@ -2555,15 +2596,19 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
   markAllNotificationsAsRead(@Query('userId') userId?: string) {
     const uid = userId ? Number(userId) : 5;
     let updatedCount = 0;
+    const readAtIso = new Date().toISOString();
     for (const notif of this.notificationLogs) {
       if (
         (notif.userId === uid || (!userId && notif.userId === 5)) &&
         !notif.isRead
       ) {
         notif.isRead = true;
-        notif.readAt = new Date().toISOString();
+        notif.readAt = readAtIso;
         updatedCount += 1;
       }
+    }
+    if (updatedCount > 0) {
+      void this.persistence?.markAllUserLogsRead(uid, readAtIso);
     }
     return {
       success: true,
@@ -2601,6 +2646,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
     }
 
     const [removed] = this.notificationLogs.splice(idx, 1);
+    void this.persistence?.deleteNotificationLog(removed.id);
     return {
       deleted: true,
       id: removed.id,
@@ -2685,6 +2731,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
     this.broadcastScheduleChangedAt.set(uid, changedAt);
 
     this.userSettings.set(uid, updated);
+    void this.persistence?.saveUserSettings(uid, updated);
     // Áp dụng ngay: tạo / xóa PENDING theo kênh & mốc vừa bật/tắt, cập nhật gợi ý quà
     this.ensureUpcomingPendingLogs();
     return {
@@ -2923,6 +2970,9 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       } else {
         this.userSettings.set(uid, createDefaultNotificationSettings());
       }
+      void this.persistence?.savePushSubscription(
+        this.pushSubscriptions[existingIndex],
+      );
       return {
         success: true,
         message: 'Cập nhật đăng ký Web Push thành công',
@@ -2943,6 +2993,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       updatedAt: new Date().toISOString(),
     };
     this.pushSubscriptions.push(newSub);
+    void this.persistence?.savePushSubscription(newSub);
     const userSetting = this.userSettings.get(uid);
     if (userSetting) {
       userSetting.channelWebPush = true;
@@ -2969,6 +3020,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       if (userSetting) {
         userSetting.channelWebPush = false;
       }
+      void this.persistence?.deactivatePushSubscription(dto.endpoint);
     }
     return {
       success: true,
@@ -3072,6 +3124,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       });
     }
     const [removed] = this.notificationLogs.splice(idx, 1);
+    void this.persistence?.deleteNotificationLog(removed.id);
     return { deleted: true, id: removed.id };
   }
 
@@ -3686,6 +3739,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
     };
 
     this.notificationLogs.unshift(newLog);
+    await this.persistence?.saveNotificationLog(newLog);
 
     return {
       success: sendStatus === 'SENT',

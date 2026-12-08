@@ -17,8 +17,10 @@ services:
       POSTGRES_DB: ${DATABASE_NAME:-user_db}
     volumes:
       - giftmatch-postgres-data:/var/lib/postgresql/data
-      - ./docker/postgres/init-multi-db.sql:/docker-entrypoint-initdb.d/init-multi-db.sql:ro
-      - ./docker/postgres/seed-catalog-450.sql:/docker-entrypoint-initdb.d/seed-catalog-450.sql:ro
+      - ./docker/postgres/init-multi-db.sql:/docker-entrypoint-initdb.d/01-init-multi-db.sql:ro
+      - ./docker/postgres/seed-catalog-450.sql:/docker-entrypoint-initdb.d/02-seed-catalog-450.sql:ro
+      - ./docker/postgres/seed-crawled-multiplatform.sql:/docker-entrypoint-initdb.d/03-seed-crawled-multiplatform.sql:ro
+      - ./docker/postgres/seed-real-data.sql:/docker-entrypoint-initdb.d/04-seed-real-data.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${DATABASE_USERNAME:-postgres}"]
       interval: 5s

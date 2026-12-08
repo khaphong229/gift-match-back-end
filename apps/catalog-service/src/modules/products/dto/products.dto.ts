@@ -369,6 +369,7 @@ export const AFFILIATE_MERCHANT_VALUES = [
   'SHOPEE',
   'TIKTOK',
   'LAZADA',
+  'TIKI',
 ] as const;
 
 export type AffiliateMerchantSource =

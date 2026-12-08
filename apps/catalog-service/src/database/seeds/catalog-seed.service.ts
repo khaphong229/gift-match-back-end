@@ -46,6 +46,15 @@ export class CatalogSeedService implements OnModuleInit {
       return;
     }
     try {
+      const existingProductCount = await this.productRepo.count({
+        withDeleted: true,
+      });
+      if (
+        existingProductCount > 0 &&
+        process.env.CATALOG_FORCE_AUTO_SEED !== 'true'
+      ) {
+        return;
+      }
       await this.seedCatalogIdempotently();
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'Unknown error';
