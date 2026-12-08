@@ -90,9 +90,12 @@ describe('GigiRerankerService (Tier 3 Hybrid AI)', () => {
 
   it('should parse valid Gemini Tier 3 JSON picks and apply personalized aiReason', async () => {
     const configMock = {
-      get: jest.fn((key: string) =>
-        key === 'app.geminiApiKey' ? 'test-key' : 'gemini-test',
-      ),
+      get: jest.fn((key: string) => {
+        if (key === 'app.geminiApiKey') return 'test-key';
+        if (key === 'app.geminiModel') return 'gemini-test';
+        if (key === 'app.groqApiKey') return '';
+        return '';
+      }),
     } as unknown as ConfigService;
 
     jest.spyOn(global, 'fetch').mockResolvedValueOnce({
@@ -146,9 +149,12 @@ describe('GigiRerankerService (Tier 3 Hybrid AI)', () => {
 
   it('should reject hallucinated productIds from Gemini and fall back to deterministic stratified picks', async () => {
     const configMock = {
-      get: jest.fn((key: string) =>
-        key === 'app.geminiApiKey' ? 'test-key' : 'gemini-test',
-      ),
+      get: jest.fn((key: string) => {
+        if (key === 'app.geminiApiKey') return 'test-key';
+        if (key === 'app.geminiModel') return 'gemini-test';
+        if (key === 'app.groqApiKey') return '';
+        return '';
+      }),
     } as unknown as ConfigService;
 
     jest.spyOn(global, 'fetch').mockResolvedValueOnce({
@@ -184,5 +190,60 @@ describe('GigiRerankerService (Tier 3 Hybrid AI)', () => {
 
     expect(ranked.map((r) => r.productId)).not.toContain(999999);
     expect(ranked[0].rerankSource).toBe('deterministic_stratified');
+  });
+
+  it('should fallback to Groq when Gemini returns 503 and mark rerankSource as groq', async () => {
+    const configMock = {
+      get: jest.fn((key: string) => {
+        if (key === 'app.geminiApiKey') return 'test-key';
+        if (key === 'app.geminiModel') return 'gemini-flash-lite-latest';
+        if (key === 'app.groqApiKey') return 'fake-groq-key';
+        if (key === 'app.groqModel') return 'qwen/qwen3.8-27b';
+        return '';
+      }),
+    } as unknown as ConfigService;
+
+    jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce({ ok: false, status: 503 } as Response)
+      .mockResolvedValueOnce({ ok: false, status: 503 } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    picks: [
+                      {
+                        role: 'unique',
+                        productId: 101,
+                        aiReason: 'Nến thơm thư giãn đúng gu của Lan.',
+                      },
+                      {
+                        role: 'safe',
+                        productId: 102,
+                        aiReason: 'Bình giữ nhiệt dùng hằng ngày cực tiện.',
+                      },
+                      {
+                        role: 'premium',
+                        productId: 103,
+                        aiReason: 'Set khăn lụa & trà hoa cao cấp sang trọng.',
+                      },
+                    ],
+                  }),
+                },
+              },
+            ],
+          }),
+      } as Response);
+
+    const service = new GigiRerankerService(configMock);
+    const ranked = await service.rerankAndExplain(sampleCandidates, context);
+
+    expect(ranked[0].psychologicalRole).toBe('unique');
+    expect(ranked[0].rerankSource).toBe('groq');
+    expect(ranked[0].aiReason).toContain('Lan');
   });
 });

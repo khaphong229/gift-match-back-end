@@ -1,7 +1,7 @@
 import { ConfigService } from '@nestjs/config';
 import { ResilientHttpService } from '@app/common';
 import { ChatRecipientResolverService } from '../services/chat-recipient-resolver.service';
-import { GigiAiService } from '../services/gigi-ai.service';
+import { GigiAiService, parseBudget } from '../services/gigi-ai.service';
 import { MatchingController } from '../../../matching.controller';
 
 describe('GigiAiService (Semantic Intent Extractor & Strict Guardrails)', () => {
@@ -14,7 +14,8 @@ describe('GigiAiService (Semantic Intent Extractor & Strict Guardrails)', () => 
     mockConfigServiceNoKey = {
       get: jest.fn((key: string) => {
         if (key === 'app.geminiApiKey') return '';
-        if (key === 'app.geminiModel') return 'gemini-3-flash-preview';
+        if (key === 'app.geminiModel') return 'gemini-flash-lite-latest';
+        if (key === 'app.groqApiKey') return '';
         return undefined;
       }),
     } as unknown as ConfigService;
@@ -22,7 +23,8 @@ describe('GigiAiService (Semantic Intent Extractor & Strict Guardrails)', () => 
     mockConfigServiceWithKey = {
       get: jest.fn((key: string) => {
         if (key === 'app.geminiApiKey') return 'fake-gemini-key-12345';
-        if (key === 'app.geminiModel') return 'gemini-3-flash-preview';
+        if (key === 'app.geminiModel') return 'gemini-flash-lite-latest';
+        if (key === 'app.groqApiKey') return '';
         return undefined;
       }),
     } as unknown as ConfigService;
@@ -466,6 +468,410 @@ describe('GigiAiService (Semantic Intent Extractor & Strict Guardrails)', () => 
       expect(res.extractedCriteria.recipientId).toBe(12);
       expect(res.extractedCriteria.budgetMax).toBe(550000);
       expect(res.recipientResolution).toBeUndefined();
+    });
+
+    it('should parse unlimited budget ("bao nhiêu tiền cũng được") in multi-turn budget step without resetting relationship/occasion', async () => {
+      const result = await gigiServiceFallback.parseUserIntent(
+        'bao nhiêu tiền cũng được',
+        {
+          currentStep: 'budget',
+          currentCriteria: {
+            recipientId: 7,
+            recipientName: 'Vợ',
+            relationship: 'lover',
+            occasion: 'Kỷ niệm',
+          },
+          history: [
+            {
+              sender: 'gigi',
+              text: 'Bạn dự định chi khoảng ngân sách bao nhiêu cho món quà tặng Vợ cho dịp Kỷ niệm nhé?',
+            },
+          ],
+        },
+      );
+
+      expect(result.isGiftRelated).toBe(true);
+      expect(result.extractedCriteria.budgetMin).toBe(50000);
+      expect(result.extractedCriteria.budgetMax).toBe(20000000);
+      expect(result.extractedCriteria.relationship).toBeUndefined();
+      expect(result.extractedCriteria.occasion).toBeUndefined();
+      expect(result.readyToRecommend).toBe(false);
+      expect(result.nextStep).toBe('interests');
+      expect(result.replyMessage).toContain('sở thích');
+    });
+
+    it('should parse qualitative highest budget ("lớn nhất đi") in multi-turn budget step and ask for interests', async () => {
+      const result = await gigiServiceFallback.parseUserIntent('lớn nhất đi', {
+        currentStep: 'budget',
+        currentCriteria: {
+          recipientName: 'Vợ',
+          relationship: 'lover',
+          occasion: 'Kỷ niệm',
+        },
+      });
+
+      expect(result.isGiftRelated).toBe(true);
+      expect(result.extractedCriteria.budgetMin).toBe(2000000);
+      expect(result.extractedCriteria.budgetMax).toBe(20000000);
+      expect(result.readyToRecommend).toBe(false);
+      expect(result.nextStep).toBe('interests');
+      expect(result.replyMessage).toContain('sở thích');
+    });
+
+    it('should proceed to results after user answers or skips the interests step, or when interests are already known', async () => {
+      const withInterestsInput = await gigiServiceFallback.parseUserIntent(
+        'vợ thích nến thơm và mỹ phẩm',
+        {
+          currentStep: 'interests',
+          currentCriteria: {
+            recipientName: 'Vợ',
+            relationship: 'lover',
+            occasion: 'Kỷ niệm',
+            budgetMin: 500000,
+            budgetMax: 1000000,
+          },
+        },
+      );
+      expect(withInterestsInput.extractedCriteria.interestSlugs).toEqual(
+        expect.arrayContaining(['nen-thom', 'my-pham']),
+      );
+      expect(withInterestsInput.readyToRecommend).toBe(true);
+      expect(withInterestsInput.nextStep).toBe('results');
+
+      const skipInterests = await gigiServiceFallback.parseUserIntent(
+        'không có gì đặc biệt',
+        {
+          currentStep: 'interests',
+          currentCriteria: {
+            recipientName: 'Vợ',
+            relationship: 'lover',
+            occasion: 'Kỷ niệm',
+            budgetMin: 500000,
+            budgetMax: 1000000,
+          },
+        },
+      );
+      expect(skipInterests.readyToRecommend).toBe(true);
+      expect(skipInterests.nextStep).toBe('results');
+
+      const budgetWithExistingInterests =
+        await gigiServiceFallback.parseUserIntent('500k - 1tr', {
+          currentStep: 'budget',
+          currentCriteria: {
+            recipientName: 'Vợ',
+            relationship: 'lover',
+            occasion: 'Kỷ niệm',
+            interests: ['Nến thơm thư giãn'],
+          },
+        });
+      expect(budgetWithExistingInterests.readyToRecommend).toBe(true);
+      expect(budgetWithExistingInterests.nextStep).toBe('results');
+    });
+
+    it('should strip placeholder criteria and relationship "other" when hasExistingContext is true', async () => {
+      const mockGeminiResponse = {
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    isGiftRelated: true,
+                    replyMessage: 'GiGi rất sẵn lòng giúp bạn!',
+                    nextStep: 'budget',
+                    readyToRecommend: false,
+                    extractedCriteria: {
+                      relationship: 'other',
+                      recipientName: 'Người nhận',
+                      occasion: 'Chưa xác định',
+                    },
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      };
+
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve(mockGeminiResponse),
+      } as Response);
+
+      const result = await gigiServiceWithKey.parseUserIntent(
+        'bao nhiêu tiền cũng được',
+        {
+          currentStep: 'budget',
+          currentCriteria: {
+            recipientName: 'Vợ',
+            relationship: 'lover',
+            occasion: 'Kỷ niệm',
+          },
+        },
+      );
+
+      expect(result.source).toBe('gemini');
+      expect(result.extractedCriteria.relationship).toBeUndefined();
+      expect(result.extractedCriteria.recipientName).toBeUndefined();
+      expect(result.extractedCriteria.occasion).toBeUndefined();
+      expect(result.extractedCriteria.budgetMin).toBe(50000);
+      expect(result.extractedCriteria.budgetMax).toBe(20000000);
+      expect(result.readyToRecommend).toBe(false);
+      expect(result.nextStep).toBe('interests');
+    });
+
+    it('should not corrupt null budgets (null === null) and should allow extractQualitativeBudget when Gemini returns budgetMin: null, budgetMax: null', async () => {
+      const mockGeminiResponse = {
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    isGiftRelated: true,
+                    replyMessage: 'GiGi hiểu rồi!',
+                    nextStep: 'budget',
+                    readyToRecommend: false,
+                    extractedCriteria: {
+                      budgetMin: null,
+                      budgetMax: null,
+                    },
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      };
+
+      const fetchMock = jest.fn().mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve(mockGeminiResponse),
+      } as Response);
+      global.fetch = fetchMock;
+
+      const result = await gigiServiceWithKey.parseUserIntent(
+        'bao nhiêu tiền cũng được',
+        {
+          currentStep: 'budget',
+          currentCriteria: {
+            recipientName: 'Vợ',
+            relationship: 'lover',
+            occasion: 'Kỷ niệm',
+          },
+        },
+      );
+
+      expect(result.source).toBe('gemini');
+      expect(result.extractedCriteria.budgetMin).toBe(50000);
+      expect(result.extractedCriteria.budgetMax).toBe(20000000);
+      expect(result.readyToRecommend).toBe(false);
+      expect(result.nextStep).toBe('interests');
+      expect(result.replyMessage).toContain('sở thích');
+
+      // Kiểm tra API key được gửi qua header x-goog-api-key thay vì URL query string
+      const [calledUrl, fetchInit] = fetchMock.mock.calls[0] as [
+        string,
+        RequestInit,
+      ];
+      expect(calledUrl).not.toContain('key=');
+      expect(
+        (fetchInit.headers as Record<string, string>)['x-goog-api-key'],
+      ).toBe('fake-gemini-key-12345');
+    });
+
+    it('should NOT cache rule-based fallback results when Gemini temporarily fails', async () => {
+      const fetchMock = jest
+        .fn()
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 503,
+          text: () => Promise.resolve('Service Unavailable'),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 503,
+          text: () => Promise.resolve('Service Unavailable'),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              candidates: [
+                {
+                  content: {
+                    parts: [
+                      {
+                        text: JSON.stringify({
+                          isGiftRelated: true,
+                          extractedCriteria: {
+                            relationship: 'mother',
+                            budgetMin: 300000,
+                            budgetMax: 500000,
+                          },
+                        }),
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+        } as Response);
+      global.fetch = fetchMock;
+
+      const query = 'Tìm quà cho mẹ tầm 500k ngày 8-3';
+      const first = await gigiServiceWithKey.parseUserIntent(query);
+      expect(first.source).toBe('rule_based_fallback');
+
+      const second = await gigiServiceWithKey.parseUserIntent(query);
+      expect(second.source).toBe('gemini');
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+
+    it('should NOT confuse holidays, ages, or "thoải mái" in product descriptions as budget', async () => {
+      const holiday1 = await gigiServiceFallback.parseUserIntent('quà 8-3');
+      expect(holiday1.extractedCriteria.occasionSlug).toBe('8-3');
+      expect(holiday1.extractedCriteria.budgetMax).toBeUndefined();
+
+      const holiday2 = await gigiServiceFallback.parseUserIntent('quà 20-11');
+      expect(holiday2.extractedCriteria.occasionSlug).toBe('20-11');
+      expect(holiday2.extractedCriteria.budgetMax).toBeUndefined();
+
+      const ageQuery = await gigiServiceFallback.parseUserIntent(
+        'tìm quà cho bạn gái tầm 25 tuổi',
+      );
+      expect(ageQuery.extractedCriteria.relationship).toBe('lover');
+      expect(ageQuery.extractedCriteria.budgetMax).toBeUndefined();
+
+      const midSentenceBudget = await gigiServiceFallback.parseUserIntent(
+        'mua quà 500k cho mẹ',
+      );
+      expect(midSentenceBudget.extractedCriteria.relationship).toBe('mother');
+      expect(midSentenceBudget.extractedCriteria.budgetMax).toBe(500000);
+
+      const comfySlippers = await gigiServiceFallback.parseUserIntent(
+        'mẹ thích dép đi thoải mái',
+      );
+      expect(comfySlippers.extractedCriteria.relationship).toBe('mother');
+      expect(comfySlippers.extractedCriteria.budgetMax).toBeUndefined();
+
+      expect(parseBudget('quà 8-3')).toBeNull();
+      expect(parseBudget('quà 20-11')).toBeNull();
+      expect(parseBudget('tầm 25 tuổi')).toBeNull();
+      expect(parseBudget('mua quà 500k cho mẹ')).toEqual({
+        budgetMin: 150000,
+        budgetMax: 500000,
+      });
+    });
+
+    it('should avoid recipient false positives and false out-of-scope refusals', async () => {
+      const threeHundred = await gigiServiceFallback.parseUserIntent(
+        'mua quà ba trăm nghìn',
+      );
+      expect(threeHundred.extractedCriteria.relationship).toBeUndefined();
+
+      const daughterGift = await gigiServiceFallback.parseUserIntent(
+        'bạn ơi, quà cho con gái',
+      );
+      expect(daughterGift.extractedCriteria.relationship).toBe('child');
+
+      const coderBf = await gigiServiceFallback.parseUserIntent(
+        'tìm quà cho bạn trai thích code',
+      );
+      expect(coderBf.isGiftRelated).toBe(true);
+      expect(coderBf.extractedCriteria.relationship).toBe('lover');
+
+      const historyTeacher = await gigiServiceFallback.parseUserIntent(
+        'quà 20/11 cho thầy dạy lịch sử',
+      );
+      expect(historyTeacher.isGiftRelated).toBe(true);
+      expect(historyTeacher.extractedCriteria.occasionSlug).toBe('20-11');
+      expect(historyTeacher.extractedCriteria.interestSlugs).toContain(
+        'tra-thao-moc',
+      );
+    });
+
+    it('should normalize NFD decomposed Vietnamese input before matching regex', async () => {
+      const nfdQuery = 'Tìm quà 20/10 cho mẹ tầm 500k'.normalize('NFD');
+      const result = await gigiServiceFallback.parseUserIntent(nfdQuery);
+
+      expect(result.isGiftRelated).toBe(true);
+      expect(result.extractedCriteria.relationship).toBe('mother');
+      expect(result.extractedCriteria.occasionSlug).toBe('20-10');
+      expect(result.extractedCriteria.budgetMax).toBe(500000);
+    });
+
+    it('should fallback to Groq API when Gemini returns 503 and return source: groq', async () => {
+      const configWithGroq = {
+        get: jest.fn((key: string) => {
+          if (key === 'app.geminiApiKey') return 'fake-gemini-key';
+          if (key === 'app.geminiModel') return 'gemini-flash-lite-latest';
+          if (key === 'app.groqApiKey') return 'fake-groq-key';
+          if (key === 'app.groqModel') return 'qwen/qwen3.8-27b';
+          return undefined;
+        }),
+      } as unknown as ConfigService;
+
+      const fetchMock = jest
+        .fn()
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 503,
+          text: () => Promise.resolve('Gemini overloaded'),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 503,
+          text: () => Promise.resolve('Gemini fallback overloaded'),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      isGiftRelated: true,
+                      replyMessage:
+                        'Kỷ niệm tặng vợ 1 triệu thật ý nghĩa! Vợ bạn thích món gì đặc biệt không?',
+                      nextStep: 'interests',
+                      readyToRecommend: false,
+                      extractedCriteria: {
+                        relationship: 'lover',
+                        recipientName: 'Vợ',
+                        occasion: 'Kỷ niệm',
+                        occasionSlug: 'ky-niem',
+                        budgetMin: 800000,
+                        budgetMax: 1200000,
+                      },
+                    }),
+                  },
+                },
+              ],
+            }),
+        } as Response);
+      global.fetch = fetchMock;
+
+      const service = new GigiAiService(configWithGroq);
+      const result = await service.parseUserIntent(
+        'tìm quà kỷ niệm cho vợ tầm 1 triệu',
+      );
+
+      expect(result.source).toBe('groq');
+      expect(result.extractedCriteria.relationship).toBe('lover');
+      expect(result.extractedCriteria.budgetMax).toBe(1200000);
+      expect(result.nextStep).toBe('interests');
+      expect(result.readyToRecommend).toBe(false);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      const [groqUrl, groqInit] = fetchMock.mock.calls[2] as [
+        string,
+        RequestInit,
+      ];
+      expect(groqUrl).toBe('https://api.groq.com/openai/v1/chat/completions');
+      expect((groqInit.headers as Record<string, string>).Authorization).toBe(
+        'Bearer fake-groq-key',
+      );
     });
   });
 });

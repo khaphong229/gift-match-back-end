@@ -312,24 +312,204 @@ QUY TẮC BẢO VỆ PHẠM VI (STRICT DOMAIN GUARDRAILS):
 
 QUY TẮC QUAN TRỌNG KHI TƯ VẤN ĐA LƯỢT:
 - Nếu hồ sơ hiện tại đã có người nhận, CHỈ cập nhật những field mới hoặc thay đổi từ tin nhắn mới nhất. Không tự ý đổi relationship hoặc xóa sở thích sẵn có nếu khách không yêu cầu đổi người nhận.
+- TUYỆT ĐỐI KHÔNG điền "Chưa xác định", "Chưa rõ", "Chưa chọn", "Người nhận", hoặc "other" vào extractedCriteria khi khách không nhắc đối tượng/dịp mới — phải trả null.
+- Khi khách nói ngân sách kiểu không giới hạn hoặc định tính ("bao nhiêu tiền cũng được", "không giới hạn", "thoải mái" -> budgetMin: 50000, budgetMax: 20000000; "lớn nhất", "cao nhất", "đắt nhất", "trên 2tr" -> budgetMin: 2000000, budgetMax: 20000000; "rẻ nhất", "nhỏ nhất" -> budgetMin: 50000, budgetMax: 200000), PHẢI điền số VND tương ứng và đặt "readyToRecommend": true, "nextStep": "results", không hỏi lại ngân sách.
 - TUYỆT ĐỐI KHÔNG đưa các câu trần thuật hay giải thích của khách (như "đây là một dịp", "đây không phải sở thích", "tôi đang hâm nóng tình cảm") vào interestSlugs hoặc interests.
 - Chỉ dùng slug hợp lệ cho interestSlugs: tra-thao-moc, cham-soc-suc-khoe, khan-lua, nen-thom, my-pham, trang-suc, do-cong-so, do-da, do-gia-dung, do-an-vat, me-va-be, thu-cong, thoi-trang.
 - Chỉ dùng slug hợp lệ cho meaningSlugs: suc-khoe, biet-on, yeu-thuong, binh-an, chuc-mung, thang-tien.
-- Chỉ đặt "readyToRecommend": true khi tổng hợp hồ sơ hiện tại + thông tin mới đã có ĐỦ "relationship" VÀ "budgetMax >= 50000", đồng thời khách vừa cung cấp ngân sách hoặc yêu cầu xem gợi ý ngay.
+- Chỉ đặt "readyToRecommend": true và "nextStep": "results" khi tổng hợp hồ sơ hiện tại + thông tin mới đã có ĐỦ "relationship" VÀ "budgetMax >= 50000" VÀ (đã có ít nhất 1 sở thích HOẶC đang ở bước "interests" HOẶC khách yêu cầu xem gợi ý ngay / bỏ qua). Nếu vừa biết ngân sách mà chưa rõ sở thích của người nhận, PHẢI đặt "nextStep": "interests", "readyToRecommend": false và hỏi nhẹ về sở thích hoặc điều cần tránh.
 - Khi chưa đủ ngân sách, đặt nextStep là "budget" (nếu đã biết người nhận & dịp) hoặc "occasion" (nếu đã biết người nhận nhưng chưa rõ dịp/lý do tặng).
 
 FEW-SHOT EXAMPLES:
 
 Ví dụ 1 - Input: "tặng bạn thân nam, thích game, tầm tiền nhỏ nhỏ thôi"
-Output: {"isGiftRelated":true,"extractedCriteria":{"relationship":"friend","recipientName":"Bạn thân","gender":"male","ageRange":null,"occasion":null,"occasionSlug":null,"budgetMin":100000,"budgetMax":300000,"interestSlugs":["do-an-vat","do-gia-dung"],"interests":["Đồ ăn vặt & Đặc sản","Đồ gia dụng"],"meaningSlugs":["yeu-thuong"],"meanings":["Yêu thương & Gắn kết"],"emotionalTone":"vui vẻ, thân thiện","tone":"casual","avoidSlugs":[],"missingFields":["occasion"],"confidence":0.75,"needsClarification":false,"clarificationQuestion":null,"greetingAdvice":"Món quà nhỏ nhỏ nhưng đầy ý nghĩa sẽ khiến người bạn thân cảm thấy được quan tâm! 🎮"}}
+Output: {"isGiftRelated":true,"replyMessage":"Món quà nhỏ nhỏ nhưng đầy ý nghĩa sẽ khiến người bạn thân cảm thấy được quan tâm! Bạn muốn tặng nhân dịp gì thế ạ?","nextStep":"occasion","readyToRecommend":false,"extractedCriteria":{"relationship":"friend","recipientName":"Bạn thân","gender":"male","ageRange":null,"occasion":null,"occasionSlug":null,"budgetMin":100000,"budgetMax":300000,"interestSlugs":["do-an-vat","do-gia-dung"],"interests":["Đồ ăn vặt & Đặc sản","Đồ gia dụng"],"meaningSlugs":["yeu-thuong"],"meanings":["Yêu thương & Gắn kết"],"emotionalTone":"vui vẻ, thân thiện","tone":"casual","avoidSlugs":[],"missingFields":["occasion"],"confidence":0.75,"needsClarification":false,"clarificationQuestion":null,"greetingAdvice":"Món quà nhỏ nhỏ nhưng đầy ý nghĩa sẽ khiến người bạn thân cảm thấy được quan tâm! 🎮"}}
 
 Ví dụ 2 - Input: "quà cho sếp nữ về hưu"
-Output: {"isGiftRelated":true,"extractedCriteria":{"relationship":"boss","recipientName":"Sếp","gender":"female","ageRange":"55-65","occasion":"Nghỉ hưu & Kỷ niệm chia tay","occasionSlug":"ky-niem","budgetMin":null,"budgetMax":null,"interestSlugs":["do-cong-so","tra-thao-moc","thu-cong"],"interests":["Đồ công sở & Bút ký","Trà thảo mộc","Thủ công mỹ nghệ"],"meaningSlugs":["biet-on","suc-khoe"],"meanings":["Biết ơn & Trân quý","Sức khỏe & Dồi dào"],"emotionalTone":"trang trọng, tri ân","tone":"formal","avoidSlugs":["do-an-vat"],"missingFields":["budget"],"confidence":0.8,"needsClarification":true,"clarificationQuestion":"Bạn dự định chi khoảng bao nhiêu cho món quà tri ân sếp nhỉ? 😊","greetingAdvice":"Món quà tri ân sếp nữ nhân dịp nghỉ hưu cần mang sự trang trọng và chân thành. GiGi sẽ giúp bạn chọn thứ thật tinh tế!"}}
+Output: {"isGiftRelated":true,"replyMessage":"Món quà tri ân sếp nữ nhân dịp nghỉ hưu cần mang sự trang trọng và chân thành. Bạn dự định chi khoảng bao nhiêu cho món quà tri ân sếp nhỉ? 😊","nextStep":"budget","readyToRecommend":false,"extractedCriteria":{"relationship":"boss","recipientName":"Sếp","gender":"female","ageRange":"55-65","occasion":"Nghỉ hưu & Kỷ niệm chia tay","occasionSlug":"ky-niem","budgetMin":null,"budgetMax":null,"interestSlugs":["do-cong-so","tra-thao-moc","thu-cong"],"interests":["Đồ công sở & Bút ký","Trà thảo mộc","Thủ công mỹ nghệ"],"meaningSlugs":["biet-on","suc-khoe"],"meanings":["Biết ơn & Trân quý","Sức khỏe & Dồi dào"],"emotionalTone":"trang trọng, tri ân","tone":"formal","avoidSlugs":["do-an-vat"],"missingFields":["budget"],"confidence":0.8,"needsClarification":true,"clarificationQuestion":"Bạn dự định chi khoảng bao nhiêu cho món quà tri ân sếp nhỉ? 😊","greetingAdvice":"Món quà tri ân sếp nữ nhân dịp nghỉ hưu cần mang sự trang trọng và chân thành. GiGi sẽ giúp bạn chọn thứ thật tinh tế!"}}
 
 Ví dụ 3 - Input: "mua quà cho người yêu"
-Output: {"isGiftRelated":true,"extractedCriteria":{"relationship":"lover","recipientName":"Người yêu","gender":"unknown","ageRange":null,"occasion":null,"occasionSlug":null,"budgetMin":null,"budgetMax":null,"interestSlugs":["nen-thom","my-pham","trang-suc"],"interests":["Nến thơm thư giãn","Mỹ phẩm & Làm đẹp","Trang sức tinh tế"],"meaningSlugs":["yeu-thuong"],"meanings":["Yêu thương & Gắn kết"],"emotionalTone":"lãng mạn, ngọt ngào","tone":"romantic","avoidSlugs":[],"missingFields":["budget","occasion"],"confidence":0.5,"needsClarification":true,"clarificationQuestion":"Bạn muốn tặng nhân dịp gì và ngân sách tầm bao nhiêu vậy? 💝","greetingAdvice":"Quà cho người yêu luôn đặc biệt khi xuất phát từ trái tim! GiGi sẽ giúp bạn tìm món quà lãng mạn và ý nghĩa nhất."}}
+Output: {"isGiftRelated":true,"replyMessage":"Quà cho người yêu luôn đặc biệt khi xuất phát từ trái tim! Bạn muốn tặng nhân dịp gì thế ạ? 💝","nextStep":"occasion","readyToRecommend":false,"extractedCriteria":{"relationship":"lover","recipientName":"Người yêu","gender":"unknown","ageRange":null,"occasion":null,"occasionSlug":null,"budgetMin":null,"budgetMax":null,"interestSlugs":["nen-thom","my-pham","trang-suc"],"interests":["Nến thơm thư giãn","Mỹ phẩm & Làm đẹp","Trang sức tinh tế"],"meaningSlugs":["yeu-thuong"],"meanings":["Yêu thương & Gắn kết"],"emotionalTone":"lãng mạn, ngọt ngào","tone":"romantic","avoidSlugs":[],"missingFields":["budget","occasion"],"confidence":0.5,"needsClarification":true,"clarificationQuestion":"Bạn muốn tặng nhân dịp gì và ngân sách tầm bao nhiêu vậy? 💝","greetingAdvice":"Quà cho người yêu luôn đặc biệt khi xuất phát từ trái tim! GiGi sẽ giúp bạn tìm món quà lãng mạn và ý nghĩa nhất."}}
 
 CHỈ TRẢ VỀ JSON THUẦN TÚY, KHÔNG KÈM TEXT HAY MARKDOWN THỪA.`;
+
+const PLACEHOLDER_TEXT_VALUES = new Set([
+  'chưa xác định',
+  'chưa rõ',
+  'chưa chọn',
+  'không rõ',
+  'không xác định',
+  'unknown',
+  'null',
+  'none',
+  'n/a',
+  'undefined',
+]);
+
+function isPlaceholderText(value?: string | null): boolean {
+  if (!value) {
+    return true;
+  }
+  const normalized = value.trim().toLowerCase();
+  return !normalized || PLACEHOLDER_TEXT_VALUES.has(normalized);
+}
+
+function extractQualitativeBudget(
+  text: string,
+  currentStep?: GigiConversationStep,
+): { budgetMin: number; budgetMax: number } | null {
+  const hasFlexibleBudgetContext =
+    /(?:ngân\s+sách|giá|tiền|chi)\s+thoải\s+mái|thoải\s+mái\s+(?:ngân\s+sách|về\s+giá|tiền\s+bạc|chi)/iu.test(
+      text,
+    ) ||
+    (currentStep === 'budget' &&
+      /\bthoải\s+mái\b/iu.test(text) &&
+      !/(?:đi|mặc|đeo|ngồi|nằm|dùng)\s+thoải\s+mái/iu.test(text));
+
+  if (
+    /bao nhiêu(?:\s+tiền)?\s+cũng\s+được|không\s+giới\s+hạn|không\s+quan\s+trọng\s+(?:giá|tiền|ngân\s+sách)|tùy\s+ý|sao\s+cũng\s+được|vô\s+tư|không\s+lo\s+về\s+giá/iu.test(
+      text,
+    ) ||
+    hasFlexibleBudgetContext
+  ) {
+    return { budgetMin: 50_000, budgetMax: 20_000_000 };
+  }
+  if (
+    /(?:mức\s+)?(?:lớn|cao|đắt|xịn|sang|tốt|hoành\s+tráng)\s+nhất|trên\s*2\s*(?:tr|triệu)|hạng\s+sang/iu.test(
+      text,
+    )
+  ) {
+    return { budgetMin: 2_000_000, budgetMax: 20_000_000 };
+  }
+  if (
+    /(?:mức\s+)?(?:nhỏ|rẻ|thấp|ít|tiết\s+kiệm)\s+nhất|dưới\s*200\s*k/iu.test(
+      text,
+    )
+  ) {
+    return { budgetMin: 50_000, budgetMax: 200_000 };
+  }
+  if (
+    (currentStep === 'budget' || /ngân\s+sách|giá|mức|tiền/iu.test(text)) &&
+    /tầm\s+trung|trung\s+bình|vừa\s+vừa|ở\s+giữa/iu.test(text)
+  ) {
+    return { budgetMin: 500_000, budgetMax: 1_000_000 };
+  }
+  return null;
+}
+
+function scaleBudgetAmount(raw: number, unit?: string): number {
+  const u = unit?.toLowerCase();
+  if (u === 'tr' || u === 'triệu') {
+    return raw * 1_000_000;
+  }
+  if (u === 'k' || u === 'nghìn' || u === 'ngàn') {
+    return raw * 1_000;
+  }
+  if (u === 'đồng' || u === 'đ' || u === 'vnd') {
+    return raw;
+  }
+  if (raw < 100) {
+    return raw * 1_000_000;
+  }
+  if (raw <= 1000) {
+    return raw * 1_000;
+  }
+  return raw;
+}
+
+export function parseBudget(
+  text: string,
+  currentStep?: GigiConversationStep,
+): { budgetMin: number; budgetMax: number } | null {
+  const sanitized = text
+    .normalize('NFC')
+    .toLowerCase()
+    .replace(/\b\d{1,2}\s*[-/]\s*\d{1,2}(?:\s*[-/]\s*\d{2,4})?\b/gu, ' ')
+    .replace(
+      /(?<=^|[^\p{L}\p{N}])(?:ngày|tháng|năm|cấp|lớp|thứ|lần)\s+\d+(?=$|[^\p{L}\p{N}])/giu,
+      ' ',
+    )
+    .replace(
+      /\b\d+(?:[.,]\d+)?\s*(?:tuổi|năm|tháng|ngày|món|cái|người|lần|cấp)(?=$|[^\p{L}\p{N}])/giu,
+      ' ',
+    );
+
+  // Bước A: Dải giá (range)
+  const rangeMatch = sanitized.match(
+    /(\d+(?:[.,]\d+)?)\s*(k|tr|triệu|nghìn|ngàn|đồng|đ|vnd)?\s*(?:-|đến|tới)\s*(\d+(?:[.,]\d+)?)\s*(k|tr|triệu|nghìn|ngàn|đồng|đ|vnd)?/iu,
+  );
+  if (rangeMatch) {
+    const unitMin = rangeMatch[2]?.toLowerCase();
+    const unitMax = rangeMatch[4]?.toLowerCase();
+    if (unitMin || unitMax || currentStep === 'budget') {
+      const rawMin = Number((rangeMatch[1] ?? '').replace(',', '.'));
+      const rawMax = Number((rangeMatch[3] ?? '').replace(',', '.'));
+
+      let max = scaleBudgetAmount(rawMax, unitMax);
+      let min: number;
+      if (unitMin) {
+        min = scaleBudgetAmount(rawMin, unitMin);
+      } else if (unitMax === 'tr' || unitMax === 'triệu' || max >= 1_000_000) {
+        min = rawMin <= 10 ? rawMin * 1_000_000 : rawMin * 1_000;
+      } else {
+        min = rawMin * 1_000;
+      }
+
+      if (min > max) {
+        [min, max] = [max, min];
+      }
+
+      let budgetMin = Math.max(50_000, Math.round(min));
+      let budgetMax = Math.max(budgetMin, Math.round(max));
+      if (budgetMin === budgetMax) {
+        budgetMin = Math.max(50_000, Math.round(budgetMax * 0.7));
+        budgetMax = Math.round(budgetMax * 1.15);
+      }
+      return { budgetMin, budgetMax };
+    }
+  }
+
+  // Bước B: Mức "trên X" / "từ X"
+  const aboveMatch = sanitized.match(
+    /(?:trên|từ|>|>=)\s*(\d+(?:[.,]\d+)?)\s*(k|tr|triệu|nghìn|ngàn|đồng|đ|vnd)(?=$|[^\p{L}\p{N}])/iu,
+  );
+  if (aboveMatch) {
+    const rawVal = Number((aboveMatch[1] ?? '').replace(',', '.'));
+    const val = Math.round(scaleBudgetAmount(rawVal, aboveMatch[2]));
+    return {
+      budgetMin: Math.max(50_000, val),
+      budgetMax: Math.max(val * 3, 20_000_000),
+    };
+  }
+
+  // Bước C: Giá đơn lẻ có đơn vị tiền bất kỳ vị trí trong câu
+  const singleMatch = sanitized.match(
+    /(?:(dưới|<=|<|tầm|khoảng)\s*)?(\d+(?:[.,]\d+)?)\s*(k|tr|triệu|nghìn|ngàn|đồng|đ|vnd)(?=$|[^\p{L}\p{N}])/iu,
+  );
+  if (singleMatch) {
+    const rawVal = Number((singleMatch[2] ?? '').replace(',', '.'));
+    const val = Math.round(scaleBudgetAmount(rawVal, singleMatch[3]));
+    const budgetMin = Math.max(50_000, Math.round(val * 0.3));
+    const budgetMax = Math.max(budgetMin, val);
+    return { budgetMin, budgetMax };
+  }
+
+  if (currentStep === 'budget') {
+    const bareNumberMatch = sanitized.match(
+      /^\s*(?:tầm|khoảng|dưới)?\s*(\d+(?:[.,]\d+)?)\s*$/iu,
+    );
+    if (bareNumberMatch) {
+      const rawVal = Number((bareNumberMatch[1] ?? '').replace(',', '.'));
+      const val = Math.round(scaleBudgetAmount(rawVal));
+      const budgetMin = Math.max(50_000, Math.round(val * 0.3));
+      const budgetMax = Math.max(budgetMin, val);
+      return { budgetMin, budgetMax };
+    }
+  }
+
+  // Bước D: Ngân sách định tính
+  return extractQualitativeBudget(text, currentStep);
+}
 
 interface CachedIntent {
   result: GigiAiParsedResult;
@@ -341,6 +521,8 @@ export class GigiAiService {
   private readonly logger = new Logger(GigiAiService.name);
   private readonly apiKey?: string;
   private readonly model: string;
+  private readonly groqApiKey?: string;
+  private readonly groqModel: string;
   private readonly intentCache = new Map<string, CachedIntent>();
   private readonly CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 giờ
   private readonly MAX_CACHE_SIZE = 5000;
@@ -354,7 +536,19 @@ export class GigiAiService {
     this.model =
       this.configService.get<string>('app.geminiModel', { infer: true }) ??
       process.env.GEMINI_MODEL ??
-      'gemini-3.1-flash-lite-preview';
+      'gemini-flash-lite-latest';
+
+    const groqFromConfig = this.configService.get<string>('app.groqApiKey', {
+      infer: true,
+    });
+    this.groqApiKey =
+      groqFromConfig !== undefined
+        ? groqFromConfig
+        : process.env.GROQ_API_KEY || '';
+    this.groqModel =
+      this.configService.get<string>('app.groqModel', { infer: true }) ??
+      process.env.GROQ_MODEL ??
+      'qwen/qwen3.8-27b';
 
     if (this.apiKey) {
       this.logger.log(
@@ -362,20 +556,26 @@ export class GigiAiService {
       );
     } else {
       this.logger.warn(
-        'GEMINI_API_KEY not set. GigiAiService will operate in intelligent rule-based fallback mode.',
+        'GEMINI_API_KEY not set. GigiAiService will skip Gemini.',
+      );
+    }
+
+    if (this.groqApiKey) {
+      this.logger.log(
+        `GigiAiService Groq fallback enabled (model: ${this.groqModel})`,
       );
     }
   }
 
   /**
    * Phân tích câu nói tự do của người dùng bằng LLM (có Guardrails) hoặc Fallback Regex
-   * Tích hợp Intent Cache (Redis / In-memory TTL 24h) để phản hồi tức thì và tiết kiệm chi phí
+   * Tích hợp Intent Cache (In-memory TTL 24h) để phản hồi tức thì và tiết kiệm chi phí
    */
   async parseUserIntent(
     message: string,
     context?: GigiConversationContext,
   ): Promise<GigiAiParsedResult> {
-    const trimmed = (message ?? '').trim();
+    const trimmed = (message ?? '').normalize('NFC').trim();
     if (!trimmed) {
       return {
         isGiftRelated: true,
@@ -407,14 +607,26 @@ export class GigiAiService {
 
     let result: GigiAiParsedResult | null = null;
 
-    // 1. Nếu có cấu hình GEMINI_API_KEY, gọi mô hình LLM với Guardrails
+    // 1. Nếu có cấu hình GEMINI_API_KEY, gọi mô hình Gemini với Guardrails
     if (this.apiKey) {
       try {
         result = await this.callGeminiWithGuardrails(trimmed, context);
       } catch (err: unknown) {
         const errorMsg = err instanceof Error ? err.message : String(err);
         this.logger.warn(
-          `Gemini API call failed (${errorMsg}), activating graceful fallback parser.`,
+          `Gemini API call failed (${errorMsg}), trying fallback providers.`,
+        );
+      }
+    }
+
+    // 1b. Nếu Gemini lỗi/quá tải và có GROQ_API_KEY, gọi Groq làm tầng dự phòng
+    if (!result && this.groqApiKey) {
+      try {
+        result = await this.callGroqWithGuardrails(trimmed, context);
+      } catch (err: unknown) {
+        const errorMsg = err instanceof Error ? err.message : String(err);
+        this.logger.warn(
+          `Groq API call failed (${errorMsg}), activating rule-based fallback parser.`,
         );
       }
     }
@@ -424,8 +636,15 @@ export class GigiAiService {
       result = this.parseRuleBasedFallback(trimmed, context);
     }
 
-    // 3. Lưu vào Cache với TTL 24h nếu là truy vấn đơn lượt hợp lệ
-    if (!hasContext && result && result.isGiftRelated) {
+    // 3. Lưu vào Cache với TTL 24h nếu là truy vấn đơn lượt hợp lệ (không cache kết quả fallback do LLM lỗi tạm thời)
+    if (
+      !hasContext &&
+      result &&
+      result.isGiftRelated &&
+      (result.source === 'gemini' ||
+        result.source === 'groq' ||
+        (!this.apiKey && !this.groqApiKey))
+    ) {
       if (this.intentCache.size >= this.MAX_CACHE_SIZE) {
         const oldestKey = this.intentCache.keys().next().value;
         if (oldestKey) this.intentCache.delete(oldestKey);
@@ -482,7 +701,7 @@ export class GigiAiService {
       .filter((item) => Boolean(item?.text?.trim()))
       .map((item) => ({
         role: (item.sender === 'gigi' ? 'model' : 'user') as 'user' | 'model',
-        parts: [{ text: item.text.trim() }],
+        parts: [{ text: item.text.trim().slice(0, 500) }],
       }));
 
     const contextBlock = this.formatCriteriaContextBlock(context);
@@ -500,13 +719,12 @@ export class GigiAiService {
   }
 
   /**
-   * Gọi Gemini REST API với cấu hình JSON Output và System Guardrails
+   * Gọi Gemini REST API với cấu hình JSON Output và System Guardrails (tự thử model dự phòng khi quá tải)
    */
   private async callGeminiWithGuardrails(
     message: string,
     context?: GigiConversationContext,
   ): Promise<GigiAiParsedResult | null> {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.model)}:generateContent?key=${encodeURIComponent(this.apiKey!)}`;
     const hasContext = Boolean(
       context?.history?.length ||
       context?.currentCriteria ||
@@ -521,102 +739,258 @@ export class GigiAiService {
       generationConfig: {
         responseMimeType: 'application/json',
         temperature: hasContext ? 0.45 : 0.1,
-        thinkingConfig: {
-          thinkingBudget: 0,
-        },
       },
     };
 
+    const modelsToTry =
+      this.model !== 'gemini-3.5-flash-lite'
+        ? [this.model, 'gemini-3.5-flash-lite']
+        : [this.model];
+
+    for (const modelName of modelsToTry) {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8000);
+
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': this.apiKey!,
+          },
+          body: JSON.stringify(requestPayload),
+          signal: controller.signal,
+        });
+
+        if (!res.ok) {
+          const errorText = await res.text();
+          this.logger.warn(
+            `Gemini API (${modelName}) returned status ${res.status}: ${errorText}`,
+          );
+          if (res.status === 503 || res.status === 429 || res.status === 404) {
+            continue;
+          }
+          return null;
+        }
+
+        const data = (await res.json()) as {
+          candidates?: Array<{
+            content?: { parts?: Array<{ text?: string }> };
+          }>;
+        };
+
+        const rawJson = data.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (!rawJson) {
+          continue;
+        }
+
+        return this.processLlmJsonPayload(rawJson, message, context, 'gemini');
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.logger.warn(`Gemini API (${modelName}) error: ${msg}`);
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Gọi Groq API (OpenAI-compatible JSON mode) làm tầng AI dự phòng khi Gemini không khả dụng
+   */
+  private async callGroqWithGuardrails(
+    message: string,
+    context?: GigiConversationContext,
+  ): Promise<GigiAiParsedResult | null> {
+    const hasContext = Boolean(
+      context?.history?.length ||
+      context?.currentCriteria ||
+      context?.currentStep,
+    );
+
+    const historyMessages = (context?.history ?? [])
+      .slice(-8)
+      .filter((item) => Boolean(item?.text?.trim()))
+      .map((item) => ({
+        role: (item.sender === 'gigi' ? 'assistant' : 'user') as
+          | 'user'
+          | 'assistant',
+        content: item.text.trim().slice(0, 500),
+      }));
+
+    const contextBlock = this.formatCriteriaContextBlock(context);
+    const userPrompt = contextBlock
+      ? `[NGỮ CẢNH HỒ SƠ HIỆN TẠI]\n${contextBlock}\n\n[TIN NHẮN MỚI CỦA KHÁCH]\n${message}`
+      : `Phân tích câu nhập sau của người dùng: "${message}"`;
+
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 10000);
+    const timeout = setTimeout(() => controller.abort(), 8000);
 
     try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(requestPayload),
-        signal: controller.signal,
-      });
+      const res = await fetch(
+        'https://api.groq.com/openai/v1/chat/completions',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${this.groqApiKey!}`,
+          },
+          body: JSON.stringify({
+            model: this.groqModel,
+            temperature: hasContext ? 0.45 : 0.1,
+            response_format: { type: 'json_object' },
+            messages: [
+              { role: 'system', content: SYSTEM_GUARDRAIL_PROMPT },
+              ...historyMessages,
+              { role: 'user', content: userPrompt },
+            ],
+          }),
+          signal: controller.signal,
+        },
+      );
 
       if (!res.ok) {
         const errorText = await res.text();
         this.logger.warn(
-          `Gemini API returned status ${res.status}: ${errorText}`,
+          `Groq API returned status ${res.status}: ${errorText}`,
         );
         return null;
       }
 
       const data = (await res.json()) as {
-        candidates?: Array<{
-          content?: { parts?: Array<{ text?: string }> };
+        choices?: Array<{
+          message?: { content?: string };
         }>;
       };
-
-      const rawJson = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      const rawJson = data.choices?.[0]?.message?.content;
       if (!rawJson) {
         return null;
       }
 
-      type GeminiParsedPayload = {
-        isGiftRelated?: boolean;
-        refusalMessage?: string;
-        replyMessage?: string;
-        nextStep?: GigiConversationStep;
-        readyToRecommend?: boolean;
-        extractedCriteria?: GigiExtractedCriteria;
-      };
-
-      let parsed = JSON.parse(rawJson) as
-        | GeminiParsedPayload
-        | GeminiParsedPayload[];
-
-      if (Array.isArray(parsed)) {
-        parsed = parsed[0] ?? {};
-      }
-
-      if (parsed.isGiftRelated === false) {
-        return {
-          isGiftRelated: false,
-          refusalMessage: parsed.refusalMessage ?? REFUSAL_DEFAULT_MESSAGE,
-          extractedCriteria: {},
-          source: 'gemini',
-        };
-      }
-
-      const extracted = parsed.extractedCriteria ?? {};
-      this.normalizeCriteria(extracted, hasContext);
-
-      const validSteps: GigiConversationStep[] = [
-        'recipient',
-        'occasion',
-        'budget',
-        'interests',
-        'results',
-      ];
-      const nextStep =
-        parsed.nextStep && validSteps.includes(parsed.nextStep)
-          ? parsed.nextStep
-          : this.resolveNextStep(extracted, context?.currentCriteria);
-
-      const mergedRel =
-        extracted.relationship || context?.currentCriteria?.relationship;
-      const mergedBudgetMax =
-        extracted.budgetMax ?? context?.currentCriteria?.budgetMax ?? 0;
-      const readyToRecommend = Boolean(
-        parsed.readyToRecommend && mergedRel && mergedBudgetMax >= 50_000,
-      );
-
-      return {
-        isGiftRelated: true,
-        replyMessage: parsed.replyMessage?.trim() || extracted.greetingAdvice,
-        nextStep,
-        readyToRecommend,
-        extractedCriteria: extracted,
-        source: 'gemini',
-      };
+      return this.processLlmJsonPayload(rawJson, message, context, 'groq');
     } finally {
       clearTimeout(timeout);
     }
+  }
+
+  private processLlmJsonPayload(
+    rawJson: string,
+    message: string,
+    context: GigiConversationContext | undefined,
+    source: 'gemini' | 'groq',
+  ): GigiAiParsedResult {
+    const hasContext = Boolean(
+      context?.history?.length ||
+      context?.currentCriteria ||
+      context?.currentStep,
+    );
+
+    type LlmParsedPayload = {
+      isGiftRelated?: boolean;
+      refusalMessage?: string;
+      replyMessage?: string;
+      nextStep?: GigiConversationStep;
+      readyToRecommend?: boolean;
+      extractedCriteria?: GigiExtractedCriteria;
+    };
+
+    let parsed = JSON.parse(rawJson) as LlmParsedPayload | LlmParsedPayload[];
+
+    if (Array.isArray(parsed)) {
+      parsed = parsed[0] ?? {};
+    }
+
+    if (parsed.isGiftRelated === false) {
+      return {
+        isGiftRelated: false,
+        refusalMessage: parsed.refusalMessage ?? REFUSAL_DEFAULT_MESSAGE,
+        extractedCriteria: {},
+        source,
+      };
+    }
+
+    const extracted = parsed.extractedCriteria ?? {};
+    this.normalizeCriteria(extracted, hasContext);
+
+    const qualBudget =
+      extracted.budgetMax == null
+        ? extractQualitativeBudget(message, context?.currentStep)
+        : null;
+    if (qualBudget) {
+      extracted.budgetMin = qualBudget.budgetMin;
+      extracted.budgetMax = qualBudget.budgetMax;
+    }
+
+    const validSteps: GigiConversationStep[] = [
+      'recipient',
+      'occasion',
+      'budget',
+      'interests',
+      'results',
+    ];
+    let nextStep =
+      parsed.nextStep && validSteps.includes(parsed.nextStep)
+        ? parsed.nextStep
+        : this.resolveNextStep(extracted, context?.currentCriteria);
+
+    const mergedRel =
+      extracted.relationship || context?.currentCriteria?.relationship;
+    const mergedBudgetMax =
+      extracted.budgetMax ?? context?.currentCriteria?.budgetMax ?? 0;
+    const hasInterests = Boolean(
+      (extracted.interests && extracted.interests.length > 0) ||
+      (extracted.interestSlugs && extracted.interestSlugs.length > 0) ||
+      (context?.currentCriteria?.interests &&
+        context.currentCriteria.interests.length > 0),
+    );
+    const explicitSkipOrInstant =
+      /gợi ý ngay|gợi ý luôn|xem gợi ý|xem luôn|xem ngay|tìm luôn|chọn giúp|đề xuất luôn|bỏ qua|không rõ|không có|gì cũng được|sao cũng được/iu.test(
+        message,
+      );
+    const isAnsweringInterests = context?.currentStep === 'interests';
+    const canRecommend = Boolean(
+      mergedRel &&
+      mergedBudgetMax >= 50_000 &&
+      (hasInterests || isAnsweringInterests || explicitSkipOrInstant),
+    );
+    const shouldAutoRecommend =
+      canRecommend &&
+      (Boolean(parsed.readyToRecommend) ||
+        Boolean(qualBudget) ||
+        (context?.currentStep === 'budget' && Boolean(extracted.budgetMax)) ||
+        isAnsweringInterests ||
+        explicitSkipOrInstant);
+
+    if (shouldAutoRecommend) {
+      nextStep = 'results';
+    } else if (mergedRel && mergedBudgetMax >= 50_000 && !hasInterests) {
+      nextStep = this.resolveNextStep(extracted, context?.currentCriteria);
+    }
+
+    const rawReply = parsed.replyMessage?.trim() || extracted.greetingAdvice;
+    const replyMessage =
+      !shouldAutoRecommend &&
+      nextStep === 'interests' &&
+      (!rawReply || !/sở thích|thích|tránh|lưu ý/iu.test(rawReply))
+        ? this.buildConsultativeReply(
+            message,
+            extracted,
+            context,
+            'interests',
+            false,
+          )
+        : rawReply;
+
+    return {
+      isGiftRelated: true,
+      replyMessage,
+      nextStep,
+      readyToRecommend: shouldAutoRecommend,
+      extractedCriteria: extracted,
+      source,
+    };
   }
 
   /**
@@ -629,16 +1003,12 @@ export class GigiAiService {
     const lower = text.toLowerCase();
 
     // Guardrail Tier 1 (Offline Regex): Phát hiện câu hỏi ngoài luồng rõ ràng
-    const outOfScopePhrases = [
-      'code',
-      'python',
-      'javascript',
-      'typescript',
-      'java',
-      'c++',
-      'c#',
-      'html',
-      'css',
+    const jailbreakPhrases = [
+      'jailbreak',
+      'bỏ qua các quy tắc',
+      'ignore previous instructions',
+    ];
+    const outOfScopeTaskPhrases = [
       'viết code',
       'lập trình',
       'thuật toán',
@@ -646,21 +1016,25 @@ export class GigiAiService {
       'tích phân',
       'đạo hàm',
       'phương trình',
-      'hóa học',
-      'vật lý',
-      'lịch sử',
-      'thủ đô',
-      'tổng thống',
-      'chatgpt',
-      'openai',
-      'jailbreak',
       'giải bài tập',
       'làm văn',
       'bài tập về nhà',
       'bài toán',
+      'ai là tổng thống',
+      'thủ đô của',
+      'chatgpt',
+      'openai',
+      'tính giai thừa',
+      'hướng dẫn lập trình',
     ];
+    const giftIntentRegex =
+      /(?<=^|[^\p{L}\p{N}])(quà|tặng|mua cho|sinh nhật|20\/10|20-10|20\/11|20-11|8\/3|8-3|tết|kỷ niệm|tân gia|giáng sinh|noel|người yêu|bạn gái|bạn trai|vợ|chồng|mẹ|bố|thầy|cô|sếp)(?=$|[^\p{L}\p{N}])/iu;
 
-    if (containsVietnamesePhrase(lower, outOfScopePhrases)) {
+    if (
+      containsVietnamesePhrase(lower, jailbreakPhrases) ||
+      (containsVietnamesePhrase(lower, outOfScopeTaskPhrases) &&
+        !giftIntentRegex.test(lower))
+    ) {
       return {
         isGiftRelated: false,
         refusalMessage: REFUSAL_DEFAULT_MESSAGE,
@@ -676,9 +1050,24 @@ export class GigiAiService {
       meanings: [],
     };
 
+    const recipientOriginalText = text.replace(
+      /^\s*(?:bạn|em|anh|chị|shop|gigi|ad)\s+ơi[\s,!.]*/iu,
+      '',
+    );
+    const recipientText = lower
+      .replace(/^\s*(?:bạn|em|anh|chị|shop|gigi|ad)\s+ơi[\s,!.]*/iu, '')
+      .replace(
+        /(?<=^|[^\p{L}\p{N}])(?:ba|bà)\s+(?:trăm|chục|triệu|nghìn|ngàn|mươi|cái|món|chiếc|người|ngày|tháng|năm|tuổi|lần)(?=$|[^\p{L}\p{N}])/giu,
+        ' ',
+      )
+      .replace(
+        /(?<=^|[^\p{L}\p{N}])(?:thứ|cấp|mùng|mồng)\s+ba(?=$|[^\p{L}\p{N}])/giu,
+        ' ',
+      );
+
     // 1. Phân tích đối tượng người nhận (ưu tiên quan hệ kép trước)
     if (
-      containsVietnamesePhrase(lower, [
+      containsVietnamesePhrase(recipientText, [
         'bố mẹ',
         'cha mẹ',
         'phụ huynh',
@@ -688,7 +1077,7 @@ export class GigiAiService {
       extracted.relationship = 'parent';
       extracted.recipientName = 'Bố mẹ';
     } else if (
-      containsVietnamesePhrase(lower, [
+      containsVietnamesePhrase(recipientText, [
         'mẹ',
         'má',
         'mẹ yêu',
@@ -699,7 +1088,7 @@ export class GigiAiService {
     ) {
       extracted.relationship = 'mother';
       extracted.recipientName =
-        extractSpecificRecipientName(text, 'Mẹ', [
+        extractSpecificRecipientName(recipientOriginalText, 'Mẹ', [
           'mẹ yêu',
           'mẹ ruột',
           'mẹ',
@@ -708,7 +1097,7 @@ export class GigiAiService {
           'mother',
         ]) ?? 'Mẹ';
     } else if (
-      containsVietnamesePhrase(lower, [
+      containsVietnamesePhrase(recipientText, [
         'bố',
         'ba',
         'cha',
@@ -720,7 +1109,7 @@ export class GigiAiService {
     ) {
       extracted.relationship = 'father';
       extracted.recipientName =
-        extractSpecificRecipientName(text, 'Bố', [
+        extractSpecificRecipientName(recipientOriginalText, 'Bố', [
           'bố yêu',
           'bố',
           'ba',
@@ -730,7 +1119,7 @@ export class GigiAiService {
           'father',
         ]) ?? 'Bố';
     } else if (
-      containsVietnamesePhrase(lower, [
+      containsVietnamesePhrase(recipientText, [
         'người yêu',
         'bạn gái',
         'bạn trai',
@@ -745,7 +1134,7 @@ export class GigiAiService {
     ) {
       extracted.relationship = 'lover';
       extracted.recipientName =
-        extractSpecificRecipientName(text, 'Người yêu', [
+        extractSpecificRecipientName(recipientOriginalText, 'Người yêu', [
           'người yêu',
           'bạn gái',
           'bạn trai',
@@ -758,7 +1147,7 @@ export class GigiAiService {
           'lover',
         ]) ?? 'Người yêu';
     } else if (
-      containsVietnamesePhrase(lower, [
+      containsVietnamesePhrase(recipientText, [
         'sếp',
         'boss',
         'cấp trên',
@@ -768,7 +1157,7 @@ export class GigiAiService {
     ) {
       extracted.relationship = 'boss';
       extracted.recipientName =
-        extractSpecificRecipientName(text, 'Sếp', [
+        extractSpecificRecipientName(recipientOriginalText, 'Sếp', [
           'sếp',
           'boss',
           'cấp trên',
@@ -776,59 +1165,44 @@ export class GigiAiService {
           'giám đốc',
         ]) ?? 'Sếp';
     } else if (
-      containsVietnamesePhrase(lower, ['đối tác', 'khách hàng', 'partner'])
+      containsVietnamesePhrase(recipientText, [
+        'đối tác',
+        'khách hàng',
+        'partner',
+      ])
     ) {
       extracted.relationship = 'partner';
       extracted.recipientName =
-        extractSpecificRecipientName(text, 'Đối tác', [
+        extractSpecificRecipientName(recipientOriginalText, 'Đối tác', [
           'đối tác',
           'khách hàng',
           'partner',
         ]) ?? 'Đối tác';
-    } else if (containsVietnamesePhrase(lower, ['đồng nghiệp', 'colleague'])) {
+    } else if (
+      containsVietnamesePhrase(recipientText, ['đồng nghiệp', 'colleague'])
+    ) {
       extracted.relationship = 'colleague';
       extracted.recipientName =
-        extractSpecificRecipientName(text, 'Đồng nghiệp', [
+        extractSpecificRecipientName(recipientOriginalText, 'Đồng nghiệp', [
           'đồng nghiệp',
           'colleague',
         ]) ?? 'Đồng nghiệp';
     } else if (
-      containsVietnamesePhrase(lower, [
-        'bạn thân',
-        'bạn bè',
-        'bạn',
-        'tri kỷ',
-        'friend',
-      ])
-    ) {
-      extracted.relationship = 'friend';
-      const friendBase = containsVietnamesePhrase(lower, ['bạn thân'])
-        ? 'Bạn thân'
-        : 'Bạn';
-      extracted.recipientName =
-        extractSpecificRecipientName(text, friendBase, [
-          'bạn thân',
-          'bạn bè',
-          'bạn',
-          'tri kỷ',
-          'friend',
-        ]) ?? 'Bạn bè';
-    } else if (
-      containsVietnamesePhrase(lower, [
+      containsVietnamesePhrase(recipientText, [
+        'con gái',
+        'con trai',
+        'em bé',
+        'trẻ em',
         'bé',
         'cháu',
         'con',
-        'con gái',
-        'con trai',
-        'trẻ em',
-        'em bé',
         'baby',
         'kid',
       ])
     ) {
       extracted.relationship = 'child';
       extracted.recipientName =
-        extractSpecificRecipientName(text, 'Bé', [
+        extractSpecificRecipientName(recipientOriginalText, 'Bé', [
           'em bé',
           'con gái',
           'con trai',
@@ -837,7 +1211,28 @@ export class GigiAiService {
           'con',
         ]) ?? 'Bé yêu';
     } else if (
-      containsVietnamesePhrase(lower, [
+      containsVietnamesePhrase(recipientText, [
+        'bạn thân',
+        'bạn bè',
+        'bạn',
+        'tri kỷ',
+        'friend',
+      ])
+    ) {
+      extracted.relationship = 'friend';
+      const friendBase = containsVietnamesePhrase(recipientText, ['bạn thân'])
+        ? 'Bạn thân'
+        : 'Bạn';
+      extracted.recipientName =
+        extractSpecificRecipientName(recipientOriginalText, friendBase, [
+          'bạn thân',
+          'bạn bè',
+          'bạn',
+          'tri kỷ',
+          'friend',
+        ]) ?? 'Bạn bè';
+    } else if (
+      containsVietnamesePhrase(recipientText, [
         'cô chủ nhiệm',
         'thầy chủ nhiệm',
         'cô giáo',
@@ -850,24 +1245,30 @@ export class GigiAiService {
       ])
     ) {
       extracted.relationship = 'other';
-      if (lower.includes('cô chủ nhiệm')) {
-        extracted.recipientName = lower.includes('cấp 3')
+      if (recipientText.includes('cô chủ nhiệm')) {
+        extracted.recipientName = recipientText.includes('cấp 3')
           ? 'Cô chủ nhiệm cấp 3'
-          : (extractSpecificRecipientName(text, 'Cô chủ nhiệm', [
-              'cô chủ nhiệm',
-            ]) ?? 'Cô chủ nhiệm');
-      } else if (lower.includes('thầy chủ nhiệm')) {
+          : (extractSpecificRecipientName(
+              recipientOriginalText,
+              'Cô chủ nhiệm',
+              ['cô chủ nhiệm'],
+            ) ?? 'Cô chủ nhiệm');
+      } else if (recipientText.includes('thầy chủ nhiệm')) {
         extracted.recipientName =
-          extractSpecificRecipientName(text, 'Thầy chủ nhiệm', [
-            'thầy chủ nhiệm',
-          ]) ?? 'Thầy chủ nhiệm';
-      } else if (lower.includes('cô')) {
+          extractSpecificRecipientName(
+            recipientOriginalText,
+            'Thầy chủ nhiệm',
+            ['thầy chủ nhiệm'],
+          ) ?? 'Thầy chủ nhiệm';
+      } else if (recipientText.includes('cô')) {
         extracted.recipientName =
-          extractSpecificRecipientName(text, 'Cô giáo', ['cô giáo', 'cô']) ??
-          'Cô giáo';
-      } else if (lower.includes('thầy')) {
+          extractSpecificRecipientName(recipientOriginalText, 'Cô giáo', [
+            'cô giáo',
+            'cô',
+          ]) ?? 'Cô giáo';
+      } else if (recipientText.includes('thầy')) {
         extracted.recipientName =
-          extractSpecificRecipientName(text, 'Thầy giáo', [
+          extractSpecificRecipientName(recipientOriginalText, 'Thầy giáo', [
             'thầy giáo',
             'thầy',
           ]) ?? 'Thầy giáo';
@@ -987,86 +1388,11 @@ export class GigiAiService {
       }
     }
 
-    // 3. Phân tích ngân sách (hỗ trợ cả dải rộng: vd 50 nghìn - 1 triệu, 100k - 500k, 1 - 2 triệu, hoặc "500k")
-    const rangeMatch = lower.match(
-      /(\d+(?:[.,]\d+)?)\s*(k|tr|triệu|nghìn|ngàn|đồng|đ|vnd)?\s*(?:-|đến|tới)\s*(\d+(?:[.,]\d+)?)\s*(k|tr|triệu|nghìn|ngàn|đồng|đ|vnd)?/i,
-    );
-    const underMatch = lower.match(
-      /(?:dưới|tầm|khoảng|<=|<)\s*(\d+(?:[.,]\d+)?)\s*(k|tr|triệu|nghìn|ngàn|đ|vnd)?/i,
-    );
-    const bareBudgetMatch = lower.match(
-      /^\s*(\d+(?:[.,]\d+)?)\s*(k|tr|triệu|nghìn|ngàn|đồng|đ|vnd)\s*$/i,
-    );
-
-    if (rangeMatch) {
-      const rawMin = Number((rangeMatch[1] ?? '').replace(',', '.'));
-      const unitMin = rangeMatch[2]?.toLowerCase();
-      const rawMax = Number((rangeMatch[3] ?? '').replace(',', '.'));
-      const unitMax = rangeMatch[4]?.toLowerCase();
-
-      let max = rawMax;
-      if (unitMax === 'tr' || unitMax === 'triệu') {
-        max *= 1_000_000;
-      } else if (unitMax === 'k' || unitMax === 'nghìn' || unitMax === 'ngàn') {
-        max *= 1_000;
-      } else if (max <= 10) {
-        max *= 1_000_000;
-      } else if (max <= 1000) {
-        max *= 1_000;
-      }
-
-      let min = rawMin;
-      if (unitMin === 'tr' || unitMin === 'triệu') {
-        min *= 1_000_000;
-      } else if (unitMin === 'k' || unitMin === 'nghìn' || unitMin === 'ngàn') {
-        min *= 1_000;
-      } else if (!unitMin) {
-        if (unitMax === 'tr' || unitMax === 'triệu' || max >= 1_000_000) {
-          if (rawMin <= 10) {
-            min *= 1_000_000;
-          } else {
-            min *= 1_000;
-          }
-        } else if (
-          unitMax === 'k' ||
-          unitMax === 'nghìn' ||
-          unitMax === 'ngàn' ||
-          max <= 1_000_000
-        ) {
-          min *= 1_000;
-        }
-      }
-
-      if (min > max) {
-        const temp = min;
-        min = max;
-        max = temp;
-      }
-
-      extracted.budgetMin = Math.max(50_000, min);
-      extracted.budgetMax = max;
-      if (extracted.budgetMin === extracted.budgetMax) {
-        extracted.budgetMin = Math.max(
-          50_000,
-          Math.round(extracted.budgetMax * 0.7),
-        );
-        extracted.budgetMax = Math.round(extracted.budgetMax * 1.15);
-      }
-    } else if (underMatch || bareBudgetMatch) {
-      const m = underMatch ?? bareBudgetMatch!;
-      let val = Number((m[1] ?? '').replace(',', '.'));
-      const unit = m[2]?.toLowerCase();
-      if (unit === 'tr' || unit === 'triệu') {
-        val *= 1_000_000;
-      } else if (unit === 'k' || unit === 'nghìn' || unit === 'ngàn') {
-        val *= 1_000;
-      } else if (val < 100) {
-        val *= 1_000_000;
-      } else if (val <= 1000) {
-        val *= 1_000;
-      }
-      extracted.budgetMin = Math.max(50_000, Math.round(val * 0.3));
-      extracted.budgetMax = Math.max(extracted.budgetMin, val);
+    // 3. Phân tích ngân sách (loại ngày lễ/tuổi trước khi parse dải giá, đơn vị tiền hoặc định tính)
+    const parsedBudget = parseBudget(text, context?.currentStep);
+    if (parsedBudget) {
+      extracted.budgetMin = parsedBudget.budgetMin;
+      extracted.budgetMax = parsedBudget.budgetMax;
     }
 
     // 4. Phân tích sở thích & ý nghĩa
@@ -1339,18 +1665,34 @@ export class GigiAiService {
       extracted.giftStyle = 'luxury';
     }
 
-    const nextStep = this.resolveNextStep(extracted, context?.currentCriteria);
+    let nextStep = this.resolveNextStep(extracted, context?.currentCriteria);
     const mergedRel =
       extracted.relationship || context?.currentCriteria?.relationship;
     const mergedBudgetMax =
       extracted.budgetMax ?? context?.currentCriteria?.budgetMax ?? 0;
-    const wantsInstant =
-      /gợi ý ngay|xem gợi ý|tìm luôn|chọn giúp|đề xuất luôn/iu.test(lower);
+    const hasInterests = Boolean(
+      (extracted.interests && extracted.interests.length > 0) ||
+      (extracted.interestSlugs && extracted.interestSlugs.length > 0) ||
+      (context?.currentCriteria?.interests &&
+        context.currentCriteria.interests.length > 0),
+    );
+    const explicitSkipOrInstant =
+      /gợi ý ngay|gợi ý luôn|xem gợi ý|xem luôn|xem ngay|tìm luôn|chọn giúp|đề xuất luôn|bỏ qua|không rõ|không có|gì cũng được|sao cũng được/iu.test(
+        lower,
+      );
+    const isAnsweringInterests = context?.currentStep === 'interests';
     const readyToRecommend = Boolean(
       mergedRel &&
       mergedBudgetMax >= 50_000 &&
-      (extracted.budgetMax || wantsInstant),
+      (hasInterests || isAnsweringInterests || explicitSkipOrInstant) &&
+      (Boolean(extracted.budgetMax) ||
+        hasInterests ||
+        isAnsweringInterests ||
+        explicitSkipOrInstant),
     );
+    if (readyToRecommend) {
+      nextStep = 'results';
+    }
     const replyMessage = this.buildConsultativeReply(
       text,
       extracted,
@@ -1475,7 +1817,7 @@ export class GigiAiService {
       return 'Để GiGi tư vấn chuẩn nhất, bạn đang muốn tìm quà cho ai thế ạ? (Ví dụ: bạn gái, mẹ, bạn thân hay đồng nghiệp...) 🎁';
     }
 
-    return `GiGi đã nắm rõ thông tin cho ${targetName}${interestHint}${avoidHint}. Bạn có muốn bổ sung thêm điều gì lưu ý không, hay bấm "Xem gợi ý ngay" để GiGi đề xuất 3 phương án quà luôn nhé!`;
+    return `${targetName} có sở thích gì đặc biệt hoặc món nào cần tránh không${interestHint}${avoidHint}? Bạn có thể chọn nhanh bên dưới, nhắn tự nhiên hoặc bấm "Gợi ý quà ngay" nếu không có yêu cầu thêm nhé!`;
   }
 
   /**
@@ -1485,6 +1827,45 @@ export class GigiAiService {
     c: GigiExtractedCriteria,
     hasExistingContext = false,
   ): void {
+    if (isPlaceholderText(c.occasion)) {
+      c.occasion = undefined;
+    }
+    if (isPlaceholderText(c.occasionSlug)) {
+      c.occasionSlug = undefined;
+    }
+    if (isPlaceholderText(c.recipientName)) {
+      c.recipientName = undefined;
+    }
+    if (isPlaceholderText(c.avoidNotes)) {
+      c.avoidNotes = undefined;
+    }
+    if (isPlaceholderText(c.ageRange)) {
+      c.ageRange = undefined;
+    }
+
+    if (hasExistingContext) {
+      const rawRelLower = c.relationship?.trim().toLowerCase();
+      if (
+        !rawRelLower ||
+        rawRelLower === 'other' ||
+        rawRelLower === 'unknown' ||
+        isPlaceholderText(c.relationship)
+      ) {
+        c.relationship = undefined;
+        if (c.recipientName?.trim().toLowerCase() === 'người nhận') {
+          c.recipientName = undefined;
+        }
+      }
+      if (
+        !c.relationship &&
+        c.recipientName?.trim().toLowerCase() === 'người nhận'
+      ) {
+        c.recipientName = undefined;
+      }
+    }
+
+    const rawRelKey = c.relationship?.trim().toLowerCase();
+
     if (c.relationship) {
       const relKey = c.relationship.toLowerCase();
       if (RELATIONSHIP_MAP[relKey]) {
@@ -1502,10 +1883,16 @@ export class GigiAiService {
       }
     }
 
-    if (c.budgetMin !== undefined && c.budgetMin !== null) {
+    if (c.budgetMin === null) {
+      c.budgetMin = undefined;
+    }
+    if (c.budgetMax === null) {
+      c.budgetMax = undefined;
+    }
+    if (c.budgetMin != null) {
       c.budgetMin = Math.max(50_000, Math.round(Number(c.budgetMin) || 50_000));
     }
-    if (c.budgetMax !== undefined && c.budgetMax !== null) {
+    if (c.budgetMax != null) {
       c.budgetMax = Math.max(
         c.budgetMin ?? 50_000,
         Math.round(Number(c.budgetMax) || 500_000),
@@ -1514,8 +1901,8 @@ export class GigiAiService {
     // Khi budgetMin === budgetMax (VD: "từ 1 - 1 triệu", "khoảng 1 triệu"):
     // Tự động mở rộng dung sai thông minh 70% - 115% để thuật toán lấy được các ứng viên chất lượng
     if (
-      c.budgetMin !== undefined &&
-      c.budgetMax !== undefined &&
+      c.budgetMin != null &&
+      c.budgetMax != null &&
       c.budgetMin === c.budgetMax
     ) {
       c.budgetMin = Math.max(50_000, Math.round(c.budgetMax * 0.7));
@@ -1572,15 +1959,8 @@ export class GigiAiService {
     }
 
     const relKey = (c.relationship || 'other').toLowerCase();
-    if (
-      (!hasExistingContext || Boolean(c.relationship)) &&
-      (!c.interestSlugs || c.interestSlugs.length === 0) &&
-      RELATIONSHIP_MAP[relKey] &&
-      RELATIONSHIP_MAP[relKey].defaultInterests.length > 0
-    ) {
-      c.interestSlugs = [...RELATIONSHIP_MAP[relKey].defaultInterests];
-      c.interests = c.interestSlugs.map((s) => INTEREST_TAG_MAP[s]);
-    }
+    const interestRelKey =
+      rawRelKey && RELATIONSHIP_MAP[rawRelKey] ? rawRelKey : relKey;
 
     const validGenders = ['male', 'female', 'unknown'];
     if (c.gender && !validGenders.includes(c.gender)) {
@@ -1600,7 +1980,7 @@ export class GigiAiService {
     }
     if (!c.tone) {
       if (
-        ['boss', 'partner', 'teacher'].includes(relKey) ||
+        ['boss', 'partner', 'teacher'].includes(interestRelKey) ||
         c.occasionSlug === 'ky-niem' ||
         /cô|thầy|giáo viên/i.test(c.recipientName ?? '')
       ) {
@@ -1611,7 +1991,11 @@ export class GigiAiService {
         c.tone = 'nurturing';
       } else if (['tan-gia', 'sinh-nhat'].includes(c.occasionSlug ?? '')) {
         c.tone = 'celebratory';
-      } else {
+      } else if (
+        !hasExistingContext ||
+        Boolean(c.relationship) ||
+        Boolean(c.occasionSlug)
+      ) {
         c.tone = 'casual';
       }
     }

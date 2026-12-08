@@ -81,7 +81,7 @@ export interface ScoredRecommendation {
   rankOrder: number;
   psychologicalRole?: 'safe' | 'unique' | 'premium';
   aiReason?: string;
-  rerankSource?: 'gemini' | 'deterministic_stratified';
+  rerankSource?: 'gemini' | 'groq' | 'deterministic_stratified';
 }
 
 @Injectable()

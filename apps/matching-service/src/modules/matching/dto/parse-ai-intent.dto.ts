@@ -199,5 +199,5 @@ export interface GigiAiParsedResult {
   readyToRecommend?: boolean;
   extractedCriteria: GigiExtractedCriteria;
   recipientResolution?: ChatRecipientResolution;
-  source: 'gemini' | 'rule_based_fallback' | 'cache';
+  source: 'gemini' | 'groq' | 'rule_based_fallback' | 'cache';
 }

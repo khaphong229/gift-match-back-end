@@ -22,7 +22,9 @@ export function buildAppConfig(
       ? parseInt(env.HTTP_MAX_RETRIES, 10)
       : 2,
     geminiApiKey: env.GEMINI_API_KEY,
-    geminiModel: env.GEMINI_MODEL ?? 'gemini-3-flash-preview',
+    geminiModel: env.GEMINI_MODEL ?? 'gemini-flash-lite-latest',
+    groqApiKey: env.GROQ_API_KEY,
+    groqModel: env.GROQ_MODEL ?? 'qwen/qwen3.8-27b',
   };
 }
 

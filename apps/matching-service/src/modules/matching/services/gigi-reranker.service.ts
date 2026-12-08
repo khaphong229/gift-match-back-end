@@ -61,6 +61,8 @@ export class GigiRerankerService {
   private readonly logger = new Logger(GigiRerankerService.name);
   private readonly apiKey: string;
   private readonly model: string;
+  private readonly groqApiKey: string;
+  private readonly groqModel: string;
 
   constructor(@Optional() private readonly configService?: ConfigService) {
     const fromConfig = this.configService?.get<string>('app.geminiApiKey', {
@@ -71,12 +73,24 @@ export class GigiRerankerService {
     this.model =
       this.configService?.get<string>('app.geminiModel', { infer: true }) ??
       process.env.GEMINI_MODEL ??
-      'gemini-3.1-flash-lite-preview';
+      'gemini-flash-lite-latest';
+
+    const groqFromConfig = this.configService?.get<string>('app.groqApiKey', {
+      infer: true,
+    });
+    this.groqApiKey =
+      groqFromConfig !== undefined
+        ? groqFromConfig
+        : process.env.GROQ_API_KEY || '';
+    this.groqModel =
+      this.configService?.get<string>('app.groqModel', { infer: true }) ??
+      process.env.GROQ_MODEL ??
+      'qwen/qwen3.8-27b';
   }
 
   /**
    * Tầng 3 Hybrid AI: Chọn Top 3 phân tầng tâm lý (Độc đáo / An toàn / Cao cấp) từ danh sách ứng viên thật
-   * và sinh lý do gợi ý cá nhân hóa bằng Gemini (fallback sang phân tầng chuẩn hóa khi không có Gemini).
+   * và sinh lý do gợi ý cá nhân hóa (Gemini → Groq fallback → deterministic stratified fallback).
    */
   async rerankAndExplain(
     candidates: ScoredRecommendation[],
@@ -96,7 +110,22 @@ export class GigiRerankerService {
         }
       } catch (err) {
         this.logger.warn(
-          `[Tier 3 Re-ranker] Gemini unavailable or timed out, using deterministic stratified fallback: ${
+          `[Tier 3 Re-ranker] Gemini unavailable or timed out: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
+    }
+
+    if (this.groqApiKey) {
+      try {
+        const groqPicks = await this.callGroqReranker(shortlist, context);
+        if (groqPicks) {
+          return this.assembleRankedList(candidates, groqPicks, 'groq');
+        }
+      } catch (err) {
+        this.logger.warn(
+          `[Tier 3 Re-ranker] Groq unavailable or timed out, using deterministic stratified fallback: ${
             err instanceof Error ? err.message : String(err)
           }`,
         );
@@ -114,11 +143,10 @@ export class GigiRerankerService {
     );
   }
 
-  private async callGeminiReranker(
+  private buildRerankUserPrompt(
     shortlist: ScoredRecommendation[],
     context: RerankContext,
-  ): Promise<GeminiRerankPick[] | null> {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.model)}:generateContent?key=${encodeURIComponent(this.apiKey)}`;
+  ): string {
     const compactCandidates = shortlist.map((c) => ({
       productId: c.productId,
       name: c.productName,
@@ -130,7 +158,7 @@ export class GigiRerankerService {
       matchReasons: c.matchReasons,
     }));
 
-    const userPrompt = JSON.stringify({
+    return JSON.stringify({
       context: {
         recipientName: context.recipientName ?? 'Người nhận',
         relationship: context.relationship,
@@ -147,87 +175,175 @@ export class GigiRerankerService {
       },
       candidates: compactCandidates,
     });
+  }
 
+  private async callGeminiReranker(
+    shortlist: ScoredRecommendation[],
+    context: RerankContext,
+  ): Promise<GeminiRerankPick[] | null> {
+    const userPrompt = this.buildRerankUserPrompt(shortlist, context);
+    const modelsToTry =
+      this.model !== 'gemini-3.5-flash-lite'
+        ? [this.model, 'gemini-3.5-flash-lite']
+        : [this.model];
+
+    for (const modelName of modelsToTry) {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8000);
+
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': this.apiKey,
+          },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+            systemInstruction: {
+              parts: [{ text: RERANK_SYSTEM_PROMPT }],
+            },
+            generationConfig: {
+              temperature: 0.35,
+              responseMimeType: 'application/json',
+            },
+          }),
+          signal: controller.signal,
+        });
+
+        if (!res.ok) {
+          this.logger.warn(
+            `[Tier 3 Re-ranker] Gemini (${modelName}) status ${res.status}`,
+          );
+          if (res.status === 503 || res.status === 429 || res.status === 404) {
+            continue;
+          }
+          return null;
+        }
+
+        const data = (await res.json()) as {
+          candidates?: Array<{
+            content?: { parts?: Array<{ text?: string }> };
+          }>;
+        };
+        const rawJson = data.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (!rawJson) continue;
+
+        const picks = this.parseAndValidateRerankJson(rawJson, shortlist);
+        if (picks) return picks;
+        return null;
+      } catch (err) {
+        this.logger.warn(
+          `[Tier 3 Re-ranker] Gemini (${modelName}) error: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+
+    return null;
+  }
+
+  private async callGroqReranker(
+    shortlist: ScoredRecommendation[],
+    context: RerankContext,
+  ): Promise<GeminiRerankPick[] | null> {
+    const userPrompt = this.buildRerankUserPrompt(shortlist, context);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
 
     try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-          systemInstruction: {
-            parts: [{ text: RERANK_SYSTEM_PROMPT }],
+      const res = await fetch(
+        'https://api.groq.com/openai/v1/chat/completions',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${this.groqApiKey}`,
           },
-          generationConfig: {
+          body: JSON.stringify({
+            model: this.groqModel,
             temperature: 0.35,
-            responseMimeType: 'application/json',
-            thinkingConfig: { thinkingBudget: 0 },
-          },
-        }),
-        signal: controller.signal,
-      });
+            response_format: { type: 'json_object' },
+            messages: [
+              { role: 'system', content: RERANK_SYSTEM_PROMPT },
+              { role: 'user', content: userPrompt },
+            ],
+          }),
+          signal: controller.signal,
+        },
+      );
 
       if (!res.ok) {
+        this.logger.warn(`[Tier 3 Re-ranker] Groq status ${res.status}`);
         return null;
       }
 
       const data = (await res.json()) as {
-        candidates?: Array<{
-          content?: { parts?: Array<{ text?: string }> };
+        choices?: Array<{
+          message?: { content?: string };
         }>;
       };
-      const rawJson = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      const rawJson = data.choices?.[0]?.message?.content;
       if (!rawJson) return null;
 
-      const parsed = JSON.parse(rawJson) as GeminiRerankResponse;
-      if (!Array.isArray(parsed.picks) || parsed.picks.length === 0) {
-        return null;
-      }
-
-      const validIds = new Set(shortlist.map((c) => c.productId));
-      const seenIds = new Set<number>();
-      const seenRoles = new Set<PsychologicalRole>();
-      const normalized: GeminiRerankPick[] = [];
-
-      for (const pick of parsed.picks) {
-        if (
-          !pick ||
-          (pick.role !== 'unique' &&
-            pick.role !== 'safe' &&
-            pick.role !== 'premium')
-        ) {
-          continue;
-        }
-        const pid = Number(pick.productId);
-        if (!validIds.has(pid) || seenRoles.has(pick.role)) {
-          continue;
-        }
-        if (shortlist.length >= 3 && seenIds.has(pid)) {
-          continue;
-        }
-        seenIds.add(pid);
-        seenRoles.add(pick.role);
-        normalized.push({
-          role: pick.role,
-          productId: pid,
-          aiReason:
-            typeof pick.aiReason === 'string' && pick.aiReason.trim().length > 0
-              ? pick.aiReason.trim()
-              : '',
-        });
-      }
-
-      const requiredCount = Math.min(3, shortlist.length);
-      if (normalized.length < requiredCount) {
-        return null;
-      }
-
-      return normalized;
+      return this.parseAndValidateRerankJson(rawJson, shortlist);
     } finally {
       clearTimeout(timeout);
     }
+  }
+
+  private parseAndValidateRerankJson(
+    rawJson: string,
+    shortlist: ScoredRecommendation[],
+  ): GeminiRerankPick[] | null {
+    const parsed = JSON.parse(rawJson) as GeminiRerankResponse;
+    if (!Array.isArray(parsed.picks) || parsed.picks.length === 0) {
+      return null;
+    }
+
+    const validIds = new Set(shortlist.map((c) => c.productId));
+    const seenIds = new Set<number>();
+    const seenRoles = new Set<PsychologicalRole>();
+    const normalized: GeminiRerankPick[] = [];
+
+    for (const pick of parsed.picks) {
+      if (
+        !pick ||
+        (pick.role !== 'unique' &&
+          pick.role !== 'safe' &&
+          pick.role !== 'premium')
+      ) {
+        continue;
+      }
+      const pid = Number(pick.productId);
+      if (!validIds.has(pid) || seenRoles.has(pick.role)) {
+        continue;
+      }
+      if (shortlist.length >= 3 && seenIds.has(pid)) {
+        continue;
+      }
+      seenIds.add(pid);
+      seenRoles.add(pick.role);
+      normalized.push({
+        role: pick.role,
+        productId: pid,
+        aiReason:
+          typeof pick.aiReason === 'string' && pick.aiReason.trim().length > 0
+            ? pick.aiReason.trim()
+            : '',
+      });
+    }
+
+    const requiredCount = Math.min(3, shortlist.length);
+    if (normalized.length < requiredCount) {
+      return null;
+    }
+
+    return normalized;
   }
 
   /**
@@ -346,7 +462,7 @@ export class GigiRerankerService {
   private assembleRankedList(
     candidates: ScoredRecommendation[],
     picks: GeminiRerankPick[],
-    source: 'gemini' | 'deterministic_stratified',
+    source: 'gemini' | 'groq' | 'deterministic_stratified',
   ): ScoredRecommendation[] {
     const byId = new Map<number, ScoredRecommendation>();
     for (const c of candidates) {
