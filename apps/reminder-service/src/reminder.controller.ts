@@ -5,6 +5,7 @@ import {
   Delete,
   Get,
   HttpCode,
+  HttpException,
   HttpStatus,
   Logger,
   NotFoundException,
@@ -15,6 +16,7 @@ import {
   Post,
   Put,
   Query,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import * as webpush from 'web-push';
@@ -34,6 +36,7 @@ import {
 import {
   QueryAdminNotificationLogDto,
   QueryBroadcastRecipientsDto,
+  CreateAdminBroadcastDto,
   ResendNotificationDto,
   TestDispatchNotificationDto,
 } from './dto/admin-notification-log.dto';
@@ -59,6 +62,10 @@ const USER_DIRECTORY_TTL_MS = 5 * 60 * 1000;
 const USER_DIRECTORY_PAGE_SIZE = 500;
 const USER_DIRECTORY_MAX_PAGES = 200;
 const CHECKIN_STATUS_BATCH_SIZE = 500;
+/** Lịch sử nhắc điểm danh giữ 3 ngày gần nhất (hôm nay + 2 ngày trước) */
+const CHECKIN_HISTORY_DAYS = 3;
+/** Ngày lễ diễn ra 1 lần/năm → giữ lịch sử 1 năm */
+const HOLIDAY_HISTORY_DAYS = 365;
 
 /** Header xác thực service-to-service (api-gateway không chuyển tiếp các header này từ bên ngoài) */
 function internalServiceHeaders(): Record<string, string> {
@@ -176,12 +183,48 @@ export interface ReminderEventRecord {
 }
 
 /** Loại thông báo gửi hàng loạt cho toàn bộ người dùng (hiển thị gom nhóm trên Admin) */
-export type BroadcastCampaign = 'DAILY_CHECKIN' | 'NATIONAL_HOLIDAY';
+export type BroadcastCampaign =
+  | 'DAILY_CHECKIN'
+  | 'NATIONAL_HOLIDAY'
+  | 'ADMIN_CUSTOM';
+
+/** Thông báo hàng loạt Admin tạo: tiêu đề, mô tả, ngày & giờ nhắc (giờ VN) */
+interface AdminBroadcastRecord {
+  id: string;
+  title: string;
+  body: string;
+  /** YYYY-MM-DD (giờ VN) */
+  date: string;
+  /** HH:mm (giờ VN) */
+  remindTime: string;
+  scheduledAt: string;
+  createdAt: string;
+}
+
+const ADMIN_BROADCAST_CHANNELS = ['IN_APP', 'EMAIL', 'WEB_PUSH'] as const;
+/** Người dùng mới xuất hiện sau giờ hẹn quá lâu sẽ không nhận bù thông báo cũ */
+const ADMIN_BROADCAST_CATCH_UP_MS = 24 * 60 * 60 * 1000;
+/** Cho phép chọn giờ hiện tại (phút đang chạy) — trễ tối đa 5 phút vẫn gửi ngay */
+const ADMIN_BROADCAST_PAST_GRACE_MS = 5 * 60 * 1000;
+
+const HTML_ENTITIES: Record<string, string> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+};
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (ch) => HTML_ENTITIES[ch] ?? ch);
+}
 
 export interface NotificationRecord {
   id: number;
   userId: number;
   eventId?: number | null;
+  eventTitle?: string | null;
+  recipientName?: string | null;
   targetEmail?: string | null;
   title: string;
   body: string;
@@ -196,6 +239,7 @@ export interface NotificationRecord {
   actionLabel?: string | null;
   isMandatory: boolean;
   suggestedProducts?: Array<{ id: number; name: string; price: number }>;
+  userNote?: string | null;
   sendStatus: 'PENDING' | 'SENT' | 'SENT_WITH_FALLBACK' | 'FAILED';
   channel: string;
   retryCount?: number;
@@ -211,6 +255,8 @@ export interface NotificationRecord {
   nextReminderAt?: string | null;
   /** Thông báo hàng loạt (điểm danh / ngày lễ); null với nhắc sự kiện cá nhân */
   campaign?: BroadcastCampaign | null;
+  /** ID riêng cho mỗi đợt broadcast do Admin tạo */
+  broadcastId?: string | null;
   /** Mã ngày lễ cả nước khi đây là nhắc ngày lễ (eventId = null) */
   holidayKey?: string | null;
   /** Ngày diễn ra sự kiện (YYYY-MM-DD) của chu kỳ nhắc mà log này thuộc về */
@@ -675,6 +721,8 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
   ];
 
   private readonly pushSubscriptions: PushSubscriptionRecord[] = [];
+  /** Endpoint bị push service từ chối vĩnh viễn (404/410 hết hạn, 403 sai VAPID) */
+  private readonly goneEndpoints = new Set<string>();
   private readonly mailTransporter: nodemailer.Transporter;
 
   private readonly vapidPublicKey =
@@ -693,6 +741,10 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
     [1, { ...createDefaultNotificationSettings(), channelWebPush: false }],
     [5, { ...createDefaultNotificationSettings(), channelWebPush: false }],
   ]);
+  private customBroadcastSequence = 0;
+
+  /** Thông báo hàng loạt do Admin lên lịch (gửi cho mọi người dùng qua 3 kênh đúng giờ hẹn) */
+  private readonly adminBroadcasts = new Map<string, AdminBroadcastRecord>();
 
   constructor(private readonly resilientHttp: ResilientHttpService) {
     try {
@@ -710,6 +762,9 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
         host: process.env.SMTP_HOST,
         port: Number(process.env.SMTP_PORT ?? 587),
         secure: process.env.SMTP_SECURE === 'true',
+        connectionTimeout: 5000,
+        greetingTimeout: 5000,
+        socketTimeout: 8000,
         auth: {
           user: process.env.SMTP_USER,
           pass: process.env.SMTP_PASS,
@@ -744,6 +799,34 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
    * không làm bộ quét hiểu nhầm là "chưa gửi" và gửi lại.
    */
   private readonly deliveredKeys = new Set<string>();
+
+  /** Người dùng được bỏ qua nhắc điểm danh vì đã điểm danh — theo ngày (YYYY-MM-DD) */
+  private readonly checkinSkippedByDate = new Map<string, Set<number>>();
+
+  /**
+   * Dọn lịch sử gửi hàng loạt quá hạn: điểm danh giữ 3 ngày, ngày lễ giữ 1 năm.
+   */
+  private pruneBroadcastHistory() {
+    const todayVn = getVnDateStr();
+    const oldestCheckin = this.addDaysToDateStr(
+      todayVn,
+      -(CHECKIN_HISTORY_DAYS - 1),
+    );
+    const oldestHoliday = this.addDaysToDateStr(todayVn, -HOLIDAY_HISTORY_DAYS);
+    this.notificationLogs = this.notificationLogs.filter((log) => {
+      if (!log.occurrenceDate) return true;
+      if (log.campaign === 'DAILY_CHECKIN') {
+        return log.occurrenceDate >= oldestCheckin;
+      }
+      if (log.campaign === 'NATIONAL_HOLIDAY') {
+        return log.occurrenceDate >= oldestHoliday;
+      }
+      return true;
+    });
+    for (const date of this.checkinSkippedByDate.keys()) {
+      if (date < oldestCheckin) this.checkinSkippedByDate.delete(date);
+    }
+  }
 
   /** Cấp id tăng dần, không bao giờ trùng (tránh `length + 1` gây trùng khi đã xóa / seed id lớn) */
   private nextLogId(): number {
@@ -824,6 +907,8 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       await this.refreshUserDirectory();
       await this.runScheduledReminderScan();
       await this.runDailyCheckinReminder();
+      await this.runAdminBroadcasts();
+      this.pruneBroadcastHistory();
     } catch (err: unknown) {
       this.logger.error(
         `[Cron] Lỗi khi quét nhắc hẹn: ${(err as Error)?.message ?? String(err)}`,
@@ -945,10 +1030,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
    */
   private isWebPushEnabled(userId: number): boolean {
     const setting = this.userSettings.get(userId);
-    return (
-      setting?.channelWebPush !== false ||
-      this.hasActivePushSubscription(userId)
-    );
+    return setting?.channelWebPush ?? this.hasActivePushSubscription(userId);
   }
 
   /** Các kênh nhận thông báo hàng loạt (điểm danh / ngày lễ) đang bật của người dùng */
@@ -957,7 +1039,8 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
     const channels: string[] = [];
     if (setting?.channelInApp !== false) channels.push('IN_APP');
     if (setting?.channelEmail !== false) channels.push('EMAIL');
-    if (this.isWebPushEnabled(userId)) channels.push('WEB_PUSH');
+    // Web Push là 1 kênh chính (không phải dự phòng): luôn gửi trừ khi người dùng tắt hẳn
+    if (setting?.channelWebPush !== false) channels.push('WEB_PUSH');
     return channels;
   }
 
@@ -1115,14 +1198,134 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
     return result;
   }
 
-  /** Gợi ý quà mặc định, rỗng nếu người dùng tắt "Gợi ý quà tặng" */
-  private getGiftSuggestions(userId: number) {
-    const setting = this.userSettings.get(userId);
-    if (setting?.giftRecommendations === false) return [];
-    return [
-      { id: 101, name: 'Khăn lụa tơ tằm Bảo Lộc', price: 890000 },
-      { id: 102, name: 'Bộ quà Trà Thảo Mộc Thượng Hạng', price: 650000 },
-    ];
+  private async getEventGiftSuggestions(
+    event: ReminderEventRecord,
+  ): Promise<SuggestedProduct[]> {
+    if (
+      this.userSettings.get(event.userId)?.giftRecommendations === false ||
+      event.recipientId <= 0
+    ) {
+      return [];
+    }
+
+    const matchingServiceUrl =
+      process.env.MATCHING_SERVICE_URL ?? 'http://localhost:3003';
+    const relationship = this.resolveMatchingRelationship(
+      event.recipientRelationship,
+    );
+    const occasion = this.resolveMatchingOccasion(event);
+
+    try {
+      const response = await this.resilientHttp.request<unknown>({
+        serviceName: 'matching-service',
+        url: `${matchingServiceUrl}/api/v1/matching/sessions`,
+        method: 'POST',
+        headers: internalServiceHeaders(),
+        body: {
+          userId: event.userId,
+          recipientId: event.recipientId,
+          recipientName: event.recipientNameSnapshot,
+          relationship,
+          occasionSlug: occasion,
+          budgetMin: 0,
+          budgetMax: 1_500_000,
+          useCoinBoost: false,
+        },
+        timeoutMs: 5000,
+        maxRetries: 0,
+      });
+
+      const responseData = response.data;
+      const session =
+        this.isRecord(responseData) && 'data' in responseData
+          ? responseData.data
+          : responseData;
+      if (!this.isRecord(session) || !Array.isArray(session.recommendations)) {
+        this.logger.warn(
+          `[GiftSuggestions] Matching service returned no recommendations for event #${event.id}.`,
+        );
+        return [];
+      }
+
+      return session.recommendations
+        .flatMap((recommendation): SuggestedProduct[] => {
+          if (!this.isRecord(recommendation)) return [];
+          const id =
+            typeof recommendation.productId === 'number'
+              ? recommendation.productId
+              : recommendation.id;
+          const name =
+            typeof recommendation.productName === 'string'
+              ? recommendation.productName
+              : recommendation.name;
+          const price =
+            typeof recommendation.price === 'number'
+              ? recommendation.price
+              : Number(recommendation.price);
+
+          if (
+            typeof id !== 'number' ||
+            !Number.isInteger(id) ||
+            id < 1 ||
+            typeof name !== 'string' ||
+            name.trim().length === 0 ||
+            !Number.isFinite(price)
+          ) {
+            return [];
+          }
+          return [{ id, name, price }];
+        })
+        .slice(0, 3);
+    } catch (error: unknown) {
+      this.logger.warn(
+        `[GiftSuggestions] Matching service unavailable for event #${event.id}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return [];
+    }
+  }
+
+  private isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null;
+  }
+
+  private resolveMatchingRelationship(value?: string | null): string {
+    const normalized = (value ?? '')
+      .normalize('NFD')
+      .replaceAll(/[\u0300-\u036f]/gu, '')
+      .replaceAll(/[đĐ]/gu, 'd')
+      .toLowerCase();
+
+    if (normalized.includes('sep')) return 'BOSS';
+    if (normalized.includes('dong nghiep')) return 'COLLEAGUE';
+    if (normalized.includes('ban be')) return 'FRIEND';
+    if (normalized.includes('nguoi yeu')) return 'LOVER';
+    if (normalized === 'me') return 'MOTHER';
+    if (normalized === 'bo' || normalized === 'cha') return 'FATHER';
+    if (normalized.includes('gia dinh')) return 'PARENT';
+    if (normalized.includes('doi tac')) return 'PARTNER';
+    return 'OTHER';
+  }
+
+  private resolveMatchingOccasion(event: ReminderEventRecord): string {
+    if (event.eventType === 'BIRTHDAY') return 'sinh-nhat';
+    if (
+      event.eventType === 'ANNIVERSARY' ||
+      event.eventType === 'WORK_ANNIVERSARY'
+    ) {
+      return 'ky-niem';
+    }
+
+    const title = event.title.toLowerCase();
+    if (title.includes('20/10')) return '20-10';
+    if (title.includes('20/11')) return '20-11';
+    if (title.includes('8/3')) return '8-3';
+    if (title.includes('tết')) return 'tet';
+    if (title.includes('giáng sinh') || title.includes('noel')) {
+      return 'giang-sinh';
+    }
+    return 'khac';
   }
 
   private getEnabledChannels(event: ReminderEventRecord): string[] {
@@ -1196,7 +1399,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
 
       const targetEmail =
         event.userEmail ?? this.resolveUserEmail(event.userId);
-      const suggestedProducts = this.getGiftSuggestions(event.userId);
+      const suggestedProducts: SuggestedProduct[] = [];
       const dStr =
         next.daysBefore === 0 ? 'Đúng ngày' : `Trước ${next.daysBefore} ngày`;
 
@@ -1639,6 +1842,10 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
           l.occurrenceDate === occurrenceDate &&
           l.daysBefore === daysLeft,
       );
+    const channelsToSend = this.getEnabledChannels(event).filter(
+      (channel) => !alreadySent(channel),
+    );
+    if (channelsToSend.length === 0) return;
 
     const targetEmail = event.userEmail ?? this.resolveUserEmail(event.userId);
     const notifTitle =
@@ -1647,7 +1854,16 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
         : `Còn ${daysLeft} ngày: ${event.title} (${event.recipientNameSnapshot})`;
     const notifBody = `Đến giờ hẹn ${event.remindTime}! GiGi nhắc bạn chuẩn bị quà tặng và gửi lời chúc ý nghĩa cho ${event.recipientNameSnapshot}.`;
     const actionUrl = `/trang-chu?recipientId=${event.recipientId}`;
-    const suggestedProducts = this.getGiftSuggestions(event.userId);
+    const existingSuggestions = this.notificationLogs.find(
+      (log) =>
+        log.eventId === event.id &&
+        log.sendStatus !== 'PENDING' &&
+        log.occurrenceDate === occurrenceDate &&
+        log.daysBefore === daysLeft &&
+        Array.isArray(log.suggestedProducts),
+    )?.suggestedProducts;
+    const suggestedProducts =
+      existingSuggestions ?? (await this.getEventGiftSuggestions(event));
     const actionLabel =
       suggestedProducts.length > 0 ? 'Xem gợi ý' : 'Xem chi tiết';
 
@@ -1661,6 +1877,9 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       title: notifTitle,
       body: notifBody,
       suggestedProducts,
+      eventTitle: event.title,
+      recipientName: event.recipientNameSnapshot,
+      userNote: event.notes?.trim() || null,
       actionLabel,
       scheduledAt: scheduledDate.toISOString(),
       occurrenceDate,
@@ -1672,8 +1891,12 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       nextReminderAt,
     };
 
-    for (const ch of this.getEnabledChannels(event)) {
-      if (alreadySent(ch)) continue;
+    const inAppNotificationId =
+      userSetting?.channelInApp !== false && !alreadySent('IN_APP')
+        ? this.nextLogId()
+        : null;
+
+    for (const ch of channelsToSend) {
       this.deliveredKeys.add(deliveryKey(ch));
 
       let channelStatus: 'SENT' | 'FAILED' = 'SENT';
@@ -1699,7 +1922,14 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       } else if (ch === 'WEB_PUSH') {
         const pushRes = await this.dispatchWebPush(
           { userId: event.userId, email: targetEmail },
-          { title: notifTitle, body: notifBody, url: actionUrl },
+          {
+            title: notifTitle,
+            body: notifBody,
+            url: inAppNotificationId
+              ? `/thong-bao?notificationId=${inAppNotificationId}`
+              : actionUrl,
+            notificationId: inAppNotificationId ?? undefined,
+          },
         );
         if (pushRes.sent === 0) {
           channelStatus = 'FAILED';
@@ -1752,7 +1982,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       this.deliveredKeys.add(deliveryKey('IN_APP'));
       const nowIso = new Date().toISOString();
       this.notificationLogs.unshift({
-        id: this.nextLogId(),
+        id: inAppNotificationId ?? this.nextLogId(),
         userId: event.userId,
         eventId: event.id,
         targetEmail,
@@ -1795,7 +2025,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
    * Nhắc điểm danh nhận Xu GiGi hằng ngày vào giờ người dùng chọn (mặc định 21:00 giờ VN),
    * gửi đủ In-app, Email, Web Push (theo kênh đang bật), mỗi ngày 1 lần.
    * Chỉ nhắc người dùng CHƯA điểm danh hôm nay (hỏi billing-service theo lô);
-   * billing-service không phản hồi → vẫn nhắc với trạng thái SENT_WITH_FALLBACK.
+   * billing-service không phản hồi → vẫn nhắc (ghi chú ở fallbackReason).
    */
   public async runDailyCheckinReminder() {
     const todayVn = getVnDateStr();
@@ -1804,6 +2034,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
     const dueUsers = this.getBroadcastUserIds().filter((userId) => {
       const setting = this.userSettings.get(userId);
       if (setting?.dailyCheckinReminder === false) return false;
+      if (this.checkinSkippedByDate.get(todayVn)?.has(userId)) return false;
       const remindAt = vnDateTime(todayVn, this.getCheckinRemindTime(userId));
       if (nowMs < remindAt.getTime()) return false;
       if (this.isChangedAfter(userId, 'checkin', remindAt)) return false;
@@ -1820,7 +2051,12 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
         : null;
 
     for (const userId of dueUsers) {
-      if (checkedIn?.has(userId)) continue;
+      if (checkedIn?.has(userId)) {
+        const skipped = this.checkinSkippedByDate.get(todayVn) ?? new Set();
+        skipped.add(userId);
+        this.checkinSkippedByDate.set(todayVn, skipped);
+        continue;
+      }
       await this.sendCheckinReminder({
         userId,
         todayVn,
@@ -1879,12 +2115,8 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
         emailSubject: '[GiftMatch] Nhắc điểm danh nhận Xu GiGi hôm nay',
         emailHtml: `<h2>${title}</h2><p>${body}</p><a href="${appUrl}/vi-xu">Điểm danh ngay</a>`,
       });
-      const sendStatus: NotificationRecord['sendStatus'] =
-        result.status === 'FAILED'
-          ? 'FAILED'
-          : params.fallbackReason
-            ? 'SENT_WITH_FALLBACK'
-            : 'SENT';
+      // Billing không phản hồi chỉ ghi chú ở fallbackReason; kênh gửi được vẫn là SENT
+      const sendStatus: NotificationRecord['sendStatus'] = result.status;
       const nowIso = new Date().toISOString();
       this.notificationLogs.unshift({
         id: this.nextLogId(),
@@ -2075,8 +2307,8 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
           serviceName: 'user-service',
           url: `${userServiceUrl}/api/v1/recipients/${recipientId}`,
           method: 'GET',
-          timeoutMs: 2000,
-          maxRetries: 1,
+          timeoutMs: 1500,
+          maxRetries: 0,
         });
 
         if (recipientRes?.data?.name) {
@@ -2181,8 +2413,8 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
           serviceName: 'user-service',
           url: `${userServiceUrl}/api/v1/recipients/${body.recipientId}`,
           method: 'GET',
-          timeoutMs: 2000,
-          maxRetries: 1,
+          timeoutMs: 1500,
+          maxRetries: 0,
         });
         if (res?.data?.name) {
           found.recipientNameSnapshot = res.data.name;
@@ -2347,6 +2579,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
     const actionUrl = `/trang-chu?recipientId=${event.recipientId}`;
 
     const createdRecords: NotificationRecord[] = [];
+    const inAppNotificationId = this.nextLogId();
     const channels =
       event.notifyChannels && event.notifyChannels.length > 0
         ? event.notifyChannels
@@ -2376,7 +2609,12 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       } else if (channel === 'WEB_PUSH') {
         const pushRes = await this.dispatchWebPush(
           { userId: event.userId, email: targetEmail },
-          { title, body: notifBody, url: actionUrl },
+          {
+            title,
+            body: notifBody,
+            url: `/thong-bao?notificationId=${inAppNotificationId}`,
+            notificationId: inAppNotificationId,
+          },
         );
         if (pushRes.sent === 0 && pushRes.failed > 0) {
           channelStatus = 'FAILED';
@@ -2388,6 +2626,8 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
         id: this.nextLogId(),
         userId: event.userId,
         eventId: event.id,
+        eventTitle: event.title,
+        recipientName: event.recipientNameSnapshot,
         targetEmail,
         title,
         body: notifBody,
@@ -2415,9 +2655,11 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
     // Dù người dùng chọn kênh Email hay Web Push hay cả hai, luôn luôn tạo thông báo IN-APP trong danh sách thông báo của người dùng
     const milestoneInfo = this.computeEventMilestones(event);
     const inAppRecord: NotificationRecord = {
-      id: this.nextLogId(),
+      id: inAppNotificationId,
       userId: event.userId,
       eventId: event.id,
+      eventTitle: event.title,
+      recipientName: event.recipientNameSnapshot,
       targetEmail,
       title,
       body: notifBody,
@@ -2486,7 +2728,28 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
               n.channel === 'IN_APP' &&
               n.sendStatus === 'SENT',
           )
-          .map((n) => (showGifts ? n : this.stripGiftSuggestions(n)))
+          .map((n) => {
+            const event = n.eventId
+              ? this.events.find((item) => item.id === n.eventId)
+              : undefined;
+            const scheduledAt =
+              n.scheduledAt ??
+              (event && n.occurrenceDate && typeof n.daysBefore === 'number'
+                ? vnDateTime(
+                    n.occurrenceDate,
+                    event.remindTime,
+                    n.daysBefore,
+                  ).toISOString()
+                : undefined);
+            const withEventDetails: NotificationRecord = {
+              ...n,
+              ...(scheduledAt ? { scheduledAt } : {}),
+              userNote: n.userNote ?? event?.notes?.trim() ?? null,
+            };
+            return showGifts
+              ? withEventDetails
+              : this.stripGiftSuggestions(withEventDetails);
+          })
       : [];
     let list = userInAppNotifications;
 
@@ -2614,16 +2877,13 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
   })
   getNotificationSettings(@Query('userId') userId?: string) {
     const uid = userId ? Number(userId) : 5;
-    const hasActivePush = this.pushSubscriptions.some(
-      (s) => s.userId === uid && s.isActive,
-    );
     const settings =
       this.userSettings.get(uid) ?? createDefaultNotificationSettings();
 
     return {
       userId: uid,
       ...settings,
-      channelWebPush: hasActivePush,
+      channelWebPush: settings.channelWebPush,
       // Đảm bảo các cài đặt bảo mật bắt buộc luôn luôn là true
       accountSecurity: true,
       criticalTransactions: true,
@@ -2772,7 +3032,13 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
    */
   private async dispatchWebPush(
     target: number | { userId?: number; email?: string },
-    payload: { title: string; body: string; url?: string; icon?: string },
+    payload: {
+      title: string;
+      body: string;
+      url?: string;
+      icon?: string;
+      notificationId?: number;
+    },
   ) {
     const targetUserId = typeof target === 'number' ? target : target.userId;
     const targetEmail =
@@ -2801,6 +3067,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
 
     let sent = 0;
     let failed = 0;
+    let lastStatusCode: number | undefined;
     for (const sub of subs) {
       try {
         await webpush.sendNotification(
@@ -2812,6 +3079,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
             },
           },
           JSON.stringify(payload),
+          { timeout: 5000 },
         );
         sent += 1;
       } catch (err: unknown) {
@@ -2824,12 +3092,19 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
         this.logger.error(
           `[WebPush] sendNotification failed: ${webErr?.statusCode} ${webErr?.message} - body: ${webErr?.body}`,
         );
-        if (webErr?.statusCode === 410 || webErr?.statusCode === 404) {
+        lastStatusCode = webErr?.statusCode;
+        if (
+          webErr?.statusCode === 410 ||
+          webErr?.statusCode === 404 ||
+          webErr?.statusCode === 403
+        ) {
           sub.isActive = false;
+          sub.updatedAt = new Date().toISOString();
+          this.goneEndpoints.add(sub.endpoint);
         }
       }
     }
-    return { sent, failed };
+    return { sent, failed, lastStatusCode };
   }
 
   /**
@@ -2898,6 +3173,18 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
     @Query('userId') userId?: string,
     @Query('email') emailQuery?: string,
   ) {
+    // Không cho kích hoạt lại endpoint đã chết → client sẽ tạo subscription mới
+    if (this.goneEndpoints.has(dto.endpoint)) {
+      throw new HttpException(
+        {
+          errorCode: 'PUSH_SUBSCRIPTION_GONE',
+          message:
+            'Web Push subscription của thiết bị đã hết hạn, vui lòng đăng ký lại',
+        },
+        HttpStatus.GONE,
+      );
+    }
+
     const uid = userId ? Number(userId) : 5;
     const userEmail =
       (dto.email || emailQuery || '').toLowerCase().trim() || null;
@@ -3081,6 +3368,9 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
 
   /** Mã đợt gửi: `DAILY_CHECKIN:2026-11-29` hoặc `NATIONAL_HOLIDAY:GIANG_SINH:2026-12-25` */
   private buildBroadcastRunId(log: NotificationRecord): string | null {
+    if (log.campaign === 'ADMIN_CUSTOM') {
+      return log.broadcastId ? `ADMIN_CUSTOM:${log.broadcastId}` : null;
+    }
     if (!log.campaign || !log.occurrenceDate) return null;
     return log.campaign === 'NATIONAL_HOLIDAY'
       ? `NATIONAL_HOLIDAY:${log.holidayKey ?? ''}:${log.occurrenceDate}`
@@ -3089,11 +3379,20 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
 
   private parseBroadcastRunId(runId: string) {
     const parts = runId.split(':');
+    if (parts[0] === 'ADMIN_CUSTOM' && parts.length === 2) {
+      return {
+        campaign: 'ADMIN_CUSTOM' as const,
+        holidayKey: null,
+        occurrenceDate: null,
+        broadcastId: parts[1],
+      };
+    }
     if (parts[0] === 'DAILY_CHECKIN' && parts.length === 2) {
       return {
         campaign: 'DAILY_CHECKIN' as const,
         holidayKey: null,
         occurrenceDate: parts[1],
+        broadcastId: null,
       };
     }
     if (parts[0] === 'NATIONAL_HOLIDAY' && parts.length === 3) {
@@ -3101,6 +3400,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
         campaign: 'NATIONAL_HOLIDAY' as const,
         holidayKey: parts[1],
         occurrenceDate: parts[2],
+        broadcastId: null,
       };
     }
     throw new BadRequestException({
@@ -3192,6 +3492,19 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       );
     }).length;
 
+    const checkinTimes = [
+      ...new Set([
+        DEFAULT_CHECKIN_REMIND_TIME,
+        ...checkinUsers.map((uid) => this.getCheckinRemindTime(uid)),
+      ]),
+    ];
+    const holidayTimes = [
+      ...new Set([
+        DEFAULT_HOLIDAY_REMIND_TIME,
+        ...holidayUsers.map((uid) => this.getHolidaySetting(uid).remindTime),
+      ]),
+    ];
+
     // Gom log hàng loạt theo đợt gửi
     const logsByRun = new Map<string, NotificationRecord[]>();
     for (const l of this.notificationLogs) {
@@ -3215,6 +3528,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       customScheduleUsers: number;
       scheduleText: string;
       totalDays: number;
+      remindTimes: string[];
     }) => {
       const summary = this.summarizeBroadcastLogs(
         logsByRun.get(params.runId) ?? [],
@@ -3231,21 +3545,18 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
           : nowMs < params.firstSendAt.getTime()
             ? 'UPCOMING'
             : 'IN_PROGRESS';
-      // Lần gửi kế tiếp theo lịch mặc định (mỗi ngày 1 lần từ startDate đến ngày lễ)
-      let nextSendAt: Date | null = null;
-      for (let i = 0; i < params.totalDays; i++) {
-        const day = this.addDaysToDateStr(params.startDate, i);
-        const at = vnDateTime(
-          day,
-          params.campaign === 'DAILY_CHECKIN'
-            ? DEFAULT_CHECKIN_REMIND_TIME
-            : DEFAULT_HOLIDAY_REMIND_TIME,
-        );
-        if (at.getTime() > nowMs) {
-          nextSendAt = at;
-          break;
-        }
-      }
+      // Lần gửi kế tiếp: giờ hẹn sớm nhất còn ở tương lai (theo giờ từng người dùng cấu hình)
+      const futureSendTimes = Array.from({ length: params.totalDays }, (_, i) =>
+        this.addDaysToDateStr(params.startDate, i),
+      )
+        .flatMap((day) =>
+          params.remindTimes.map((time) => vnDateTime(day, time).getTime()),
+        )
+        .filter((ms) => ms > nowMs);
+      const nextSendAt =
+        futureSendTimes.length > 0
+          ? new Date(Math.min(...futureSendTimes))
+          : null;
       const days =
         params.campaign === 'NATIONAL_HOLIDAY'
           ? Array.from({ length: params.totalDays }, (_, i) => {
@@ -3287,13 +3598,12 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
 
     const runs: Array<ReturnType<typeof toRun>> = [];
 
-    // Điểm danh: đợt hôm nay + các ngày gần đây đã có log
-    const checkinDates = new Set<string>([todayVn]);
-    for (const runId of logsByRun.keys()) {
-      if (runId.startsWith('DAILY_CHECKIN:')) {
-        checkinDates.add(runId.split(':')[1] ?? todayVn);
-      }
-    }
+    // Điểm danh: lịch sử 3 ngày gần nhất (hôm nay + 2 ngày trước) và ngày mai để xem trước,
+    // luôn hiển thị kể cả khi chưa có log (Admin chuyển ngày hôm trước / hôm sau).
+    const checkinDates = Array.from(
+      { length: CHECKIN_HISTORY_DAYS + 1 },
+      (_, i) => this.addDaysToDateStr(todayVn, 1 - i),
+    );
     for (const date of checkinDates) {
       const [, mm, dd] = date.split('-');
       runs.push(
@@ -3309,6 +3619,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
           customScheduleUsers: checkinCustom,
           scheduleText: `Hằng ngày lúc ${DEFAULT_CHECKIN_REMIND_TIME} (In-app, Email, Web Push) — chỉ người chưa điểm danh`,
           totalDays: 1,
+          remindTimes: checkinTimes,
         }),
       );
     }
@@ -3318,12 +3629,17 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       string,
       { holiday: NationalHoliday; date: string }
     >();
+    // Ngày lễ: lịch sử theo năm — đợt sắp tới + đợt gần nhất đã qua (trong vòng 1 năm)
+    const oneYearAgo = this.addDaysToDateStr(todayVn, -HOLIDAY_HISTORY_DAYS);
     for (const holiday of NATIONAL_HOLIDAYS) {
-      const date = getNextHolidayOccurrence(holiday, todayVn);
-      holidayRuns.set(`NATIONAL_HOLIDAY:${holiday.key}:${date}`, {
-        holiday,
-        date,
-      });
+      const next = getNextHolidayOccurrence(holiday, todayVn);
+      const previous = getNextHolidayOccurrence(holiday, oneYearAgo);
+      for (const date of new Set([next, previous])) {
+        holidayRuns.set(`NATIONAL_HOLIDAY:${holiday.key}:${date}`, {
+          holiday,
+          date,
+        });
+      }
     }
     for (const runId of logsByRun.keys()) {
       if (!runId.startsWith('NATIONAL_HOLIDAY:') || holidayRuns.has(runId)) {
@@ -3331,7 +3647,9 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       }
       const [, key, date] = runId.split(':');
       const holiday = key ? findNationalHoliday(key) : undefined;
-      if (holiday && date) holidayRuns.set(runId, { holiday, date });
+      if (holiday && date && date >= oneYearAgo) {
+        holidayRuns.set(runId, { holiday, date });
+      }
     }
     for (const [runId, { holiday, date }] of holidayRuns) {
       const startDate = this.addDaysToDateStr(
@@ -3352,17 +3670,107 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
           customScheduleUsers: holidayCustom,
           scheduleText: `Mỗi ngày 1 lần lúc ${DEFAULT_HOLIDAY_REMIND_TIME}, từ trước ${DEFAULT_HOLIDAY_DAYS_BEFORE} ngày đến đúng ngày (${DEFAULT_HOLIDAY_DAYS_BEFORE + 1} lần)`,
           totalDays: DEFAULT_HOLIDAY_DAYS_BEFORE + 1,
+          remindTimes: holidayTimes,
         }),
       );
     }
 
-    const statusOrder = { IN_PROGRESS: 0, UPCOMING: 1, COMPLETED: 2 };
+    // Thông báo Admin đã lên lịch: mỗi lịch 1 đợt, đếm người nhận trên toàn bộ người dùng
+    const adminRunIds = new Set<string>();
+    for (const record of this.adminBroadcasts.values()) {
+      const runId = `ADMIN_CUSTOM:${record.id}`;
+      adminRunIds.add(runId);
+      const summary = this.summarizeBroadcastLogs(logsByRun.get(runId) ?? []);
+      const scheduledAt = new Date(record.scheduledAt);
+      const dueAt = scheduledAt.getTime();
+      const status: 'COMPLETED' | 'UPCOMING' | 'IN_PROGRESS' =
+        nowMs < dueAt
+          ? 'UPCOMING'
+          : nowMs - dueAt <= ADMIN_BROADCAST_CATCH_UP_MS &&
+              summary.reachedUsers < userIds.length
+            ? 'IN_PROGRESS'
+            : 'COMPLETED';
+      runs.push({
+        id: runId,
+        campaign: 'ADMIN_CUSTOM',
+        title: record.title,
+        holidayKey: null,
+        giftIdeas: null,
+        recipientHint: 'Toàn bộ tài khoản người dùng',
+        occurrenceDate: record.date,
+        status,
+        scheduleText: `Nhắc lúc ${this.formatVnDateTime(scheduledAt)} qua In-App, Email, Web Push — ${record.body}`,
+        nextSendAt: status === 'UPCOMING' ? record.scheduledAt : null,
+        nextSendAtText:
+          status === 'UPCOMING' ? this.formatVnDateTime(scheduledAt) : null,
+        lastScheduledAtText: this.formatVnDateTime(scheduledAt),
+        targetUsers: Math.max(userIds.length, summary.reachedUsers),
+        customScheduleUsers: 0,
+        reachedUsers: summary.reachedUsers,
+        failedUsers: summary.failedUsers,
+        totalDeliveries: summary.totalDeliveries,
+        channels: summary.channels,
+        lastSentAt: summary.lastSentAt,
+        days: [],
+      });
+    }
+
+    for (const [runId, logs] of logsByRun) {
+      if (
+        !runId.startsWith('ADMIN_CUSTOM:') ||
+        adminRunIds.has(runId) ||
+        logs.length === 0
+      ) {
+        continue;
+      }
+      const firstLog = logs[0];
+      if (!firstLog) continue;
+      const summary = this.summarizeBroadcastLogs(logs);
+      runs.push({
+        id: runId,
+        campaign: 'ADMIN_CUSTOM',
+        title: firstLog.title,
+        holidayKey: null,
+        giftIdeas: null,
+        recipientHint: 'Toàn bộ tài khoản người dùng',
+        occurrenceDate: firstLog.occurrenceDate ?? todayVn,
+        status: 'COMPLETED',
+        scheduleText: 'Gửi ngay qua In-App, Email và Web Push',
+        nextSendAt: null,
+        nextSendAtText: null,
+        lastScheduledAtText: summary.lastSentAt
+          ? this.formatVnDateTime(new Date(summary.lastSentAt))
+          : 'Chưa gửi',
+        targetUsers: new Set(logs.map((log) => log.userId)).size,
+        customScheduleUsers: 0,
+        reachedUsers: summary.reachedUsers,
+        failedUsers: summary.failedUsers,
+        totalDeliveries: summary.totalDeliveries,
+        channels: summary.channels,
+        lastSentAt: summary.lastSentAt,
+        days: [],
+      });
+    }
+
+    // Đợt còn chờ gửi lên trước, lần gửi kế tiếp càng gần hiện tại càng ở trên (2027 xuống dưới);
+    // đợt đã gửi xong / đã qua nằm cuối, đợt mới gửi gần nhất đứng đầu nhóm này.
+    const pastReferenceTime = (run: (typeof runs)[number]) => {
+      if (run.lastSentAt) return new Date(run.lastSentAt).getTime();
+      const defaultTime =
+        run.campaign === 'DAILY_CHECKIN'
+          ? DEFAULT_CHECKIN_REMIND_TIME
+          : DEFAULT_HOLIDAY_REMIND_TIME;
+      return vnDateTime(run.occurrenceDate, defaultTime).getTime();
+    };
     runs.sort((a, b) => {
-      const byStatus = statusOrder[a.status] - statusOrder[b.status];
-      if (byStatus !== 0) return byStatus;
-      return a.status === 'COMPLETED'
-        ? b.occurrenceDate.localeCompare(a.occurrenceDate)
-        : a.occurrenceDate.localeCompare(b.occurrenceDate);
+      if (a.nextSendAt && b.nextSendAt) {
+        return (
+          new Date(a.nextSendAt).getTime() - new Date(b.nextSendAt).getTime()
+        );
+      }
+      if (a.nextSendAt) return -1;
+      if (b.nextSendAt) return 1;
+      return pastReferenceTime(b) - pastReferenceTime(a);
     });
 
     return {
@@ -3377,6 +3785,167 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
     };
   }
 
+  @Post('admin/broadcasts')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'M06 (Admin): Tạo thông báo hàng loạt (tiêu đề, mô tả, ngày & giờ nhắc) — đến giờ gửi cho toàn bộ người dùng qua In-App, Email, Web Push',
+  })
+  async createAdminBroadcast(@Body() body: CreateAdminBroadcastDto) {
+    const title = body.title.trim();
+    const message = body.body.trim();
+    if (!title || !message) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_BROADCAST_CONTENT',
+        message: 'Tiêu đề và mô tả không được để trống.',
+      });
+    }
+    const scheduledAt = vnDateTime(body.date, body.remindTime);
+    if (
+      Number.isNaN(scheduledAt.getTime()) ||
+      getVnDateStr(scheduledAt) !== body.date
+    ) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_CALENDAR_DATE',
+        message: `Ngày ${body.date} không tồn tại.`,
+      });
+    }
+    if (scheduledAt.getTime() < Date.now() - ADMIN_BROADCAST_PAST_GRACE_MS) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_BROADCAST_SCHEDULE',
+        message: 'Thời gian nhắc phải là hiện tại hoặc trong tương lai.',
+      });
+    }
+
+    await this.refreshUserDirectory(true);
+    const targetUsers = this.getBroadcastUserIds().length;
+    if (targetUsers === 0) {
+      throw new ServiceUnavailableException(
+        'Không thể tạo thông báo vì chưa tải được danh sách người dùng từ user-service.',
+      );
+    }
+
+    const record: AdminBroadcastRecord = {
+      id: `${Date.now()}-${++this.customBroadcastSequence}`,
+      title,
+      body: message,
+      date: body.date,
+      remindTime: body.remindTime,
+      scheduledAt: scheduledAt.toISOString(),
+      createdAt: new Date().toISOString(),
+    };
+    this.adminBroadcasts.set(record.id, record);
+    const runId = `ADMIN_CUSTOM:${record.id}`;
+    const scheduleText = this.formatVnDateTime(scheduledAt);
+
+    const isDue = scheduledAt.getTime() <= Date.now();
+    let failedDeliveries = 0;
+    if (isDue) {
+      await this.sendAdminBroadcast(record);
+      failedDeliveries = this.getBroadcastRunLogs(runId).filter(
+        (l) => l.sendStatus === 'FAILED',
+      ).length;
+    }
+
+    return {
+      success: true,
+      message: isDue
+        ? `Đã gửi thông báo cho ${targetUsers} người dùng qua 3 kênh.`
+        : `Đã lên lịch gửi lúc ${scheduleText} cho ${targetUsers} người dùng qua 3 kênh.`,
+      runId,
+      scheduledAt: record.scheduledAt,
+      targetUsers,
+      totalDeliveries: targetUsers * ADMIN_BROADCAST_CHANNELS.length,
+      failedDeliveries,
+    };
+  }
+
+  /** Cron: gửi các thông báo hàng loạt của Admin đã đến giờ hẹn */
+  public async runAdminBroadcasts() {
+    const nowMs = Date.now();
+    for (const record of this.adminBroadcasts.values()) {
+      const dueAt = new Date(record.scheduledAt).getTime();
+      if (nowMs < dueAt || nowMs - dueAt > ADMIN_BROADCAST_CATCH_UP_MS) {
+        continue;
+      }
+      await this.sendAdminBroadcast(record);
+    }
+  }
+
+  /** Gửi 1 thông báo hàng loạt tới mọi người dùng chưa nhận, đủ 3 kênh */
+  private async sendAdminBroadcast(record: AdminBroadcastRecord) {
+    const runId = `ADMIN_CUSTOM:${record.id}`;
+    const actionUrl = '/trang-chu';
+    const appUrl = process.env.APP_URL ?? 'https://giftmatch.vn';
+    const emailHtml = `<h2>${escapeHtml(record.title)}</h2><p>${escapeHtml(record.body).replace(/\r?\n/g, '<br>')}</p><p><a href="${escapeHtml(new URL(actionUrl, appUrl).toString())}">Xem chi tiết</a></p>`;
+
+    // Đánh dấu trước khi gửi → nhịp cron chạy song song không gửi trùng
+    const pending: Array<{ userId: number; channel: string }> = [];
+    for (const userId of this.getBroadcastUserIds()) {
+      for (const channel of ADMIN_BROADCAST_CHANNELS) {
+        const key = `${runId}:${userId}:${channel}`;
+        if (this.deliveredKeys.has(key)) continue;
+        this.deliveredKeys.add(key);
+        pending.push({ userId, channel });
+      }
+    }
+
+    const batchSize = 30;
+    for (let offset = 0; offset < pending.length; offset += batchSize) {
+      const batchLogs = await Promise.all(
+        pending
+          .slice(offset, offset + batchSize)
+          .map(async ({ userId, channel }): Promise<NotificationRecord> => {
+            const email = this.resolveUserEmail(userId);
+            let result: { status: 'SENT' | 'FAILED'; lastError: string | null };
+            try {
+              result = await this.dispatchBroadcastChannel({
+                userId,
+                channel,
+                targetEmail: email,
+                title: record.title,
+                body: record.body,
+                actionUrl,
+                emailSubject: `[GiftMatch] ${record.title}`,
+                emailHtml,
+              });
+            } catch (error: unknown) {
+              const lastError =
+                error instanceof Error ? error.message : String(error);
+              this.logger.error(
+                `[AdminBroadcast] run=${runId} userId=${userId} channel=${channel}: ${lastError}`,
+              );
+              result = { status: 'FAILED', lastError };
+            }
+            const attemptAt = new Date().toISOString();
+            return {
+              id: this.nextLogId(),
+              userId,
+              targetEmail: email || null,
+              title: record.title,
+              body: record.body,
+              category: 'SYSTEM',
+              iconType: 'GIGI_HAPPY',
+              actionUrl,
+              actionLabel: 'Xem chi tiết',
+              isMandatory: false,
+              sendStatus: result.status,
+              channel,
+              lastError: result.lastError,
+              isRead: false,
+              campaign: 'ADMIN_CUSTOM',
+              broadcastId: record.id,
+              occurrenceDate: record.date,
+              scheduledAt: record.scheduledAt,
+              sentAt: attemptAt,
+              createdAt: attemptAt,
+            };
+          }),
+      );
+      this.notificationLogs.unshift(...batchLogs.reverse());
+    }
+  }
+
   @Get('admin/broadcasts/:runId/recipients')
   @ApiOperation({
     summary:
@@ -3386,21 +3955,23 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
     @Param('runId') runId: string,
     @Query() query: QueryBroadcastRecipientsDto,
   ) {
-    this.parseBroadcastRunId(runId);
+    const run = this.parseBroadcastRunId(runId);
     const logs = this.getBroadcastRunLogs(runId);
 
     type ChannelCell = {
-      logId: number;
-      status: NotificationRecord['sendStatus'];
+      logId: number | null;
+      status: NotificationRecord['sendStatus'] | 'NOT_SENT' | 'DISABLED';
       lastError: string | null;
-      sentAt: string;
+      sentAt: string | null;
     };
     type Row = {
       key: string;
       userId: number;
       targetEmail: string | null;
       daysBefore: number;
-      sentAt: string;
+      remindTime: string | null;
+      scheduledAt: string;
+      sentAt: string | null;
       channels: Partial<Record<'IN_APP' | 'EMAIL' | 'WEB_PUSH', ChannelCell>>;
     };
     const rows = new Map<string, Row>();
@@ -3413,14 +3984,16 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
         userId: l.userId,
         targetEmail: l.targetEmail ?? null,
         daysBefore,
+        remindTime: null,
+        scheduledAt: l.scheduledAt ?? sentAt,
         sentAt,
         channels: {},
       };
-      if (sentAt > row.sentAt) row.sentAt = sentAt;
+      if (!row.sentAt || sentAt > row.sentAt) row.sentAt = sentAt;
       const channel = l.channel as 'IN_APP' | 'EMAIL' | 'WEB_PUSH';
       const existing = row.channels[channel];
       // Gửi lại → giữ bản ghi mới nhất của kênh
-      if (!existing || sentAt >= existing.sentAt) {
+      if (!existing || !existing.sentAt || sentAt >= existing.sentAt) {
         row.channels[channel] = {
           logId: l.id,
           status: l.sendStatus,
@@ -3431,22 +4004,160 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       rows.set(key, row);
     }
 
-    let list = [...rows.values()];
+    const now = Date.now();
+    const deliveryChannels = ['IN_APP', 'EMAIL', 'WEB_PUSH'] as const;
+    const addConfiguredRow = (params: {
+      userId: number;
+      daysBefore: number;
+      remindTime: string;
+      scheduledAt: Date;
+      /** Kênh sẽ gửi; mặc định theo cài đặt người dùng, rỗng = người dùng đã tắt loại nhắc này */
+      channels?: readonly string[];
+    }) => {
+      const { userId, daysBefore, remindTime, scheduledAt } = params;
+      const key = `${userId}:${daysBefore}`;
+      const row = rows.get(key) ?? {
+        key,
+        userId,
+        targetEmail: this.resolveUserEmail(userId) || null,
+        daysBefore,
+        remindTime,
+        scheduledAt: scheduledAt.toISOString(),
+        sentAt: null,
+        channels: {},
+      };
+      row.remindTime = remindTime;
+      row.scheduledAt = scheduledAt.toISOString();
+      const enabledChannels =
+        params.channels ?? this.getBroadcastChannels(userId);
+      for (const channel of deliveryChannels) {
+        if (row.channels[channel]) continue;
+        const enabled = enabledChannels.includes(channel);
+        row.channels[channel] = {
+          logId: null,
+          status: !enabled
+            ? 'DISABLED'
+            : scheduledAt.getTime() <= now
+              ? 'NOT_SENT'
+              : 'PENDING',
+          lastError: null,
+          sentAt: null,
+        };
+      }
+      rows.set(key, row);
+    };
+
+    if (run.campaign === 'DAILY_CHECKIN' && run.occurrenceDate) {
+      for (const userId of this.getBroadcastUserIds()) {
+        const remindTime = this.getCheckinRemindTime(userId);
+        const disabled =
+          this.userSettings.get(userId)?.dailyCheckinReminder === false;
+        addConfiguredRow({
+          userId,
+          daysBefore: 0,
+          remindTime,
+          scheduledAt: vnDateTime(run.occurrenceDate, remindTime),
+          channels: disabled ? [] : undefined,
+        });
+      }
+    } else if (run.campaign === 'NATIONAL_HOLIDAY' && run.occurrenceDate) {
+      for (const userId of this.getBroadcastUserIds()) {
+        const setting = this.getHolidaySetting(userId);
+        if (!setting.enabled) {
+          addConfiguredRow({
+            userId,
+            daysBefore: 0,
+            remindTime: setting.remindTime,
+            scheduledAt: vnDateTime(run.occurrenceDate, setting.remindTime),
+            channels: [],
+          });
+          continue;
+        }
+        for (
+          let daysBefore = 0;
+          daysBefore <= setting.daysBefore;
+          daysBefore += 1
+        ) {
+          addConfiguredRow({
+            userId,
+            daysBefore,
+            remindTime: setting.remindTime,
+            scheduledAt: vnDateTime(
+              run.occurrenceDate,
+              setting.remindTime,
+              daysBefore,
+            ),
+          });
+        }
+      }
+    } else if (run.campaign === 'ADMIN_CUSTOM' && run.broadcastId) {
+      // Thông báo Admin: mọi người dùng, đủ 3 kênh, cùng giờ hẹn
+      const record = this.adminBroadcasts.get(run.broadcastId);
+      if (record) {
+        for (const userId of this.getBroadcastUserIds()) {
+          addConfiguredRow({
+            userId,
+            daysBefore: 0,
+            remindTime: record.remindTime,
+            scheduledAt: new Date(record.scheduledAt),
+            channels: ADMIN_BROADCAST_CHANNELS,
+          });
+        }
+      }
+    }
+
     const cellsOf = (r: Row) => Object.values(r.channels);
+    const skippedUsers =
+      run.campaign === 'DAILY_CHECKIN' && run.occurrenceDate
+        ? (this.checkinSkippedByDate.get(run.occurrenceDate) ?? new Set())
+        : new Set<number>();
+    /** Trạng thái nhắc tổng hợp của 1 dòng (gộp 3 kênh) */
+    const reminderStateOf = (r: Row) => {
+      const activeCells = cellsOf(r).filter((c) => c.status !== 'DISABLED');
+      if (activeCells.length === 0) return 'DISABLED' as const;
+      if (activeCells.some((c) => c.status === 'FAILED')) {
+        return 'FAILED' as const;
+      }
+      if (
+        activeCells.some(
+          (c) => c.status === 'SENT' || c.status === 'SENT_WITH_FALLBACK',
+        )
+      ) {
+        return 'REMINDED' as const;
+      }
+      if (skippedUsers.has(r.userId)) return 'SKIPPED_CHECKED_IN' as const;
+      if (activeCells.some((c) => c.status === 'PENDING')) {
+        return 'PENDING' as const;
+      }
+      return 'NOT_SENT' as const;
+    };
+
+    let list = [...rows.values()].map((r) => ({
+      ...r,
+      reminderState: reminderStateOf(r),
+    }));
     if (query.channel && query.channel !== 'ALL') {
       const ch = query.channel as keyof Row['channels'];
-      list = list.filter((r) => r.channels[ch]);
+      list = list.filter(
+        (r) => r.channels[ch] && r.channels[ch]?.status !== 'DISABLED',
+      );
     }
     if (query.status && query.status !== 'ALL') {
       list = list.filter((r) => {
         const cells = cellsOf(r);
+        const activeCells = cells.filter((cell) => cell.status !== 'DISABLED');
         if (query.status === 'FAILED') {
           return cells.some((c) => c.status === 'FAILED');
         }
         if (query.status === 'SENT_WITH_FALLBACK') {
           return cells.some((c) => c.status === 'SENT_WITH_FALLBACK');
         }
-        return cells.every((c) => c.status === 'SENT');
+        if (query.status === 'NOT_SENT') {
+          return (
+            r.reminderState === 'NOT_SENT' || r.reminderState === 'PENDING'
+          );
+        }
+        return activeCells.length > 0 && r.reminderState === 'REMINDED';
       });
     }
     if (query.daysBefore !== undefined) {
@@ -3461,11 +4172,31 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       );
     }
 
-    // Người lỗi lên đầu, sau đó mới nhất trước
+    // Đang chờ gửi lên đầu (giờ hẹn gần nhất trước) → quá giờ chưa nhắc / lỗi → đã tắt
+    // → đã nhắc / đã điểm danh ở cuối (lần gửi mới nhất trước).
+    const stateRank: Record<(typeof list)[number]['reminderState'], number> = {
+      PENDING: 0,
+      FAILED: 1,
+      NOT_SENT: 1,
+      DISABLED: 2,
+      SKIPPED_CHECKED_IN: 3,
+      REMINDED: 3,
+    };
+    const scheduledMs = (r: Row) => new Date(r.scheduledAt).getTime();
+    const sentMs = (r: Row) => new Date(r.sentAt ?? r.scheduledAt).getTime();
     list.sort((a, b) => {
-      const aFailed = cellsOf(a).some((c) => c.status === 'FAILED') ? 1 : 0;
-      const bFailed = cellsOf(b).some((c) => c.status === 'FAILED') ? 1 : 0;
-      return bFailed - aFailed || b.sentAt.localeCompare(a.sentAt);
+      const rank = stateRank[a.reminderState] - stateRank[b.reminderState];
+      if (rank !== 0) return rank;
+      if (a.reminderState === 'PENDING') {
+        return scheduledMs(a) - scheduledMs(b) || a.userId - b.userId;
+      }
+      if (stateRank[a.reminderState] === 3) {
+        return sentMs(b) - sentMs(a) || a.userId - b.userId;
+      }
+      return (
+        Math.abs(scheduledMs(a) - now) - Math.abs(scheduledMs(b) - now) ||
+        a.userId - b.userId
+      );
     });
 
     const page = query.page ? Number(query.page) : 1;
@@ -3486,7 +4217,9 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       'M06 (Admin): Xóa toàn bộ nhật ký của 1 đợt gửi hàng loạt (không gửi lại các mốc đã qua)',
   })
   deleteBroadcastRun(@Param('runId') runId: string) {
-    this.parseBroadcastRunId(runId);
+    const run = this.parseBroadcastRunId(runId);
+    // Xóa lịch thông báo Admin → không gửi tiếp cho người dùng chưa nhận
+    if (run.broadcastId) this.adminBroadcasts.delete(run.broadcastId);
     const before = this.notificationLogs.length;
     // Sổ `deliveredKeys` vẫn giữ dấu đã gửi → bộ quét không gửi lại sau khi xóa nhật ký
     this.notificationLogs = this.notificationLogs.filter(
@@ -3659,7 +4392,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
         sendStatus = 'FAILED';
         lastError =
           pushRes.failed > 0
-            ? 'Web push subscription không sẵn sàng hoặc đã hết hạn (410 Gone)'
+            ? `Web push subscription không sẵn sàng hoặc đã hết hạn (mã ${pushRes.lastStatusCode ?? 'không rõ'}). Hãy mở GiftMatch trên thiết bị và bật lại thông báo để tạo đăng ký mới.`
             : `Tài khoản ${targetEmail} chưa có thiết bị nào kích hoạt Web Push! Để nhận thông báo trên điện thoại/máy tính, người dùng phải mở GiftMatch trên thiết bị đó và bấm "Cho phép thông báo".`;
       }
     }

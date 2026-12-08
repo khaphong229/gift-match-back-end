@@ -255,6 +255,22 @@ export class GatewayController {
       requiresAdmin: true,
     },
     {
+      prefix: '/api/v1/admin/notification-logs',
+      serviceName: 'reminder-service',
+      baseUrlEnv: 'REMINDER_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3004',
+      requiresJwt: true,
+      requiresAdmin: true,
+    },
+    {
+      prefix: '/api/v1/admin/broadcasts',
+      serviceName: 'reminder-service',
+      baseUrlEnv: 'REMINDER_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3004',
+      requiresJwt: true,
+      requiresAdmin: true,
+    },
+    {
       prefix: '/api/v1/admin',
       serviceName: 'billing-service',
       baseUrlEnv: 'BILLING_SERVICE_URL',
@@ -689,6 +705,14 @@ export class GatewayController {
       }
 
       const defaultTimeoutMs = Number(process.env.HTTP_TIMEOUT_MS ?? 3000);
+      const authTimeoutMs = Math.max(
+        Number(process.env.HTTP_AUTH_TIMEOUT_MS ?? 15000),
+        defaultTimeoutMs,
+      );
+      const reminderTimeoutMs = Math.max(
+        Number(process.env.HTTP_REMINDER_TIMEOUT_MS ?? 15000),
+        defaultTimeoutMs,
+      );
       const uploadTimeoutMs = Math.max(
         Number(process.env.HTTP_UPLOAD_TIMEOUT_MS ?? 120000),
         60000,
@@ -707,6 +731,10 @@ export class GatewayController {
         /^\/api\/v\d+\/admin\/withdrawals\/[^/]+\/(?:approve|start-payout)$/i.test(
           fullPath,
         );
+      const isUserServiceAuthRoute =
+        matched.serviceName === 'user-service' &&
+        /^\/api\/v\d+\/auth(?:\/|$)/i.test(fullPath);
+      const isReminderServiceRoute = matched.serviceName === 'reminder-service';
 
       const result = await this.resilientHttp.request({
         serviceName: matched.serviceName,
@@ -722,9 +750,13 @@ export class GatewayController {
           ? uploadTimeoutMs
           : isExternalProviderRoute
             ? externalProviderTimeoutMs
-            : targetUrl.includes('/ai/')
-              ? 10000
-              : defaultTimeoutMs,
+            : isUserServiceAuthRoute
+              ? authTimeoutMs
+              : isReminderServiceRoute
+                ? reminderTimeoutMs
+                : targetUrl.includes('/ai/')
+                  ? 10000
+                  : defaultTimeoutMs,
         maxRetries: method === 'GET' ? 2 : 0,
       });
 
