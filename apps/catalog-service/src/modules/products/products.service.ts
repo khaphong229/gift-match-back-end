@@ -1153,9 +1153,29 @@ export class ProductsService {
         .map((s) => s.trim().toLowerCase())
         .filter(Boolean),
     );
-    const candidates = active.filter(
-      (p) => !p.tagSlugs.some((t) => avoid.has(t)),
-    );
+    const normalizeText = (value: string): string =>
+      value
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[đĐ]/g, 'd')
+        .toLowerCase()
+        .replace(/\s+/g, ' ')
+        .trim();
+    const avoidKeywords = (body.avoidKeywords ?? [])
+      .map((kw) => normalizeText(kw))
+      .filter((kw) => kw.length >= 2);
+    const candidates = active.filter((p) => {
+      if (p.tagSlugs.some((t) => avoid.has(t))) {
+        return false;
+      }
+      if (avoidKeywords.length > 0) {
+        const searchable = normalizeText(`${p.name} ${p.description ?? ''}`);
+        if (avoidKeywords.some((kw) => searchable.includes(kw))) {
+          return false;
+        }
+      }
+      return true;
+    });
 
     return {
       totalCandidates: candidates.length,

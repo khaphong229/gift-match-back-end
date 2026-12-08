@@ -376,5 +376,96 @@ describe('GigiAiService (Semantic Intent Extractor & Strict Guardrails)', () => 
       expect(first.extractedCriteria.recipientId).toBe(41);
       expect(requestSpy).toHaveBeenCalledTimes(3);
     });
+
+    it('should understand multi-turn occasion context ("tôi đang hâm nóng tình cảm thì") without polluting interests', async () => {
+      const result = await gigiServiceFallback.parseUserIntent(
+        'tôi đang hâm nóng tình cảm thì',
+        {
+          currentStep: 'occasion',
+          currentCriteria: {
+            recipientId: 12,
+            recipientName: 'Bạn gái Linh',
+            relationship: 'lover',
+            interests: ['Mỹ phẩm & Làm đẹp', 'Nến thơm thư giãn'],
+          },
+          history: [
+            {
+              sender: 'gigi',
+              text: 'Chào bạn! Bạn muốn tặng quà cho Bạn gái Linh vào dịp nào?',
+            },
+          ],
+        },
+      );
+
+      expect(result.isGiftRelated).toBe(true);
+      expect(result.extractedCriteria.occasion).toBe('Hâm nóng tình cảm');
+      expect(result.extractedCriteria.tone).toBe('romantic');
+      expect(result.extractedCriteria.interests).toEqual([]);
+      expect(result.nextStep).toBe('budget');
+      expect(result.readyToRecommend).toBe(false);
+      expect(result.replyMessage).toBeDefined();
+      expect(result.replyMessage).toContain('Bạn gái Linh');
+    });
+
+    it('should return Gemini replyMessage, nextStep, and readyToRecommend in multi-turn mode', async () => {
+      const mockGeminiResponse = {
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    isGiftRelated: true,
+                    replyMessage:
+                      'Với tầm 500k cho Bạn gái Linh để hâm nóng tình cảm, GiGi chọn ngay các món nến thơm & phụ kiện tinh tế nhé!',
+                    nextStep: 'results',
+                    readyToRecommend: true,
+                    extractedCriteria: {
+                      budgetMin: 350000,
+                      budgetMax: 550000,
+                    },
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      };
+
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve(mockGeminiResponse),
+      } as Response);
+
+      const controller = new MatchingController(
+        undefined,
+        undefined,
+        gigiServiceWithKey,
+      );
+
+      const res = await controller.parseAiIntent({
+        message: 'khoảng 500k nhé',
+        currentStep: 'budget',
+        currentCriteria: {
+          recipientId: 12,
+          recipientName: 'Bạn gái Linh',
+          relationship: 'lover',
+          occasion: 'Hâm nóng tình cảm',
+          interests: ['Nến thơm thư giãn'],
+        },
+        history: [
+          { sender: 'user', text: 'tôi đang hâm nóng tình cảm thì' },
+          { sender: 'gigi', text: 'Bạn dự kiến ngân sách khoảng bao nhiêu?' },
+        ],
+      });
+
+      expect(res.source).toBe('gemini');
+      expect(res.readyToRecommend).toBe(true);
+      expect(res.nextStep).toBe('results');
+      expect(res.replyMessage).toContain('Bạn gái Linh');
+      expect(res.extractedCriteria.recipientId).toBe(12);
+      expect(res.extractedCriteria.budgetMax).toBe(550000);
+      expect(res.recipientResolution).toBeUndefined();
+    });
   });
 });

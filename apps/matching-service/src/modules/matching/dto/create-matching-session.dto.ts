@@ -148,4 +148,87 @@ export class CreateMatchingSessionDto {
   @IsOptional()
   @IsBoolean()
   autoCreateRecipient?: boolean;
+
+  @ApiProperty({
+    example: ['nuoc-hoa', 'do-ngot'],
+    required: false,
+    description: 'Danh sách slug cần tránh (dị ứng / kiêng kỵ)',
+  })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  avoidSlugs?: string[];
+
+  @ApiProperty({
+    example: 'Dị ứng mùi nồng, không thích đồ ngọt',
+    required: false,
+    description: 'Ghi chú điều cần tránh của người nhận',
+  })
+  @IsOptional()
+  @IsString()
+  avoidNotes?: string;
+
+  @ApiProperty({
+    example: 'Thích màu xanh ngọc, hay uống trà buổi chiều',
+    required: false,
+    description: 'Ghi chú tự do trong hồ sơ người nhận',
+  })
+  @IsOptional()
+  @IsString()
+  notes?: string;
+
+  @ApiProperty({
+    example: '26_40',
+    required: false,
+    description: 'Nhóm tuổi (under_18 | 18_25 | 26_40 | 41_60 | over_60)',
+  })
+  @IsOptional()
+  @IsString()
+  ageGroup?: string;
+
+  @ApiProperty({
+    example: 28,
+    required: false,
+    description: 'Độ tuổi ước lượng của người nhận',
+  })
+  @IsOptional()
+  @IsNumber()
+  estimatedAge?: number;
+
+  @ApiProperty({
+    example: 'close',
+    required: false,
+    description: 'Mức độ thân thiết (formal | casual | close)',
+  })
+  @IsOptional()
+  @IsString()
+  closeness?: string;
+
+  @ApiProperty({
+    example: 'practical',
+    required: false,
+    description:
+      'Phong cách quà (practical | sentimental | self_care | luxury)',
+  })
+  @IsOptional()
+  @IsString()
+  giftStyle?: string;
+
+  @ApiProperty({
+    example: 'Tìm quà sinh nhật nhẹ nhàng, ưu tiên thiết thực dùng hằng ngày',
+    required: false,
+    description: 'Tóm tắt ngữ cảnh cuộc trò chuyện tư vấn từ GiGi AI',
+  })
+  @IsOptional()
+  @IsString()
+  conversationSummary?: string;
+
+  @ApiProperty({
+    example: 2,
+    required: false,
+    description: 'Số ngày còn lại đến sự kiện tặng quà',
+  })
+  @IsOptional()
+  @IsNumber()
+  daysUntilEvent?: number;
 }

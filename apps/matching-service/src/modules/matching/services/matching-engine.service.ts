@@ -1,10 +1,20 @@
 import { Injectable } from '@nestjs/common';
 import { MatchingRuleConfigEntity } from '../entities/matching-rule-config.entity';
+import {
+  computeVietnameseSemanticSimilarity,
+  expandAvoidKeywords,
+  expandOccasionSlugs,
+  normalizeInterestSlugs,
+  normalizeVietnameseText,
+  resolveAgeGroup,
+} from '../utils/matching-taxonomy.util';
 
 export interface CandidateProduct {
   id: number;
   name: string;
+  description?: string | null;
   price: number;
+  originalPrice?: number | null;
   thumbnailUrl?: string;
   affiliateUrl?: string;
   customMeaningText?: string;
@@ -23,8 +33,11 @@ export interface RecipientProfileData {
   relationship?: string;
   interestSlugs?: string[];
   avoidSlugs?: string[];
+  avoidNotes?: string;
+  notes?: string;
   giftedProductIds?: number[];
   ageGroup?: string;
+  estimatedAge?: number;
   gender?: string;
   relationshipStage?: string;
 }
@@ -38,6 +51,14 @@ export interface MatchingCriteriaData {
   tone?: string;
   emotionalTone?: string;
   avoidSlugs?: string[];
+  avoidNotes?: string;
+  notes?: string;
+  ageGroup?: string;
+  estimatedAge?: number;
+  closeness?: string;
+  giftStyle?: string;
+  conversationSummary?: string;
+  daysUntilEvent?: number;
   gender?: string;
   relationshipStage?: string;
 }
@@ -46,6 +67,10 @@ export interface ScoredRecommendation {
   productId: number;
   productName: string;
   price: number;
+  originalPrice?: number | null;
+  rating?: number;
+  reviewCount?: number;
+  primaryCategory?: string;
   thumbnailUrl: string | null;
   affiliateUrl: string | null;
   matchScore: number;
@@ -54,6 +79,9 @@ export interface ScoredRecommendation {
   matchReasons: string[];
   meaningStatement: string;
   rankOrder: number;
+  psychologicalRole?: 'safe' | 'unique' | 'premium';
+  aiReason?: string;
+  rerankSource?: 'gemini' | 'deterministic_stratified';
 }
 
 @Injectable()
@@ -93,12 +121,31 @@ export class MatchingEngineService {
       ? Math.min(1.0, Math.max(0.1, mmrRule.delta))
       : 0.7;
 
-    const interestSet = new Set(
-      (recipient.interestSlugs ?? []).map((s) => s.toLowerCase()),
+    const normalizedInterests = normalizeInterestSlugs(recipient.interestSlugs);
+    const interestSet = new Set(normalizedInterests);
+    const combinedAvoid = expandAvoidKeywords(
+      [...(recipient.avoidSlugs ?? []), ...(criteria.avoidSlugs ?? [])],
+      [recipient.avoidNotes, criteria.avoidNotes].filter(Boolean).join(', '),
+      [recipient.notes, criteria.notes].filter(Boolean).join('. '),
     );
-    const avoidSet = new Set(
-      (recipient.avoidSlugs ?? []).map((s) => s.toLowerCase()),
+    const avoidSet = new Set(combinedAvoid.avoidSlugs);
+    const avoidKeywords = combinedAvoid.avoidKeywords;
+    const resolvedAgeGroup = resolveAgeGroup(
+      criteria.ageGroup ?? recipient.ageGroup,
+      criteria.estimatedAge ?? recipient.estimatedAge,
     );
+    const effectiveCloseness = (criteria.closeness ?? '').toLowerCase();
+    const effectiveGiftStyle = (criteria.giftStyle ?? '').toLowerCase();
+    const expandedOccasions = expandOccasionSlugs(criteria.occasionSlug);
+    const primaryOccasionSlug = expandedOccasions[0] ?? '';
+    const secondaryOccasionSlugs = expandedOccasions.slice(1);
+    const semanticQueryText = [
+      criteria.conversationSummary,
+      criteria.notes,
+      recipient.notes,
+    ]
+      .filter(Boolean)
+      .join(' ');
     const desiredMeanings = new Set(
       (criteria.meaningSlugs ?? []).map((s) => s.toLowerCase()),
     );
@@ -175,19 +222,17 @@ export class MatchingEngineService {
     const eligible = candidates.filter((product) => {
       const pTags = (product.tagSlugs ?? []).map((t) => t.toLowerCase());
       const pNameLower = product.name.toLowerCase();
+      const searchableNormalized = normalizeVietnameseText(
+        `${product.name} ${product.description ?? ''}`,
+      );
 
-      // 1. Loại bỏ theo avoidSlugs (recipient)
+      // 1. Loại bỏ theo avoidSlugs (recipient + criteria) và avoidKeywords (trên tên + mô tả)
       if (pTags.some((t) => avoidSet.has(t))) {
         return false;
       }
-
-      // 1b. Loại bỏ theo avoidSlugs từ criteria (AI-extracted)
-      const criteriaAvoidSet = new Set(
-        (criteria.avoidSlugs ?? []).map((s) => s.toLowerCase()),
-      );
       if (
-        criteriaAvoidSet.size > 0 &&
-        pTags.some((t) => criteriaAvoidSet.has(t))
+        avoidKeywords.length > 0 &&
+        avoidKeywords.some((kw) => searchableNormalized.includes(kw))
       ) {
         return false;
       }
@@ -253,9 +298,18 @@ export class MatchingEngineService {
         if (product.targetGender === 'FEMALE') {
           return false;
         }
+        const isFemaleCodedBeautyOrAccessory =
+          (pTags.includes('my-pham') ||
+            pTags.includes('khan-lua') ||
+            pTags.includes('trang-suc')) &&
+          /(?:son môi|son dưỡng|phấn má|má hồng|bông tai|khuyên tai|dây chuyền nữ|khăn lụa nữ|mặt nạ dưỡng da|kem chống nắng nữ|kẹp tóc)/iu.test(
+            pNameLower,
+          ) &&
+          !/(?:nam|unisex)/iu.test(pNameLower);
         if (
-          womenProductRegex.test(pNameLower) &&
-          !/(?:nam\s*nữ|cặp đôi|couple|unisex)/iu.test(pNameLower)
+          isFemaleCodedBeautyOrAccessory ||
+          (womenProductRegex.test(pNameLower) &&
+            !/(?:nam\s*nữ|cặp đôi|couple|unisex)/iu.test(pNameLower))
         ) {
           return false;
         }
@@ -375,15 +429,17 @@ export class MatchingEngineService {
         );
       }
 
-      // Tầng 2: Khớp dịp tặng
-      const occSlug = (criteria.occasionSlug ?? '').toLowerCase();
-      const isOccasionMatched =
-        Boolean(occSlug && pTags.includes(occSlug)) ||
+      // Tầng 2: Khớp dịp tặng (hỗ trợ dịp mở rộng như 20/11, Valentine, Tặng bất ngờ...)
+      const isPrimaryOccasionMatched =
+        Boolean(primaryOccasionSlug && pTags.includes(primaryOccasionSlug)) ||
         (isTeacher && pTags.includes('20-11')) ||
         (isRetirement &&
           (pTags.includes('ky-niem') || pTags.includes('20-11')));
+      const isSecondaryOccasionMatched =
+        !isPrimaryOccasionMatched &&
+        secondaryOccasionSlugs.some((s) => pTags.includes(s));
 
-      if (isOccasionMatched) {
+      if (isPrimaryOccasionMatched) {
         score += 1.8;
         breakdown.occasion = 1.8;
         reasons.push(
@@ -391,6 +447,17 @@ export class MatchingEngineService {
             ? 'Đặc biệt phù hợp cho dịp tri ân / kỷ niệm công tác'
             : `Rất phù hợp cho dịp ${criteria.occasionSlug}`,
         );
+      } else if (isSecondaryOccasionMatched) {
+        score += 1.1;
+        breakdown.occasion = 1.1;
+        reasons.push(`Phù hợp không khí dịp ${criteria.occasionSlug}`);
+      }
+      if (
+        primaryOccasionSlug === 'tham-om' &&
+        pTags.some((t) => ['cham-soc-suc-khoe', 'tra-thao-moc'].includes(t))
+      ) {
+        score += 0.9;
+        breakdown.occasionCare = 0.9;
       }
 
       // Ưu tiên đặc biệt cho quà tặng Thầy cô / Kỷ niệm tri ân
@@ -473,25 +540,196 @@ export class MatchingEngineService {
 
         score += bScore;
         breakdown.budget = bScore;
+      } else if (effectiveMin > 0 && product.price < effectiveMin) {
+        const minPenalty =
+          product.price < effectiveMin * 0.55
+            ? -1.8
+            : product.price < effectiveMin * 0.8
+              ? -0.8
+              : -0.3;
+        score += minPenalty;
+        breakdown.budgetMinPenalty = minPenalty;
       }
 
-      // Tầng Hybrid Search: Khớp ngữ nghĩa vector (nếu có từ pgvector / semantic search)
+      // Tầng 2: Điểm phù hợp Nhóm tuổi (Age Affinity)
+      if (resolvedAgeGroup) {
+        let ageDelta = 0;
+        if (resolvedAgeGroup === 'under_18') {
+          if (
+            pTags.some((t) => ['me-va-be', 'do-an-vat', 'phu-kien'].includes(t))
+          ) {
+            ageDelta += 0.9;
+          } else if (
+            pTags.some((t) =>
+              ['tra-thao-moc', 'do-cong-so', 'but-ky'].includes(t),
+            )
+          ) {
+            ageDelta -= 0.9;
+          }
+        } else if (resolvedAgeGroup === '18_25') {
+          if (
+            pTags.some((t) =>
+              [
+                'nen-thom',
+                'my-pham',
+                'thoi-trang',
+                'phu-kien',
+                'trang-suc',
+                'do-an-vat',
+              ].includes(t),
+            )
+          ) {
+            ageDelta += 0.8;
+          } else if (
+            pTags.includes('cham-soc-suc-khoe') &&
+            !interestSet.has('cham-soc-suc-khoe') &&
+            /dầu gió|ngâm chân|đông y/iu.test(pNameLower)
+          ) {
+            ageDelta -= 0.8;
+          }
+        } else if (resolvedAgeGroup === '26_40') {
+          if (
+            pTags.some((t) =>
+              [
+                'nen-thom',
+                'do-cong-so',
+                'do-da',
+                'my-pham',
+                'trang-suc',
+                'do-gia-dung',
+                'tra-thao-moc',
+              ].includes(t),
+            )
+          ) {
+            ageDelta += 0.7;
+          }
+        } else if (
+          resolvedAgeGroup === '41_60' ||
+          resolvedAgeGroup === 'over_60'
+        ) {
+          if (
+            pTags.some((t) =>
+              [
+                'cham-soc-suc-khoe',
+                'tra-thao-moc',
+                'khan-lua',
+                'thu-cong',
+                'do-gia-dung',
+              ].includes(t),
+            )
+          ) {
+            ageDelta += 0.9;
+          } else if (
+            pTags.includes('do-an-vat') &&
+            !interestSet.has('do-an-vat')
+          ) {
+            ageDelta -= 0.7;
+          }
+        }
+        if (ageDelta !== 0) {
+          score += ageDelta;
+          breakdown.ageAffinity = ageDelta;
+          if (ageDelta > 0) {
+            reasons.push('Phù hợp với độ tuổi và gu thẩm mỹ của người nhận');
+          }
+        }
+      }
+
+      // Tầng 2: Độ thân thiết (closeness) & Phong cách quà (giftStyle)
+      let styleClosenessScore = 0;
+      const isGiftPackReady =
+        /hộp quà|set quà|combo quà|túi quà|có thiệp|cao cấp/iu.test(
+          `${product.name} ${product.description ?? ''}`,
+        );
+      if (effectiveCloseness === 'formal' || isFormalAdult) {
+        if (
+          pTags.some((t) =>
+            [
+              'tra-thao-moc',
+              'do-cong-so',
+              'but-ky',
+              'thu-cong',
+              'do-da',
+            ].includes(t),
+          )
+        ) {
+          styleClosenessScore += 0.4;
+        }
+        if (isGiftPackReady) {
+          styleClosenessScore += 0.3;
+        }
+      }
       if (
-        product.vectorSimilarity !== undefined &&
-        product.vectorSimilarity > 0
+        effectiveGiftStyle === 'practical' &&
+        pTags.some((t) =>
+          ['do-gia-dung', 'do-cong-so', 'do-da', 'phu-kien'].includes(t),
+        )
       ) {
-        const vScore = Number((product.vectorSimilarity * 1.5).toFixed(2));
+        styleClosenessScore += 0.6;
+      } else if (
+        effectiveGiftStyle === 'sentimental' &&
+        (pTags.some((t) => ['thu-cong', 'trang-suc', 'nen-thom'].includes(t)) ||
+          Boolean(product.customMeaningText))
+      ) {
+        styleClosenessScore += 0.6;
+      } else if (
+        effectiveGiftStyle === 'self_care' &&
+        pTags.some((t) =>
+          ['cham-soc-suc-khoe', 'nen-thom', 'tra-thao-moc', 'my-pham'].includes(
+            t,
+          ),
+        )
+      ) {
+        styleClosenessScore += 0.6;
+      } else if (
+        effectiveGiftStyle === 'luxury' &&
+        (isGiftPackReady ||
+          (effectiveMax > 0 && product.price >= effectiveMax * 0.7))
+      ) {
+        styleClosenessScore += 0.6;
+      }
+      if (styleClosenessScore > 0) {
+        score += styleClosenessScore;
+        breakdown.styleCloseness = Number(styleClosenessScore.toFixed(2));
+      }
+
+      // Tầng 2: Mức độ sẵn sàng tặng & gấp thời gian
+      if (isGiftPackReady) {
+        const readinessDelta =
+          criteria.daysUntilEvent !== undefined && criteria.daysUntilEvent <= 2
+            ? 0.55
+            : 0.25;
+        score += readinessDelta;
+        breakdown.giftReadiness = readinessDelta;
+      }
+
+      // Tầng Hybrid Search: Khớp ngữ nghĩa vector hoặc tương đồng văn bản tiếng Việt
+      const computedSemantic =
+        product.vectorSimilarity !== undefined && product.vectorSimilarity > 0
+          ? product.vectorSimilarity
+          : computeVietnameseSemanticSimilarity(
+              semanticQueryText,
+              `${product.name} ${product.description ?? ''} ${product.customMeaningText ?? ''}`,
+            );
+      if (computedSemantic > 0) {
+        const vScore = Number((computedSemantic * 1.5).toFixed(2));
         score += vScore;
         breakdown.vectorSimilarity = vScore;
-        reasons.push('Khớp ngữ cảnh tìm kiếm mở rộng (Semantic Search)');
+        if (computedSemantic >= 0.15) {
+          reasons.push('Khớp ngữ cảnh tìm kiếm mở rộng (Semantic Search)');
+        }
       }
 
-      // Tầng 2: Điểm đánh giá cao (nếu có)
-      if (product.rating && product.rating >= 4.8) {
-        score += ratingDelta;
-        breakdown.rating = ratingDelta;
+      // Tầng 2: Điểm đánh giá cao & độ tin cậy từ lượt đánh giá thật
+      if (product.rating && product.rating >= 4.7) {
+        const reviewConfidence =
+          (product.reviewCount ?? 0) >= 20
+            ? ratingDelta
+            : Number((ratingDelta * 0.6).toFixed(2));
+        score += reviewConfidence;
+        breakdown.rating = reviewConfidence;
         reasons.push(
-          `Sản phẩm được đánh giá xuất sắc ${product.rating.toFixed(1)} sao`,
+          `Sản phẩm được đánh giá ${product.rating.toFixed(1)}★ (${product.reviewCount ?? 0} đánh giá)`,
         );
       }
 
@@ -520,10 +758,40 @@ export class MatchingEngineService {
         Math.min(10.0, Math.max(1.0, score)).toFixed(1),
       );
 
+      const primaryCategory =
+        pTags.find(
+          (t) =>
+            ![
+              'tet',
+              'sinh-nhat',
+              '20-10',
+              '8-3',
+              '20-11',
+              'giang-sinh',
+              'tan-gia',
+              'ky-niem',
+              'ky-hop-dong',
+              'me',
+              'bo',
+              'nguoi-yeu',
+              'ban-be',
+              'dong-nghiep',
+              'sep',
+              'doi-tac',
+              'tre-em',
+            ].includes(t),
+        ) ??
+        pTags[0] ??
+        'general';
+
       return {
         productId: product.id,
         productName: product.name,
         price: product.price,
+        originalPrice: product.originalPrice ?? null,
+        rating: product.rating ?? 4.8,
+        reviewCount: product.reviewCount ?? 0,
+        primaryCategory,
         thumbnailUrl: product.thumbnailUrl ?? null,
         affiliateUrl: product.affiliateUrl ?? null,
         rawScore: score,
@@ -542,13 +810,17 @@ export class MatchingEngineService {
 
     // Đa dạng hóa danh mục gợi ý MMR (Maximal Marginal Relevance)
     // MMR Score = lambda * NormalizedScore - (1 - lambda) * CategorySimilarity
-    const reranked = this.applyMmrReranking(scored, mmrLambda);
+    const reranked = this.applyMmrReranking(scored, mmrLambda).slice(0, 15);
 
     // Đánh số thứ hạng rankOrder
     return reranked.map((item, idx) => ({
       productId: item.productId,
       productName: item.productName,
       price: item.price,
+      originalPrice: item.originalPrice,
+      rating: item.rating,
+      reviewCount: item.reviewCount,
+      primaryCategory: item.primaryCategory,
       thumbnailUrl: item.thumbnailUrl,
       affiliateUrl: item.affiliateUrl,
       matchScore: item.matchScore,

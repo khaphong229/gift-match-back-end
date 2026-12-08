@@ -310,4 +310,79 @@ describe('MatchingEngineService (2-Tier Scoring & Fallback)', () => {
     // Nến thơm nhận boost newDatingSafeBoost và lên Top 1
     expect(results[0].productId).toBe(101);
   });
+
+  it('should normalize Recipient Form slugs (tra, gom-su, lam-dep), filter avoidNotes keywords, and apply budgetMin penalty & ageGroup bonus', () => {
+    const recipientWithFormSlugs: RecipientProfileData = {
+      id: 21,
+      name: 'Bà Ngoại',
+      relationship: 'relative',
+      ageGroup: 'over_60',
+      interestSlugs: ['tra', 'gom-su'],
+      avoidSlugs: ['nuoc-hoa', 'do-ngot'],
+      avoidNotes: 'không dùng cà phê',
+      notes: 'Thích decor ấm trà cổ điển tĩnh tâm buổi sáng',
+    };
+
+    const items: CandidateProduct[] = [
+      {
+        id: 301,
+        name: 'Bộ Ấm Trà Gốm Sứ Cổ Điển & Trà Thảo Mộc',
+        description: 'Hộp quà ấm trà thủ công gốm sứ Bát Tràng',
+        price: 680000,
+        tagSlugs: ['tra-thao-moc', 'thu-cong', 'sinh-nhat'],
+        meaningSlugs: ['suc-khoe'],
+        rating: 4.9,
+        reviewCount: 45,
+      },
+      {
+        id: 302,
+        name: 'Set Nước Hoa Hương Hoa Nhài Cao Cấp',
+        description: 'Perfume hương thơm nồng nàn',
+        price: 700000,
+        tagSlugs: ['my-pham', 'sinh-nhat'],
+        meaningSlugs: ['yeu-thuong'],
+        rating: 4.9,
+        reviewCount: 80,
+      },
+      {
+        id: 303,
+        name: 'Bánh Kẹo Socola Ngọt Nhập Khẩu',
+        price: 550000,
+        tagSlugs: ['do-an-vat', 'sinh-nhat'],
+        meaningSlugs: ['yeu-thuong'],
+        rating: 4.8,
+        reviewCount: 40,
+      },
+      {
+        id: 304,
+        name: 'Ly Trà Nhỏ Tiện Lợi',
+        price: 120000,
+        tagSlugs: ['do-gia-dung', 'sinh-nhat'],
+        meaningSlugs: ['suc-khoe'],
+        rating: 4.8,
+        reviewCount: 30,
+      },
+    ];
+
+    const results = service.scoreAndRank(items, recipientWithFormSlugs, {
+      occasionSlug: 'valentine',
+      relationship: 'relative',
+      meaningSlugs: ['suc-khoe'],
+      budgetMin: 500000,
+      budgetMax: 900000,
+      ageGroup: 'over_60',
+    });
+
+    const ids = results.map((r) => r.productId);
+    expect(ids).toContain(301);
+    expect(ids).not.toContain(302);
+    expect(ids).not.toContain(303);
+
+    const topItem = results.find((r) => r.productId === 301)!;
+    const cheapItem = results.find((r) => r.productId === 304)!;
+    expect(topItem.tierMatched).toBe(1);
+    expect(topItem.scoreBreakdown.ageAffinity).toBeGreaterThan(0);
+    expect(topItem.scoreBreakdown.vectorSimilarity).toBeGreaterThan(0);
+    expect(cheapItem.scoreBreakdown.budgetMinPenalty).toBeLessThan(0);
+  });
 });
