@@ -225,6 +225,12 @@ export class CandidateProductsDto {
   @IsString({ each: true })
   avoidSlugs?: string[];
 
+  @ApiPropertyOptional({ example: ['nước hoa', 'chocolate'] })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  avoidKeywords?: string[];
+
   @ApiPropertyOptional({ example: 'FEMALE' })
   @IsOptional()
   @IsString()
