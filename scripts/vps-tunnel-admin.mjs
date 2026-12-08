@@ -2,25 +2,24 @@
 /**
  * GiftMatch VPS Tunnel & DB Security Admin CLI (CHỈ DÀNH CHO CHỦ VPS / TRƯỞNG NHÓM).
  *
- * Triển khai Cách 1 — KHÔNG chia sẻ mật khẩu VPS (`vantu`) hay mật khẩu superuser `postgres` cho nhóm:
- *   1. Tạo user Linux riêng `gmtunnel`: khóa mật khẩu (`*`), khóa shell (`/usr/sbin/nologin`),
- *      khóa cứng OpenSSH chỉ cho phép `port-forwarding` tới đúng 9 cổng nội bộ của GiftMatch.
+ * Cách siêu gọn — KHÔNG chia sẻ mật khẩu VPS (`vantu`) hay mật khẩu superuser `postgres` cho nhóm,
+ * và KHÔNG bắt từng thành viên phải tạo/gửi SSH Key:
+ *   1. Tạo user Linux phụ `gmtunnel` đặt 1 mật khẩu dùng chung riêng của nhóm (khác hoàn toàn pass `vantu`),
+ *      khóa cứng OpenSSH: chỉ cho phép chuyển tiếp đúng 9 cổng GiftMatch, KHÔNG mở được shell Linux, KHÔNG sudo.
  *   2. Tạo user PostgreSQL riêng `gm_dev` (NOSUPERUSER, không DROP/TRUNCATE), chỉ cấp quyền
  *      SELECT/INSERT/UPDATE/DELETE trên cả 5 DB (`user_db`, `catalog_db`, `matching_db`, `reminder_db`, `billing_db`).
- *   3. Quản lý SSH Public Key của từng thành viên (`add-key`, `list-keys`, `remove-key`) — thu hồi quyền trong 2 giây.
+ *   3. In sẵn Mật khẩu Tunnel nhóm + Đoạn `.env` chung để copy gửi thẳng vào nhóm kín!
  *
  * Lệnh sử dụng:
- *   npm run tunnel:admin:setup
- *   npm run tunnel:admin:add-key -- "ssh-ed25519 AAAA... ten-thanh-vien"
- *   npm run tunnel:admin:list-keys
- *   npm run tunnel:admin:remove-key -- ten-thanh-vien
- *   npm run tunnel:admin:team-env
+ *   npm run tunnel:admin:setup                           # Cài đặt 1 lần duy nhất (tự sinh mật khẩu nhóm)
+ *   npm run tunnel:admin:setup -- --pass "GiftMatch2026!" # Hoặc tự chọn mật khẩu Tunnel dễ nhớ cho nhóm
+ *   npm run tunnel:admin:team-env                        # In lại Mật khẩu Tunnel nhóm + đoạn .env chung
+ *   npm run tunnel:admin:disable                         # Khóa sạch tài khoản gmtunnel sau khi bảo vệ môn xong
  */
 
-import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { spawn } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -28,11 +27,6 @@ const __dirname = dirname(__filename);
 const BACKEND_ROOT = resolve(__dirname, '..');
 
 const PERMITTED_PORTS = [5432, 8085, 3001, 3002, 3003, 3004, 3005, 5672, 15672];
-const KEY_RESTRICT_PREFIX = [
-  'restrict',
-  'port-forwarding',
-  ...PERMITTED_PORTS.map((p) => `permitopen="127.0.0.1:${p}"`),
-].join(',');
 const PERMIT_OPEN_SSHD = PERMITTED_PORTS.map((p) => `127.0.0.1:${p}`).join(' ');
 
 function parseEnvValue(rawVal) {
@@ -74,72 +68,17 @@ function getAdminSshConfig() {
   };
 }
 
-function validateAndNormalizePubKey(rawInput, fallbackLabel = 'member') {
-  const cleaned = String(rawInput ?? '')
-    .trim()
-    .replace(/\r?\n/g, ' ')
-    .replace(/\s+/g, ' ');
-  const parts = cleaned.split(' ');
-  const allowedTypes = new Set([
-    'ssh-ed25519',
-    'ssh-rsa',
-    'ecdsa-sha2-nistp256',
-    'ecdsa-sha2-nistp384',
-    'ecdsa-sha2-nistp521',
-  ]);
-  if (parts.length < 2 || !allowedTypes.has(parts[0])) {
+function validateCustomPass(rawPass) {
+  const pass = String(rawPass ?? '').trim();
+  if (pass.length < 8) {
+    throw new Error('Mật khẩu Tunnel nhóm phải có ít nhất 8 ký tự.');
+  }
+  if (/[\r\n'":\s\\$]/.test(pass)) {
     throw new Error(
-      'SSH Public Key không hợp lệ. Key phải bắt đầu bằng "ssh-ed25519 ", "ssh-rsa " hoặc "ecdsa-sha2-..." (copy từ lệnh npm run tunnel:keygen).',
+      'Mật khẩu Tunnel nhóm không được chứa khoảng trắng, dấu nháy, dấu :, $ hoặc xuống dòng.',
     );
   }
-  const keyType = parts[0];
-  const keyBody = parts[1];
-  if (!/^[A-Za-z0-9+/=]{20,}$/.test(keyBody)) {
-    throw new Error('Nội dung mã hóa base64 của SSH Public Key không hợp lệ.');
-  }
-  const rawComment = parts.slice(2).join('_') || fallbackLabel;
-  const safeComment =
-    rawComment.replace(/[^A-Za-z0-9._@-]/g, '_').slice(0, 64) || fallbackLabel;
-
-  return {
-    keyType,
-    keyBody,
-    comment: safeComment,
-    authorizedLine: `${KEY_RESTRICT_PREFIX} ${keyType} ${keyBody} ${safeComment}`,
-  };
-}
-
-function ensureLocalOwnerPublicKey(dryRun) {
-  const sshDir = join(homedir(), '.ssh');
-  const edPub = join(sshDir, 'id_ed25519.pub');
-  const rsaPub = join(sshDir, 'id_rsa.pub');
-
-  if (existsSync(edPub)) {
-    return validateAndNormalizePubKey(readFileSync(edPub, 'utf8'), 'owner-admin');
-  }
-  if (existsSync(rsaPub)) {
-    return validateAndNormalizePubKey(readFileSync(rsaPub, 'utf8'), 'owner-admin');
-  }
-
-  if (dryRun) {
-    return null;
-  }
-
-  console.log('==> Chưa có SSH Key trên máy bạn — đang tạo tự động ~/.ssh/id_ed25519...');
-  mkdirSync(sshDir, { recursive: true });
-  const keyPath = join(sshDir, 'id_ed25519');
-  const res = spawnSync(
-    'ssh-keygen',
-    ['-t', 'ed25519', '-N', '', '-C', 'giftmatch-owner', '-f', keyPath],
-    { stdio: 'inherit' },
-  );
-  if (res.status !== 0 || !existsSync(edPub)) {
-    console.warn(
-      '[CẢNH BÁO] Không thể tự tạo ~/.ssh/id_ed25519. Bạn vẫn có thể thêm key sau bằng npm run tunnel:admin:add-key.',
-    );
-    return null;
-  }
-  return validateAndNormalizePubKey(readFileSync(edPub, 'utf8'), 'owner-admin');
+  return pass;
 }
 
 function runRemoteScriptInteractive(scriptText, label, dryRun = false) {
@@ -185,31 +124,49 @@ function runRemoteScriptInteractive(scriptText, label, dryRun = false) {
   });
 }
 
-function buildSetupScript(ownerKey, sshHost, sshPort) {
-  const ownerKeyBody = ownerKey ? ownerKey.keyBody : '';
-  const ownerAuthLineB64 = ownerKey
-    ? Buffer.from(ownerKey.authorizedLine, 'utf8').toString('base64')
+function buildSetupScript({ customPass, rotate, sshHost, sshPort }) {
+  const customPassB64 = customPass
+    ? Buffer.from(customPass, 'utf8').toString('base64')
     : '';
 
   return [
     '#!/bin/sh',
     'set -eu',
+    'APP_DIR="/var/www/gift_match/gift-match-back-end"',
+    'ENV_FILE="$APP_DIR/.env"',
+    'if [ ! -f "$ENV_FILE" ]; then',
+    '  echo "[LỖI] Không tìm thấy $ENV_FILE trên VPS." >&2',
+    '  exit 1',
+    'fi',
     '',
-    'echo "==> [1/4] Khởi tạo user Linux gmtunnel (chỉ chuyển cổng, khóa shell & mật khẩu)..."',
+    'echo "==> [1/3] Tạo user phụ gmtunnel (chỉ chuyển cổng, khóa shell & sudo)..."',
     'if ! id -u gmtunnel >/dev/null 2>&1; then',
     '  sudo useradd -m -s /usr/sbin/nologin gmtunnel',
+    'else',
+    '  sudo usermod -s /usr/sbin/nologin gmtunnel',
     'fi',
-    "sudo usermod -p '*' -s /usr/sbin/nologin gmtunnel",
-    'sudo mkdir -p /home/gmtunnel/.ssh',
-    'sudo touch /home/gmtunnel/.ssh/authorized_keys',
-    'sudo chmod 700 /home/gmtunnel/.ssh',
-    'sudo chmod 600 /home/gmtunnel/.ssh/authorized_keys',
-    'sudo chown -R gmtunnel:gmtunnel /home/gmtunnel/.ssh',
     '',
-    'echo "==> [2/4] Khóa cứng cấu hình OpenSSH cho riêng user gmtunnel (an toàn với sshd -t)..."',
+    'TUNNEL_PASS_FILE="$APP_DIR/.gmtunnel_pass"',
+    customPassB64
+      ? `TUNNEL_PASS=$(echo "${customPassB64}" | base64 -d)`
+      : rotate
+        ? 'TUNNEL_PASS="GM-Team-$(LC_ALL=C tr -dc \'A-Za-z0-9\' </dev/urandom | head -c 10 || true)"'
+        : [
+            'if sudo test -f "$TUNNEL_PASS_FILE"; then',
+            '  TUNNEL_PASS=$(sudo cat "$TUNNEL_PASS_FILE" | tr -d "\\r\\n")',
+            'else',
+            '  TUNNEL_PASS="GM-Team-$(LC_ALL=C tr -dc \'A-Za-z0-9\' </dev/urandom | head -c 10 || true)"',
+            'fi',
+          ].join('\n'),
+    'printf "%s\\n" "$TUNNEL_PASS" | sudo tee "$TUNNEL_PASS_FILE" >/dev/null',
+    'sudo chmod 600 "$TUNNEL_PASS_FILE"',
+    'printf "gmtunnel:%s\\n" "$TUNNEL_PASS" | sudo chpasswd',
+    '',
+    'echo "==> [2/3] Khóa cứng OpenSSH cho riêng user gmtunnel (tự kiểm tra sshd -t trước khi áp dụng)..."',
     'BACKUP_DIR="/tmp/gm_sshd_backup_$$"',
     'mkdir -p "$BACKUP_DIR"',
     'sudo cp /etc/ssh/sshd_config "$BACKUP_DIR/sshd_config"',
+    'sudo rm -f /etc/ssh/sshd_config.d/99-giftmatch-tunnel.conf',
     'ALLOW_FILE=""',
     'for f in /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf; do',
     '  [ -f "$f" ] || continue',
@@ -226,8 +183,7 @@ function buildSetupScript(ownerKey, sshHost, sshPort) {
     'CONF_BLOCK=$(cat <<\'EOF_SSHD\'',
     '# BEGIN GIFTMATCH TUNNEL',
     'Match User gmtunnel',
-    '    PasswordAuthentication no',
-    '    KbdInteractiveAuthentication no',
+    '    PasswordAuthentication yes',
     '    PubkeyAuthentication yes',
     '    AllowTcpForwarding local',
     `    PermitOpen ${PERMIT_OPEN_SSHD}`,
@@ -235,26 +191,17 @@ function buildSetupScript(ownerKey, sshHost, sshPort) {
     '    X11Forwarding no',
     '    AllowAgentForwarding no',
     '    PermitTunnel no',
-    '    ForceCommand /bin/false',
+    '    ForceCommand /usr/sbin/nologin',
     '# END GIFTMATCH TUNNEL',
     'EOF_SSHD',
     ')',
     '',
-    'TARGET_DROPIN="/etc/ssh/sshd_config.d/99-giftmatch-tunnel.conf"',
-    'USED_DROPIN=0',
-    'if [ -d /etc/ssh/sshd_config.d ] && sudo grep -Eq "^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\\.d/\\*\\.conf" /etc/ssh/sshd_config; then',
-    '  printf "%s\\n" "$CONF_BLOCK" | sudo tee "$TARGET_DROPIN" >/dev/null',
-    '  sudo chmod 644 "$TARGET_DROPIN"',
-    '  USED_DROPIN=1',
-    'else',
-    '  sudo sed -i "/^# BEGIN GIFTMATCH TUNNEL$/,/^# END GIFTMATCH TUNNEL$/d" /etc/ssh/sshd_config',
-    '  printf "\\n%s\\n" "$CONF_BLOCK" | sudo tee -a /etc/ssh/sshd_config >/dev/null',
-    'fi',
+    'sudo sed -i "/^# BEGIN GIFTMATCH TUNNEL$/,/^# END GIFTMATCH TUNNEL$/d" /etc/ssh/sshd_config',
+    'printf "\\n%s\\n" "$CONF_BLOCK" | sudo tee -a /etc/ssh/sshd_config >/dev/null',
     '',
     'if ! sudo sshd -t; then',
     '  echo "[LỖI] sshd -t không hợp lệ — đang hoàn tác về cấu hình SSH ban đầu!" >&2',
     '  sudo cp "$BACKUP_DIR/sshd_config" /etc/ssh/sshd_config',
-    '  [ "$USED_DROPIN" -eq 1 ] && sudo rm -f "$TARGET_DROPIN"',
     '  if [ -n "$ALLOW_FILE" ] && [ -f "$BACKUP_DIR/$(basename "$ALLOW_FILE").allowbak" ]; then',
     '    sudo cp "$BACKUP_DIR/$(basename "$ALLOW_FILE").allowbak" "$ALLOW_FILE"',
     '  fi',
@@ -267,29 +214,9 @@ function buildSetupScript(ownerKey, sshHost, sshPort) {
     'else',
     '  sudo service ssh reload 2>/dev/null || sudo service sshd reload',
     'fi',
-    'echo "  ✓ Đã kích hoạt OpenSSH Tunnel-Only cho user gmtunnel."',
+    'echo "  ✓ Đã khóa cứng OpenSSH cho user gmtunnel (chỉ nối cổng, cấm mở shell)."',
     '',
-    ownerKeyBody
-      ? [
-          'echo "==> [3/4] Đăng ký SSH Public Key máy của bạn vào gmtunnel..."',
-          `OWNER_BODY="${ownerKeyBody}"`,
-          `OWNER_LINE=$(echo "${ownerAuthLineB64}" | base64 -d)`,
-          'sudo grep -vF "$OWNER_BODY" /home/gmtunnel/.ssh/authorized_keys > /tmp/gm_ak_$$ || true',
-          'printf "%s\\n" "$OWNER_LINE" >> /tmp/gm_ak_$$',
-          'sudo mv /tmp/gm_ak_$$ /home/gmtunnel/.ssh/authorized_keys',
-          'sudo chmod 600 /home/gmtunnel/.ssh/authorized_keys',
-          'sudo chown gmtunnel:gmtunnel /home/gmtunnel/.ssh/authorized_keys',
-          'echo "  ✓ Đã thêm SSH key máy của bạn vào gmtunnel."',
-        ].join('\n')
-      : 'echo "==> [3/4] Bỏ qua thêm key cục bộ (không tìm thấy key trên máy bạn)."',
-    '',
-    'echo "==> [4/4] Tạo tài khoản PostgreSQL giới hạn quyền gm_dev trên cả 5 DB..."',
-    'APP_DIR="/var/www/gift_match/gift-match-back-end"',
-    'ENV_FILE="$APP_DIR/.env"',
-    'if [ ! -f "$ENV_FILE" ]; then',
-    '  echo "[LỖI] Không tìm thấy $ENV_FILE trên VPS." >&2',
-    '  exit 1',
-    'fi',
+    'echo "==> [3/3] Tạo tài khoản PostgreSQL giới hạn quyền gm_dev trên cả 5 DB..."',
     'set -a',
     '. "$ENV_FILE"',
     'set +a',
@@ -353,87 +280,15 @@ function buildSetupScript(ownerKey, sshHost, sshPort) {
     '',
     'echo ""',
     'echo "===================================================================="',
-    'echo "✅ THIẾT LẬP BẢO MẬT CÁCH 1 THÀNH CÔNG TRÊN VPS!"',
-    'echo "  - SSH Tunnel-Only user: gmtunnel (chỉ dùng SSH Key, KHÔNG mở được shell)"',
-    'echo "  - PostgreSQL Dev user:  gm_dev (chỉ SELECT/INSERT/UPDATE/DELETE, KHÔNG DROP/TRUNCATE)"',
+    'echo "✅ THIẾT LẬP THÀNH CÔNG TRÊN VPS! (KHÔNG CẦN DÙNG SSH KEY)"',
     'echo "--------------------------------------------------------------------"',
-    'echo "📋 COPY ĐOẠN .ENV BÊN DƯỚI GỬI VÀO NHÓM KÍN CHO 4 THÀNH VIÊN:"',
+    'echo "1️⃣  MẬT KHẨU TUNNEL NHÓM (user gmtunnel — KHÔNG PHẢI pass vantu):"',
+    'echo "    $TUNNEL_PASS"',
+    'echo "--------------------------------------------------------------------"',
+    'echo "2️⃣  ĐOẠN .ENV CHUNG GỬI VÀO NHÓM KÍN CHO 4 THÀNH VIÊN:"',
     'echo "--------------------------------------------------------------------"',
     'sudo cat "$TEAM_ENV_FILE"',
     'echo "===================================================================="',
-    '',
-  ].join('\n');
-}
-
-function buildAddKeyScript(parsedKey) {
-  const authLineB64 = Buffer.from(parsedKey.authorizedLine, 'utf8').toString(
-    'base64',
-  );
-  return [
-    '#!/bin/sh',
-    'set -eu',
-    'if ! id -u gmtunnel >/dev/null 2>&1; then',
-    '  echo "[LỖI] User gmtunnel chưa tồn tại trên VPS. Hãy chạy trước: npm run tunnel:admin:setup" >&2',
-    '  exit 1',
-    'fi',
-    'sudo mkdir -p /home/gmtunnel/.ssh',
-    'sudo touch /home/gmtunnel/.ssh/authorized_keys',
-    `KEY_BODY="${parsedKey.keyBody}"`,
-    `AUTH_LINE=$(echo "${authLineB64}" | base64 -d)`,
-    'sudo grep -vF "$KEY_BODY" /home/gmtunnel/.ssh/authorized_keys > /tmp/gm_ak_$$ || true',
-    'printf "%s\\n" "$AUTH_LINE" >> /tmp/gm_ak_$$',
-    'sudo mv /tmp/gm_ak_$$ /home/gmtunnel/.ssh/authorized_keys',
-    'sudo chmod 700 /home/gmtunnel/.ssh',
-    'sudo chmod 600 /home/gmtunnel/.ssh/authorized_keys',
-    'sudo chown -R gmtunnel:gmtunnel /home/gmtunnel/.ssh',
-    `echo "✅ Đã cấp quyền SSH Tunnel (chỉ nối cổng, không mở shell) cho: ${parsedKey.comment}"`,
-    '',
-  ].join('\n');
-}
-
-function buildListKeysScript() {
-  return [
-    '#!/bin/sh',
-    'set -eu',
-    'AK="/home/gmtunnel/.ssh/authorized_keys"',
-    'if ! sudo test -f "$AK"; then',
-    '  echo "(Chưa có SSH Key nào trong gmtunnel)"',
-    '  exit 0',
-    'fi',
-    'echo "=== DANH SÁCH THÀNH VIÊN ĐƯỢC CẤP QUYỀN SSH TUNNEL (gmtunnel) ==="',
-    'sudo awk \'{ if (NF >= 4) printf "  %2d) %-24s (%s %s...)\\n", NR, $NF, $(NF-2), substr($(NF-1), 1, 18) }\' "$AK"',
-    '',
-  ].join('\n');
-}
-
-function buildRemoveKeyScript(pattern) {
-  const safePattern = pattern.replace(/[^A-Za-z0-9._@+/=-]/g, '');
-  if (!safePattern || safePattern.length < 2) {
-    throw new Error(
-      'Vui lòng truyền tên hoặc một đoạn key dài tối thiểu 2 ký tự để thu hồi quyền.',
-    );
-  }
-  return [
-    '#!/bin/sh',
-    'set -eu',
-    'AK="/home/gmtunnel/.ssh/authorized_keys"',
-    'if ! sudo test -f "$AK"; then',
-    '  echo "Không tìm thấy $AK trên VPS."',
-    '  exit 1',
-    'fi',
-    `PATTERN="${safePattern}"`,
-    'BEFORE=$(sudo wc -l < "$AK")',
-    'sudo grep -vF "$PATTERN" "$AK" > /tmp/gm_ak_$$ || true',
-    'AFTER=$(wc -l < /tmp/gm_ak_$$)',
-    'if [ "$BEFORE" -eq "$AFTER" ]; then',
-    '  rm -f /tmp/gm_ak_$$',
-    '  echo "[THÔNG BÁO] Không tìm thấy key nào khớp với: $PATTERN"',
-    '  exit 0',
-    'fi',
-    'sudo mv /tmp/gm_ak_$$ "$AK"',
-    'sudo chmod 600 "$AK"',
-    'sudo chown gmtunnel:gmtunnel "$AK"',
-    'echo "✅ Đã thu hồi $((BEFORE - AFTER)) SSH key khớp với: $PATTERN"',
     '',
   ].join('\n');
 }
@@ -442,16 +297,36 @@ function buildTeamEnvScript() {
   return [
     '#!/bin/sh',
     'set -eu',
-    'TEAM_ENV_FILE="/var/www/gift_match/gift-match-back-end/.env.team"',
-    'if ! sudo test -f "$TEAM_ENV_FILE"; then',
-    '  echo "[LỖI] Chưa có $TEAM_ENV_FILE. Hãy chạy trước: npm run tunnel:admin:setup" >&2',
+    'APP_DIR="/var/www/gift_match/gift-match-back-end"',
+    'if ! sudo test -f "$APP_DIR/.env.team"; then',
+    '  echo "[LỖI] Chưa chạy thiết lập. Hãy chạy trước: npm run tunnel:admin:setup" >&2',
     '  exit 1',
     'fi',
+    'echo "===================================================================="',
+    'if sudo test -f "$APP_DIR/.gmtunnel_pass"; then',
+    '  echo "1️⃣  MẬT KHẨU TUNNEL NHÓM (user gmtunnel): $(sudo cat "$APP_DIR/.gmtunnel_pass")"',
+    '  echo "--------------------------------------------------------------------"',
+    'fi',
+    'echo "2️⃣  ĐOẠN .ENV AN TOÀN GỬI CHO CÁC THÀNH VIÊN:"',
     'echo "--------------------------------------------------------------------"',
-    'echo "📋 ĐOẠN .ENV AN TOÀN GỬI CHO CÁC THÀNH VIÊN:"',
-    'echo "--------------------------------------------------------------------"',
-    'sudo cat "$TEAM_ENV_FILE"',
-    'echo "--------------------------------------------------------------------"',
+    'sudo cat "$APP_DIR/.env.team"',
+    'echo "===================================================================="',
+    '',
+  ].join('\n');
+}
+
+function buildDisableScript() {
+  return [
+    '#!/bin/sh',
+    'set -eu',
+    'if id -u gmtunnel >/dev/null 2>&1; then',
+    "  sudo usermod -p '*' gmtunnel",
+    '  sudo pkill -u gmtunnel 2>/dev/null || true',
+    '  echo "✅ Đã khóa hoàn toàn tài khoản gmtunnel và ngắt toàn bộ phiên tunnel đang mở."',
+    '  echo "   (Khi nào muốn mở lại cho nhóm, chỉ cần chạy lại: npm run tunnel:admin:setup)"',
+    'else',
+    '  echo "Tài khoản gmtunnel chưa tồn tại trên VPS."',
+    'fi',
     '',
   ].join('\n');
 }
@@ -459,63 +334,38 @@ function buildTeamEnvScript() {
 async function main() {
   const rawArgs = process.argv.slice(2);
   const dryRun = rawArgs.includes('--dry-run');
-  const args = rawArgs.filter((a) => a !== '--dry-run');
-  const subcommand = (args[0] ?? 'help').toLowerCase();
+  const rotate = rawArgs.includes('--rotate');
+  let customPass = null;
+  const positional = [];
+
+  for (let i = 0; i < rawArgs.length; i++) {
+    const arg = rawArgs[i];
+    if (arg === '--dry-run' || arg === '--rotate') continue;
+    if (arg === '--pass') {
+      customPass = validateCustomPass(rawArgs[i + 1]);
+      i++;
+      continue;
+    }
+    if (arg.startsWith('--pass=')) {
+      customPass = validateCustomPass(arg.slice('--pass='.length));
+      continue;
+    }
+    positional.push(arg);
+  }
+
+  const subcommand = (positional[0] ?? 'help').toLowerCase();
   const { host, port } = getAdminSshConfig();
 
   if (subcommand === 'setup') {
-    const ownerKey = ensureLocalOwnerPublicKey(dryRun);
-    const script = buildSetupScript(ownerKey, host, port);
+    const script = buildSetupScript({
+      customPass,
+      rotate,
+      sshHost: host,
+      sshPort: port,
+    });
     await runRemoteScriptInteractive(
       script,
-      'Thiết lập gmtunnel + gm_dev (Cách 1)',
-      dryRun,
-    );
-    return;
-  }
-
-  if (subcommand === 'add-key') {
-    const keyInput = args[1];
-    const customLabel = args[2];
-    if (!keyInput) {
-      console.error(
-        'Thiếu SSH Public Key.\nCách dùng: npm run tunnel:admin:add-key -- "ssh-ed25519 AAAA... ten-thanh-vien"',
-      );
-      process.exit(1);
-    }
-    const parsed = validateAndNormalizePubKey(
-      keyInput,
-      customLabel || 'teammate',
-    );
-    const script = buildAddKeyScript(parsed);
-    await runRemoteScriptInteractive(
-      script,
-      `Cấp quyền SSH Tunnel cho ${parsed.comment}`,
-      dryRun,
-    );
-    return;
-  }
-
-  if (subcommand === 'list-keys') {
-    await runRemoteScriptInteractive(
-      buildListKeysScript(),
-      'Danh sách SSH Key đang có quyền Tunnel',
-      dryRun,
-    );
-    return;
-  }
-
-  if (subcommand === 'remove-key') {
-    const target = args[1];
-    if (!target) {
-      console.error(
-        'Thiếu tên thành viên hoặc đoạn key cần xóa.\nCách dùng: npm run tunnel:admin:remove-key -- ten-thanh-vien',
-      );
-      process.exit(1);
-    }
-    await runRemoteScriptInteractive(
-      buildRemoveKeyScript(target),
-      `Thu hồi quyền SSH Tunnel (${target})`,
+      'Thiết lập gmtunnel (mật khẩu riêng) + gm_dev',
       dryRun,
     );
     return;
@@ -524,7 +374,16 @@ async function main() {
   if (subcommand === 'team-env') {
     await runRemoteScriptInteractive(
       buildTeamEnvScript(),
-      'Hiển thị đoạn .env an toàn (gm_dev) cho nhóm',
+      'Xem lại Mật khẩu Tunnel nhóm & đoạn .env an toàn',
+      dryRun,
+    );
+    return;
+  }
+
+  if (subcommand === 'disable') {
+    await runRemoteScriptInteractive(
+      buildDisableScript(),
+      'Khóa tài khoản gmtunnel & ngắt phiên tunnel nhóm',
       dryRun,
     );
     return;
@@ -532,10 +391,9 @@ async function main() {
 
   console.log('GiftMatch VPS Tunnel Admin CLI (dành cho chủ VPS):');
   console.log('  npm run tunnel:admin:setup');
-  console.log('  npm run tunnel:admin:add-key -- "ssh-ed25519 AAAA... ten-thanh-vien"');
-  console.log('  npm run tunnel:admin:list-keys');
-  console.log('  npm run tunnel:admin:remove-key -- ten-thanh-vien');
+  console.log('  npm run tunnel:admin:setup -- --pass "GiftMatch2026!"');
   console.log('  npm run tunnel:admin:team-env');
+  console.log('  npm run tunnel:admin:disable');
 }
 
 main().catch((err) => {

@@ -109,7 +109,7 @@ CLOUDINARY_REWARD_VIDEO_FOLDER=giftmatch/reward-videos
 CLOUDINARY_MAX_VIDEO_BYTES=104857600
 CLOUDINARY_TIMEOUT_MS=60000
 
-# Smart SSH Tunnel tới VPS dùng chung DB thật của nhóm (Option A — dùng SSH Key qua gmtunnel, không cần pass Server)
+# Smart SSH Tunnel tới VPS dùng chung DB thật của nhóm (Option A — dùng mật khẩu Tunnel nhóm riêng qua gmtunnel)
 SSH_TUNNEL_HOST=103.72.97.84
 SSH_TUNNEL_PORT=24700
 SSH_TUNNEL_USER=gmtunnel
