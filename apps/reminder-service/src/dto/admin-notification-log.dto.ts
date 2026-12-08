@@ -1,12 +1,15 @@
-import { ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   IsEmail,
   IsIn,
   IsInt,
+  IsNotEmpty,
   IsOptional,
   IsString,
+  Matches,
   Max,
+  MaxLength,
   Min,
 } from 'class-validator';
 
@@ -63,11 +66,11 @@ export class QueryBroadcastRecipientsDto {
 
   @ApiPropertyOptional({
     description:
-      'FAILED = có ít nhất 1 kênh lỗi, FALLBACK = gửi dự phòng, SENT = tất cả kênh thành công',
-    enum: ['ALL', 'SENT', 'SENT_WITH_FALLBACK', 'FAILED'],
+      'FAILED = có ít nhất 1 kênh lỗi, NOT_SENT = chưa được nhắc, FALLBACK = gửi dự phòng, SENT = tất cả kênh thành công',
+    enum: ['ALL', 'SENT', 'SENT_WITH_FALLBACK', 'FAILED', 'NOT_SENT'],
   })
   @IsOptional()
-  @IsIn(['ALL', 'SENT', 'SENT_WITH_FALLBACK', 'FAILED'])
+  @IsIn(['ALL', 'SENT', 'SENT_WITH_FALLBACK', 'FAILED', 'NOT_SENT'])
   status?: string;
 
   @ApiPropertyOptional({ description: 'Tìm theo email hoặc userId' })
@@ -124,4 +127,30 @@ export class TestDispatchNotificationDto {
   @IsOptional()
   @IsString()
   actionLabel?: string;
+}
+
+export class CreateAdminBroadcastDto {
+  @ApiProperty({ example: 'Ưu đãi Giáng sinh' })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(200)
+  title: string;
+
+  @ApiProperty({ example: 'Nội dung mô tả gửi tới mọi người dùng' })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(5000)
+  body: string;
+
+  @ApiProperty({ example: '2026-12-24', description: 'Ngày nhắc (giờ VN)' })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, {
+    message: 'Ngày nhắc phải có dạng YYYY-MM-DD',
+  })
+  date: string;
+
+  @ApiProperty({ example: '09:00', description: 'Giờ nhắc HH:mm (giờ VN)' })
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/, {
+    message: 'Giờ nhắc phải có dạng HH:mm',
+  })
+  remindTime: string;
 }

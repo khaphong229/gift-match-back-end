@@ -10,7 +10,7 @@ services:
     container_name: giftmatch-postgres
     restart: unless-stopped
     ports:
-      - "${DATABASE_PORT:-5432}:5432"
+      - '${DATABASE_PORT:-5432}:5432'
     environment:
       POSTGRES_USER: ${DATABASE_USERNAME:-postgres}
       POSTGRES_PASSWORD: ${DATABASE_PASSWORD:-secret}
@@ -22,7 +22,7 @@ services:
       - ./docker/postgres/seed-crawled-multiplatform.sql:/docker-entrypoint-initdb.d/03-seed-crawled-multiplatform.sql:ro
       - ./docker/postgres/seed-real-data.sql:/docker-entrypoint-initdb.d/04-seed-real-data.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DATABASE_USERNAME:-postgres}"]
+      test: ['CMD-SHELL', 'pg_isready -U ${DATABASE_USERNAME:-postgres}']
       interval: 5s
       timeout: 5s
       retries: 10
@@ -32,14 +32,14 @@ services:
     container_name: giftmatch-rabbitmq
     restart: unless-stopped
     ports:
-      - "5672:5672"
-      - "15672:15672"
+      - '5672:5672'
+      - '15672:15672'
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-guest}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS:-guest}
-      RABBITMQ_ERLANG_COOKIE: "giftmatch_secret_cookie"
+      RABBITMQ_ERLANG_COOKIE: 'giftmatch_secret_cookie'
     healthcheck:
-      test: ["CMD-SHELL", "rabbitmq-diagnostics -q ping || exit 1"]
+      test: ['CMD-SHELL', 'rabbitmq-diagnostics -q ping || exit 1']
       interval: 10s
       timeout: 5s
       start_period: 25s
@@ -50,8 +50,8 @@ services:
     container_name: giftmatch-maildev
     restart: unless-stopped
     ports:
-      - "${MAIL_CLIENT_PORT:-1080}:1080"
-      - "${MAIL_PORT:-1025}:1025"
+      - '${MAIL_CLIENT_PORT:-1080}:1080'
+      - '${MAIL_PORT:-1025}:1025'
 
   # Giao diện Web xem toàn bộ 5 Database cho cả nhóm (Truy cập: http://<IP>:8085)
   adminer:
@@ -59,7 +59,7 @@ services:
     container_name: giftmatch-adminer
     restart: unless-stopped
     ports:
-      - "${ADMINER_PORT:-8085}:8080"
+      - '${ADMINER_PORT:-8085}:8080'
     environment:
       ADMINER_DEFAULT_SERVER: postgres
       ADMINER_DESIGN: dracula
@@ -73,7 +73,7 @@ services:
     container_name: giftmatch-user-service
     restart: unless-stopped
     ports:
-      - "${USER_SERVICE_PORT:-3001}:3001"
+      - '${USER_SERVICE_PORT:-3001}:3001'
     env_file:
       - .env
     environment:
@@ -114,7 +114,7 @@ services:
     container_name: giftmatch-catalog-service
     restart: unless-stopped
     ports:
-      - "${CATALOG_SERVICE_PORT:-3002}:3002"
+      - '${CATALOG_SERVICE_PORT:-3002}:3002'
     env_file:
       - .env
     environment:
@@ -137,7 +137,7 @@ services:
     container_name: giftmatch-matching-service
     restart: unless-stopped
     ports:
-      - "${MATCHING_SERVICE_PORT:-3003}:3003"
+      - '${MATCHING_SERVICE_PORT:-3003}:3003'
     env_file:
       - .env
     environment:
@@ -166,7 +166,7 @@ services:
     container_name: giftmatch-reminder-service
     restart: unless-stopped
     ports:
-      - "${REMINDER_SERVICE_PORT:-3004}:3004"
+      - '${REMINDER_SERVICE_PORT:-3004}:3004'
     env_file:
       - .env
     environment:
@@ -203,7 +203,7 @@ services:
     container_name: giftmatch-billing-service
     restart: unless-stopped
     ports:
-      - "${BILLING_SERVICE_PORT:-3005}:3005"
+      - '${BILLING_SERVICE_PORT:-3005}:3005'
     env_file:
       - .env
     environment:
@@ -259,7 +259,7 @@ services:
     container_name: giftmatch-api-gateway
     restart: unless-stopped
     ports:
-      - "${GATEWAY_PORT:-8080}:8080"
+      - '${GATEWAY_PORT:-8080}:8080'
     env_file:
       - .env
     environment:
@@ -272,7 +272,9 @@ services:
       REMINDER_SERVICE_URL: http://reminder-service:3004
       BILLING_SERVICE_URL: http://billing-service:3005
       AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-secret}
-      HTTP_TIMEOUT_MS: 3000
+      HTTP_TIMEOUT_MS: ${HTTP_TIMEOUT_MS:-10000}
+      HTTP_AUTH_TIMEOUT_MS: ${HTTP_AUTH_TIMEOUT_MS:-15000}
+      HTTP_REMINDER_TIMEOUT_MS: ${HTTP_REMINDER_TIMEOUT_MS:-15000}
       HTTP_MAX_RETRIES: 2
     depends_on:
       - user-service

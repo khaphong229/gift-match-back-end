@@ -1,6 +1,9 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { ResilientHttpService } from '@app/common';
-import { ReminderController } from './reminder.controller';
+import {
+  ReminderController,
+  type ReminderEventRecord,
+} from './reminder.controller';
 
 describe('ReminderController (SVC-4 M06 CRUD Events & 4xx Business Rules)', () => {
   let controller: ReminderController;
@@ -443,6 +446,65 @@ describe('ReminderController (SVC-4 M06 CRUD Events & 4xx Business Rules)', () =
       ]);
     }, 20000);
 
+    it('should request event gift suggestions from Matching with recipient context', async () => {
+      const requestSpy = jest
+        .spyOn(resilientHttp, 'request')
+        .mockResolvedValue({
+          telemetry: {
+            serviceName: 'matching-service',
+            attempts: 1,
+            durationMs: 5,
+            circuitState: 'CLOSED',
+          },
+          data: {
+            id: 'matching-session-1',
+            recommendations: [
+              { productId: 42, productName: 'Trà sen', price: 300000 },
+            ],
+          },
+        } as Awaited<ReturnType<ResilientHttpService['request']>>);
+      const event: ReminderEventRecord = {
+        id: 501,
+        userId: 5,
+        recipientId: 1,
+        recipientNameSnapshot: 'Mẹ',
+        recipientRelationship: 'Gia đình',
+        title: 'Sinh nhật Mẹ',
+        eventType: 'BIRTHDAY',
+        calendarType: 'SOLAR',
+        eventDay: 29,
+        eventMonth: 11,
+        repeatYearly: true,
+        nextOccurrenceSolar: '2026-11-29',
+        remindDaysBefore: [0],
+        remindTime: '10:00',
+        notifyChannels: ['IN_APP'],
+        isActive: true,
+        notes: 'Thích trà sen',
+        createdAt: '2026-11-01T00:00:00.000Z',
+        updatedAt: '2026-11-01T00:00:00.000Z',
+      };
+      const suggestions = await controller['getEventGiftSuggestions'](event);
+
+      const matchingRequest = requestSpy.mock.calls.find(
+        ([request]) => request.serviceName === 'matching-service',
+      )?.[0];
+      expect(matchingRequest).toEqual(
+        expect.objectContaining({
+          method: 'POST',
+          url: expect.stringContaining('/api/v1/matching/sessions'),
+          body: expect.objectContaining({
+            userId: 5,
+            recipientId: 1,
+            relationship: 'PARENT',
+            occasionSlug: 'sinh-nhat',
+            useCoinBoost: false,
+          }),
+        }),
+      );
+      expect(suggestions).toEqual([{ id: 42, name: 'Trà sen', price: 300000 }]);
+    });
+
     it('should apply notification settings immediately when toggled', async () => {
       const created = await createTodayEvent();
       jest.setSystemTime(vn('2026-11-29T10:00:30'));
@@ -476,7 +538,7 @@ describe('ReminderController (SVC-4 M06 CRUD Events & 4xx Business Rules)', () =
       const restored = logsOf(created.id).find(
         (l) => l.sendStatus === 'PENDING',
       );
-      expect(restored?.suggestedProducts?.length).toBeGreaterThan(0);
+      expect(restored?.suggestedProducts).toEqual([]);
       expect(restored?.totalReminders).toBe(4);
     }, 20000);
   });
@@ -781,19 +843,129 @@ describe('ReminderController (SVC-4 M06 CRUD Events & 4xx Business Rules)', () =
         'DAILY_CHECKIN:2026-11-29',
         { page: 1, limit: 1 },
       );
-      expect(page.total).toBe(2);
+      expect(page.total).toBe(3);
       expect(page.items).toHaveLength(1);
       expect(Object.keys(page.items[0]?.channels ?? {}).sort()).toEqual([
         'EMAIL',
         'IN_APP',
         'WEB_PUSH',
       ]);
+      const configuredRecipients = controller.listBroadcastRecipients(
+        'DAILY_CHECKIN:2026-11-29',
+        { page: 1, limit: 20 },
+      );
+      expect(configuredRecipients.items[0]?.remindTime).toBe('21:00');
+      expect(configuredRecipients.items[0]?.scheduledAt).toBe(
+        vn('2026-11-29T21:00:00').toISOString(),
+      );
 
       const removed = controller.deleteBroadcastRun('DAILY_CHECKIN:2026-11-29');
       expect(removed.deletedCount).toBeGreaterThan(0);
       expect(() => controller.deleteBroadcastRun('BAD')).toThrow(
         BadRequestException,
       );
+    });
+
+    it('should list the latest three days of check-in history plus tomorrow', async () => {
+      await controller.refreshUserDirectory(true);
+      for (const date of [
+        '2026-11-26',
+        '2026-11-27',
+        '2026-11-28',
+        '2026-11-29',
+      ]) {
+        jest.setSystemTime(vn(`${date}T21:00:30`));
+        await controller.runDailyCheckinReminder();
+      }
+
+      const checkinRuns = controller
+        .listBroadcastRuns()
+        .items.filter((run) => run.campaign === 'DAILY_CHECKIN');
+      expect(checkinRuns.map((run) => run.occurrenceDate).sort()).toEqual([
+        '2026-11-27',
+        '2026-11-28',
+        '2026-11-29',
+        '2026-11-30',
+      ]);
+      // Đợt còn chờ gửi (ngày mai) đứng trước; trong nhóm đã gửi, hôm nay đứng đầu
+      expect(checkinRuns[0]?.occurrenceDate).toBe('2026-11-30');
+      expect(checkinRuns[1]?.occurrenceDate).toBe('2026-11-29');
+    });
+
+    it('should send admin broadcasts through all three channels and list every recipient', async () => {
+      jest.setSystemTime(vn('2026-11-29T09:00:20'));
+      await controller.refreshUserDirectory(true);
+      const result = await controller.createAdminBroadcast({
+        title: 'Thông báo chung',
+        body: 'Nội dung gửi tới mọi người',
+        date: '2026-11-29',
+        remindTime: '09:00',
+      });
+
+      expect(result.targetUsers).toBe(3);
+      expect(result.totalDeliveries).toBe(9);
+      const recipients = controller.listBroadcastRecipients(result.runId, {
+        page: 1,
+        limit: 20,
+      });
+      expect(recipients.total).toBe(3);
+      expect(Object.keys(recipients.items[0]?.channels ?? {}).sort()).toEqual([
+        'EMAIL',
+        'IN_APP',
+        'WEB_PUSH',
+      ]);
+      expect(
+        controller
+          .listBroadcastRuns()
+          .items.some((run) => run.id === result.runId),
+      ).toBe(true);
+    });
+
+    it('should schedule admin broadcasts and send them at the chosen time', async () => {
+      jest.setSystemTime(vn('2026-11-29T09:00:00'));
+      await controller.refreshUserDirectory(true);
+      const result = await controller.createAdminBroadcast({
+        title: 'Ưu đãi Giáng sinh',
+        body: 'Mô tả ưu đãi',
+        date: '2026-11-29',
+        remindTime: '10:00',
+      });
+      expect(result.failedDeliveries).toBe(0);
+      const pending = controller.listBroadcastRecipients(result.runId, {
+        page: 1,
+        limit: 20,
+      });
+      expect(pending.total).toBe(3);
+      expect(pending.items.every((r) => r.reminderState === 'PENDING')).toBe(
+        true,
+      );
+      expect(pending.items[0]?.remindTime).toBe('10:00');
+
+      const upcoming = controller
+        .listBroadcastRuns()
+        .items.find((run) => run.id === result.runId);
+      expect(upcoming?.status).toBe('UPCOMING');
+
+      jest.setSystemTime(vn('2026-11-29T10:00:30'));
+      await controller.runAdminBroadcasts();
+      await controller.runAdminBroadcasts();
+      const sent = controller
+        .listBroadcastRuns()
+        .items.find((run) => run.id === result.runId);
+      expect(sent?.reachedUsers).toBe(3);
+      expect(sent?.totalDeliveries).toBe(9);
+    });
+
+    it('should reject admin broadcasts scheduled in the past', async () => {
+      jest.setSystemTime(vn('2026-11-29T09:00:00'));
+      await expect(
+        controller.createAdminBroadcast({
+          title: 'Cũ',
+          body: 'Đã qua',
+          date: '2026-11-28',
+          remindTime: '09:00',
+        }),
+      ).rejects.toThrow(BadRequestException);
     });
 
     it('should keep past milestones silent and only accept future reminder times when editing', async () => {
