@@ -9,6 +9,7 @@ import { MatchingSessionEntity } from './entities/matching-session.entity';
 import { RecipientSavedProductEntity } from './entities/recipient-saved-product.entity';
 import { ChatRecipientResolverService } from './services/chat-recipient-resolver.service';
 import { GigiAiService } from './services/gigi-ai.service';
+import { GigiRerankerService } from './services/gigi-reranker.service';
 import { MatchingAdminService } from './services/matching-admin.service';
 import { MatchingEngineService } from './services/matching-engine.service';
 import { MatchingSagaOrchestrator } from './services/matching-saga.orchestrator';
@@ -30,6 +31,7 @@ import { MatchingService } from './services/matching.service';
     MatchingSagaOrchestrator,
     MatchingEngineService,
     GigiAiService,
+    GigiRerankerService,
     ChatRecipientResolverService,
     ResilientHttpService,
   ],
@@ -39,6 +41,7 @@ import { MatchingService } from './services/matching.service';
     MatchingSagaOrchestrator,
     MatchingEngineService,
     GigiAiService,
+    GigiRerankerService,
     ChatRecipientResolverService,
   ],
 })

@@ -28,7 +28,7 @@ docker compose up --build
 # Chạy riêng hạ tầng DB + Adminer Web UI (http://localhost:8085) + RabbitMQ (http://localhost:15672)
 docker compose up -d postgres adminer rabbitmq maildev
 
-# Nạp toàn bộ 35 bảng + dữ liệu mẫu vào 5 Databases trên PostgreSQL container
+# Nạp toàn bộ 34 bảng + dữ liệu mẫu vào 5 Databases trên PostgreSQL container
 npm run db:init:docker
 ```
 

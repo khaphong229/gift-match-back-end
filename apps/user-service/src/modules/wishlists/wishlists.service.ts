@@ -1,17 +1,21 @@
 import { randomBytes } from 'node:crypto';
 import {
   ConflictException,
-  HttpException,
-  HttpStatus,
   Injectable,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { QueryFailedError, Repository } from 'typeorm';
-import { ResilientHttpService, getServiceUrl } from '@app/common';
+import { Repository } from 'typeorm';
 import { AllConfigType } from '../../config/config.type';
+import { isUniqueViolation } from '../../utils/is-unique-violation';
+import {
+  CatalogProductSnapshot,
+  CatalogProductsClient,
+  placeholderProductName,
+  placeholderProductSnapshot,
+} from '../catalog-products/catalog-products.client';
 import { UserEntity } from '../users/entities/user.entity';
 import { EnableWishlistShareDto } from './dto/wishlist-request.dto';
 import {
@@ -25,81 +29,10 @@ import {
 import { WishlistItemEntity } from './entities/wishlist-item.entity';
 import { WishlistShareEntity } from './entities/wishlist-share.entity';
 
-/** Thông tin sản phẩm cần chụp lại khi lưu và khi hiển thị wishlist. */
-interface CatalogProductSnapshot {
-  name: string;
-  price: number;
-  thumbnailUrl: string | null;
-  affiliateUrl: string | null;
-  merchantSource: string | null;
-}
-
-type CatalogLookupResult =
-  | { kind: 'found'; product: CatalogProductSnapshot }
-  | { kind: 'not_found' }
-  | { kind: 'unavailable' };
-
-/**
- * Gateway chờ user-service tối đa 3 giây, nên tổng thời gian gọi catalog phải nằm dưới mức đó:
- * - Khi thêm món: 1 giây x 2 lần thử (cần dữ liệu thật để chụp lại tên/giá).
- * - Khi hiển thị: 0,8 giây, không thử lại; quá giờ thì dùng ngay dữ liệu đã lưu.
- */
-const CATALOG_CALL_POLICY = {
-  add: { timeoutMs: 1000, maxRetries: 1 },
-  display: { timeoutMs: 800, maxRetries: 0 },
-} as const;
-
-type CatalogCallMode = keyof typeof CATALOG_CALL_POLICY;
 /** 24 byte ngẫu nhiên mã hóa base64url thành 32 ký tự, vừa cột `share_token` (64). */
 const SHARE_TOKEN_BYTES = 24;
 const SHARE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
-const PG_UNIQUE_VIOLATION = '23505';
 const DEFAULT_OWNER_NAME = 'Người dùng GiftMatch';
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function optionalString(value: unknown): string | null {
-  return typeof value === 'string' && value.trim() !== '' ? value : null;
-}
-
-/** catalog-service có thể trả thẳng sản phẩm hoặc bọc trong `{ success, data }`. */
-function parseCatalogProduct(body: unknown): CatalogProductSnapshot | null {
-  const payload =
-    isRecord(body) && body.success === true && isRecord(body.data)
-      ? body.data
-      : body;
-  if (!isRecord(payload)) {
-    return null;
-  }
-  const name = optionalString(payload.name);
-  const price = Number(payload.price);
-  if (!name || !Number.isFinite(price) || price < 0) {
-    return null;
-  }
-  return {
-    name: name.slice(0, 200),
-    price: Math.round(price),
-    thumbnailUrl: optionalString(payload.thumbnailUrl)?.slice(0, 500) ?? null,
-    affiliateUrl: optionalString(payload.affiliateUrl),
-    merchantSource:
-      optionalString(payload.merchantSource)?.slice(0, 50) ?? null,
-  };
-}
-
-/** Tên tạm khi lưu lúc catalog-service tắt; gặp tên này thì bản chụp cần được làm mới. */
-function placeholderProductName(productId: number): string {
-  return `Sản phẩm #${productId}`;
-}
-
-function isUniqueViolation(error: unknown): boolean {
-  if (!(error instanceof QueryFailedError)) {
-    return false;
-  }
-  const driverError: unknown = error.driverError;
-  return isRecord(driverError) && driverError.code === PG_UNIQUE_VIOLATION;
-}
 
 @Injectable()
 export class WishlistsService {
@@ -112,7 +45,7 @@ export class WishlistsService {
     private readonly shareRepository: Repository<WishlistShareEntity>,
     @InjectRepository(UserEntity)
     private readonly userRepository: Repository<UserEntity>,
-    private readonly resilientHttp: ResilientHttpService,
+    private readonly catalogProducts: CatalogProductsClient,
     private readonly configService: ConfigService<AllConfigType>,
   ) {}
 
@@ -142,7 +75,7 @@ export class WishlistsService {
       throw this.itemAlreadyExists();
     }
 
-    const lookup = await this.lookupProduct(productId, 'add');
+    const lookup = await this.catalogProducts.lookup(productId, 'add');
     if (lookup.kind === 'not_found') {
       throw new NotFoundException({
         errorCode: 'PRODUCT_NOT_FOUND',
@@ -154,13 +87,7 @@ export class WishlistsService {
     const product: CatalogProductSnapshot =
       lookup.kind === 'found'
         ? lookup.product
-        : {
-            name: placeholderProductName(productId),
-            price: 0,
-            thumbnailUrl: null,
-            affiliateUrl: null,
-            merchantSource: null,
-          };
+        : placeholderProductSnapshot(productId);
 
     let saved: WishlistItemEntity;
     try {
@@ -284,40 +211,11 @@ export class WishlistsService {
     };
   }
 
-  private async lookupProduct(
-    productId: number,
-    mode: CatalogCallMode,
-  ): Promise<CatalogLookupResult> {
-    try {
-      const response = await this.resilientHttp.request<unknown>({
-        serviceName: 'catalog-service',
-        url: `${getServiceUrl('catalog-service').replace(/\/+$/, '')}/api/v1/products/${productId}`,
-        method: 'GET',
-        ...CATALOG_CALL_POLICY[mode],
-      });
-      const product = parseCatalogProduct(response.data);
-      return product ? { kind: 'found', product } : { kind: 'unavailable' };
-    } catch (error: unknown) {
-      if (
-        error instanceof HttpException &&
-        error.getStatus() === Number(HttpStatus.NOT_FOUND)
-      ) {
-        return { kind: 'not_found' };
-      }
-      this.logger.warn(
-        `Không lấy được sản phẩm #${productId} từ catalog-service, dùng dữ liệu đã lưu: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
-      return { kind: 'unavailable' };
-    }
-  }
-
   /** Hiển thị theo dữ liệu mới nhất của catalog; catalog tắt hoặc đã ẩn sản phẩm thì dùng bản chụp. */
   private async toLiveItem(
     item: WishlistItemEntity,
   ): Promise<WishlistItemResponseDto> {
-    const lookup = await this.lookupProduct(item.productId, 'display');
+    const lookup = await this.catalogProducts.lookup(item.productId, 'display');
     if (lookup.kind !== 'found') {
       return this.toItemResponse(item, null);
     }

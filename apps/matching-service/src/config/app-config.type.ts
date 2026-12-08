@@ -10,4 +10,6 @@ export interface AppConfig {
   httpMaxRetries: number;
   geminiApiKey?: string;
   geminiModel: string;
+  groqApiKey?: string;
+  groqModel: string;
 }

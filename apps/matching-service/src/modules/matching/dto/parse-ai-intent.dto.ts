@@ -1,13 +1,49 @@
 import { ApiProperty } from '@nestjs/swagger';
 import {
+  IsArray,
   IsBoolean,
   IsInt,
   IsNotEmpty,
+  IsObject,
   IsOptional,
   IsString,
   MaxLength,
   Min,
 } from 'class-validator';
+
+export type GigiConversationStep =
+  | 'recipient'
+  | 'occasion'
+  | 'budget'
+  | 'interests'
+  | 'results';
+
+export interface GigiChatHistoryItem {
+  sender: 'user' | 'gigi';
+  text: string;
+}
+
+export interface GigiCurrentCriteriaContext {
+  recipientId?: number;
+  recipientName?: string;
+  relationship?: string;
+  occasion?: string;
+  budgetMin?: number;
+  budgetMax?: number;
+  interests?: string[];
+  avoidNotes?: string;
+  meanings?: string[];
+  gender?: 'male' | 'female' | 'unknown';
+  estimatedAge?: number;
+  closeness?: string;
+  giftStyle?: string;
+}
+
+export interface GigiConversationContext {
+  history?: GigiChatHistoryItem[];
+  currentCriteria?: GigiCurrentCriteriaContext;
+  currentStep?: GigiConversationStep;
+}
 
 export class ParseAiIntentDto {
   @ApiProperty({
@@ -41,6 +77,31 @@ export class ParseAiIntentDto {
   @IsOptional()
   @IsBoolean()
   autoCreateRecipient?: boolean;
+
+  @ApiProperty({
+    required: false,
+    description:
+      'Lịch sử các tin nhắn gần nhất để GiGi tư vấn nối tiếp ngữ cảnh',
+  })
+  @IsOptional()
+  @IsArray()
+  history?: GigiChatHistoryItem[];
+
+  @ApiProperty({
+    required: false,
+    description: 'Tiêu chí hồ sơ đang tìm quà hiện tại trên giao diện',
+  })
+  @IsOptional()
+  @IsObject()
+  currentCriteria?: GigiCurrentCriteriaContext;
+
+  @ApiProperty({
+    required: false,
+    description: 'Bước hiện tại trong luồng tư vấn',
+  })
+  @IsOptional()
+  @IsString()
+  currentStep?: GigiConversationStep;
 }
 
 export interface GigiExtractedCriteria {
@@ -61,8 +122,11 @@ export interface GigiExtractedCriteria {
   budgetMax?: number;
   interestSlugs?: string[];
   interests?: string[];
+  removeInterestSlugs?: string[];
+  removeInterests?: string[];
   meaningSlugs?: string[];
   meanings?: string[];
+  contextSummary?: string;
   emotionalTone?: string;
   tone?:
     | 'romantic'
@@ -72,6 +136,9 @@ export interface GigiExtractedCriteria {
     | 'celebratory'
     | 'healing'; // MỚI
   avoidSlugs?: string[]; // MỚI
+  avoidNotes?: string;
+  closeness?: 'formal' | 'casual' | 'close';
+  giftStyle?: 'practical' | 'sentimental' | 'self_care' | 'luxury';
   missingFields?: string[]; // MỚI
   confidence?: number; // MỚI: 0.0-1.0
   needsClarification?: boolean; // MỚI
@@ -130,7 +197,10 @@ export interface ChatRecipientResolution {
 export interface GigiAiParsedResult {
   isGiftRelated: boolean;
   refusalMessage?: string;
+  replyMessage?: string;
+  nextStep?: GigiConversationStep;
+  readyToRecommend?: boolean;
   extractedCriteria: GigiExtractedCriteria;
   recipientResolution?: ChatRecipientResolution;
-  source: 'gemini' | 'rule_based_fallback' | 'cache';
+  source: 'gemini' | 'groq' | 'rule_based_fallback' | 'cache';
 }
