@@ -9,7 +9,7 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 import { numericColumnTransformer } from '../../../utils/transformers/numeric-column.transformer';
-import { RecipientGiftHistoryEntity } from './recipient-gift-history.entity';
+import { RecipientGiftEntity } from '../../recipient-gifts/entities/recipient-gift.entity';
 import { RecipientTagEntity } from './recipient-tag.entity';
 
 /**
@@ -103,6 +103,6 @@ export class RecipientEntity {
   @OneToMany(() => RecipientTagEntity, (tag) => tag.recipient)
   tags?: RecipientTagEntity[];
 
-  @OneToMany(() => RecipientGiftHistoryEntity, (history) => history.recipient)
-  giftHistory?: RecipientGiftHistoryEntity[];
+  @OneToMany(() => RecipientGiftEntity, (gift) => gift.recipient)
+  gifts?: RecipientGiftEntity[];
 }

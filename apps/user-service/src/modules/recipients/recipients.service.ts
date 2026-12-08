@@ -55,7 +55,7 @@ export class RecipientsService {
   async listByUser(ownerId: number): Promise<RecipientResponseDto[]> {
     const recipients = await this.recipientRepository.find({
       where: { userId: ownerId },
-      relations: { tags: true, giftHistory: true },
+      relations: { tags: true, gifts: true },
       order: { createdAt: 'ASC', id: 'ASC' },
     });
     return recipients.map(toRecipientResponse);
@@ -251,7 +251,7 @@ export class RecipientsService {
   ): Promise<RecipientEntity> {
     const recipient = await this.recipientRepository.findOne({
       where: { id, userId: ownerId },
-      relations: { tags: true, giftHistory: true },
+      relations: { tags: true, gifts: true },
     });
     if (!recipient) {
       throw this.recipientNotFound(id);
