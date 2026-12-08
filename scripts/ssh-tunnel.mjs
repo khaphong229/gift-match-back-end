@@ -4,11 +4,13 @@
  *
  * Dùng cho 5 thành viên khi code Backend ở máy cá nhân:
  * - Forward PostgreSQL (5432, đủ 5 DB), Adminer (8085) và 4 Backend Services còn lại từ VPS
- *   (`ssh -p 24700 vantu@103.72.97.84`) về `127.0.0.1` trên máy local.
+ *   (`ssh -p 24700 gmtunnel@103.72.97.84`, xác thực bằng SSH Key — không chia sẻ pass VPS!)
+ *   về `127.0.0.1` trên máy local.
  * - Chừa trống đúng cổng của service bạn đang sửa + cổng 8080 (API Gateway local).
  * - File `.env` local giữ nguyên `localhost`, không cần sửa IP qua lại!
  *
  * Cách dùng:
+ *   npm run tunnel:keygen    # Lần đầu: tạo/in SSH Public Key gửi Trưởng nhóm cấp quyền
  *   npm run tunnel:db        # Chỉ nối Postgres (:5432) + Adminer (:8085)
  *   npm run tunnel:user      # Tú sửa user-service (:3001) ở local, 4 service kia chạy trên Server
  *   npm run tunnel:catalog   # Phong sửa catalog-service (:3002) ở local
@@ -19,10 +21,11 @@
  *   node scripts/ssh-tunnel.mjs catalog --dry-run         # In lệnh SSH mà không mở kết nối
  */
 
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import net from 'node:net';
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { homedir, userInfo } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -98,12 +101,15 @@ function checkPortOccupied(port) {
 function parseArgs(argv) {
   let mode = 'db';
   let dryRun = false;
+  let keygen = false;
   let includeRabbitmq = false;
   const excludedPorts = new Set();
 
   for (const arg of argv) {
     if (arg === '--dry-run') {
       dryRun = true;
+    } else if (arg === '--keygen' || arg === 'keygen') {
+      keygen = true;
     } else if (arg === '--with-rabbitmq') {
       includeRabbitmq = true;
     } else if (arg.startsWith('--exclude=')) {
@@ -122,13 +128,64 @@ function parseArgs(argv) {
     }
   }
 
-  return { mode, dryRun, includeRabbitmq, excludedPorts };
+  return { mode, dryRun, keygen, includeRabbitmq, excludedPorts };
+}
+
+function runKeygen() {
+  const sshDir = join(homedir(), '.ssh');
+  const edKeyPath = join(sshDir, 'id_ed25519');
+  const edPubPath = `${edKeyPath}.pub`;
+  const rsaPubPath = join(sshDir, 'id_rsa.pub');
+
+  let pubPath = null;
+  if (existsSync(edPubPath)) {
+    pubPath = edPubPath;
+  } else if (existsSync(rsaPubPath)) {
+    pubPath = rsaPubPath;
+  } else {
+    console.log('==> Chưa có SSH Key trên máy bạn — đang tự tạo ~/.ssh/id_ed25519...');
+    mkdirSync(sshDir, { recursive: true });
+    let label = 'giftmatch-dev';
+    try {
+      const uname = userInfo().username.replace(/[^A-Za-z0-9._-]/g, '');
+      if (uname) label = `${uname}@giftmatch`;
+    } catch {
+      // fallback default label
+    }
+    const res = spawnSync(
+      'ssh-keygen',
+      ['-t', 'ed25519', '-N', '', '-C', label, '-f', edKeyPath],
+      { stdio: 'inherit' },
+    );
+    if (res.status !== 0 || !existsSync(edPubPath)) {
+      console.error('\n[LỖI] Không thể chạy ssh-keygen. Hãy kiểm tra OpenSSH đã cài trên máy chưa.');
+      process.exit(1);
+    }
+    pubPath = edPubPath;
+  }
+
+  const pubKey = readFileSync(pubPath, 'utf8').trim();
+  console.log('\n====================================================================');
+  console.log('🔑 SSH PUBLIC KEY CỦA MÁY BẠN (KHÔNG PHẢI MẬT KHẨU — GỬI CÔNG KHAI ĐƯỢC)');
+  console.log(`Đường dẫn: ${pubPath}`);
+  console.log('--------------------------------------------------------------------');
+  console.log(pubKey);
+  console.log('--------------------------------------------------------------------');
+  console.log('👉 Copy NGUYÊN DÒNG ở trên gửi cho Trưởng nhóm để cấp quyền SSH Tunnel.');
+  console.log('👉 Sau khi Trưởng nhóm báo đã thêm key, bạn chỉ cần chạy npm run tunnel:<service>');
+  console.log('   (kết nối tự động, KHÔNG cần gõ mật khẩu Server!).');
+  console.log('====================================================================\n');
 }
 
 async function main() {
-  const { mode, dryRun, includeRabbitmq, excludedPorts } = parseArgs(
+  const { mode, dryRun, keygen, includeRabbitmq, excludedPorts } = parseArgs(
     process.argv.slice(2),
   );
+
+  if (keygen) {
+    runKeygen();
+    return;
+  }
 
   const validModes = ['db', 'all', ...Object.keys(SERVICE_PORTS)];
   if (!validModes.includes(mode)) {
@@ -140,7 +197,8 @@ async function main() {
 
   const host = process.env.SSH_TUNNEL_HOST?.trim() || '103.72.97.84';
   const port = process.env.SSH_TUNNEL_PORT?.trim() || '24700';
-  const user = process.env.SSH_TUNNEL_USER?.trim() || 'vantu';
+  const user = process.env.SSH_TUNNEL_USER?.trim() || 'gmtunnel';
+  const isKeyOnlyUser = user === 'gmtunnel';
 
   const forwardList = [...INFRA_PORTS];
   if (includeRabbitmq) {
@@ -172,6 +230,10 @@ async function main() {
     '-o',
     'ServerAliveCountMax=3',
   ];
+
+  if (isKeyOnlyUser) {
+    sshArgs.push('-o', 'PasswordAuthentication=no');
+  }
 
   for (const fwd of finalForwards) {
     sshArgs.push('-L', `127.0.0.1:${fwd.port}:127.0.0.1:${fwd.port}`);
@@ -222,8 +284,13 @@ async function main() {
 
   console.log('Đang mở SSH Tunnel... (Nhấn Ctrl+C để ngắt kết nối)');
   console.log('Lưu ý:');
-  console.log('  - Khi hiện "password:", lúc gõ mật khẩu sẽ KHÔNG hiện ký tự (cứ gõ đủ rồi bấm Enter).');
-  console.log('  - Chế độ ssh -N chỉ mở đường hầm chuyển cổng, KHÔNG mở dòng lệnh Linux (vantu@vps:~$).\n');
+  if (isKeyOnlyUser) {
+    console.log('  - Đang xác thực tự động bằng SSH Key (user gmtunnel — KHÔNG cần mật khẩu Server).');
+    console.log('  - Nếu lần đầu kết nối hiện "Are you sure you want to continue connecting", gõ yes rồi Enter.');
+  } else {
+    console.log('  - Khi hiện "password:", lúc gõ mật khẩu sẽ KHÔNG hiện ký tự (cứ gõ đủ rồi bấm Enter).');
+  }
+  console.log('  - Chế độ ssh -N chỉ mở đường hầm chuyển cổng, KHÔNG mở dòng lệnh Linux trên VPS.\n');
 
   const child = spawn('ssh', sshArgs, { stdio: 'inherit' });
 
@@ -287,6 +354,16 @@ async function main() {
 
   child.on('exit', (code) => {
     stopWatcher();
+    if (isKeyOnlyUser && !tunnelReady && code === 255) {
+      console.error('\n====================================================================');
+      console.error('[CHƯA KẾT NỐI ĐƯỢC SSH KEY TỚI gmtunnel]');
+      console.error('Có thể SSH Public Key máy bạn chưa được Trưởng nhóm thêm vào VPS.');
+      console.error('Cách xử lý (chỉ làm 1 lần):');
+      console.error('  1) Chạy lệnh:  npm run tunnel:keygen');
+      console.error('  2) Copy dòng ssh-ed25519 ... gửi cho Trưởng nhóm thêm vào VPS.');
+      console.error('  3) Chạy lại lệnh tunnel này sau khi Trưởng nhóm xác nhận.');
+      console.error('====================================================================\n');
+    }
     process.exit(code ?? 0);
   });
 }

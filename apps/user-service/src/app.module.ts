@@ -45,10 +45,25 @@ import fileConfig from './modules/files/config/file.config';
             DO $$
             BEGIN
               IF to_regclass('public."user"') IS NOT NULL THEN
-                ALTER TABLE "user" ADD COLUMN IF NOT EXISTS full_name VARCHAR(200);
-                ALTER TABLE "user" ADD COLUMN IF NOT EXISTS referred_by_code VARCHAR(32);
-                CREATE INDEX IF NOT EXISTS idx_user_full_name ON "user"(full_name);
-                ALTER TABLE "user" ADD COLUMN IF NOT EXISTS referred_by_code VARCHAR(32);
+                IF NOT EXISTS (
+                  SELECT 1
+                  FROM information_schema.columns
+                  WHERE table_schema = 'public'
+                    AND table_name = 'user'
+                    AND column_name = 'full_name'
+                ) THEN
+                  ALTER TABLE "user" ADD COLUMN IF NOT EXISTS full_name VARCHAR(200);
+                  CREATE INDEX IF NOT EXISTS idx_user_full_name ON "user"(full_name);
+                END IF;
+                IF NOT EXISTS (
+                  SELECT 1
+                  FROM information_schema.columns
+                  WHERE table_schema = 'public'
+                    AND table_name = 'user'
+                    AND column_name = 'referred_by_code'
+                ) THEN
+                  ALTER TABLE "user" ADD COLUMN IF NOT EXISTS referred_by_code VARCHAR(32);
+                END IF;
                 UPDATE "user"
                 SET full_name = NULLIF(TRIM(CONCAT_WS(' ', first_name, last_name)), '')
                 WHERE full_name IS NULL

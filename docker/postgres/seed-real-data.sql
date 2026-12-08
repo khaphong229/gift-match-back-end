@@ -168,6 +168,15 @@ SELECT setval(pg_get_serial_sequence('gift_meaning', 'id'), GREATEST(COALESCE((S
 SELECT setval(pg_get_serial_sequence('product', 'id'), GREATEST(COALESCE((SELECT MAX(id) FROM product), 1), 1));
 SELECT setval(pg_get_serial_sequence('discovery_collection', 'id'), GREATEST(COALESCE((SELECT MAX(id) FROM discovery_collection), 1), 1));
 
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'gm_dev') THEN
+    GRANT USAGE ON SCHEMA public TO gm_dev;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO gm_dev;
+    GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO gm_dev;
+  END IF;
+END $$;
+
 COMMIT;
 
 -- =============================================================================
@@ -200,6 +209,15 @@ WHERE affiliate_url_snapshot LIKE '%giftmatch-%'
 SELECT setval(pg_get_serial_sequence('"user"', 'id'), GREATEST(COALESCE((SELECT MAX(id) FROM "user"), 1), 1));
 SELECT setval(pg_get_serial_sequence('recipient', 'id'), GREATEST(COALESCE((SELECT MAX(id) FROM recipient), 1), 1));
 SELECT setval(pg_get_serial_sequence('wishlist_item', 'id'), GREATEST(COALESCE((SELECT MAX(id) FROM wishlist_item), 1), 1));
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'gm_dev') THEN
+    GRANT USAGE ON SCHEMA public TO gm_dev;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO gm_dev;
+    GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO gm_dev;
+  END IF;
+END $$;
 
 COMMIT;
 
@@ -312,6 +330,15 @@ WHERE w.coin_balance > 0
   )
 ON CONFLICT (idempotency_key) DO NOTHING;
 
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'gm_dev') THEN
+    GRANT USAGE ON SCHEMA public TO gm_dev;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO gm_dev;
+    GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO gm_dev;
+  END IF;
+END $$;
+
 COMMIT;
 
 -- =============================================================================
@@ -360,5 +387,31 @@ CREATE TABLE IF NOT EXISTS user_notification_setting (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'gm_dev') THEN
+    GRANT USAGE ON SCHEMA public TO gm_dev;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO gm_dev;
+    GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO gm_dev;
+  END IF;
+END $$;
+
+COMMIT;
+
+-- =============================================================================
+-- 5. MATCHING_DB — Đồng bộ quyền đọc/ghi cho tài khoản phát triển gm_dev (nếu tồn tại)
+-- =============================================================================
+\connect matching_db
+BEGIN;
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'gm_dev') THEN
+    GRANT USAGE ON SCHEMA public TO gm_dev;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO gm_dev;
+    GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO gm_dev;
+  END IF;
+END $$;
 
 COMMIT;

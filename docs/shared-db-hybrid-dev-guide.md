@@ -1,40 +1,39 @@
 # Hướng Dẫn Dùng Chung 5 Database Thật Trên Server (Option A — Hybrid Local Gateway)
 
-Tài liệu dành cho 5 thành viên nhóm **GiftMatch** (**Tú, Phong, Minh, Hòa, Phúc**) để toàn bộ nhóm **code local nhưng đọc/ghi chung 1 cụm dữ liệu thật trên VPS Server (`giftmatch.io.vn`)**, không dùng mock data và đưa thẳng lên thuyết trình mà không cần chuyển DB.
+Tài liệu dành cho 5 thành viên nhóm **GiftMatch** (**Tú, Phong, Minh, Hòa, Phúc**) để toàn bộ nhóm **code local nhưng đọc/ghi chung 1 cụm dữ liệu thật trên VPS Server (`giftmatch.io.vn`)**, **không chia sẻ mật khẩu VPS**, không dùng mock data và đưa thẳng lên thuyết trình.
 
 ---
 
-## 1. Thông tin kết nối Server dùng chung
+## 1. Kiến trúc bảo mật & kết nối Server dùng chung
 
 - **Domain Web / Gateway**: `https://giftmatch.io.vn` · `https://gateway.giftmatch.io.vn/api/v1`
-- **SSH Server**: `ssh -p 24700 vantu@103.72.97.84`
-- **PostgreSQL 17 (5 DB trên Server)**: `user_db`, `catalog_db`, `matching_db`, `reminder_db`, `billing_db`
+- **SSH Tunnel-Only User**: `gmtunnel@103.72.97.84` (cổng `24700`) — xác thực **100% bằng SSH Public Key** (khóa mật khẩu, khóa shell `/usr/sbin/nologin`, OpenSSH `PermitOpen` chỉ cho đi qua đúng các cổng nội bộ `5432, 8085, 3001..3005, 5672, 15672`).
+- **PostgreSQL 17 (5 DB trên Server)**: `user_db`, `catalog_db`, `matching_db`, `reminder_db`, `billing_db` — các thành viên dùng tài khoản giới hạn quyền **`gm_dev`** (chỉ `SELECT/INSERT/UPDATE/DELETE`, không có quyền superuser `postgres` hay `DROP`/`TRUNCATE`).
 - **Adminer xem 5 DB trực quan (qua SSH Tunnel)**: `http://localhost:8085`
 
-> **Lưu ý bảo mật:** Không mở cổng `5432` hay `3001..3005` công khai ra Internet. Toàn bộ thành viên nối an toàn thông qua **Smart SSH Tunnel** (1 lệnh npm duy nhất).
+> **Lưu ý bảo mật:** Không mở cổng `5432` hay `3001..3005` công khai ra Internet và **không chia sẻ mật khẩu tài khoản quản trị VPS**.
 
 ---
 
-## 2. Khởi tạo 1 lần duy nhất trên VPS Server (Nạp 100% dữ liệu thật)
+## 2. Thiết lập bảo mật 1 lần duy nhất (Chỉ Chủ VPS / Trưởng nhóm thực hiện)
 
-Khi triển khai hoặc làm mới bộ dữ liệu thật trên VPS (`103.72.97.84`):
+Chủ VPS chạy 1 lệnh duy nhất từ thư mục `gift-match-back-end` (chỉ bước này dùng tài khoản quản trị VPS):
 
-1. Đồng bộ tự động `DATABASE_USERNAME`, `DATABASE_PASSWORD`, `AUTH_JWT_SECRET` từ VPS về file `.env` trên máy bạn chỉ bằng 1 lệnh (không lo gõ nhầm):
-   ```bash
-   npm run db:sync-env
-   ```
-2. Mở terminal 1 chạy đường hầm tới DB Server:
-   ```bash
-   npm run tunnel:db
-   ```
-3. Mở terminal 2 chạy lệnh khởi tạo trọn bộ 5 DB + Migrations + **630 sản phẩm thật** (`450` Shopee + `180` Lazada) + **77 ngân hàng VietQR thật** + xóa sạch 5 sản phẩm fake `GM-*`:
-   ```bash
-   npm run db:bootstrap
-   ```
-4. Kiểm tra lại số lượng bản ghi thật trên cả 5 DB:
-   ```bash
-   npm run db:verify
-   ```
+```bash
+# 1) Tạo user Linux `gmtunnel` (khóa cứng port-forwarding) + tạo user Postgres `gm_dev` + in đoạn .env an toàn cho nhóm
+npm run tunnel:admin:setup
+
+# 2) Thêm SSH Public Key cho từng thành viên sau khi họ chạy `npm run tunnel:keygen`
+npm run tunnel:admin:add-key -- "ssh-ed25519 AAAA... tu"
+npm run tunnel:admin:add-key -- "ssh-ed25519 AAAA... minh"
+npm run tunnel:admin:add-key -- "ssh-ed25519 AAAA... hoa"
+npm run tunnel:admin:add-key -- "ssh-ed25519 AAAA... phuc"
+
+# Quản lý / thu hồi quyền bất cứ lúc nào (không cần đổi mật khẩu VPS)
+npm run tunnel:admin:list-keys
+npm run tunnel:admin:remove-key -- tu
+npm run tunnel:admin:team-env
+```
 
 ---
 
@@ -51,11 +50,13 @@ Chạy `npm run dev` trên Web ➔ mọi dữ liệu đăng nhập, người nh�
 ---
 
 ### Chế độ 2 — Đang sửa code Backend của 1 Service ở máy cá nhân (Phổ biến nhất)
-Lần đầu tiên trên máy mới, chạy **1 lệnh duy nhất** `npm run db:sync-env` để tự động đồng bộ `DATABASE_USERNAME`, `DATABASE_PASSWORD`, `AUTH_JWT_SECRET`... từ VPS về `.env` local (vẫn giữ nguyên `DATABASE_HOST=localhost` và các `*_SERVICE_URL=http://localhost:300x`).
+**Cài đặt 1 lần đầu trên máy thành viên:**
+1. Chạy `npm run tunnel:keygen` ➔ copy dòng `ssh-ed25519 ...` gửi Trưởng nhóm thêm vào `gmtunnel`.
+2. Dán đoạn `.env` (`SSH_TUNNEL_USER=gmtunnel`, `DATABASE_USERNAME=gm_dev`, `DATABASE_PASSWORD=...`, `AUTH_JWT_SECRET=...`) do Trưởng nhóm gửi vào cuối file `gift-match-back-end/.env` (giữ nguyên `DATABASE_HOST=localhost` và các `*_SERVICE_URL=http://localhost:300x`).
 
-Mở **3 terminal** trong `gift-match-back-end`:
+**Chạy hằng ngày — Mở 3 terminal trong `gift-match-back-end`:**
 
-| Thành viên | Service đang sửa | Terminal 1 (Mở SSH Tunnel) | Terminal 2 (Gateway local) | Terminal 3 (Code mới của bạn) |
+| Thành viên | Service đang sửa | Terminal 1 (Mở SSH Key Tunnel) | Terminal 2 (Gateway local) | Terminal 3 (Code mới của bạn) |
 | :--- | :--- | :--- | :--- | :--- |
 | **Tú** | `user-service` (`:3001`) | `npm run tunnel:user` | `npm run start:gateway:dev` | `npm run start:user:dev` |
 | **Phong** | `catalog-service` (`:3002`) | `npm run tunnel:catalog` | `npm run start:gateway:dev` | `npm run start:catalog:dev` |
@@ -84,17 +85,17 @@ Sau đó chạy `start:gateway:dev`, `start:catalog:dev` và `start:matching:dev
 ## 4. Quy tắc bảo vệ dữ liệu thật & Backup dự phòng (Lưu Server / USB trước giờ thuyết trình)
 
 1. **Tài khoản Golden Demo không được xóa**:
-   - `admin@giftmatch.vn` (Quản trị viên)
-   - `tu.user@giftmatch.vn` (Tài khoản người dùng chuẩn demo)
+   - `admin@giftmatch.vn` / `secret123` (Quản trị viên)
+   - `tu.user@giftmatch.vn` / `secret123` (Tài khoản người dùng chuẩn demo)
    - Khi test các tình huống xóa dữ liệu / khóa tài khoản / spam OTP, mỗi thành viên tự đăng ký tài khoản riêng dạng `test.<ten>@...`.
 2. **Nạp thêm sản phẩm thật từ Tiki / TikTok Shop / Lazada**:
    - Do Tiki và TikTok Shop áp dụng WAF/anti-bot đối với crawler tự động, nếu muốn bổ sung thêm sản phẩm thật của Tiki / TikTok Shop, Admin xuất file `.csv` thật rồi nạp 2 bước an toàn (`dryRun` ➔ `Commit`) trực tiếp tại `/admin/products` ➔ tab **Import CSV** (đã hỗ trợ đủ `SHOPEE`, `LAZADA`, `TIKI`, `TIKTOK`).
    - Để crawl mới lại dữ liệu Lazada + 77 ngân hàng VietQR thật: chạy `npm run db:crawl`.
-3. **Backup & Restore 5 DB chỉ bằng 1 lệnh (Phòng sự cố mạng hội trường hoặc lỡ tay xóa nhầm)**:
+3. **Backup & Restore 5 DB chỉ bằng 1 lệnh (Dành cho Chủ VPS trước giờ bảo vệ)**:
    ```bash
    # Xuất trọn bộ 5 DB ra file backups/giftmatch-5db-latest.json (copy ra USB / máy thuyết trình dự phòng)
    npm run db:backup
 
-   # Khôi phục lại y nguyên toàn bộ 5 DB lên Server hoặc Docker local trong vài giây
+   # Khôi phục lại y nguyên toàn bộ 5 DB lên Server hoặc Docker local trong vài giây (cần tài khoản superuser postgres)
    npm run db:restore -- --in backups/giftmatch-5db-latest.json
    ```

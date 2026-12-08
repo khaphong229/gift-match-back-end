@@ -222,7 +222,13 @@ export class ReminderPersistenceService implements OnModuleDestroy {
       if (!this.dataSource.isInitialized) {
         await this.dataSource.initialize();
       }
-      await this.ensureSchema();
+      try {
+        await this.ensureSchema();
+      } catch (schemaError) {
+        this.logger.warn(
+          `Bỏ qua bước tự tạo/cập nhật bảng reminder_db (tài khoản DB giới hạn quyền DDL): ${schemaError instanceof Error ? schemaError.message : String(schemaError)}`,
+        );
+      }
       const [eventsRows, pushRows, logsRows, settingsRows] = await Promise.all([
         this.dataSource.query<RawEventRow[]>(
           'SELECT * FROM recipient_event ORDER BY id ASC',
@@ -364,6 +370,26 @@ export class ReminderPersistenceService implements OnModuleDestroy {
   }
 
   private async ensureSchema(): Promise<void> {
+    const schemaCheck = await this.dataSource.query<Array<{ ready: boolean }>>(
+      `
+      SELECT (
+        to_regclass('public.recipient_event') IS NOT NULL
+        AND to_regclass('public.push_subscription') IS NOT NULL
+        AND to_regclass('public.notification_log') IS NOT NULL
+        AND to_regclass('public.user_notification_setting') IS NOT NULL
+        AND EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'notification_log'
+            AND column_name = 'fallback_reason'
+        )
+      ) AS ready
+    `,
+    );
+    if (schemaCheck[0]?.ready) {
+      return;
+    }
+
     await this.dataSource.query(`
       CREATE TABLE IF NOT EXISTS recipient_event (
         id SERIAL PRIMARY KEY,
