@@ -593,4 +593,51 @@ describe('MatchingEngineService (2-Tier Scoring & Fallback)', () => {
 
     expect(results[0]?.images).toEqual(gallery);
   });
+
+  it('should select up to 15 diverse items quickly from a large candidate pool using O(K*N) MMR', () => {
+    const recipient: RecipientProfileData = {
+      id: 44,
+      name: 'Minh',
+      relationship: 'friend',
+      interestSlugs: ['nen-thom', 'thu-cong', 'do-da', 'tra-thao-moc'],
+      avoidSlugs: [],
+    };
+    const tagPool = [
+      'nen-thom',
+      'thu-cong',
+      'do-da',
+      'tra-thao-moc',
+      'phu-kien',
+    ];
+    const candidates: CandidateProduct[] = Array.from(
+      { length: 600 },
+      (_, idx) => ({
+        id: 1000 + idx,
+        name: `Sản phẩm mẫu #${idx}`,
+        price: 300000 + (idx % 10) * 20000,
+        tagSlugs: [tagPool[idx % tagPool.length], 'ban-be', 'sinh-nhat'],
+        meaningSlugs: ['chuc-mung'],
+        rating: 4.8,
+        reviewCount: 50,
+        clickCount: 600 - idx,
+      }),
+    );
+
+    const start = Date.now();
+    const results = service.scoreAndRank(candidates, recipient, {
+      occasionSlug: 'sinh-nhat',
+      relationship: 'friend',
+      meaningSlugs: ['chuc-mung'],
+      budgetMin: 200000,
+      budgetMax: 600000,
+    });
+    const elapsedMs = Date.now() - start;
+
+    expect(results).toHaveLength(15);
+    expect(elapsedMs).toBeLessThan(200);
+    const categories = new Set(
+      results.slice(0, 5).map((r) => r.primaryCategory),
+    );
+    expect(categories.size).toBeGreaterThanOrEqual(3);
+  });
 });

@@ -1,6 +1,7 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ScoredRecommendation } from './matching-engine.service';
+import { getRotatedKeys, parseApiKeyList } from './gigi-ai/ai-key-pool.util';
 
 export type PsychologicalRole = 'safe' | 'unique' | 'premium';
 
@@ -59,18 +60,25 @@ function truncateMeaning(text: string, maxLen = 290): string {
 @Injectable()
 export class GigiRerankerService {
   private readonly logger = new Logger(GigiRerankerService.name);
-  private readonly apiKey: string;
+  private readonly geminiApiKeys: string[];
   private readonly model: string;
-  private readonly groqApiKey: string;
+  private readonly groqApiKeys: string[];
   private readonly groqModel: string;
   private readonly primaryProvider: 'groq' | 'gemini';
+  private geminiKeyCursor = 0;
+  private groqKeyCursor = 0;
 
   constructor(@Optional() private readonly configService?: ConfigService) {
     const fromConfig = this.configService?.get<string>('app.geminiApiKey', {
       infer: true,
     });
-    this.apiKey =
-      fromConfig !== undefined ? fromConfig : process.env.GEMINI_API_KEY || '';
+    this.geminiApiKeys =
+      fromConfig !== undefined
+        ? parseApiKeyList(fromConfig)
+        : parseApiKeyList(
+            process.env.GEMINI_API_KEY,
+            process.env.GEMINI_API_KEYS,
+          );
     this.model =
       this.configService?.get<string>('app.geminiModel', { infer: true }) ??
       process.env.GEMINI_MODEL ??
@@ -79,10 +87,10 @@ export class GigiRerankerService {
     const groqFromConfig = this.configService?.get<string>('app.groqApiKey', {
       infer: true,
     });
-    this.groqApiKey =
+    this.groqApiKeys =
       groqFromConfig !== undefined
-        ? groqFromConfig
-        : process.env.GROQ_API_KEY || '';
+        ? parseApiKeyList(groqFromConfig)
+        : parseApiKeyList(process.env.GROQ_API_KEY, process.env.GROQ_API_KEYS);
     this.groqModel =
       this.configService?.get<string>('app.groqModel', { infer: true }) ??
       process.env.GROQ_MODEL ??
@@ -120,7 +128,7 @@ export class GigiRerankerService {
         break;
       }
 
-      if (provider === 'groq' && this.groqApiKey) {
+      if (provider === 'groq' && this.groqApiKeys.length > 0) {
         try {
           const groqPicks = await this.callGroqReranker(
             shortlist,
@@ -137,7 +145,7 @@ export class GigiRerankerService {
             }`,
           );
         }
-      } else if (provider === 'gemini' && this.apiKey) {
+      } else if (provider === 'gemini' && this.geminiApiKeys.length > 0) {
         try {
           const aiPicks = await this.callGeminiReranker(
             shortlist,
@@ -214,68 +222,90 @@ export class GigiRerankerService {
         : [this.model];
 
     for (let idx = 0; idx < modelsToTry.length; idx++) {
-      const remainingMs = deadlineAt - Date.now();
-      if (idx > 0 && remainingMs < 1500) {
+      const remainingModelMs = deadlineAt - Date.now();
+      if (idx > 0 && remainingModelMs < 1500) {
         break;
       }
       const modelName = modelsToTry[idx];
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`;
-      const controller = new AbortController();
-      const timeoutMs = Math.max(
-        500,
-        Math.min(idx === 0 ? 2800 : 2000, remainingMs),
+      const rotatedKeys = getRotatedKeys(
+        this.geminiApiKeys,
+        this.geminiKeyCursor,
       );
-      const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
-      try {
-        const res = await fetch(url, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': this.apiKey,
-          },
-          body: JSON.stringify({
-            contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-            systemInstruction: {
-              parts: [{ text: RERANK_SYSTEM_PROMPT }],
-            },
-            generationConfig: {
-              temperature: 0.35,
-              responseMimeType: 'application/json',
-            },
-          }),
-          signal: controller.signal,
-        });
-
-        if (!res.ok) {
-          this.logger.warn(
-            `[Tier 3 Re-ranker] Gemini (${modelName}) status ${res.status}`,
-          );
-          if (res.status === 503 || res.status === 429 || res.status === 404) {
-            continue;
-          }
-          return null;
+      for (const { key, index: keyIndex } of rotatedKeys) {
+        const remainingMs = deadlineAt - Date.now();
+        if (remainingMs < 500) {
+          break;
         }
-
-        const data = (await res.json()) as {
-          candidates?: Array<{
-            content?: { parts?: Array<{ text?: string }> };
-          }>;
-        };
-        const rawJson = data.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (!rawJson) continue;
-
-        const picks = this.parseAndValidateRerankJson(rawJson, shortlist);
-        if (picks) return picks;
-        return null;
-      } catch (err) {
-        this.logger.warn(
-          `[Tier 3 Re-ranker] Gemini (${modelName}) error: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
+        const controller = new AbortController();
+        const timeoutMs = Math.max(
+          500,
+          Math.min(idx === 0 ? 2800 : 2000, remainingMs),
         );
-      } finally {
-        clearTimeout(timeout);
+        const timeout = setTimeout(() => controller.abort(), timeoutMs);
+
+        try {
+          const res = await fetch(url, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': key,
+            },
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+              systemInstruction: {
+                parts: [{ text: RERANK_SYSTEM_PROMPT }],
+              },
+              generationConfig: {
+                temperature: 0.35,
+                responseMimeType: 'application/json',
+              },
+            }),
+            signal: controller.signal,
+          });
+
+          if (!res.ok) {
+            this.logger.warn(
+              `[Tier 3 Re-ranker] Gemini (${modelName}, key #${keyIndex + 1}/${this.geminiApiKeys.length}) status ${res.status}`,
+            );
+            if (
+              res.status === 429 ||
+              res.status === 401 ||
+              res.status === 403 ||
+              res.status === 503
+            ) {
+              this.geminiKeyCursor = (keyIndex + 1) % this.geminiApiKeys.length;
+              continue;
+            }
+            if (res.status === 404) {
+              break;
+            }
+            return null;
+          }
+
+          const data = (await res.json()) as {
+            candidates?: Array<{
+              content?: { parts?: Array<{ text?: string }> };
+            }>;
+          };
+          const rawJson = data.candidates?.[0]?.content?.parts?.[0]?.text;
+          if (!rawJson) continue;
+
+          const picks = this.parseAndValidateRerankJson(rawJson, shortlist);
+          this.geminiKeyCursor = (keyIndex + 1) % this.geminiApiKeys.length;
+          if (picks) return picks;
+          return null;
+        } catch (err) {
+          this.logger.warn(
+            `[Tier 3 Re-ranker] Gemini (${modelName}, key #${keyIndex + 1}/${this.geminiApiKeys.length}) error: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+          this.geminiKeyCursor = (keyIndex + 1) % this.geminiApiKeys.length;
+        } finally {
+          clearTimeout(timeout);
+        }
       }
     }
 
@@ -293,14 +323,12 @@ export class GigiRerankerService {
     ];
 
     for (let idx = 0; idx < groqModelsToTry.length; idx++) {
-      const remainingMs = deadlineAt - Date.now();
-      if (idx > 0 && remainingMs < 2000) {
+      const remainingModelMs = deadlineAt - Date.now();
+      if (idx > 0 && remainingModelMs < 2000) {
         break;
       }
       const groqModelName = groqModelsToTry[idx];
-      const controller = new AbortController();
-      const timeoutMs = Math.max(800, Math.min(4500, remainingMs));
-      const timeout = setTimeout(() => controller.abort(), timeoutMs);
+      const rotatedKeys = getRotatedKeys(this.groqApiKeys, this.groqKeyCursor);
 
       const groqPayload: Record<string, unknown> = {
         model: groqModelName,
@@ -318,48 +346,66 @@ export class GigiRerankerService {
         groqPayload.reasoning_effort = 'low';
       }
 
-      try {
-        const res = await fetch(
-          'https://api.groq.com/openai/v1/chat/completions',
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${this.groqApiKey}`,
-            },
-            body: JSON.stringify(groqPayload),
-            signal: controller.signal,
-          },
-        );
-
-        if (!res.ok) {
-          this.logger.warn(
-            `[Tier 3 Re-ranker] Groq (${groqModelName}) status ${res.status}`,
-          );
-          if (idx + 1 < groqModelsToTry.length) {
-            continue;
-          }
-          return null;
+      for (const { key, index: keyIndex } of rotatedKeys) {
+        const remainingMs = deadlineAt - Date.now();
+        if (remainingMs < 800) {
+          break;
         }
+        const controller = new AbortController();
+        const timeoutMs = Math.max(800, Math.min(4500, remainingMs));
+        const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
-        const data = (await res.json()) as {
-          choices?: Array<{
-            message?: { content?: string };
-          }>;
-        };
-        const rawJson = data.choices?.[0]?.message?.content;
-        if (!rawJson) continue;
+        try {
+          const res = await fetch(
+            'https://api.groq.com/openai/v1/chat/completions',
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${key}`,
+              },
+              body: JSON.stringify(groqPayload),
+              signal: controller.signal,
+            },
+          );
 
-        const parsed = this.parseAndValidateRerankJson(rawJson, shortlist);
-        if (parsed) return parsed;
-      } catch (err) {
-        this.logger.warn(
-          `[Tier 3 Re-ranker] Groq (${groqModelName}) error: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
-      } finally {
-        clearTimeout(timeout);
+          if (!res.ok) {
+            this.logger.warn(
+              `[Tier 3 Re-ranker] Groq (${groqModelName}, key #${keyIndex + 1}/${this.groqApiKeys.length}) status ${res.status}`,
+            );
+            this.groqKeyCursor = (keyIndex + 1) % this.groqApiKeys.length;
+            if (
+              res.status === 429 ||
+              res.status === 401 ||
+              res.status === 403 ||
+              res.status === 503
+            ) {
+              continue;
+            }
+            break;
+          }
+
+          const data = (await res.json()) as {
+            choices?: Array<{
+              message?: { content?: string };
+            }>;
+          };
+          const rawJson = data.choices?.[0]?.message?.content;
+          if (!rawJson) continue;
+
+          const parsed = this.parseAndValidateRerankJson(rawJson, shortlist);
+          this.groqKeyCursor = (keyIndex + 1) % this.groqApiKeys.length;
+          if (parsed) return parsed;
+        } catch (err) {
+          this.logger.warn(
+            `[Tier 3 Re-ranker] Groq (${groqModelName}, key #${keyIndex + 1}/${this.groqApiKeys.length}) error: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+          this.groqKeyCursor = (keyIndex + 1) % this.groqApiKeys.length;
+        } finally {
+          clearTimeout(timeout);
+        }
       }
     }
 
