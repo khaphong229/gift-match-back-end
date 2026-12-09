@@ -118,11 +118,9 @@ jobs:
                 psql -v ON_ERROR_STOP=1 -U "$DB_USER" -d postgres < docker/postgres/init-multi-db.sql
             fi
 
-            # Nạp 450 SP Shopee gốc nếu chưa có đủ
-            SHOPEE_PRODUCT_COUNT=$(docker exec -e PGPASSWORD="$DB_PASS" giftmatch-postgres \
-              psql -tAq -U "$DB_USER" -d catalog_db -c "SELECT COUNT(*) FROM product WHERE deleted_at IS NULL AND status = 'ACTIVE' AND merchant_source = 'SHOPEE' AND sku NOT LIKE 'GM-%';" 2>/dev/null || echo "0")
-            if [ "${SHOPEE_PRODUCT_COUNT:-0}" -lt 400 ] && [ -f docker/postgres/seed-catalog-450.sql ]; then
-              echo "==> catalog_db mới có ${SHOPEE_PRODUCT_COUNT:-0} SP Shopee -> nạp 450 SP Shopee..."
+            # Đồng bộ idempotent 450 SP Shopee gốc & thẻ tag chuẩn CSV v3 (giữ nguyên trạng thái HIDDEN/deleted_at)
+            if [ -f docker/postgres/seed-catalog-450.sql ]; then
+              echo "==> Đồng bộ 450 SP Shopee gốc & thẻ tag (seed-catalog-450.sql)..."
               docker exec -i -e PGPASSWORD="$DB_PASS" giftmatch-postgres \
                 psql -v ON_ERROR_STOP=1 -U "$DB_USER" -d postgres < docker/postgres/seed-catalog-450.sql
             fi

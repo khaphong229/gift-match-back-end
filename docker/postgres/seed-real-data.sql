@@ -125,7 +125,7 @@ JOIN tag t ON t.slug = r.tag_slug
 WHERE p.status = 'ACTIVE' AND p.deleted_at IS NULL
 ON CONFLICT DO NOTHING;
 
--- Liên kết chéo Tag tiếng Việt <-> tiếng Anh để SVC-3 Matching và bộ lọc Web khớp 100% sản phẩm thật
+-- Liên kết chéo Tag tiếng Việt <-> tiếng Anh & tự động suy luận AGE_GROUP cho toàn bộ sản phẩm thật (kể cả 450 SP Shopee)
 WITH tag_pairs(src_slug, dst_slug) AS (
   VALUES
     ('me', 'mother'), ('mother', 'me'),
@@ -139,7 +139,25 @@ WITH tag_pairs(src_slug, dst_slug) AS (
     ('ky-niem', 'valentine'),
     ('but-ky', '20-11'),
     ('tra-thao-moc', '20-11'),
-    ('khan-lua', '20-11')
+    ('khan-lua', '20-11'),
+    ('tre-em', 'under_18'),
+    ('me-va-be', 'under_18'),
+    ('nguoi-yeu', '18_25'),
+    ('nguoi-yeu', '26_35'),
+    ('ban-be', '18_25'),
+    ('ban-be', '26_35'),
+    ('dong-nghiep', '26_35'),
+    ('dong-nghiep', '36_45'),
+    ('sep', '36_45'),
+    ('sep', '46_60'),
+    ('doi-tac', '36_45'),
+    ('doi-tac', '46_60'),
+    ('thay-co', '36_45'),
+    ('thay-co', '46_60'),
+    ('me', '46_60'),
+    ('me', 'over_60'),
+    ('bo', '46_60'),
+    ('bo', 'over_60')
 )
 INSERT INTO product_tag (product_id, tag_id)
 SELECT pt.product_id, dst.id
@@ -149,11 +167,74 @@ JOIN tag_pairs tp ON tp.src_slug = src.slug
 JOIN tag dst ON dst.slug = tp.dst_slug
 ON CONFLICT DO NOTHING;
 
--- Chỉ dọn các mục gắn với sản phẩm không còn ACTIVE/đã xóa mềm; chỉ nạp tự động cho bộ sưu tập nào có ít hơn 4 sản phẩm thật
-DELETE FROM discovery_collection_item dci
-USING product p
-WHERE p.id = dci.product_id
-  AND (p.status <> 'ACTIVE' OR p.deleted_at IS NOT NULL);
+-- Đảm bảo 100% sản phẩm ACTIVE có đủ cả 5 nhóm Tag (INTEREST, RELATIONSHIP, OCCASION, AGE_GROUP, LOCATION) & gift_meaning
+INSERT INTO product_tag (product_id, tag_id)
+SELECT p.id, t.id
+FROM product p
+JOIN tag t ON t.slug IN ('18_25', '26_35')
+WHERE p.status = 'ACTIVE' AND p.deleted_at IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM product_tag pt JOIN tag tg ON tg.id = pt.tag_id
+    WHERE pt.product_id = p.id AND tg.category = 'AGE_GROUP'
+  )
+ON CONFLICT DO NOTHING;
+
+INSERT INTO product_tag (product_id, tag_id)
+SELECT p.id, t.id
+FROM product p
+JOIN tag t ON t.slug IN ('tp-hcm', 'ha-noi')
+WHERE p.status = 'ACTIVE' AND p.deleted_at IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM product_tag pt JOIN tag tg ON tg.id = pt.tag_id
+    WHERE pt.product_id = p.id AND tg.category = 'LOCATION'
+  )
+ON CONFLICT DO NOTHING;
+
+INSERT INTO product_tag (product_id, tag_id)
+SELECT p.id, t.id
+FROM product p
+JOIN tag t ON t.slug = 'phu-kien'
+WHERE p.status = 'ACTIVE' AND p.deleted_at IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM product_tag pt JOIN tag tg ON tg.id = pt.tag_id
+    WHERE pt.product_id = p.id AND tg.category = 'INTEREST'
+  )
+ON CONFLICT DO NOTHING;
+
+INSERT INTO product_tag (product_id, tag_id)
+SELECT p.id, t.id
+FROM product p
+JOIN tag t ON t.slug IN ('ban-be', 'friend')
+WHERE p.status = 'ACTIVE' AND p.deleted_at IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM product_tag pt JOIN tag tg ON tg.id = pt.tag_id
+    WHERE pt.product_id = p.id AND tg.category = 'RELATIONSHIP'
+  )
+ON CONFLICT DO NOTHING;
+
+INSERT INTO product_tag (product_id, tag_id)
+SELECT p.id, t.id
+FROM product p
+JOIN tag t ON t.slug = 'sinh-nhat'
+WHERE p.status = 'ACTIVE' AND p.deleted_at IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM product_tag pt JOIN tag tg ON tg.id = pt.tag_id
+    WHERE pt.product_id = p.id AND tg.category = 'OCCASION'
+  )
+ON CONFLICT DO NOTHING;
+
+INSERT INTO product_meaning (product_id, meaning_id)
+SELECT p.id, m.id
+FROM product p
+JOIN gift_meaning m ON m.slug = 'yeu-thuong'
+WHERE p.status = 'ACTIVE' AND p.deleted_at IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM product_meaning pm WHERE pm.product_id = p.id
+  )
+ON CONFLICT DO NOTHING;
+
+-- Làm mới toàn bộ 5 bộ sưu tập Discovery trang chủ với sản phẩm 100% tiếng Việt, ưu tiên nhiều ảnh & đa sàn
+DELETE FROM discovery_collection_item;
 
 -- 1. TODAYS_MEANING (Ý nghĩa Biết ơn & Trân quý)
 INSERT INTO discovery_collection_item (collection_id, product_id, sort_order)
@@ -163,8 +244,11 @@ JOIN (
   SELECT id, ROW_NUMBER() OVER (ORDER BY bucket_rank ASC, merchant_order ASC) AS rn
   FROM (
     SELECT p.id,
-           ROW_NUMBER() OVER (PARTITION BY p.merchant_source ORDER BY p.rating DESC, p.review_count DESC, p.id DESC) AS bucket_rank,
-           CASE p.merchant_source WHEN 'TIKTOK' THEN 1 WHEN 'WEBSITE' THEN 2 WHEN 'LAZADA' THEN 3 WHEN 'SHOPEE' THEN 4 WHEN 'TIKI' THEN 5 ELSE 6 END AS merchant_order
+           ROW_NUMBER() OVER (
+             PARTITION BY p.merchant_source
+             ORDER BY (jsonb_array_length(COALESCE(p.images, '[]'::jsonb)) > 1) DESC, p.rating DESC, p.review_count DESC, p.id DESC
+           ) AS bucket_rank,
+           CASE p.merchant_source WHEN 'WEBSITE' THEN 1 WHEN 'TIKTOK' THEN 2 WHEN 'LAZADA' THEN 3 WHEN 'SHOPEE' THEN 4 WHEN 'TIKI' THEN 5 ELSE 6 END AS merchant_order
     FROM product p
     JOIN product_meaning pm ON pm.product_id = p.id
     JOIN gift_meaning gm ON gm.id = pm.meaning_id AND gm.slug = 'biet-on'
@@ -174,7 +258,6 @@ JOIN (
   LIMIT 12
 ) ranked ON TRUE
 WHERE dc.section_type = 'TODAYS_MEANING'
-  AND (SELECT COUNT(*) FROM discovery_collection_item existing WHERE existing.collection_id = dc.id) < 4
 ON CONFLICT DO NOTHING;
 
 -- 2. FEATURED_DEALS (Ưu đãi giảm giá tốt nhất)
@@ -184,14 +267,13 @@ FROM discovery_collection dc
 JOIN (
   SELECT p.id,
          ROW_NUMBER() OVER (
-           ORDER BY COALESCE(p.original_price - p.price, 0) DESC, p.rating DESC, p.click_count DESC
+           ORDER BY (jsonb_array_length(COALESCE(p.images, '[]'::jsonb)) > 1) DESC, COALESCE(p.original_price - p.price, 0) DESC, p.rating DESC, p.click_count DESC
          ) AS rn
   FROM product p
   WHERE p.status = 'ACTIVE' AND p.deleted_at IS NULL
   LIMIT 12
 ) ranked ON TRUE
 WHERE dc.section_type = 'FEATURED_DEALS'
-  AND (SELECT COUNT(*) FROM discovery_collection_item existing WHERE existing.collection_id = dc.id) < 4
 ON CONFLICT DO NOTHING;
 
 -- 3. UNDER_100K (Dưới 100.000đ tinh tế)
@@ -199,13 +281,15 @@ INSERT INTO discovery_collection_item (collection_id, product_id, sort_order)
 SELECT dc.id, ranked.id, ranked.rn
 FROM discovery_collection dc
 JOIN (
-  SELECT p.id, ROW_NUMBER() OVER (ORDER BY p.rating DESC, p.review_count DESC, p.price ASC) AS rn
+  SELECT p.id,
+         ROW_NUMBER() OVER (
+           ORDER BY (jsonb_array_length(COALESCE(p.images, '[]'::jsonb)) > 1) DESC, p.rating DESC, p.review_count DESC, p.price ASC
+         ) AS rn
   FROM product p
   WHERE p.status = 'ACTIVE' AND p.deleted_at IS NULL AND p.price <= 100000
   LIMIT 12
 ) ranked ON TRUE
 WHERE dc.section_type = 'UNDER_100K'
-  AND (SELECT COUNT(*) FROM discovery_collection_item existing WHERE existing.collection_id = dc.id) < 4
 ON CONFLICT DO NOTHING;
 
 -- 4. UNDER_500K (Gợi ý dưới 500.000đ)
@@ -213,13 +297,15 @@ INSERT INTO discovery_collection_item (collection_id, product_id, sort_order)
 SELECT dc.id, ranked.id, ranked.rn
 FROM discovery_collection dc
 JOIN (
-  SELECT p.id, ROW_NUMBER() OVER (ORDER BY p.rating DESC, p.review_count DESC, p.click_count DESC) AS rn
+  SELECT p.id,
+         ROW_NUMBER() OVER (
+           ORDER BY (jsonb_array_length(COALESCE(p.images, '[]'::jsonb)) > 1) DESC, p.rating DESC, p.review_count DESC, p.click_count DESC
+         ) AS rn
   FROM product p
   WHERE p.status = 'ACTIVE' AND p.deleted_at IS NULL AND p.price > 100000 AND p.price <= 500000
   LIMIT 12
 ) ranked ON TRUE
 WHERE dc.section_type = 'UNDER_500K'
-  AND (SELECT COUNT(*) FROM discovery_collection_item existing WHERE existing.collection_id = dc.id) < 4
 ON CONFLICT DO NOTHING;
 
 -- 5. TRENDING (Xu hướng đa sàn nổi bật)
@@ -230,8 +316,11 @@ JOIN (
   SELECT id, ROW_NUMBER() OVER (ORDER BY bucket_rank ASC, merchant_order ASC) AS rn
   FROM (
     SELECT p.id,
-           ROW_NUMBER() OVER (PARTITION BY p.merchant_source ORDER BY p.click_count DESC, p.review_count DESC, p.rating DESC) AS bucket_rank,
-           CASE p.merchant_source WHEN 'TIKTOK' THEN 1 WHEN 'WEBSITE' THEN 2 WHEN 'LAZADA' THEN 3 WHEN 'SHOPEE' THEN 4 WHEN 'TIKI' THEN 5 ELSE 6 END AS merchant_order
+           ROW_NUMBER() OVER (
+             PARTITION BY p.merchant_source
+             ORDER BY (jsonb_array_length(COALESCE(p.images, '[]'::jsonb)) > 1) DESC, p.click_count DESC, p.review_count DESC, p.rating DESC
+           ) AS bucket_rank,
+           CASE p.merchant_source WHEN 'WEBSITE' THEN 1 WHEN 'TIKTOK' THEN 2 WHEN 'LAZADA' THEN 3 WHEN 'SHOPEE' THEN 4 WHEN 'TIKI' THEN 5 ELSE 6 END AS merchant_order
     FROM product p
     WHERE p.status = 'ACTIVE' AND p.deleted_at IS NULL
   ) per_merchant
@@ -239,7 +328,6 @@ JOIN (
   LIMIT 12
 ) ranked ON TRUE
 WHERE dc.section_type = 'TRENDING'
-  AND (SELECT COUNT(*) FROM discovery_collection_item existing WHERE existing.collection_id = dc.id) < 4
 ON CONFLICT DO NOTHING;
 
 SELECT setval(pg_get_serial_sequence('tag', 'id'), GREATEST(COALESCE((SELECT MAX(id) FROM tag), 1), 1));
@@ -264,26 +352,32 @@ COMMIT;
 \connect user_db
 BEGIN;
 
-ALTER TABLE wishlist_item DROP CONSTRAINT IF EXISTS uq_wishlist_user_product_recipient;
-DELETE FROM wishlist_item AS newer
-USING wishlist_item AS older
-WHERE newer.user_id = older.user_id
-  AND newer.product_id = older.product_id
-  AND newer.id > older.id;
-ALTER TABLE wishlist_item DROP COLUMN IF EXISTS recipient_id;
 DO $$
 BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint WHERE conname = 'uq_wishlist_item_user_product'
+  IF EXISTS (
+    SELECT 1 FROM pg_class c JOIN pg_roles r ON r.oid = c.relowner
+    WHERE c.relname = 'wishlist_item' AND r.rolname = current_user
   ) THEN
-    ALTER TABLE wishlist_item
-      ADD CONSTRAINT uq_wishlist_item_user_product UNIQUE (user_id, product_id);
+    ALTER TABLE wishlist_item DROP CONSTRAINT IF EXISTS uq_wishlist_user_product_recipient;
+    DELETE FROM wishlist_item AS newer
+    USING wishlist_item AS older
+    WHERE newer.user_id = older.user_id
+      AND newer.product_id = older.product_id
+      AND newer.id > older.id;
+    ALTER TABLE wishlist_item DROP COLUMN IF EXISTS recipient_id;
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_constraint WHERE conname = 'uq_wishlist_item_user_product'
+    ) THEN
+      ALTER TABLE wishlist_item
+        ADD CONSTRAINT uq_wishlist_item_user_product UNIQUE (user_id, product_id);
+    END IF;
   END IF;
 END $$;
 
 DELETE FROM wishlist_item
 WHERE affiliate_url_snapshot LIKE '%giftmatch-%'
-   OR product_name_snapshot = 'Bộ quà Trà Thảo Mộc Đông Trùng Hạ Thảo Thượng Hạng';
+   OR product_name_snapshot = 'Bộ quà Trà Thảo Mộc Đông Trùng Hạ Thảo Thượng Hạng'
+   OR (product_id IN (574, 581, 583, 606, 620, 675, 704, 706) AND affiliate_url_snapshot LIKE '%lazada.vn%');
 
 SELECT setval(pg_get_serial_sequence('"user"', 'id'), GREATEST(COALESCE((SELECT MAX(id) FROM "user"), 1), 1));
 SELECT setval(pg_get_serial_sequence('recipient', 'id'), GREATEST(COALESCE((SELECT MAX(id) FROM recipient), 1), 1));

@@ -169,7 +169,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '41900708696');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '41900708696');
 INSERT INTO product_tag (product_id, tag_id)
@@ -233,7 +234,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '23576527325');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '23576527325');
 INSERT INTO product_tag (product_id, tag_id)
@@ -313,7 +315,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '8496020132');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '8496020132');
 INSERT INTO product_tag (product_id, tag_id)
@@ -373,7 +376,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '17396749874');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '17396749874');
 INSERT INTO product_tag (product_id, tag_id)
@@ -441,7 +445,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '9165749458');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '9165749458');
 INSERT INTO product_tag (product_id, tag_id)
@@ -513,7 +518,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '48807973725');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '48807973725');
 INSERT INTO product_tag (product_id, tag_id)
@@ -585,7 +591,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '42322749642');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '42322749642');
 INSERT INTO product_tag (product_id, tag_id)
@@ -653,7 +660,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '15953601883');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '15953601883');
 INSERT INTO product_tag (product_id, tag_id)
@@ -733,7 +741,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '14264339629');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '14264339629');
 INSERT INTO product_tag (product_id, tag_id)
@@ -797,7 +806,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '29003329885');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '29003329885');
 INSERT INTO product_tag (product_id, tag_id)
@@ -877,7 +887,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '2309712848');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '2309712848');
 INSERT INTO product_tag (product_id, tag_id)
@@ -937,7 +948,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '1248721659');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '1248721659');
 INSERT INTO product_tag (product_id, tag_id)
@@ -1005,7 +1017,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '1157201177');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '1157201177');
 INSERT INTO product_tag (product_id, tag_id)
@@ -1081,7 +1094,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '25658570586');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '25658570586');
 INSERT INTO product_tag (product_id, tag_id)
@@ -1149,7 +1163,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '26518864004');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '26518864004');
 INSERT INTO product_tag (product_id, tag_id)
@@ -1225,7 +1240,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '724872168');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '724872168');
 INSERT INTO product_tag (product_id, tag_id)
@@ -1289,7 +1305,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '43827357745');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '43827357745');
 INSERT INTO product_tag (product_id, tag_id)
@@ -1373,7 +1390,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '29502485971');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '29502485971');
 INSERT INTO product_tag (product_id, tag_id)
@@ -1429,7 +1447,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '24884423958');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '24884423958');
 INSERT INTO product_tag (product_id, tag_id)
@@ -1493,7 +1512,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '42825310680');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '42825310680');
 INSERT INTO product_tag (product_id, tag_id)
@@ -1565,7 +1585,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '24558292763');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '24558292763');
 INSERT INTO product_tag (product_id, tag_id)
@@ -1633,7 +1654,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '9025384479');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '9025384479');
 INSERT INTO product_tag (product_id, tag_id)
@@ -1713,7 +1735,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '727940947');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '727940947');
 INSERT INTO product_tag (product_id, tag_id)
@@ -1777,7 +1800,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '5636922579');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '5636922579');
 INSERT INTO product_tag (product_id, tag_id)
@@ -1849,7 +1873,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '23406558086');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '23406558086');
 INSERT INTO product_tag (product_id, tag_id)
@@ -1925,7 +1950,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '12235191496');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '12235191496');
 INSERT INTO product_tag (product_id, tag_id)
@@ -1985,7 +2011,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '45418557537');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '45418557537');
 INSERT INTO product_tag (product_id, tag_id)
@@ -2061,7 +2088,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '43522826727');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '43522826727');
 INSERT INTO product_tag (product_id, tag_id)
@@ -2129,7 +2157,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '1574499663');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '1574499663');
 INSERT INTO product_tag (product_id, tag_id)
@@ -2209,7 +2238,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '13759654924');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '13759654924');
 INSERT INTO product_tag (product_id, tag_id)
@@ -2273,7 +2303,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '22924662285');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '22924662285');
 INSERT INTO product_tag (product_id, tag_id)
@@ -2349,7 +2380,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '17923556205');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '17923556205');
 INSERT INTO product_tag (product_id, tag_id)
@@ -2409,7 +2441,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '42532295417');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '42532295417');
 INSERT INTO product_tag (product_id, tag_id)
@@ -2485,7 +2518,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '50818371190');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '50818371190');
 INSERT INTO product_tag (product_id, tag_id)
@@ -2553,7 +2587,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '25867734579');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '25867734579');
 INSERT INTO product_tag (product_id, tag_id)
@@ -2629,7 +2664,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '3732730887');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '3732730887');
 INSERT INTO product_tag (product_id, tag_id)
@@ -2701,7 +2737,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '48201547316');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '48201547316');
 INSERT INTO product_tag (product_id, tag_id)
@@ -2781,7 +2818,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '12081889165');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '12081889165');
 INSERT INTO product_tag (product_id, tag_id)
@@ -2841,7 +2879,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '51163392110');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '51163392110');
 INSERT INTO product_tag (product_id, tag_id)
@@ -2917,7 +2956,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '44863987747');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '44863987747');
 INSERT INTO product_tag (product_id, tag_id)
@@ -2985,7 +3025,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '10029106832');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '10029106832');
 INSERT INTO product_tag (product_id, tag_id)
@@ -3061,7 +3102,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '9639474858');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '9639474858');
 INSERT INTO product_tag (product_id, tag_id)
@@ -3129,7 +3171,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '58152688739');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '58152688739');
 INSERT INTO product_tag (product_id, tag_id)
@@ -3213,7 +3256,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '21507541876');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '21507541876');
 INSERT INTO product_tag (product_id, tag_id)
@@ -3273,7 +3317,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '41732292038');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '41732292038');
 INSERT INTO product_tag (product_id, tag_id)
@@ -3349,7 +3394,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '45818830233');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '45818830233');
 INSERT INTO product_tag (product_id, tag_id)
@@ -3417,7 +3463,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '12313475619');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '12313475619');
 INSERT INTO product_tag (product_id, tag_id)
@@ -3489,7 +3536,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '24151970970');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '24151970970');
 INSERT INTO product_tag (product_id, tag_id)
@@ -3573,7 +3621,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '21507979213');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '21507979213');
 INSERT INTO product_tag (product_id, tag_id)
@@ -3633,7 +3682,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '53914230337');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '53914230337');
 INSERT INTO product_tag (product_id, tag_id)
@@ -3705,7 +3755,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '24999540044');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '24999540044');
 INSERT INTO product_tag (product_id, tag_id)
@@ -3773,7 +3824,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '18640553107');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '18640553107');
 INSERT INTO product_tag (product_id, tag_id)
@@ -3849,7 +3901,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '21076494426');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '21076494426');
 INSERT INTO product_tag (product_id, tag_id)
@@ -3925,7 +3978,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '20908226960');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '20908226960');
 INSERT INTO product_tag (product_id, tag_id)
@@ -3985,7 +4039,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '25473737653');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '25473737653');
 INSERT INTO product_tag (product_id, tag_id)
@@ -4057,7 +4112,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '21149994951');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '21149994951');
 INSERT INTO product_tag (product_id, tag_id)
@@ -4125,7 +4181,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '22520769466');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '22520769466');
 INSERT INTO product_tag (product_id, tag_id)
@@ -4197,7 +4254,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '43826749557');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '43826749557');
 INSERT INTO product_tag (product_id, tag_id)
@@ -4277,7 +4335,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '23780030289');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '23780030289');
 INSERT INTO product_tag (product_id, tag_id)
@@ -4337,7 +4396,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '28013942207');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '28013942207');
 INSERT INTO product_tag (product_id, tag_id)
@@ -4413,7 +4473,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '44569053522');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '44569053522');
 INSERT INTO product_tag (product_id, tag_id)
@@ -4481,7 +4542,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '2658933439');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '2658933439');
 INSERT INTO product_tag (product_id, tag_id)
@@ -4561,7 +4623,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '10835640558');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '10835640558');
 INSERT INTO product_tag (product_id, tag_id)
@@ -4637,7 +4700,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '17636745053');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '17636745053');
 INSERT INTO product_tag (product_id, tag_id)
@@ -4697,7 +4761,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '27463742722');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '27463742722');
 INSERT INTO product_tag (product_id, tag_id)
@@ -4769,7 +4834,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '57669103624');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '57669103624');
 INSERT INTO product_tag (product_id, tag_id)
@@ -4841,7 +4907,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '54652019827');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '54652019827');
 INSERT INTO product_tag (product_id, tag_id)
@@ -4917,7 +4984,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '51064269629');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '51064269629');
 INSERT INTO product_tag (product_id, tag_id)
@@ -4993,7 +5061,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '41329467527');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '41329467527');
 INSERT INTO product_tag (product_id, tag_id)
@@ -5069,7 +5138,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '4488616254');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '4488616254');
 INSERT INTO product_tag (product_id, tag_id)
@@ -5125,7 +5195,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '22162165434');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '22162165434');
 INSERT INTO product_tag (product_id, tag_id)
@@ -5193,7 +5264,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '49607335444');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '49607335444');
 INSERT INTO product_tag (product_id, tag_id)
@@ -5269,7 +5341,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '26437045434');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '26437045434');
 INSERT INTO product_tag (product_id, tag_id)
@@ -5325,7 +5398,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '23787714777');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '23787714777');
 INSERT INTO product_tag (product_id, tag_id)
@@ -5393,7 +5467,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '18484327779');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '18484327779');
 INSERT INTO product_tag (product_id, tag_id)
@@ -5469,7 +5544,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '1554756754');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '1554756754');
 INSERT INTO product_tag (product_id, tag_id)
@@ -5529,7 +5605,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '55171594661');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '55171594661');
 INSERT INTO product_tag (product_id, tag_id)
@@ -5597,7 +5674,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '49668733827');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '49668733827');
 INSERT INTO product_tag (product_id, tag_id)
@@ -5673,7 +5751,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '4768441499');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '4768441499');
 INSERT INTO product_tag (product_id, tag_id)
@@ -5733,7 +5812,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '16882862304');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '16882862304');
 INSERT INTO product_tag (product_id, tag_id)
@@ -5801,7 +5881,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '41961583756');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '41961583756');
 INSERT INTO product_tag (product_id, tag_id)
@@ -5881,7 +5962,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '53257306312');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '53257306312');
 INSERT INTO product_tag (product_id, tag_id)
@@ -5957,7 +6039,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '43226450017');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '43226450017');
 INSERT INTO product_tag (product_id, tag_id)
@@ -6033,7 +6116,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '56401448523');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '56401448523');
 INSERT INTO product_tag (product_id, tag_id)
@@ -6109,7 +6193,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '51053163252');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '51053163252');
 INSERT INTO product_tag (product_id, tag_id)
@@ -6189,7 +6274,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '56603075973');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '56603075973');
 INSERT INTO product_tag (product_id, tag_id)
@@ -6269,7 +6355,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '51765075208');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '51765075208');
 INSERT INTO product_tag (product_id, tag_id)
@@ -6345,7 +6432,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '55052688932');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '55052688932');
 INSERT INTO product_tag (product_id, tag_id)
@@ -6421,7 +6509,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '29597048848');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '29597048848');
 INSERT INTO product_tag (product_id, tag_id)
@@ -6501,7 +6590,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '54655939932');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '54655939932');
 INSERT INTO product_tag (product_id, tag_id)
@@ -6577,7 +6667,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '50565070416');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '50565070416');
 INSERT INTO product_tag (product_id, tag_id)
@@ -6653,7 +6744,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '47317141553');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '47317141553');
 INSERT INTO product_tag (product_id, tag_id)
@@ -6729,7 +6821,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '26759657826');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '26759657826');
 INSERT INTO product_tag (product_id, tag_id)
@@ -6805,7 +6898,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '49502240421');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '49502240421');
 INSERT INTO product_tag (product_id, tag_id)
@@ -6885,7 +6979,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '56402411965');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '56402411965');
 INSERT INTO product_tag (product_id, tag_id)
@@ -6961,7 +7056,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '7727620926');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '7727620926');
 INSERT INTO product_tag (product_id, tag_id)
@@ -7041,7 +7137,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '41226920600');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '41226920600');
 INSERT INTO product_tag (product_id, tag_id)
@@ -7117,7 +7214,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '57952399636');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '57952399636');
 INSERT INTO product_tag (product_id, tag_id)
@@ -7193,7 +7291,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '7157538935');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '7157538935');
 INSERT INTO product_tag (product_id, tag_id)
@@ -7273,7 +7372,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '47758705681');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '47758705681');
 INSERT INTO product_tag (product_id, tag_id)
@@ -7353,7 +7453,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '27133055404');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '27133055404');
 INSERT INTO product_tag (product_id, tag_id)
@@ -7429,7 +7530,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '50251321571');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '50251321571');
 INSERT INTO product_tag (product_id, tag_id)
@@ -7505,7 +7607,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '52955955708');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '52955955708');
 INSERT INTO product_tag (product_id, tag_id)
@@ -7581,7 +7684,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '53702948167');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '53702948167');
 INSERT INTO product_tag (product_id, tag_id)
@@ -7661,7 +7765,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '56407486976');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '56407486976');
 INSERT INTO product_tag (product_id, tag_id)
@@ -7737,7 +7842,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '48257507296');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '48257507296');
 INSERT INTO product_tag (product_id, tag_id)
@@ -7813,7 +7919,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '40279663429');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '40279663429');
 INSERT INTO product_tag (product_id, tag_id)
@@ -7893,7 +8000,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '41014769770');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '41014769770');
 INSERT INTO product_tag (product_id, tag_id)
@@ -7973,7 +8081,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '54657306985');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '54657306985');
 INSERT INTO product_tag (product_id, tag_id)
@@ -8049,7 +8158,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '51719883202');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '51719883202');
 INSERT INTO product_tag (product_id, tag_id)
@@ -8125,7 +8235,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '24622064689');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '24622064689');
 INSERT INTO product_tag (product_id, tag_id)
@@ -8189,7 +8300,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '50362797389');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '50362797389');
 INSERT INTO product_tag (product_id, tag_id)
@@ -8245,7 +8357,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '29407440049');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '29407440049');
 INSERT INTO product_tag (product_id, tag_id)
@@ -8313,7 +8426,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '15057687636');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '15057687636');
 INSERT INTO product_tag (product_id, tag_id)
@@ -8381,7 +8495,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '14603518573');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '14603518573');
 INSERT INTO product_tag (product_id, tag_id)
@@ -8465,7 +8580,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '24271384971');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '24271384971');
 INSERT INTO product_tag (product_id, tag_id)
@@ -8521,7 +8637,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '18593909031');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '18593909031');
 INSERT INTO product_tag (product_id, tag_id)
@@ -8593,7 +8710,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '9475159628');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '9475159628');
 INSERT INTO product_tag (product_id, tag_id)
@@ -8673,7 +8791,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '54865413865');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '54865413865');
 INSERT INTO product_tag (product_id, tag_id)
@@ -8745,7 +8864,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '44022755984');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '44022755984');
 INSERT INTO product_tag (product_id, tag_id)
@@ -8813,7 +8933,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '23045067621');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '23045067621');
 INSERT INTO product_tag (product_id, tag_id)
@@ -8881,7 +9002,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '25774352409');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '25774352409');
 INSERT INTO product_tag (product_id, tag_id)
@@ -8965,7 +9087,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '1819233138');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '1819233138');
 INSERT INTO product_tag (product_id, tag_id)
@@ -9025,7 +9148,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '15412755851');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '15412755851');
 INSERT INTO product_tag (product_id, tag_id)
@@ -9093,7 +9217,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '15203530654');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '15203530654');
 INSERT INTO product_tag (product_id, tag_id)
@@ -9165,7 +9290,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '29792560510');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '29792560510');
 INSERT INTO product_tag (product_id, tag_id)
@@ -9233,7 +9359,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '20380853271');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '20380853271');
 INSERT INTO product_tag (product_id, tag_id)
@@ -9301,7 +9428,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '13291286424');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '13291286424');
 INSERT INTO product_tag (product_id, tag_id)
@@ -9381,7 +9509,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '19225373448');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '19225373448');
 INSERT INTO product_tag (product_id, tag_id)
@@ -9437,7 +9566,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '10276108201');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '10276108201');
 INSERT INTO product_tag (product_id, tag_id)
@@ -9505,7 +9635,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '22745662251');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '22745662251');
 INSERT INTO product_tag (product_id, tag_id)
@@ -9581,7 +9712,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '25058295847');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '25058295847');
 INSERT INTO product_tag (product_id, tag_id)
@@ -9649,7 +9781,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '23683327459');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '23683327459');
 INSERT INTO product_tag (product_id, tag_id)
@@ -9717,7 +9850,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '13691284368');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '13691284368');
 INSERT INTO product_tag (product_id, tag_id)
@@ -9797,7 +9931,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '20990748408');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '20990748408');
 INSERT INTO product_tag (product_id, tag_id)
@@ -9853,7 +9988,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '40314881585');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '40314881585');
 INSERT INTO product_tag (product_id, tag_id)
@@ -9921,7 +10057,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '44655736819');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '44655736819');
 INSERT INTO product_tag (product_id, tag_id)
@@ -9997,7 +10134,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '24573664357');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '24573664357');
 INSERT INTO product_tag (product_id, tag_id)
@@ -10061,7 +10199,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '2362528232');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '2362528232');
 INSERT INTO product_tag (product_id, tag_id)
@@ -10129,7 +10268,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '25754947066');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '25754947066');
 INSERT INTO product_tag (product_id, tag_id)
@@ -10197,7 +10337,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '28066800376');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '28066800376');
 INSERT INTO product_tag (product_id, tag_id)
@@ -10269,7 +10410,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '49869564431');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '49869564431');
 INSERT INTO product_tag (product_id, tag_id)
@@ -10333,7 +10475,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '41614877136');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '41614877136');
 INSERT INTO product_tag (product_id, tag_id)
@@ -10401,7 +10544,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '47453180009');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '47453180009');
 INSERT INTO product_tag (product_id, tag_id)
@@ -10477,7 +10621,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '5490106495');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '5490106495');
 INSERT INTO product_tag (product_id, tag_id)
@@ -10541,7 +10686,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '19965326112');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '19965326112');
 INSERT INTO product_tag (product_id, tag_id)
@@ -10605,7 +10751,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '46264295259');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '46264295259');
 INSERT INTO product_tag (product_id, tag_id)
@@ -10681,7 +10828,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '57163397242');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '57163397242');
 INSERT INTO product_tag (product_id, tag_id)
@@ -10749,7 +10897,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '26633905616');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '26633905616');
 INSERT INTO product_tag (product_id, tag_id)
@@ -10813,7 +10962,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '1681682269');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '1681682269');
 INSERT INTO product_tag (product_id, tag_id)
@@ -10893,7 +11043,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '1732258291');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '1732258291');
 INSERT INTO product_tag (product_id, tag_id)
@@ -10953,7 +11104,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '22135030246');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '22135030246');
 INSERT INTO product_tag (product_id, tag_id)
@@ -11017,7 +11169,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '41784627166');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '41784627166');
 INSERT INTO product_tag (product_id, tag_id)
@@ -11089,7 +11242,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '52719886935');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '52719886935');
 INSERT INTO product_tag (product_id, tag_id)
@@ -11157,7 +11311,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '41653397385');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '41653397385');
 INSERT INTO product_tag (product_id, tag_id)
@@ -11221,7 +11376,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '29665487980');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '29665487980');
 INSERT INTO product_tag (product_id, tag_id)
@@ -11297,7 +11453,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '2082825452');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '2082825452');
 INSERT INTO product_tag (product_id, tag_id)
@@ -11361,7 +11518,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '17390527446');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '17390527446');
 INSERT INTO product_tag (product_id, tag_id)
@@ -11425,7 +11583,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '42913611846');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '42913611846');
 INSERT INTO product_tag (product_id, tag_id)
@@ -11501,7 +11660,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '54919116088');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '54919116088');
 INSERT INTO product_tag (product_id, tag_id)
@@ -11569,7 +11729,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '23783840014');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '23783840014');
 INSERT INTO product_tag (product_id, tag_id)
@@ -11637,7 +11798,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '2320677910');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '2320677910');
 INSERT INTO product_tag (product_id, tag_id)
@@ -11697,7 +11859,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '20265328600');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '20265328600');
 INSERT INTO product_tag (product_id, tag_id)
@@ -11761,7 +11924,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '52105876566');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '52105876566');
 INSERT INTO product_tag (product_id, tag_id)
@@ -11829,7 +11993,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '46917315006');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '46917315006');
 INSERT INTO product_tag (product_id, tag_id)
@@ -11897,7 +12062,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '43206967061');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '43206967061');
 INSERT INTO product_tag (product_id, tag_id)
@@ -11961,7 +12127,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '6600246703');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '6600246703');
 INSERT INTO product_tag (product_id, tag_id)
@@ -12021,7 +12188,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '14841678290');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '14841678290');
 INSERT INTO product_tag (product_id, tag_id)
@@ -12085,7 +12253,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '1829518648');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '1829518648');
 INSERT INTO product_tag (product_id, tag_id)
@@ -12161,7 +12330,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '49165641464');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '49165641464');
 INSERT INTO product_tag (product_id, tag_id)
@@ -12233,7 +12403,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '48962053450');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '48962053450');
 INSERT INTO product_tag (product_id, tag_id)
@@ -12297,7 +12468,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '22003274968');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '22003274968');
 INSERT INTO product_tag (product_id, tag_id)
@@ -12361,7 +12533,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '1656441582');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '1656441582');
 INSERT INTO product_tag (product_id, tag_id)
@@ -12437,7 +12610,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '47320047810');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '47320047810');
 INSERT INTO product_tag (product_id, tag_id)
@@ -12505,7 +12679,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '9209076087');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '9209076087');
 INSERT INTO product_tag (product_id, tag_id)
@@ -12569,7 +12744,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '20559308760');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '20559308760');
 INSERT INTO product_tag (product_id, tag_id)
@@ -12633,7 +12809,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '50408668877');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '50408668877');
 INSERT INTO product_tag (product_id, tag_id)
@@ -12705,7 +12882,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '40336703409');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '40336703409');
 INSERT INTO product_tag (product_id, tag_id)
@@ -12773,7 +12951,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '6752046998');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '6752046998');
 INSERT INTO product_tag (product_id, tag_id)
@@ -12841,7 +13020,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '42024145188');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '42024145188');
 INSERT INTO product_tag (product_id, tag_id)
@@ -12909,7 +13089,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '29481613554');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '29481613554');
 INSERT INTO product_tag (product_id, tag_id)
@@ -12965,7 +13146,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '56320960860');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '56320960860');
 INSERT INTO product_tag (product_id, tag_id)
@@ -13029,7 +13211,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '28437202534');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '28437202534');
 INSERT INTO product_tag (product_id, tag_id)
@@ -13093,7 +13276,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '28975942071');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '28975942071');
 INSERT INTO product_tag (product_id, tag_id)
@@ -13157,7 +13341,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '9416681721');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '9416681721');
 INSERT INTO product_tag (product_id, tag_id)
@@ -13221,7 +13406,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '29775927734');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '29775927734');
 INSERT INTO product_tag (product_id, tag_id)
@@ -13285,7 +13471,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '21969985958');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '21969985958');
 INSERT INTO product_tag (product_id, tag_id)
@@ -13349,7 +13536,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '8369894810');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '8369894810');
 INSERT INTO product_tag (product_id, tag_id)
@@ -13417,7 +13605,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '738348040');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '738348040');
 INSERT INTO product_tag (product_id, tag_id)
@@ -13485,7 +13674,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '23942171398');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '23942171398');
 INSERT INTO product_tag (product_id, tag_id)
@@ -13549,7 +13739,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '25720692226');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '25720692226');
 INSERT INTO product_tag (product_id, tag_id)
@@ -13613,7 +13804,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '10720443054');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '10720443054');
 INSERT INTO product_tag (product_id, tag_id)
@@ -13681,7 +13873,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '5862221502');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '5862221502');
 INSERT INTO product_tag (product_id, tag_id)
@@ -13749,7 +13942,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '11662088668');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '11662088668');
 INSERT INTO product_tag (product_id, tag_id)
@@ -13817,7 +14011,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '24074062863');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '24074062863');
 INSERT INTO product_tag (product_id, tag_id)
@@ -13881,7 +14076,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '26705026047');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '26705026047');
 INSERT INTO product_tag (product_id, tag_id)
@@ -13949,7 +14145,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '43256758617');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '43256758617');
 INSERT INTO product_tag (product_id, tag_id)
@@ -14013,7 +14210,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '26289503353');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '26289503353');
 INSERT INTO product_tag (product_id, tag_id)
@@ -14077,7 +14275,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '56316616679');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '56316616679');
 INSERT INTO product_tag (product_id, tag_id)
@@ -14141,7 +14340,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '12350836653');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '12350836653');
 INSERT INTO product_tag (product_id, tag_id)
@@ -14213,7 +14413,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '23846439959');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '23846439959');
 INSERT INTO product_tag (product_id, tag_id)
@@ -14277,7 +14478,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '26608541226');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '26608541226');
 INSERT INTO product_tag (product_id, tag_id)
@@ -14341,7 +14543,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '26387338503');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '26387338503');
 INSERT INTO product_tag (product_id, tag_id)
@@ -14405,7 +14608,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '27939408148');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '27939408148');
 INSERT INTO product_tag (product_id, tag_id)
@@ -14469,7 +14673,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '24496221636');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '24496221636');
 INSERT INTO product_tag (product_id, tag_id)
@@ -14533,7 +14738,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '43878994648');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '43878994648');
 INSERT INTO product_tag (product_id, tag_id)
@@ -14597,7 +14803,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '53816121880');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '53816121880');
 INSERT INTO product_tag (product_id, tag_id)
@@ -14661,7 +14868,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '51866312211');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '51866312211');
 INSERT INTO product_tag (product_id, tag_id)
@@ -14725,7 +14933,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '57669598287');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '57669598287');
 INSERT INTO product_tag (product_id, tag_id)
@@ -14793,7 +15002,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '18088963186');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '18088963186');
 INSERT INTO product_tag (product_id, tag_id)
@@ -14857,7 +15067,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '23878583527');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '23878583527');
 INSERT INTO product_tag (product_id, tag_id)
@@ -14921,7 +15132,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '23348179313');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '23348179313');
 INSERT INTO product_tag (product_id, tag_id)
@@ -14985,7 +15197,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '24315573990');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '24315573990');
 INSERT INTO product_tag (product_id, tag_id)
@@ -15049,7 +15262,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '4567407512');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '4567407512');
 INSERT INTO product_tag (product_id, tag_id)
@@ -15113,7 +15327,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '12568712834');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '12568712834');
 INSERT INTO product_tag (product_id, tag_id)
@@ -15185,7 +15400,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '17129255497');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '17129255497');
 INSERT INTO product_tag (product_id, tag_id)
@@ -15249,7 +15465,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '17435623995');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '17435623995');
 INSERT INTO product_tag (product_id, tag_id)
@@ -15317,7 +15534,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '23872105700');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '23872105700');
 INSERT INTO product_tag (product_id, tag_id)
@@ -15381,7 +15599,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '25201167934');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '25201167934');
 INSERT INTO product_tag (product_id, tag_id)
@@ -15445,7 +15664,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '24655423338');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '24655423338');
 INSERT INTO product_tag (product_id, tag_id)
@@ -15509,7 +15729,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '7309089584');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '7309089584');
 INSERT INTO product_tag (product_id, tag_id)
@@ -15577,7 +15798,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '44814334826');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '44814334826');
 INSERT INTO product_tag (product_id, tag_id)
@@ -15641,7 +15863,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '5644466575');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '5644466575');
 INSERT INTO product_tag (product_id, tag_id)
@@ -15709,7 +15932,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '26271196417');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '26271196417');
 INSERT INTO product_tag (product_id, tag_id)
@@ -15773,7 +15997,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '26418528014');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '26418528014');
 INSERT INTO product_tag (product_id, tag_id)
@@ -15837,7 +16062,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '26152310776');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '26152310776');
 INSERT INTO product_tag (product_id, tag_id)
@@ -15913,7 +16139,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '6678300418');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '6678300418');
 INSERT INTO product_tag (product_id, tag_id)
@@ -15997,7 +16224,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '8604475179');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '8604475179');
 INSERT INTO product_tag (product_id, tag_id)
@@ -16057,7 +16285,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '7270770573');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '7270770573');
 INSERT INTO product_tag (product_id, tag_id)
@@ -16133,7 +16362,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '3225898745');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '3225898745');
 INSERT INTO product_tag (product_id, tag_id)
@@ -16201,7 +16431,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '15429198788');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '15429198788');
 INSERT INTO product_tag (product_id, tag_id)
@@ -16285,7 +16516,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '51801417571');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '51801417571');
 INSERT INTO product_tag (product_id, tag_id)
@@ -16361,7 +16593,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '1555613121');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '1555613121');
 INSERT INTO product_tag (product_id, tag_id)
@@ -16425,7 +16658,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '26351657471');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '26351657471');
 INSERT INTO product_tag (product_id, tag_id)
@@ -16501,7 +16735,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '19789051223');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '19789051223');
 INSERT INTO product_tag (product_id, tag_id)
@@ -16581,7 +16816,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '777921706');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '777921706');
 INSERT INTO product_tag (product_id, tag_id)
@@ -16645,7 +16881,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '3250914031');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '3250914031');
 INSERT INTO product_tag (product_id, tag_id)
@@ -16717,7 +16954,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '24378110651');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '24378110651');
 INSERT INTO product_tag (product_id, tag_id)
@@ -16785,7 +17023,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '29465296574');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '29465296574');
 INSERT INTO product_tag (product_id, tag_id)
@@ -16861,7 +17100,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '1826382001');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '1826382001');
 INSERT INTO product_tag (product_id, tag_id)
@@ -16925,7 +17165,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '23362386523');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '23362386523');
 INSERT INTO product_tag (product_id, tag_id)
@@ -16997,7 +17238,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '23767706043');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '23767706043');
 INSERT INTO product_tag (product_id, tag_id)
@@ -17077,7 +17319,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '26913003685');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '26913003685');
 INSERT INTO product_tag (product_id, tag_id)
@@ -17137,7 +17380,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '6151478153');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '6151478153');
 INSERT INTO product_tag (product_id, tag_id)
@@ -17209,7 +17453,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '41458449807');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '41458449807');
 INSERT INTO product_tag (product_id, tag_id)
@@ -17277,7 +17522,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '18882854942');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '18882854942');
 INSERT INTO product_tag (product_id, tag_id)
@@ -17357,7 +17603,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '19565141773');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '19565141773');
 INSERT INTO product_tag (product_id, tag_id)
@@ -17417,7 +17664,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '9839443421');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '9839443421');
 INSERT INTO product_tag (product_id, tag_id)
@@ -17489,7 +17737,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '12853087390');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '12853087390');
 INSERT INTO product_tag (product_id, tag_id)
@@ -17557,7 +17806,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '22056521458');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '22056521458');
 INSERT INTO product_tag (product_id, tag_id)
@@ -17641,7 +17891,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '22263992986');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '22263992986');
 INSERT INTO product_tag (product_id, tag_id)
@@ -17709,7 +17960,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '23251050381');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '23251050381');
 INSERT INTO product_tag (product_id, tag_id)
@@ -17789,7 +18041,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '18859313208');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '18859313208');
 INSERT INTO product_tag (product_id, tag_id)
@@ -17849,7 +18102,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '7057300660');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '7057300660');
 INSERT INTO product_tag (product_id, tag_id)
@@ -17925,7 +18179,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '4548146506');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '4548146506');
 INSERT INTO product_tag (product_id, tag_id)
@@ -17993,7 +18248,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '21859313906');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '21859313906');
 INSERT INTO product_tag (product_id, tag_id)
@@ -18053,7 +18309,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '6157399959');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '6157399959');
 INSERT INTO product_tag (product_id, tag_id)
@@ -18125,7 +18382,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '4313558701');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '4313558701');
 INSERT INTO product_tag (product_id, tag_id)
@@ -18193,7 +18451,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '18265332641');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '18265332641');
 INSERT INTO product_tag (product_id, tag_id)
@@ -18253,7 +18512,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '4657322183');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '4657322183');
 INSERT INTO product_tag (product_id, tag_id)
@@ -18325,7 +18585,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '7163645293');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '7163645293');
 INSERT INTO product_tag (product_id, tag_id)
@@ -18393,7 +18654,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '25110371255');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '25110371255');
 INSERT INTO product_tag (product_id, tag_id)
@@ -18457,7 +18719,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '5762944871');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '5762944871');
 INSERT INTO product_tag (product_id, tag_id)
@@ -18525,7 +18788,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '3602732673');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '3602732673');
 INSERT INTO product_tag (product_id, tag_id)
@@ -18597,7 +18861,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '25851999335');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '25851999335');
 INSERT INTO product_tag (product_id, tag_id)
@@ -18665,7 +18930,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '4669104724');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '4669104724');
 INSERT INTO product_tag (product_id, tag_id)
@@ -18733,7 +18999,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '9205365432');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '9205365432');
 INSERT INTO product_tag (product_id, tag_id)
@@ -18801,7 +19068,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '5751842447');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '5751842447');
 INSERT INTO product_tag (product_id, tag_id)
@@ -18869,7 +19137,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '12014537969');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '12014537969');
 INSERT INTO product_tag (product_id, tag_id)
@@ -18937,7 +19206,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '13122003189');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '13122003189');
 INSERT INTO product_tag (product_id, tag_id)
@@ -19005,7 +19275,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '18953638880');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '18953638880');
 INSERT INTO product_tag (product_id, tag_id)
@@ -19073,7 +19344,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '20980445794');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '20980445794');
 INSERT INTO product_tag (product_id, tag_id)
@@ -19141,7 +19413,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '20855245138');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '20855245138');
 INSERT INTO product_tag (product_id, tag_id)
@@ -19209,7 +19482,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '22671645822');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '22671645822');
 INSERT INTO product_tag (product_id, tag_id)
@@ -19277,7 +19551,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '27573438448');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '27573438448');
 INSERT INTO product_tag (product_id, tag_id)
@@ -19345,7 +19620,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '22485324400');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '22485324400');
 INSERT INTO product_tag (product_id, tag_id)
@@ -19413,7 +19689,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '28562054376');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '28562054376');
 INSERT INTO product_tag (product_id, tag_id)
@@ -19485,7 +19762,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '27108816392');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '27108816392');
 INSERT INTO product_tag (product_id, tag_id)
@@ -19545,7 +19823,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '41002628846');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '41002628846');
 INSERT INTO product_tag (product_id, tag_id)
@@ -19613,7 +19892,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '12326250119');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '12326250119');
 INSERT INTO product_tag (product_id, tag_id)
@@ -19685,7 +19965,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '29702485750');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '29702485750');
 INSERT INTO product_tag (product_id, tag_id)
@@ -19765,7 +20046,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '3695977607');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '3695977607');
 INSERT INTO product_tag (product_id, tag_id)
@@ -19825,7 +20107,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '21614159421');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '21614159421');
 INSERT INTO product_tag (product_id, tag_id)
@@ -19893,7 +20176,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '22089647198');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '22089647198');
 INSERT INTO product_tag (product_id, tag_id)
@@ -19957,7 +20241,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '21812809516');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '21812809516');
 INSERT INTO product_tag (product_id, tag_id)
@@ -20025,7 +20310,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '41422729766');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '41422729766');
 INSERT INTO product_tag (product_id, tag_id)
@@ -20089,7 +20375,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '15004248925');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '15004248925');
 INSERT INTO product_tag (product_id, tag_id)
@@ -20161,7 +20448,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '12039616001');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '12039616001');
 INSERT INTO product_tag (product_id, tag_id)
@@ -20225,7 +20513,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '3189333183');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '3189333183');
 INSERT INTO product_tag (product_id, tag_id)
@@ -20297,7 +20586,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '25869725132');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '25869725132');
 INSERT INTO product_tag (product_id, tag_id)
@@ -20361,7 +20651,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '9026811095');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '9026811095');
 INSERT INTO product_tag (product_id, tag_id)
@@ -20433,7 +20724,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '24013594985');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '24013594985');
 INSERT INTO product_tag (product_id, tag_id)
@@ -20501,7 +20793,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '26758693139');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '26758693139');
 INSERT INTO product_tag (product_id, tag_id)
@@ -20573,7 +20866,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '26915674049');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '26915674049');
 INSERT INTO product_tag (product_id, tag_id)
@@ -20645,7 +20939,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '11464300339');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '11464300339');
 INSERT INTO product_tag (product_id, tag_id)
@@ -20717,7 +21012,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '12427121069');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '12427121069');
 INSERT INTO product_tag (product_id, tag_id)
@@ -20789,7 +21085,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '8726331256');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '8726331256');
 INSERT INTO product_tag (product_id, tag_id)
@@ -20861,7 +21158,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '3817619799');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '3817619799');
 INSERT INTO product_tag (product_id, tag_id)
@@ -20933,7 +21231,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '5705119631');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '5705119631');
 INSERT INTO product_tag (product_id, tag_id)
@@ -21005,7 +21304,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '24955428172');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '24955428172');
 INSERT INTO product_tag (product_id, tag_id)
@@ -21073,7 +21373,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '27759194285');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '27759194285');
 INSERT INTO product_tag (product_id, tag_id)
@@ -21141,7 +21442,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '21684402295');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '21684402295');
 INSERT INTO product_tag (product_id, tag_id)
@@ -21205,7 +21507,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '21233451801');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '21233451801');
 INSERT INTO product_tag (product_id, tag_id)
@@ -21269,7 +21572,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '28926687684');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '28926687684');
 INSERT INTO product_tag (product_id, tag_id)
@@ -21349,7 +21653,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '43128484483');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '43128484483');
 INSERT INTO product_tag (product_id, tag_id)
@@ -21421,7 +21726,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '22983372840');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '22983372840');
 INSERT INTO product_tag (product_id, tag_id)
@@ -21493,7 +21799,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '6444569726');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '6444569726');
 INSERT INTO product_tag (product_id, tag_id)
@@ -21565,7 +21872,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '23546132562');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '23546132562');
 INSERT INTO product_tag (product_id, tag_id)
@@ -21637,7 +21945,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '20690423482');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '20690423482');
 INSERT INTO product_tag (product_id, tag_id)
@@ -21709,7 +22018,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '15178532702');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '15178532702');
 INSERT INTO product_tag (product_id, tag_id)
@@ -21781,7 +22091,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '4444313654');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '4444313654');
 INSERT INTO product_tag (product_id, tag_id)
@@ -21853,7 +22164,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '22747304763');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '22747304763');
 INSERT INTO product_tag (product_id, tag_id)
@@ -21913,7 +22225,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '46457496670');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '46457496670');
 INSERT INTO product_tag (product_id, tag_id)
@@ -21973,7 +22286,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '55719185396');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '55719185396');
 INSERT INTO product_tag (product_id, tag_id)
@@ -22033,7 +22347,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '52019927398');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '52019927398');
 INSERT INTO product_tag (product_id, tag_id)
@@ -22093,7 +22408,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '9524794770');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '9524794770');
 INSERT INTO product_tag (product_id, tag_id)
@@ -22173,7 +22489,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '22754887809');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '22754887809');
 INSERT INTO product_tag (product_id, tag_id)
@@ -22249,7 +22566,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '4917714119');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '4917714119');
 INSERT INTO product_tag (product_id, tag_id)
@@ -22325,7 +22643,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '16143646559');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '16143646559');
 INSERT INTO product_tag (product_id, tag_id)
@@ -22401,7 +22720,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '22249647172');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '22249647172');
 INSERT INTO product_tag (product_id, tag_id)
@@ -22477,7 +22797,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '29864374442');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '29864374442');
 INSERT INTO product_tag (product_id, tag_id)
@@ -22557,7 +22878,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '23750630311');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '23750630311');
 INSERT INTO product_tag (product_id, tag_id)
@@ -22633,7 +22955,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '55404022824');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '55404022824');
 INSERT INTO product_tag (product_id, tag_id)
@@ -22713,7 +23036,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '2315529461');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '2315529461');
 INSERT INTO product_tag (product_id, tag_id)
@@ -22789,7 +23113,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '2176965825');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '2176965825');
 INSERT INTO product_tag (product_id, tag_id)
@@ -22869,7 +23194,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '2315466334');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '2315466334');
 INSERT INTO product_tag (product_id, tag_id)
@@ -22945,7 +23271,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '51768390389');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '51768390389');
 INSERT INTO product_tag (product_id, tag_id)
@@ -23025,7 +23352,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '15741774554');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '15741774554');
 INSERT INTO product_tag (product_id, tag_id)
@@ -23089,7 +23417,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '57571167387');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '57571167387');
 INSERT INTO product_tag (product_id, tag_id)
@@ -23173,7 +23502,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '24930108721');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '24930108721');
 INSERT INTO product_tag (product_id, tag_id)
@@ -23261,7 +23591,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '45865209591');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '45865209591');
 INSERT INTO product_tag (product_id, tag_id)
@@ -23337,7 +23668,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '25716290848');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '25716290848');
 INSERT INTO product_tag (product_id, tag_id)
@@ -23413,7 +23745,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '1734925999');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '1734925999');
 INSERT INTO product_tag (product_id, tag_id)
@@ -23493,7 +23826,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '8466348712');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '8466348712');
 INSERT INTO product_tag (product_id, tag_id)
@@ -23557,7 +23891,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '57259232063');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '57259232063');
 INSERT INTO product_tag (product_id, tag_id)
@@ -23645,7 +23980,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '44906987442');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '44906987442');
 INSERT INTO product_tag (product_id, tag_id)
@@ -23737,7 +24073,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '10977198547');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '10977198547');
 INSERT INTO product_tag (product_id, tag_id)
@@ -23813,7 +24150,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '18082627889');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '18082627889');
 INSERT INTO product_tag (product_id, tag_id)
@@ -23889,7 +24227,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '703844319');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '703844319');
 INSERT INTO product_tag (product_id, tag_id)
@@ -23953,7 +24292,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '46265130049');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '46265130049');
 INSERT INTO product_tag (product_id, tag_id)
@@ -24041,7 +24381,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '40826783119');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '40826783119');
 INSERT INTO product_tag (product_id, tag_id)
@@ -24121,7 +24462,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '5367930713');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '5367930713');
 INSERT INTO product_tag (product_id, tag_id)
@@ -24197,7 +24539,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '316967881');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '316967881');
 INSERT INTO product_tag (product_id, tag_id)
@@ -24265,7 +24608,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '51753986701');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '51753986701');
 INSERT INTO product_tag (product_id, tag_id)
@@ -24349,7 +24693,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '46562435446');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '46562435446');
 INSERT INTO product_tag (product_id, tag_id)
@@ -24429,7 +24774,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '2489882633');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '2489882633');
 INSERT INTO product_tag (product_id, tag_id)
@@ -24509,7 +24855,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '574523545');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '574523545');
 INSERT INTO product_tag (product_id, tag_id)
@@ -24573,7 +24920,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '40585395777');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '40585395777');
 INSERT INTO product_tag (product_id, tag_id)
@@ -24661,7 +25009,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '19581321296');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '19581321296');
 INSERT INTO product_tag (product_id, tag_id)
@@ -24737,7 +25086,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '658000622');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '658000622');
 INSERT INTO product_tag (product_id, tag_id)
@@ -24801,7 +25151,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '51163190097');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '51163190097');
 INSERT INTO product_tag (product_id, tag_id)
@@ -24885,7 +25236,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '23572178255');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '23572178255');
 INSERT INTO product_tag (product_id, tag_id)
@@ -24965,7 +25317,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '44304380969');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '44304380969');
 INSERT INTO product_tag (product_id, tag_id)
@@ -25029,7 +25382,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '51511155994');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '51511155994');
 INSERT INTO product_tag (product_id, tag_id)
@@ -25113,7 +25467,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '47701349652');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '47701349652');
 INSERT INTO product_tag (product_id, tag_id)
@@ -25177,7 +25532,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '54807644421');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '54807644421');
 INSERT INTO product_tag (product_id, tag_id)
@@ -25261,7 +25617,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '5813399832');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '5813399832');
 INSERT INTO product_tag (product_id, tag_id)
@@ -25341,7 +25698,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '57753199916');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '57753199916');
 INSERT INTO product_tag (product_id, tag_id)
@@ -25405,7 +25763,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '56051437835');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '56051437835');
 INSERT INTO product_tag (product_id, tag_id)
@@ -25489,7 +25848,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '2483336438');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '2483336438');
 INSERT INTO product_tag (product_id, tag_id)
@@ -25565,7 +25925,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '43835058606');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '43835058606');
 INSERT INTO product_tag (product_id, tag_id)
@@ -25629,7 +25990,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '54308672567');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '54308672567');
 INSERT INTO product_tag (product_id, tag_id)
@@ -25713,7 +26075,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '1818473215');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '1818473215');
 INSERT INTO product_tag (product_id, tag_id)
@@ -25785,7 +26148,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '21275645346');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '21275645346');
 INSERT INTO product_tag (product_id, tag_id)
@@ -25849,7 +26213,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '48452046734');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '48452046734');
 INSERT INTO product_tag (product_id, tag_id)
@@ -25933,7 +26298,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '23982976082');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '23982976082');
 INSERT INTO product_tag (product_id, tag_id)
@@ -26009,7 +26375,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '49103141333');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '49103141333');
 INSERT INTO product_tag (product_id, tag_id)
@@ -26077,7 +26444,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '19786861469');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '19786861469');
 INSERT INTO product_tag (product_id, tag_id)
@@ -26161,7 +26529,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '18629702318');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '18629702318');
 INSERT INTO product_tag (product_id, tag_id)
@@ -26225,7 +26594,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '56101374156');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '56101374156');
 INSERT INTO product_tag (product_id, tag_id)
@@ -26309,7 +26679,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '22179832319');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '22179832319');
 INSERT INTO product_tag (product_id, tag_id)
@@ -26393,7 +26764,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '54657348280');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '54657348280');
 INSERT INTO product_tag (product_id, tag_id)
@@ -26477,7 +26849,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '8152327832');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '8152327832');
 INSERT INTO product_tag (product_id, tag_id)
@@ -26541,7 +26914,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '18016537765');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '18016537765');
 INSERT INTO product_tag (product_id, tag_id)
@@ -26625,7 +26999,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '27917092102');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '27917092102');
 INSERT INTO product_tag (product_id, tag_id)
@@ -26709,7 +27084,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '54019896794');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '54019896794');
 INSERT INTO product_tag (product_id, tag_id)
@@ -26801,7 +27177,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '40286638941');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '40286638941');
 INSERT INTO product_tag (product_id, tag_id)
@@ -26861,7 +27238,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '53369195401');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '53369195401');
 INSERT INTO product_tag (product_id, tag_id)
@@ -26921,7 +27299,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '47119199333');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '47119199333');
 INSERT INTO product_tag (product_id, tag_id)
@@ -26981,7 +27360,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '51118273314');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '51118273314');
 INSERT INTO product_tag (product_id, tag_id)
@@ -27045,7 +27425,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '25305570362');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '25305570362');
 INSERT INTO product_tag (product_id, tag_id)
@@ -27109,7 +27490,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '21338778417');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '21338778417');
 INSERT INTO product_tag (product_id, tag_id)
@@ -27169,7 +27551,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '29281743588');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '29281743588');
 INSERT INTO product_tag (product_id, tag_id)
@@ -27229,7 +27612,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '21368951355');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '21368951355');
 INSERT INTO product_tag (product_id, tag_id)
@@ -27293,7 +27677,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '25574166322');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '25574166322');
 INSERT INTO product_tag (product_id, tag_id)
@@ -27361,7 +27746,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '29579832393');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '29579832393');
 INSERT INTO product_tag (product_id, tag_id)
@@ -27449,7 +27835,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '17736445424');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '17736445424');
 INSERT INTO product_tag (product_id, tag_id)
@@ -27529,7 +27916,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '25124403073');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '25124403073');
 INSERT INTO product_tag (product_id, tag_id)
@@ -27585,7 +27973,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '23338507968');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '23338507968');
 INSERT INTO product_tag (product_id, tag_id)
@@ -27657,7 +28046,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '22180579906');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '22180579906');
 INSERT INTO product_tag (product_id, tag_id)
@@ -27725,7 +28115,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '16599165038');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '16599165038');
 INSERT INTO product_tag (product_id, tag_id)
@@ -27797,7 +28188,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '56765413198');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '56765413198');
 INSERT INTO product_tag (product_id, tag_id)
@@ -27877,7 +28269,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '22351290993');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '22351290993');
 INSERT INTO product_tag (product_id, tag_id)
@@ -27941,7 +28334,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '27821879432');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '27821879432');
 INSERT INTO product_tag (product_id, tag_id)
@@ -28005,7 +28399,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '8564657217');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '8564657217');
 INSERT INTO product_tag (product_id, tag_id)
@@ -28077,7 +28472,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '11293616353');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '11293616353');
 INSERT INTO product_tag (product_id, tag_id)
@@ -28165,7 +28561,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '1918169102');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '1918169102');
 INSERT INTO product_tag (product_id, tag_id)
@@ -28229,7 +28626,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '12134707865');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '12134707865');
 INSERT INTO product_tag (product_id, tag_id)
@@ -28301,7 +28699,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '56014280140');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '56014280140');
 INSERT INTO product_tag (product_id, tag_id)
@@ -28393,7 +28792,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '21280336688');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '21280336688');
 INSERT INTO product_tag (product_id, tag_id)
@@ -28473,7 +28873,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '51154332672');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '51154332672');
 INSERT INTO product_tag (product_id, tag_id)
@@ -28525,7 +28926,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '17109345961');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '17109345961');
 INSERT INTO product_tag (product_id, tag_id)
@@ -28597,7 +28999,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '23069493506');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '23069493506');
 INSERT INTO product_tag (product_id, tag_id)
@@ -28665,7 +29068,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '50668823347');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '50668823347');
 INSERT INTO product_tag (product_id, tag_id)
@@ -28737,7 +29141,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '24580959841');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '24580959841');
 INSERT INTO product_tag (product_id, tag_id)
@@ -28813,7 +29218,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '24166317787');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '24166317787');
 INSERT INTO product_tag (product_id, tag_id)
@@ -28877,7 +29283,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '3046321504');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '3046321504');
 INSERT INTO product_tag (product_id, tag_id)
@@ -28941,7 +29348,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '42213184622');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '42213184622');
 INSERT INTO product_tag (product_id, tag_id)
@@ -29013,7 +29421,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '51462087371');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '51462087371');
 INSERT INTO product_tag (product_id, tag_id)
@@ -29097,7 +29506,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '12798885063');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '12798885063');
 INSERT INTO product_tag (product_id, tag_id)
@@ -29177,7 +29587,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '7561097772');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '7561097772');
 INSERT INTO product_tag (product_id, tag_id)
@@ -29237,7 +29648,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '47813904179');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '47813904179');
 INSERT INTO product_tag (product_id, tag_id)
@@ -29313,7 +29725,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '57417399408');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '57417399408');
 INSERT INTO product_tag (product_id, tag_id)
@@ -29385,7 +29798,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '1883201260');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '1883201260');
 INSERT INTO product_tag (product_id, tag_id)
@@ -29461,7 +29875,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '50721573415');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '50721573415');
 INSERT INTO product_tag (product_id, tag_id)
@@ -29525,7 +29940,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '42534413887');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '42534413887');
 INSERT INTO product_tag (product_id, tag_id)
@@ -29589,7 +30005,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '43763195056');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '43763195056');
 INSERT INTO product_tag (product_id, tag_id)
@@ -29665,7 +30082,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '47152072970');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '47152072970');
 INSERT INTO product_tag (product_id, tag_id)
@@ -29753,7 +30171,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '14595911776');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '14595911776');
 INSERT INTO product_tag (product_id, tag_id)
@@ -29837,7 +30256,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '52807605380');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '52807605380');
 INSERT INTO product_tag (product_id, tag_id)
@@ -29897,7 +30317,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '54055527876');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '54055527876');
 INSERT INTO product_tag (product_id, tag_id)
@@ -29965,7 +30386,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '56418296435');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '56418296435');
 INSERT INTO product_tag (product_id, tag_id)
@@ -30041,7 +30463,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '1880007040');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '1880007040');
 INSERT INTO product_tag (product_id, tag_id)
@@ -30117,7 +30540,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '47551333122');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '47551333122');
 INSERT INTO product_tag (product_id, tag_id)
@@ -30181,7 +30605,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '25534696775');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '25534696775');
 INSERT INTO product_tag (product_id, tag_id)
@@ -30233,7 +30658,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '316255173');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '316255173');
 INSERT INTO product_tag (product_id, tag_id)
@@ -30305,7 +30731,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '55305418427');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '55305418427');
 INSERT INTO product_tag (product_id, tag_id)
@@ -30373,7 +30800,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '48101399356');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '48101399356');
 INSERT INTO product_tag (product_id, tag_id)
@@ -30445,7 +30873,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '29860376050');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '29860376050');
 INSERT INTO product_tag (product_id, tag_id)
@@ -30509,7 +30938,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '47157652132');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '47157652132');
 INSERT INTO product_tag (product_id, tag_id)
@@ -30577,7 +31007,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '5862878526');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '5862878526');
 INSERT INTO product_tag (product_id, tag_id)
@@ -30633,7 +31064,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '49705438880');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '49705438880');
 INSERT INTO product_tag (product_id, tag_id)
@@ -30701,7 +31133,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '44222436363');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '44222436363');
 INSERT INTO product_tag (product_id, tag_id)
@@ -30777,7 +31210,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '55905427189');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '55905427189');
 INSERT INTO product_tag (product_id, tag_id)
@@ -30841,7 +31275,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '1636447653');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '1636447653');
 INSERT INTO product_tag (product_id, tag_id)
@@ -30893,7 +31328,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '44178565252');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '44178565252');
 INSERT INTO product_tag (product_id, tag_id)
@@ -30961,7 +31397,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '43779986095');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '43779986095');
 INSERT INTO product_tag (product_id, tag_id)
@@ -31025,7 +31462,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '3972071162');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '3972071162');
 INSERT INTO product_tag (product_id, tag_id)
@@ -31081,7 +31519,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '50853121518');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '50853121518');
 INSERT INTO product_tag (product_id, tag_id)
@@ -31149,7 +31588,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '1654197312');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '1654197312');
 INSERT INTO product_tag (product_id, tag_id)
@@ -31205,7 +31645,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '55304108625');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '55304108625');
 INSERT INTO product_tag (product_id, tag_id)
@@ -31261,7 +31702,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '18343202550');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '18343202550');
 INSERT INTO product_tag (product_id, tag_id)
@@ -31317,7 +31759,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '5027099099');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '5027099099');
 INSERT INTO product_tag (product_id, tag_id)
@@ -31373,7 +31816,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '7527097314');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '7527097314');
 INSERT INTO product_tag (product_id, tag_id)
@@ -31429,7 +31873,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '6627098253');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '6627098253');
 INSERT INTO product_tag (product_id, tag_id)
@@ -31485,7 +31930,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '42434554125');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '42434554125');
 INSERT INTO product_tag (product_id, tag_id)
@@ -31537,7 +31983,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '51419987097');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '51419987097');
 INSERT INTO product_tag (product_id, tag_id)
@@ -31589,7 +32036,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '53370000608');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '53370000608');
 INSERT INTO product_tag (product_id, tag_id)
@@ -31641,7 +32089,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '50457251388');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '50457251388');
 INSERT INTO product_tag (product_id, tag_id)
@@ -31693,7 +32142,8 @@ INSERT INTO product (
             affiliate_url = EXCLUDED.affiliate_url,
             custom_meaning_text = EXCLUDED.custom_meaning_text,
             rating = EXCLUDED.rating,
-            status = 'ACTIVE';
+            status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END,
+            deleted_at = product.deleted_at;
 DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '29002244380');
 DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '29002244380');
 INSERT INTO product_tag (product_id, tag_id)
