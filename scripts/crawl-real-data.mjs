@@ -2769,8 +2769,35 @@ function buildMultiplatformSql(products) {
     }
   }
 
+  const KNOWN_CRAWLER_PREFIXES = [
+    'LAZADA',
+    'TIKTOK',
+    'TCH',
+    'MAROU',
+    'LEGEND',
+    'TRAVIET',
+    'HENY',
+    'CARPEDIEM',
+    'HELIOS',
+    'KAT',
+    'LEONARDO',
+    'LATA',
+    'HYPERWORK',
+    'CRABIT',
+    'ALPHABOOKS',
+    'NHANAM',
+    'KLEVER',
+    'FARMERS',
+    'SKINFOOD',
+    'NAMPERFUME',
+    'MARC',
+    'BITIS',
+  ];
   const crawlerPrefixes = Array.from(
-    new Set(products.map((p) => String(p.sku || '').split('-')[0]).filter(Boolean)),
+    new Set([
+      ...KNOWN_CRAWLER_PREFIXES,
+      ...products.map((p) => String(p.sku || '').split('-')[0]).filter(Boolean),
+    ]),
   );
   const canonicalSkusSql = products.map((p) => `'${sqlEscape(p.sku)}'`).join(', ');
   const prefixesSql = crawlerPrefixes.map((pref) => `'${sqlEscape(pref)}'`).join(', ');
@@ -3520,7 +3547,327 @@ async function runEnrichQuality() {
   );
 }
 
+const CURATE_CORE_15_INTERESTS = [
+  'cham-soc-suc-khoe',
+  'do-an-vat',
+  'do-cong-so',
+  'do-da',
+  'do-gia-dung',
+  'me-va-be',
+  'my-pham',
+  'nen-thom',
+  'phu-kien',
+  'thoi-trang',
+  'thu-cong',
+  'tra-thao-moc',
+  'trang-suc',
+  'khan-lua',
+  'but-ky',
+];
+
+const CURATE_EXTENDED_INTERESTS = [
+  'sach-van-phong-pham',
+  'cong-nghe',
+  'nuoc-hoa',
+  'socola-banh-ngot',
+  'gio-qua-trai-cay',
+  'dac-san-vung-mien',
+  'do-choi-boardgame',
+  'dong-ho',
+  'the-thao-du-lich',
+  'cay-canh-decor',
+];
+
+const CURATE_REGIONAL_LOCATIONS = [
+  'da-nang',
+  'da-lat',
+  'hue',
+  'hoi-an',
+  'can-tho',
+  'nha-trang',
+  'tay-bac',
+  'hai-phong',
+  'tay-nguyen',
+  'phu-quoc',
+];
+
+function getPriceBucket(price) {
+  const n = Number(price) || 0;
+  if (n < 50000) return '1_under_50k';
+  if (n <= 100000) return '2_50k_100k';
+  if (n <= 300000) return '3_100k_300k';
+  if (n <= 700000) return '4_300k_700k';
+  if (n <= 1500000) return '5_700k_1.5M';
+  if (n <= 5000000) return '6_1.5M_5M';
+  return '7_over_5M';
+}
+
+function getPrimaryInterestSlug(tags) {
+  const tagSet = new Set(tags || []);
+  for (const s of CURATE_CORE_15_INTERESTS) {
+    if (tagSet.has(s)) return s;
+  }
+  for (const s of CURATE_EXTENDED_INTERESTS) {
+    if (tagSet.has(s)) return s;
+  }
+  return 'phu-kien';
+}
+
+function qualityCompare(a, b) {
+  const aMulti = (a.images?.length ?? 1) > 1 ? 1 : 0;
+  const bMulti = (b.images?.length ?? 1) > 1 ? 1 : 0;
+  if (bMulti !== aMulti) return bMulti - aMulti;
+  const imgDiff = (b.images?.length ?? 1) - (a.images?.length ?? 1);
+  if (imgDiff !== 0) return imgDiff;
+  const rateDiff = (Number(b.rating) || 0) - (Number(a.rating) || 0);
+  if (Math.abs(rateDiff) > 0.001) return rateDiff;
+  return (Number(b.reviewCount) || 0) - (Number(a.reviewCount) || 0);
+}
+
+function interleaveByPriceBucket(items) {
+  const byBucket = new Map();
+  for (const it of items) {
+    const b = getPriceBucket(it.price);
+    if (!byBucket.has(b)) byBucket.set(b, []);
+    byBucket.get(b).push(it);
+  }
+  const queues = Array.from(byBucket.keys())
+    .sort()
+    .map((k) => byBucket.get(k).sort(qualityCompare));
+  const out = [];
+  let added = true;
+  while (added) {
+    added = false;
+    for (const q of queues) {
+      if (q.length > 0) {
+        out.push(q.shift());
+        added = true;
+      }
+    }
+  }
+  return out;
+}
+
+function selectDiverseSubset(items, targetCount, pinnedSkus, groupKeyFn) {
+  const selected = [];
+  const chosenSkus = new Set();
+
+  const pick = (item) => {
+    if (!item || chosenSkus.has(item.sku) || selected.length >= targetCount) return false;
+    chosenSkus.add(item.sku);
+    selected.push(item);
+    return true;
+  };
+
+  // 1. Pinned SKUs first (preserve existing user wishlist & click history)
+  const pinnedSet = new Set(pinnedSkus);
+  for (const it of items) {
+    if (pinnedSet.has(it.sku)) pick(it);
+  }
+
+  // 2. Ensure regional LOCATION representation (>= 2 per present regional location)
+  for (const loc of CURATE_REGIONAL_LOCATIONS) {
+    const matches = interleaveByPriceBucket(
+      items.filter((it) => !chosenSkus.has(it.sku) && (it.tags || []).includes(loc)),
+    );
+    let took = 0;
+    for (const m of matches) {
+      if (took >= 2 || selected.length >= targetCount) break;
+      if (pick(m)) took += 1;
+    }
+  }
+
+  // 3. Ensure every present INTEREST tag (15 Core + 10 Extended) & 7 price tiers have representation
+  const allInterests = [...CURATE_CORE_15_INTERESTS, ...CURATE_EXTENDED_INTERESTS];
+  for (const slug of allInterests) {
+    const matches = interleaveByPriceBucket(
+      items.filter((it) => !chosenSkus.has(it.sku) && (it.tags || []).includes(slug)),
+    );
+    let took = 0;
+    for (const m of matches) {
+      if (took >= 2 || selected.length >= targetCount) break;
+      if (pick(m)) took += 1;
+    }
+  }
+
+  const priceBuckets = [
+    '1_under_50k',
+    '2_50k_100k',
+    '3_100k_300k',
+    '4_300k_700k',
+    '5_700k_1.5M',
+    '6_1.5M_5M',
+    '7_over_5M',
+  ];
+  for (const bucket of priceBuckets) {
+    const matches = items
+      .filter((it) => !chosenSkus.has(it.sku) && getPriceBucket(it.price) === bucket)
+      .sort(qualityCompare);
+    let took = 0;
+    for (const m of matches) {
+      if (took >= 2 || selected.length >= targetCount) break;
+      if (pick(m)) took += 1;
+    }
+  }
+
+  // 4. Round-robin across groups (brands for WEBSITE, primary INTEREST for LAZADA/TIKTOK), prioritizing multi-image + price spread
+  const groups = new Map();
+  for (const it of items) {
+    if (chosenSkus.has(it.sku)) continue;
+    const gKey = groupKeyFn(it);
+    if (!groups.has(gKey)) groups.set(gKey, []);
+    groups.get(gKey).push(it);
+  }
+  const groupQueues = Array.from(groups.keys())
+    .sort()
+    .map((k) => interleaveByPriceBucket(groups.get(k)));
+
+  let progress = true;
+  while (selected.length < targetCount && progress) {
+    progress = false;
+    for (const q of groupQueues) {
+      if (selected.length >= targetCount) break;
+      while (q.length > 0) {
+        const next = q.shift();
+        if (pick(next)) {
+          progress = true;
+          break;
+        }
+      }
+    }
+  }
+
+  return selected;
+}
+
+function curateShopee450Sql(sqlPath, targetCount, pinnedSkus) {
+  const raw = readFileSync(sqlPath, 'utf8').replace(/\r\n/g, '\n');
+  const firstProdIdx = raw.indexOf('\nINSERT INTO product (');
+  const commitIdx = raw.lastIndexOf('\nCOMMIT;');
+  if (firstProdIdx < 0 || commitIdx < 0) {
+    throw new Error(`Invalid seed-catalog-450.sql structure in ${sqlPath}`);
+  }
+  const header = raw.slice(0, firstProdIdx);
+  const body = raw.slice(firstProdIdx + 1, commitIdx);
+  const rawBlocks = body.split('\nINSERT INTO product (').map((b, idx) =>
+    idx === 0 ? b : `INSERT INTO product (${b}`,
+  );
+
+  if (rawBlocks.length !== 450 && rawBlocks.length !== targetCount) {
+    throw new Error(`Expected 450 Shopee product blocks before curation, found ${rawBlocks.length}`);
+  }
+
+  const parsedBlocks = rawBlocks.map((block) => {
+    const skuMatch = block.match(/WHERE p\.sku = '([^']+)'/);
+    const priceMatch = block.match(/\n\s+(\d+),\s+\d+,\s+'https?:\/\//);
+    const tagSlugs = Array.from(block.matchAll(/AND t\.slug = '([^']+)'/g)).map((m) => m[1]);
+    return {
+      sku: skuMatch ? skuMatch[1] : '',
+      price: priceMatch ? Number(priceMatch[1]) : 150000,
+      tags: tagSlugs,
+      images: ['single'],
+      rating: 4.9,
+      reviewCount: 100,
+      block: block.trimEnd(),
+    };
+  });
+
+  const selected = selectDiverseSubset(
+    parsedBlocks,
+    targetCount,
+    pinnedSkus,
+    (item) => getPrimaryInterestSlug(item.tags),
+  );
+  if (selected.length !== targetCount) {
+    throw new Error(`Expected ${targetCount} curated Shopee items, got ${selected.length}`);
+  }
+
+  const keepSkusSql = selected.map((x) => `'${sqlEscape(x.sku)}'`).join(', ');
+  const cleanupSql = [
+    '',
+    `-- Dọn các SP Shopee seed cũ ngoài bộ ${targetCount} SKU tuyển chọn (giữ nguyên SP do Admin tạo thủ công)`,
+    `DELETE FROM product WHERE merchant_source = 'SHOPEE' AND sku ~ '^[0-9]{8,15}$' AND sku NOT IN (${keepSkusSql});`,
+    '',
+  ].join('\n');
+
+  const nextSql = `${header}\n${selected.map((x) => x.block).join('\n')}${cleanupSql}COMMIT;\n`;
+  writeFileSync(sqlPath, nextSql, 'utf8');
+  return selected;
+}
+
 async function main() {
+  if (process.argv.includes('--curate-500')) {
+    const shopeeSqlPath = resolve(BACKEND_ROOT, 'docker/postgres/seed-catalog-450.sql');
+    console.log('==> [--curate-500] Tuyển chọn bộ 500 SP đa dạng (150 WEBSITE + 120 LAZADA + 120 TIKTOK + 110 SHOPEE)...');
+
+    const selectedShopee = curateShopee450Sql(shopeeSqlPath, 110, [
+      '57669103624',
+      '44022755984',
+      '2176965825',
+    ]);
+
+    const allCrawled = loadProductsFromMultiplatformSql(MULTIPLATFORM_SQL_PATH);
+    const websitePool = allCrawled.filter((p) => p.merchantSource === 'WEBSITE');
+    const lazadaPool = allCrawled.filter((p) => p.merchantSource === 'LAZADA');
+    const tiktokPool = allCrawled.filter((p) => p.merchantSource === 'TIKTOK');
+
+    const selectedWebsite = selectDiverseSubset(
+      websitePool,
+      150,
+      [],
+      (p) => String(p.sku || '').split('-')[0] || 'WEB',
+    );
+    const selectedLazada = selectDiverseSubset(
+      lazadaPool,
+      120,
+      ['LAZADA-1257935815', 'LAZADA-2403688731'],
+      (p) => getPrimaryInterestSlug(p.tags),
+    );
+    const selectedTikTok = selectDiverseSubset(
+      tiktokPool,
+      120,
+      [
+        'TIKTOK-1731597005814269426',
+        'TIKTOK-1736529568063784452',
+        'TIKTOK-1738287453279323610',
+        'TIKTOK-1729711426464024960',
+      ],
+      (p) => getPrimaryInterestSlug(p.tags),
+    );
+
+    const selected390 = [...selectedLazada, ...selectedWebsite, ...selectedTikTok];
+    writeFileSync(MULTIPLATFORM_SQL_PATH, buildMultiplatformSql(selected390), 'utf8');
+
+    const multiWebsite = selectedWebsite.filter((p) => (p.images?.length ?? 1) > 1).length;
+    const multiLazada = selectedLazada.filter((p) => (p.images?.length ?? 1) > 1).length;
+    const multiTikTok = selectedTikTok.filter((p) => (p.images?.length ?? 1) > 1).length;
+    const websiteBrands = new Set(selectedWebsite.map((p) => String(p.sku).split('-')[0]));
+
+    console.log(
+      JSON.stringify(
+        {
+          totalCurated: selectedShopee.length + selected390.length,
+          byMerchant: {
+            WEBSITE: selectedWebsite.length,
+            LAZADA: selectedLazada.length,
+            TIKTOK: selectedTikTok.length,
+            SHOPEE: selectedShopee.length,
+          },
+          websiteBrandCount: websiteBrands.size,
+          multiImageCount: {
+            WEBSITE: multiWebsite,
+            LAZADA: multiLazada,
+            TIKTOK: multiTikTok,
+            totalMultiImage: multiWebsite + multiLazada + multiTikTok,
+          },
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+
   if (process.argv.includes('--sync-tiktok-seed')) {
     console.log(`==> [--sync-tiktok-seed] Đồng bộ bộ ảnh nhiều hình & link TikTok VN từ ${TIKTOK_TAP_SEED_PATH} vào ${MULTIPLATFORM_SQL_PATH}...`);
     const products = loadProductsFromMultiplatformSql(MULTIPLATFORM_SQL_PATH);
