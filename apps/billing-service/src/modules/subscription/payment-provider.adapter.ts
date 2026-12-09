@@ -209,17 +209,19 @@ export class BillingPaymentProviderAdapter implements PaymentProviderTransport {
     }
 
     const payosCfg = this.configService?.get('payos', { infer: true });
-    const rawTransferContent =
-      req.transferContent && req.transferContent.trim().length > 0
-        ? req.transferContent.trim()
+    const customTransferContent = req.transferContent?.trim() ?? '';
+    // payOS yêu cầu mô tả tối đa 25 ký tự để tương thích mọi ngân hàng VietQR;
+    // dùng maxLength=25 từ buildSubscriptionTransferContent để KHÔNG BAO GIỜ cắt cụt orderCode ở cuối.
+    const payosDescription =
+      customTransferContent.length > 0 && customTransferContent.length <= 25
+        ? customTransferContent
         : buildSubscriptionTransferContent({
             prefix: payosCfg?.transferContentPrefix,
             planCode: req.planCode,
             planName: req.planName,
             orderCode: req.orderCode,
+            maxLength: 25,
           });
-    // payOS yêu cầu mô tả tối đa 25 ký tự để tương thích mọi ngân hàng VietQR
-    const payosDescription = rawTransferContent.slice(0, 25);
 
     if (this.payosGatewayAdapter?.isConfigured) {
       try {
@@ -280,10 +282,19 @@ export class BillingPaymentProviderAdapter implements PaymentProviderTransport {
     const allowProductionVietQrFallback =
       (process.env.PAYOS_VIETQR_FALLBACK_ENABLED ?? '').trim().toLowerCase() ===
       'true';
+    const configuredReceiverAccount = (
+      process.env.VIETQR_RECEIVER_ACCOUNT_NUMBER ?? ''
+    ).trim();
+    const hasRealProductionFallbackAccount =
+      configuredReceiverAccount.length >= 6 &&
+      configuredReceiverAccount !== '0000123456789';
 
-    if (this.isProduction() && !allowProductionVietQrFallback) {
+    if (
+      this.isProduction() &&
+      (!allowProductionVietQrFallback || !hasRealProductionFallbackAccount)
+    ) {
       this.logger.error(
-        'Từ chối tạo payment link payOS trên Production do thiếu cấu hình PAYOS_CLIENT_ID / PAYOS_API_KEY / PAYOS_CHECKSUM_KEY.',
+        'Từ chối tạo payment link payOS trên Production do thiếu cấu hình PAYOS_CLIENT_ID / PAYOS_API_KEY / PAYOS_CHECKSUM_KEY hoặc tài khoản nhận VietQR dự phòng không hợp lệ.',
       );
       throw markPassthroughHttpException(
         new ServiceUnavailableException({
@@ -399,7 +410,7 @@ export class BillingPaymentProviderAdapter implements PaymentProviderTransport {
             provider: 'PAYOS',
             orderCode: req.orderCode,
             status: 'EXPIRED',
-            verified: false,
+            verified: true,
             providerTxId: verified.providerTxId,
             amountPaid: verified.amountPaid,
             paidAt: null,
@@ -412,7 +423,7 @@ export class BillingPaymentProviderAdapter implements PaymentProviderTransport {
             provider: 'PAYOS',
             orderCode: req.orderCode,
             status: 'FAILED',
-            verified: false,
+            verified: true,
             providerTxId: verified.providerTxId,
             amountPaid: verified.amountPaid,
             paidAt: null,
