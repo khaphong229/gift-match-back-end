@@ -48,6 +48,7 @@ interface MockQueryBuilder {
   andWhere: jest.Mock<MockQueryBuilder, [unknown, Record<string, unknown>?]>;
   orderBy: jest.Mock<MockQueryBuilder, [string, string?]>;
   addOrderBy: jest.Mock<MockQueryBuilder, [string, string?]>;
+  skip: jest.Mock<MockQueryBuilder, [number]>;
   take: jest.Mock<MockQueryBuilder, [number]>;
   getMany: jest.Mock<Promise<unknown[]>, []>;
   insert: jest.Mock<MockQueryBuilder, []>;
@@ -93,6 +94,7 @@ function createQueryBuilderMock(
       calls.addOrderBy.push([col, dir]);
       return qb;
     }),
+    skip: jest.fn(() => qb) as unknown as jest.Mock<MockQueryBuilder, [number]>,
     take: jest.fn(() => qb) as unknown as jest.Mock<MockQueryBuilder, [number]>,
     getMany: jest.fn().mockResolvedValue(getManyResult),
     insert: jest.fn(() => qb),
@@ -772,12 +774,22 @@ describe('CatalogService (M03 Public Catalog, Idempotent Seed & Affiliate Click)
     });
     const adminQb = createQueryBuilderMock([existing]);
     productRepo.createQueryBuilder.mockReturnValueOnce(adminQb as never);
-    const adminList = await service.listAdminProducts({ status: 'ACTIVE' });
+    const adminList = await service.listAdminProducts({
+      status: 'ACTIVE',
+      merchantSource: 'shopee',
+      offset: 20,
+    });
     expect(adminList).toHaveLength(1);
     expect(adminQb._calls.andWhere).toContainEqual([
       'product.status = :status',
       { status: 'ACTIVE' },
     ]);
+    expect(adminQb._calls.andWhere).toContainEqual([
+      'UPPER(product.merchant_source) = :merchant',
+      { merchant: 'SHOPEE' },
+    ]);
+    expect(adminQb.skip).toHaveBeenCalledWith(20);
+    expect(adminQb.take).toHaveBeenCalledWith(2000);
 
     productRepo.findOne
       .mockResolvedValueOnce(existing)

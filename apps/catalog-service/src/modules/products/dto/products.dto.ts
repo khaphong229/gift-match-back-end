@@ -15,6 +15,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import {
+  CATALOG_ADMIN_MAX_LIST_LIMIT,
   CATALOG_MAX_CSV_BYTES,
   CATALOG_MAX_LIST_LIMIT,
   CATALOG_MAX_PRICE_VND,
@@ -334,17 +335,30 @@ export class AdminListProductsQueryDto {
   @IsIn(PRODUCT_STATUS_VALUES)
   status?: ProductStatus;
 
+  @ApiPropertyOptional({ example: 'SHOPEE' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  merchantSource?: string;
+
   @ApiPropertyOptional({ example: 'GM-TEA' })
   @IsOptional()
   @IsString()
   q?: string;
 
-  @ApiPropertyOptional({ example: 50 })
+  @ApiPropertyOptional({ example: 0 })
+  @IsOptional()
+  @Transform(toOptionalNumber)
+  @IsInt()
+  @Min(0)
+  offset?: number;
+
+  @ApiPropertyOptional({ example: 500 })
   @IsOptional()
   @Transform(toOptionalNumber)
   @IsInt()
   @Min(1)
-  @Max(CATALOG_MAX_LIST_LIMIT)
+  @Max(CATALOG_ADMIN_MAX_LIST_LIMIT)
   limit?: number;
 }
 

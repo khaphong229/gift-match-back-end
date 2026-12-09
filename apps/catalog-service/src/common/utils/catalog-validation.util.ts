@@ -4,6 +4,7 @@ import { QueryFailedError } from 'typeorm';
 export const PG_INT4_MAX = 2147483647;
 export const CATALOG_MAX_PRICE_VND = 999_999_999_999;
 export const CATALOG_MAX_LIST_LIMIT = 100;
+export const CATALOG_ADMIN_MAX_LIST_LIMIT = 2000;
 export const CATALOG_MAX_CSV_BYTES = 512_000;
 
 export function trimIfString({ value }: { value: unknown }): unknown {
