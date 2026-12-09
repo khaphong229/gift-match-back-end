@@ -96,6 +96,9 @@ services:
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       GOOGLE_ALLOWED_REDIRECT_URIS: ${GOOGLE_ALLOWED_REDIRECT_URIS:-}
+    volumes:
+      # Giữ ảnh upload qua các lần deploy/tạo lại container.
+      - giftmatch-user-files:/usr/src/app/files
     depends_on:
       postgres:
         condition: service_healthy
@@ -290,3 +293,4 @@ services:
 
 volumes:
   giftmatch-postgres-data:
+  giftmatch-user-files:
