@@ -336,14 +336,14 @@ export function resolveAgeGroup(
   ) {
     return norm;
   }
-  if (norm === '50-65' || norm === '40-60') {
-    return '41_60';
-  }
   if (norm === '18-25') {
     return '18_25';
   }
-  if (norm === '26-40') {
+  if (norm === '26-40' || norm === '26_35' || norm === '36_45') {
     return '26_40';
+  }
+  if (norm === '50-65' || norm === '40-60' || norm === '46_60') {
+    return '41_60';
   }
   if (
     estimatedAge !== undefined &&
