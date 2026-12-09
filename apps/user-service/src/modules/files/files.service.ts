@@ -5,10 +5,15 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
+import { stat } from 'fs/promises';
+import { basename, join } from 'path';
 import { In, Repository } from 'typeorm';
 import { FileEntity } from './entities/file.entity';
 import { AllConfigType } from '../../config/config.type';
 import { NullableType } from '../../utils/types/nullable.type';
+
+/** Thư mục lưu file upload (mount volume `giftmatch-user-files` khi chạy Docker). */
+export const FILES_ROOT = './files';
 
 @Injectable()
 export class FilesService {
@@ -48,6 +53,22 @@ export class FilesService {
     return this.fileRepository.find({
       where: { id: In(ids) },
     });
+  }
+
+  /**
+   * Kiểm tra file còn trên đĩa. Chỉ nhận tên file đơn (không có thư mục) để không đọc được file ngoài FILES_ROOT.
+   */
+  async existsOnDisk(fileName: string): Promise<boolean> {
+    if (!fileName || basename(fileName) !== fileName || fileName === '..') {
+      return false;
+    }
+
+    try {
+      const info = await stat(join(FILES_ROOT, fileName));
+      return info.isFile();
+    } catch {
+      return false;
+    }
   }
 
   resolvePublicUrl(file: Pick<FileEntity, 'path'>): string {
