@@ -762,7 +762,7 @@ export class ReminderController implements OnModuleInit, OnModuleDestroy {
       // Bỏ qua lỗi VAPID nếu dùng khóa thử nghiệm
     }
 
-    if (process.env.SMTP_HOST) {
+    if (process.env.SMTP_HOST && process.env.NODE_ENV !== 'test') {
       this.mailTransporter = nodemailer.createTransport({
         host: process.env.SMTP_HOST,
         port: Number(process.env.SMTP_PORT ?? 587),

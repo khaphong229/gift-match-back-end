@@ -81,7 +81,10 @@ export const DEFAULT_MAX_THUMBNAIL_BYTES = 10 * 1024 * 1024; // 10 MB
 export const DEFAULT_MAX_BANK_LOGO_BYTES = 5 * 1024 * 1024; // 5 MB
 
 export const LOCAL_REWARD_MEDIA_ASSET_REGEX =
-  /^(?:rv_(?:vid|thumb)|wd_bill|bank_logo)_[a-zA-Z0-9_-]{6,80}\.(?:mp4|webm|mov|jpg|jpeg|png|webp|svg)$/;
+  /^(?:rv_(?:vid|thumb)|bank_logo)_[a-zA-Z0-9_-]{6,80}\.(?:mp4|webm|mov|jpg|jpeg|png|webp|svg)$/;
+
+export const LOCAL_WITHDRAWAL_BILL_ASSET_REGEX =
+  /^wd_bill_[a-zA-Z0-9_-]{6,80}\.(?:jpg|jpeg|png|webp)$/;
 
 const ALLOWED_VIDEO_MIME_TYPES = new Set([
   'video/mp4',
@@ -547,7 +550,7 @@ export class CloudinaryVideoService {
     mimeType: string,
     actualBytes: number,
   ): Promise<CloudinaryWithdrawalBillUploadResult> {
-    const baseDir = this.getLocalMediaDir();
+    const baseDir = this.getLocalWithdrawalBillsDir();
     await mkdir(baseDir, { recursive: true });
 
     const format = IMAGE_EXTENSION_BY_MIME[mimeType] ?? 'jpg';
@@ -558,8 +561,8 @@ export class CloudinaryVideoService {
 
     const baseUrl = this.getPublicMediaBaseUrl();
     return {
-      billImageUrl: `${baseUrl}/api/v1/videos/media/${billFilename}`,
-      cloudinaryPublicId: `local:${billFilename}`,
+      billImageUrl: `${baseUrl}/api/v1/admin/withdrawals/bills/${billFilename}`,
+      cloudinaryPublicId: `local-bill:${billFilename}`,
       bytes: actualBytes,
       format,
       storageDriver: 'LOCAL',
@@ -763,18 +766,91 @@ export class CloudinaryVideoService {
     }
   }
 
+  async resolveLocalWithdrawalBillAsset(
+    assetName: string,
+  ): Promise<LocalMediaAssetDescriptor> {
+    const trimmed = typeof assetName === 'string' ? assetName.trim() : '';
+    if (!LOCAL_WITHDRAWAL_BILL_ASSET_REGEX.test(trimmed)) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_MEDIA_ASSET_NAME',
+        message: 'Tên tệp ảnh hóa đơn không hợp lệ.',
+      });
+    }
+
+    const candidateDirs = [
+      this.getLocalWithdrawalBillsDir(),
+      this.getLocalMediaDir(),
+    ];
+
+    for (const baseDir of candidateDirs) {
+      const resolvedPath = resolve(baseDir, trimmed);
+      const normalizedBase = baseDir.endsWith(sep)
+        ? baseDir
+        : `${baseDir}${sep}`;
+      if (!resolvedPath.startsWith(normalizedBase)) {
+        continue;
+      }
+      try {
+        const fileStat = await stat(resolvedPath);
+        if (fileStat.isFile()) {
+          const ext = extname(trimmed).toLowerCase();
+          const contentType =
+            CONTENT_TYPE_BY_EXTENSION[ext] ?? 'application/octet-stream';
+          return {
+            filePath: resolvedPath,
+            contentType,
+            sizeBytes: fileStat.size,
+          };
+        }
+      } catch {
+        // Kiểm tra thư mục kế tiếp (tương thích ngược các tệp cũ trước khi tách thư mục riêng)
+      }
+    }
+
+    throw new NotFoundException({
+      errorCode: 'MEDIA_ASSET_NOT_FOUND',
+      message: 'Không tìm thấy tệp ảnh hóa đơn yêu cầu.',
+    });
+  }
+
   async destroyVideo(cloudinaryPublicId: string): Promise<boolean> {
     const trimmedId = cloudinaryPublicId.trim();
     if (!trimmedId) {
       return false;
     }
 
-    if (trimmedId.startsWith('local:')) {
-      const assetName = trimmedId.slice('local:'.length).trim();
-      if (!LOCAL_REWARD_MEDIA_ASSET_REGEX.test(assetName)) {
+    if (trimmedId.startsWith('local-bill:')) {
+      const assetName = trimmedId.slice('local-bill:'.length).trim();
+      if (!LOCAL_WITHDRAWAL_BILL_ASSET_REGEX.test(assetName)) {
         return false;
       }
-      const baseDir = this.getLocalMediaDir();
+      const baseDir = this.getLocalWithdrawalBillsDir();
+      const targetPath = resolve(baseDir, assetName);
+      const normalizedBase = baseDir.endsWith(sep)
+        ? baseDir
+        : `${baseDir}${sep}`;
+      if (!targetPath.startsWith(normalizedBase)) {
+        return false;
+      }
+      try {
+        await unlink(targetPath);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    if (trimmedId.startsWith('local:')) {
+      const assetName = trimmedId.slice('local:'.length).trim();
+      if (
+        !LOCAL_REWARD_MEDIA_ASSET_REGEX.test(assetName) &&
+        !LOCAL_WITHDRAWAL_BILL_ASSET_REGEX.test(assetName)
+      ) {
+        return false;
+      }
+      const baseDir = LOCAL_WITHDRAWAL_BILL_ASSET_REGEX.test(assetName)
+        ? this.getLocalWithdrawalBillsDir()
+        : this.getLocalMediaDir();
       const targetPath = resolve(baseDir, assetName);
       const normalizedBase = baseDir.endsWith(sep)
         ? baseDir
@@ -847,6 +923,14 @@ export class CloudinaryVideoService {
       return resolve(configured);
     }
     return resolve(process.cwd(), 'uploads', 'reward-videos');
+  }
+
+  private getLocalWithdrawalBillsDir(): string {
+    const configured = process.env.BILLING_LOCAL_WITHDRAWAL_BILLS_DIR?.trim();
+    if (configured && configured.length > 0) {
+      return resolve(configured);
+    }
+    return resolve(this.getLocalMediaDir(), '..', 'withdrawal-bills');
   }
 
   private getPublicMediaBaseUrl(): string {

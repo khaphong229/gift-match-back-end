@@ -469,13 +469,13 @@ export class WalletController {
   @UserAuth({ allowAdmin: true })
   @ApiOperation({
     summary:
-      'M10: Tra cứu tên chủ tài khoản ngân hàng theo BIN và số tài khoản qua VietQR (/v2/lookup) trước khi thêm tài khoản nhận tiền',
+      'M10: Tra cứu và đối chiếu số tài khoản + tên chủ tài khoản ngân hàng qua VietQR (/v2/lookup) trước khi thêm tài khoản nhận tiền',
   })
   @ApiOkResponse({ type: LookupUserBankAccountResponseDto })
   @ApiResponse({
     status: 400,
     description:
-      'UNSUPPORTED_USER_BANK_BIN, INVALID_BANK_BIN hoặc INVALID_BANK_ACCOUNT_NUMBER',
+      'UNSUPPORTED_USER_BANK_BIN, INVALID_BANK_BIN, INVALID_BANK_ACCOUNT_NUMBER hoặc INVALID_BANK_ACCOUNT_NAME',
   })
   @ApiResponse({
     status: 503,
@@ -550,6 +550,11 @@ export class WalletController {
   @ApiResponse({
     status: 409,
     description: 'DUPLICATE_BANK_ACCOUNT hoặc IDEMPOTENCY_KEY_PAYLOAD_CONFLICT',
+  })
+  @ApiResponse({
+    status: 422,
+    description:
+      'UNSUPPORTED_USER_BANK_BIN, BANK_ACCOUNT_NOT_FOUND hoặc ACCOUNT_NAME_MISMATCH (khi đối chiếu tài khoản với VietQR không tồn tại hoặc lệch tên chủ tài khoản)',
   })
   @ApiResponse({
     status: 503,

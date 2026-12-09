@@ -551,9 +551,11 @@ describe('Subscription Checkout & Order Verification (M09 payOS QR)', () => {
     expect(res.body.errorCode).toBe('PAYMENT_PROVIDER_NOT_CONFIGURED');
   });
 
-  it('should generate VietQR QuickLink fallback in production when PAYOS_VIETQR_FALLBACK_ENABLED=true', async () => {
+  it('should generate VietQR QuickLink fallback in production when PAYOS_VIETQR_FALLBACK_ENABLED=true and real receiver account is configured', async () => {
     const prevFallback = process.env.PAYOS_VIETQR_FALLBACK_ENABLED;
+    const prevAccount = process.env.VIETQR_RECEIVER_ACCOUNT_NUMBER;
     process.env.PAYOS_VIETQR_FALLBACK_ENABLED = 'true';
+    process.env.VIETQR_RECEIVER_ACCOUNT_NUMBER = '19036889900888';
     try {
       await setupApp({
         unconfiguredPayos: true,
@@ -583,6 +585,11 @@ describe('Subscription Checkout & Order Verification (M09 payOS QR)', () => {
         delete process.env.PAYOS_VIETQR_FALLBACK_ENABLED;
       } else {
         process.env.PAYOS_VIETQR_FALLBACK_ENABLED = prevFallback;
+      }
+      if (prevAccount === undefined) {
+        delete process.env.VIETQR_RECEIVER_ACCOUNT_NUMBER;
+      } else {
+        process.env.VIETQR_RECEIVER_ACCOUNT_NUMBER = prevAccount;
       }
     }
   });
