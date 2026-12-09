@@ -176,4 +176,77 @@ describe('MatchingAdminService (ADM05 Admin Dashboard)', () => {
     expect(updated.isActive).toBe(false);
     expect(ruleRepo.save).toHaveBeenCalledWith(existingRule);
   });
+
+  it('should merge null, empty, and mixed-case occasion and relationship rows and sort descending', async () => {
+    sessionRepo.count
+      .mockResolvedValueOnce(12)
+      .mockResolvedValueOnce(12)
+      .mockResolvedValueOnce(0)
+      .mockResolvedValueOnce(0);
+
+    const mockOccasionsBuilder = {
+      select: jest.fn().mockReturnThis(),
+      addSelect: jest.fn().mockReturnThis(),
+      groupBy: jest.fn().mockReturnThis(),
+      orderBy: jest.fn().mockReturnThis(),
+      getRawMany: jest.fn().mockResolvedValue([
+        { occasion_slug: null, count: '2' },
+        { occasion_slug: ' ', count: '1' },
+        { occasion_slug: 'other', count: '3' },
+        { occasion_slug: 'OTHER', count: '1' },
+        { occasion_slug: 'Sinh-Nhat', count: '5' },
+      ]),
+    };
+
+    const mockRelationshipsBuilder = {
+      select: jest.fn().mockReturnThis(),
+      addSelect: jest.fn().mockReturnThis(),
+      groupBy: jest.fn().mockReturnThis(),
+      orderBy: jest.fn().mockReturnThis(),
+      getRawMany: jest.fn().mockResolvedValue([
+        { relationship: null, count: '2' },
+        { relationship: '', count: '1' },
+        { relationship: 'other', count: '3' },
+        { relationship: 'OTHER', count: '2' },
+        { relationship: 'mother', count: '4' },
+      ]),
+    };
+
+    const mockBudgetBuilder = {
+      select: jest.fn().mockReturnThis(),
+      addSelect: jest.fn().mockReturnThis(),
+      getRawOne: jest.fn().mockResolvedValue({
+        avg_min: '300000',
+        avg_max: '900000',
+      }),
+    };
+
+    sessionRepo.createQueryBuilder
+      .mockReturnValueOnce(
+        mockOccasionsBuilder as unknown as ReturnType<
+          Repository<MatchingSessionEntity>['createQueryBuilder']
+        >,
+      )
+      .mockReturnValueOnce(
+        mockRelationshipsBuilder as unknown as ReturnType<
+          Repository<MatchingSessionEntity>['createQueryBuilder']
+        >,
+      )
+      .mockReturnValueOnce(
+        mockBudgetBuilder as unknown as ReturnType<
+          Repository<MatchingSessionEntity>['createQueryBuilder']
+        >,
+      );
+
+    const stats = await adminService.getStats();
+
+    expect(stats.occasionBreakdown).toEqual([
+      { occasionSlug: 'other', count: 7 },
+      { occasionSlug: 'sinh-nhat', count: 5 },
+    ]);
+    expect(stats.relationshipBreakdown).toEqual([
+      { relationship: 'OTHER', count: 8 },
+      { relationship: 'MOTHER', count: 4 },
+    ]);
+  });
 });
