@@ -723,7 +723,7 @@ export class GatewayController {
         defaultTimeoutMs,
       );
       const matchingTimeoutMs = Math.max(
-        Number(process.env.HTTP_MATCHING_TIMEOUT_MS ?? 15000),
+        Number(process.env.HTTP_MATCHING_TIMEOUT_MS ?? 18000),
         defaultTimeoutMs,
       );
       const uploadTimeoutMs = Math.max(
