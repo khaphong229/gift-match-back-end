@@ -1177,13 +1177,67 @@ export class ProductsService {
       });
     }
 
-    const active = await this.fetchActiveProducts(
-      {
-        maxPrice: body.budgetMax,
-        sort: 'popular',
-      },
-      false,
-    );
+    const qb = this.productRepo
+      .createQueryBuilder('product')
+      .where('product.status = :status', { status: 'ACTIVE' });
+
+    if (body.budgetMax !== undefined && !Number.isNaN(Number(body.budgetMax))) {
+      qb.andWhere('product.price <= :maxPrice', {
+        maxPrice: Number(body.budgetMax),
+      });
+    }
+
+    qb.orderBy('product.clickCount', 'DESC')
+      .addOrderBy('product.rating', 'DESC')
+      .addOrderBy('product.id', 'ASC');
+
+    const entities = await qb.getMany();
+    if (entities.length > 0) {
+      const tagQb = this.productTagRepo.createQueryBuilder('pt');
+      const meaningQb = this.productMeaningRepo.createQueryBuilder('pm');
+      if (tagQb && meaningQb) {
+        const productIds = entities.map((entity) => entity.id);
+        const [tagRows, meaningRows] = await Promise.all([
+          tagQb
+            .innerJoinAndSelect('pt.tag', 'tag')
+            .where('pt.productId IN (:...productIds)', { productIds })
+            .andWhere('tag.isActive = :isActive', { isActive: true })
+            .getMany(),
+          meaningQb
+            .innerJoinAndSelect('pm.meaning', 'meaning')
+            .where('pm.productId IN (:...productIds)', { productIds })
+            .andWhere('meaning.isActive = :isActive', { isActive: true })
+            .getMany(),
+        ]);
+
+        const tagsByProductId = new Map<number, ProductTagEntity[]>();
+        for (const row of tagRows) {
+          const list = tagsByProductId.get(row.productId);
+          if (list) {
+            list.push(row);
+          } else {
+            tagsByProductId.set(row.productId, [row]);
+          }
+        }
+
+        const meaningsByProductId = new Map<number, ProductMeaningEntity[]>();
+        for (const row of meaningRows) {
+          const list = meaningsByProductId.get(row.productId);
+          if (list) {
+            list.push(row);
+          } else {
+            meaningsByProductId.set(row.productId, [row]);
+          }
+        }
+
+        for (const entity of entities) {
+          entity.productTags = tagsByProductId.get(entity.id) ?? [];
+          entity.productMeanings = meaningsByProductId.get(entity.id) ?? [];
+        }
+      }
+    }
+
+    const active = entities.map((entity) => toCatalogProductItem(entity));
     const avoid = new Set(
       (body.avoidSlugs ?? [])
         .map((s) => s.trim().toLowerCase())
