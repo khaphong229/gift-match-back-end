@@ -224,6 +224,7 @@ export class GatewayController {
     },
     {
       prefix: '/api/v1/admin/matching',
+      rewritePrefix: '/api/v1/matching/admin',
       serviceName: 'matching-service',
       baseUrlEnv: 'MATCHING_SERVICE_URL',
       defaultBaseUrl: 'http://localhost:3003',
@@ -312,6 +313,14 @@ export class GatewayController {
       baseUrlEnv: 'CATALOG_SERVICE_URL',
       defaultBaseUrl: 'http://localhost:3002',
       requiresJwt: false,
+    },
+    {
+      prefix: '/api/v1/matching/admin',
+      serviceName: 'matching-service',
+      baseUrlEnv: 'MATCHING_SERVICE_URL',
+      defaultBaseUrl: 'http://localhost:3003',
+      requiresJwt: true,
+      requiresAdmin: true,
     },
     {
       prefix: '/api/v1/matching',

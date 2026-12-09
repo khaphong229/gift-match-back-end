@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { AdminMatchingQueryDto } from '../dto/admin-matching-query.dto';
+import { UpdateMatchingRuleDto } from '../dto/update-matching-rule.dto';
 import { MatchingAdminService } from '../services/matching-admin.service';
 
 @ApiTags('Gift Matching Admin (ADM05)')
@@ -39,7 +40,7 @@ export class MatchingAdminController {
   })
   async updateRule(
     @Param('id') id: string,
-    @Body() body: { scoreDelta?: number; isActive?: boolean },
+    @Body() body: UpdateMatchingRuleDto,
   ) {
     return this.matchingAdminService.updateRule(Number(id), body);
   }
