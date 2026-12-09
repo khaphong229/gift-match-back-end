@@ -957,4 +957,33 @@ describe('Wallet User Bank Account Provider Verification & VietQR Directory/Look
       }
     }
   });
+
+  it('should reject beneficiary accountNumber longer than 20 digits on create and lookup', async () => {
+    process.env.BILLING_BANK_ACCOUNT_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY_32;
+    ctx = await createBillingTestApp({
+      imports: [WalletModule],
+    });
+
+    const createRes = await request(ctx.app.getHttpServer())
+      .post('/api/v1/wallet/bank-accounts')
+      .set(userAuthHeaders(7309))
+      .send({
+        bankBIN: '970436',
+        bankName: 'Vietcombank',
+        accountName: 'NGUYEN VAN A',
+        accountNumber: '123456789012345678901',
+      })
+      .expect(400);
+    expect(createRes.body.errorCode).toBe('INVALID_BANK_ACCOUNT_NUMBER');
+
+    const lookupRes = await request(ctx.app.getHttpServer())
+      .post('/api/v1/wallet/bank-accounts/lookup')
+      .set(userAuthHeaders(7309))
+      .send({
+        bankBIN: '970436',
+        accountNumber: '123456789012345678901',
+      })
+      .expect(400);
+    expect(lookupRes.body.errorCode).toBe('INVALID_BANK_ACCOUNT_NUMBER');
+  });
 });

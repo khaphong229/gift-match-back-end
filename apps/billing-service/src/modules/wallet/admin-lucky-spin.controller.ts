@@ -78,7 +78,7 @@ export class AdminLuckySpinController {
   })
   @ApiResponse({
     status: 403,
-    description: 'FORBIDDEN_ROLE hoặc PAID_SPIN_PRODUCTION_POLICY_NOT_APPROVED',
+    description: 'FORBIDDEN_ROLE (chỉ ADMIN mới được phép truy cập)',
   })
   @ApiResponse({
     status: 409,
@@ -106,7 +106,7 @@ export class AdminLuckySpinController {
   @ApiResponse({ status: 400, description: 'INVALID_EFFECTIVE_AT' })
   @ApiResponse({
     status: 403,
-    description: 'FORBIDDEN_ROLE hoặc PAID_SPIN_PRODUCTION_POLICY_NOT_APPROVED',
+    description: 'FORBIDDEN_ROLE (chỉ ADMIN mới được phép truy cập)',
   })
   @ApiResponse({
     status: 409,

@@ -3068,21 +3068,6 @@ export class WalletService {
       explicitMaxViewsPerDay = rawMaxViewsPerDay;
     }
 
-    const isProduction =
-      this.configService?.get('app', { infer: true })?.isProduction ??
-      process.env.NODE_ENV === 'production';
-    if (
-      isProduction &&
-      dto.enabled === true &&
-      process.env.BILLING_VIDEO_REWARD_POLICY_APPROVED !== 'true'
-    ) {
-      throw new ForbiddenException({
-        errorCode: 'VIDEO_REWARD_PRODUCTION_POLICY_NOT_APPROVED',
-        message:
-          'Production mặc định tắt video reward cho tới khi policy được phê duyệt (BILLING_VIDEO_REWARD_POLICY_APPROVED=true).',
-      });
-    }
-
     const now = new Date();
     let effectiveAt = now;
     const rawEffectiveAt: unknown = dto.effectiveAt;
@@ -4066,8 +4051,7 @@ export class WalletService {
           DEFAULT_VIDEO_REWARD_MAX_VIEWS_PER_DAY);
 
     const enabled = isProduction
-      ? process.env.BILLING_VIDEO_REWARD_ENABLED === 'true' &&
-        process.env.BILLING_VIDEO_REWARD_POLICY_APPROVED === 'true'
+      ? process.env.BILLING_VIDEO_REWARD_ENABLED === 'true'
       : process.env.BILLING_VIDEO_REWARD_ENABLED !== 'false';
 
     const repeatRewardAllowed =
@@ -5094,9 +5078,7 @@ export class WalletService {
     ) {
       enabled = Boolean(activeRow.enabled);
     } else if (isProduction) {
-      enabled =
-        process.env.BILLING_REFERRAL_REWARD_ENABLED === 'true' &&
-        process.env.BILLING_REFERRAL_REWARD_POLICY_APPROVED === 'true';
+      enabled = process.env.BILLING_REFERRAL_REWARD_ENABLED === 'true';
     } else {
       enabled = process.env.BILLING_REFERRAL_REWARD_ENABLED !== 'false';
     }
@@ -6293,12 +6275,12 @@ export class WalletService {
 
     const accountNumber =
       typeof dto.accountNumber === 'string'
-        ? dto.accountNumber.replace(/\s+/g, '').trim()
+        ? dto.accountNumber.replace(/[\s-]+/g, '').trim()
         : '';
-    if (!/^[A-Za-z0-9]{4,32}$/.test(accountNumber)) {
+    if (!/^[0-9]{6,20}$/.test(accountNumber)) {
       throw new BadRequestException({
         errorCode: 'INVALID_BANK_ACCOUNT_NUMBER',
-        message: 'Số tài khoản ngân hàng phải gồm từ 4 đến 32 ký tự chữ/số.',
+        message: 'Số tài khoản ngân hàng phải gồm từ 6 đến 20 chữ số.',
       });
     }
 
@@ -6517,11 +6499,11 @@ export class WalletService {
     const normalizedAccountNumber = rawAccountNumber
       .trim()
       .replace(/[\s-]+/g, '');
-    if (!/^[0-9]{6,24}$/.test(normalizedAccountNumber)) {
+    if (!/^[0-9]{6,20}$/.test(normalizedAccountNumber)) {
       throw new BadRequestException({
         errorCode: 'INVALID_BANK_ACCOUNT_NUMBER',
         message:
-          'Số tài khoản ngân hàng phải gồm từ 6 đến 24 chữ số (không chấp nhận chuỗi đã che hoặc ký tự đặc biệt).',
+          'Số tài khoản ngân hàng phải gồm từ 6 đến 20 chữ số (không chấp nhận chuỗi đã che hoặc ký tự đặc biệt).',
       });
     }
 
@@ -12030,15 +12012,12 @@ export class WalletService {
     );
     const envEnabled =
       process.env.BILLING_WITHDRAWAL_AUTO_REJECT_ENABLED === 'true';
-    const envProdApproved =
-      process.env.BILLING_WITHDRAWAL_AUTO_REJECT_POLICY_APPROVED === 'true';
 
-    // Không tự hardcode số giờ nếu chưa được phê duyệt; trên Production không tự bật nếu thiếu cấu hình Admin version hoặc cờ phê duyệt rõ ràng
     if (
       Number.isInteger(envHours) &&
       envHours >= 1 &&
       envHours <= 720 &&
-      (!isProduction || (envEnabled && envProdApproved))
+      (!isProduction || envEnabled)
     ) {
       return {
         enabled: true,
@@ -15888,30 +15867,6 @@ export class WalletService {
           'INVALID_COIN_SETTINGS_BOUNDS',
         );
 
-        const isProduction = this.isProductionRuntime();
-        if (
-          isProduction &&
-          referralEnabled &&
-          process.env.BILLING_REFERRAL_REWARD_POLICY_APPROVED !== 'true'
-        ) {
-          throw new ForbiddenException({
-            errorCode: 'REFERRAL_PRODUCTION_POLICY_NOT_APPROVED',
-            message:
-              'Chương trình thưởng giới thiệu (Referral) trên Production mặc định khóa cho tới khi được phê duyệt chính sách (BILLING_REFERRAL_REWARD_POLICY_APPROVED=true).',
-          });
-        }
-        if (
-          isProduction &&
-          luckySpinPaidEnabled &&
-          process.env.BILLING_PAID_LUCKY_SPIN_POLICY_APPROVED !== 'true'
-        ) {
-          throw new ForbiddenException({
-            errorCode: 'PAID_SPIN_PRODUCTION_POLICY_NOT_APPROVED',
-            message:
-              'Tính năng mua lượt quay bằng Coin trên Production mặc định khóa cho tới khi được phê duyệt chính sách (BILLING_PAID_LUCKY_SPIN_POLICY_APPROVED=true).',
-          });
-        }
-
         const isImmediate = effectiveAt.getTime() <= now.getTime();
         const nextStatus: AdminSettingsVersionStatus = isImmediate
           ? 'ACTIVE'
@@ -17043,16 +16998,6 @@ export class WalletService {
     }
 
     if (withdrawablePolicyEnabled) {
-      if (
-        this.isProductionRuntime() &&
-        process.env.BILLING_WITHDRAWAL_POLICY_APPROVED !== 'true'
-      ) {
-        throw new ForbiddenException({
-          errorCode: 'WITHDRAWAL_PRODUCTION_POLICY_NOT_APPROVED',
-          message:
-            'Chính sách rút tiền mặt từ Gift Coin trên môi trường Production chưa được phê duyệt (BILLING_WITHDRAWAL_POLICY_APPROVED=true).',
-        });
-      }
       if (explicitSourcesProvided && normalizedSources.length === 0) {
         throw new UnprocessableEntityException({
           errorCode: 'WITHDRAWABLE_SOURCES_REQUIRED',
@@ -19120,19 +19065,6 @@ export class WalletService {
           });
         }
         const draftVersion = Number(draftRow.version);
-
-        if (
-          Boolean(draftRow.paid_spin_enabled) &&
-          this.isProductionRuntime() &&
-          process.env.BILLING_PAID_SPIN_POLICY_APPROVED !== 'true' &&
-          process.env.BILLING_PAID_LUCKY_SPIN_POLICY_APPROVED !== 'true'
-        ) {
-          throw new ForbiddenException({
-            errorCode: 'PAID_SPIN_PRODUCTION_POLICY_NOT_APPROVED',
-            message:
-              'Không thể phát hành cấu hình bật lượt quay trả phí (paidSpinEnabled=true) trên Production khi chưa phê duyệt BILLING_PAID_SPIN_POLICY_APPROVED=true.',
-          });
-        }
 
         const fallbackEffectiveAt = draftRow.effective_at
           ? new Date(draftRow.effective_at)
