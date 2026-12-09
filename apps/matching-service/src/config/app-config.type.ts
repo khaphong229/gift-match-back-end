@@ -12,4 +12,5 @@ export interface AppConfig {
   geminiModel: string;
   groqApiKey?: string;
   groqModel: string;
+  aiPrimaryProvider: 'groq' | 'gemini';
 }

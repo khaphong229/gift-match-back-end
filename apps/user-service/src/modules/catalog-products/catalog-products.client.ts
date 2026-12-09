@@ -18,11 +18,11 @@ export type CatalogLookupResult =
 /**
  * Gateway chờ user-service tối đa 3 giây, nên tổng thời gian gọi catalog phải nằm dưới mức đó:
  * - Khi lưu: 1 giây x 2 lần thử (cần dữ liệu thật để chụp lại tên/giá).
- * - Khi hiển thị: 0,8 giây, không thử lại; quá giờ thì dùng ngay dữ liệu đã lưu.
+ * - Khi hiển thị: 1,5 giây, không thử lại; quá giờ thì dùng ngay dữ liệu đã lưu.
  */
 const CATALOG_CALL_POLICY = {
   add: { timeoutMs: 1000, maxRetries: 1 },
-  display: { timeoutMs: 800, maxRetries: 0 },
+  display: { timeoutMs: 1500, maxRetries: 0 },
 } as const;
 
 export type CatalogCallMode = keyof typeof CATALOG_CALL_POLICY;
