@@ -1587,6 +1587,24 @@ describe('CatalogService (M03 Public Catalog, Idempotent Seed & Affiliate Click)
       ),
     ).toBe('https://shopee.vn/giftmatch-tea-101');
 
+    expect(
+      normalizeCatalogAffiliateUrl(
+        'https://shop.tiktok.com/view/product/1730099135378262803',
+        'Hộp Quà Tặng',
+      ),
+    ).toBe(
+      'https://shop.tiktok.com/view/product/1730099135378262803?region=VN&locale=vi-VN',
+    );
+
+    expect(
+      normalizeCatalogAffiliateUrl(
+        'https://www.tiktok.com/view/product/1730099135378262803?source=tap',
+        'Hộp Quà Tặng',
+      ),
+    ).toBe(
+      'https://shop.tiktok.com/view/product/1730099135378262803?source=tap&region=VN&locale=vi-VN',
+    );
+
     expect(expandCatalogTagSlugs(['me'])).toEqual(
       expect.arrayContaining(['me', 'mother']),
     );

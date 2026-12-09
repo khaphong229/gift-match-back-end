@@ -554,4 +554,43 @@ describe('MatchingEngineService (2-Tier Scoring & Fallback)', () => {
     expect(basket?.scoreBreakdown.ageAffinity).toBeGreaterThan(0);
     expect(basket?.scoreBreakdown.styleCloseness).toBeGreaterThan(0);
   });
+
+  it('should propagate multi-image gallery arrays onto scored recommendations', () => {
+    const recipient: RecipientProfileData = {
+      id: 33,
+      name: 'Lan',
+      relationship: 'friend',
+      interestSlugs: ['nen-thom'],
+      avoidSlugs: [],
+    };
+    const gallery = [
+      'https://cdn.shopify.com/img-1.jpg',
+      'https://cdn.shopify.com/img-2.jpg',
+      'https://cdn.shopify.com/img-3.jpg',
+    ];
+    const results = service.scoreAndRank(
+      [
+        {
+          id: 701,
+          name: 'Nến Thơm Tinh Dầu Quà Tặng',
+          price: 350000,
+          thumbnailUrl: gallery[0],
+          images: gallery,
+          tagSlugs: ['nen-thom', 'ban-be', 'sinh-nhat'],
+          meaningSlugs: ['binh-an'],
+          rating: 4.9,
+        },
+      ],
+      recipient,
+      {
+        occasionSlug: 'sinh-nhat',
+        relationship: 'friend',
+        meaningSlugs: ['binh-an'],
+        budgetMin: 200000,
+        budgetMax: 500000,
+      },
+    );
+
+    expect(results[0]?.images).toEqual(gallery);
+  });
 });

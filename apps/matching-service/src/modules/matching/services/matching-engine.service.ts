@@ -59,6 +59,7 @@ export class MatchingEngineService {
       reviewCount: item.reviewCount,
       primaryCategory: item.primaryCategory,
       thumbnailUrl: item.thumbnailUrl,
+      images: item.images,
       affiliateUrl: item.affiliateUrl,
       matchScore: item.matchScore,
       tierMatched: item.tierMatched,

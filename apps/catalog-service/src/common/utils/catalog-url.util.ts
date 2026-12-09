@@ -5,6 +5,8 @@ const SHOPEE_LEGACY_PRODUCT_URL_PATTERN =
   /^https?:\/\/(?:www\.)?shopee\.vn\/product\/(\d+)\/(\d+)\/?(\?.*)?$/i;
 const LAZADA_LEGACY_PRODUCT_URL_PATTERN =
   /^https?:\/\/(?:www\.)?lazada\.vn\/products\/pdp-i(\d+)\.html(\?.*)?$/i;
+const TIKTOK_PRODUCT_URL_PATTERN =
+  /^https?:\/\/(?:www\.|shop\.)?tiktok\.com\/view\/product\/(\d{10,25})\/?(\?.*)?$/i;
 
 const MARKETPLACE_HTTP_IMAGE_HOST_PATTERN =
   /^http:\/\/((?:[^/]+\.)?(?:susercontent\.com|slatic\.net|lazcdn\.com|lazada\.com\.my|tikicdn\.com|shopee\.vn|lazada\.vn|hstatic\.net|dktcdn\.net|shopify\.com)\/.+)$/i;
@@ -119,6 +121,26 @@ export function normalizeCatalogAffiliateUrl(
   if (lazadaMatch) {
     const [, itemId, query = ''] = lazadaMatch;
     return `https://www.lazada.vn/products/${safeSlug}-i${itemId}.html${query}`;
+  }
+
+  const tiktokMatch = TIKTOK_PRODUCT_URL_PATTERN.exec(trimmed);
+  if (tiktokMatch) {
+    const [, productId] = tiktokMatch;
+    try {
+      const parsed = new URL(trimmed);
+      parsed.protocol = 'https:';
+      parsed.hostname = 'shop.tiktok.com';
+      parsed.pathname = `/view/product/${productId}`;
+      if (!parsed.searchParams.get('region')) {
+        parsed.searchParams.set('region', 'VN');
+      }
+      if (!parsed.searchParams.get('locale')) {
+        parsed.searchParams.set('locale', 'vi-VN');
+      }
+      return parsed.toString();
+    } catch {
+      return `https://shop.tiktok.com/view/product/${productId}?region=VN&locale=vi-VN`;
+    }
   }
 
   return trimmed;
