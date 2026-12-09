@@ -723,7 +723,7 @@ export class PutAdminWithdrawalSettingsDto {
     example: false,
     default: false,
     description:
-      'Chính sách rút tiền mặt từ Coin (fail-closed mặc định FALSE; trên production yêu cầu BILLING_WITHDRAWAL_POLICY_APPROVED=true)',
+      'Chính sách rút tiền mặt từ Coin (Admin bật/tắt trực tiếp trên trang quản trị)',
   })
   @IsOptional()
   @Allow()

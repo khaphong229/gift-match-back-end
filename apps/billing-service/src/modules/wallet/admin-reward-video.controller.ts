@@ -268,7 +268,7 @@ export class AdminRewardVideoController {
   @AdminAuth()
   @ApiOperation({
     summary:
-      'M10: Tạo phiên bản mới cấu hình thưởng xem video dành cho Admin (RBAC ADMIN, versioned settings coinPerView/minWatchSeconds/maxCoinPerDay/repeatRewardAllowed, chặn bật trên production khi chưa phê duyệt)',
+      'M10: Tạo phiên bản mới cấu hình thưởng xem video dành cho Admin (RBAC ADMIN, versioned settings coinPerView/minWatchSeconds/maxCoinPerDay/repeatRewardAllowed)',
   })
   @ApiOkResponse({ type: VideoRewardSettingsResponseDto })
   @ApiResponse({
@@ -277,8 +277,7 @@ export class AdminRewardVideoController {
   })
   @ApiResponse({
     status: 403,
-    description:
-      'FORBIDDEN_ROLE hoặc VIDEO_REWARD_PRODUCTION_POLICY_NOT_APPROVED',
+    description: 'FORBIDDEN_ROLE (chỉ ADMIN mới được phép truy cập)',
   })
   @ApiResponse({
     status: 409,
