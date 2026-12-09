@@ -16,6 +16,11 @@ import {
   escapeLikePattern,
 } from './catalog.service';
 import { CatalogAdminGuard } from './common/catalog-admin.guard';
+import {
+  expandCatalogTagSlugs,
+  normalizeCatalogAffiliateUrl,
+  normalizeCatalogImageUrl,
+} from './common/utils/catalog-url.util';
 import { CatalogSeedService } from './database/seeds/catalog-seed.service';
 import {
   CATALOG_MAX_PRICE_VND,
@@ -1537,6 +1542,69 @@ describe('CatalogService (M03 Public Catalog, Idempotent Seed & Affiliate Click)
     expect(stats.topTrendingProducts.map((p) => p.sku)).toEqual([
       'GM-CANDLE-103',
       'GM-TEA-101',
+    ]);
+  });
+
+  it('should normalize legacy Shopee/Lazada image and affiliate URLs while keeping custom URLs intact', () => {
+    expect(
+      normalizeCatalogImageUrl('https://cf.shopee.vn/file/vn-11134207-7r98o'),
+    ).toBe('https://down-vn.img.susercontent.com/file/vn-11134207-7r98o');
+
+    expect(
+      normalizeCatalogAffiliateUrl(
+        'https://shopee.vn/product/12345/67890',
+        'Hộp Quà Trà Thảo Mộc',
+      ),
+    ).toBe('https://shopee.vn/hop-qua-tra-thao-moc-i.12345.67890');
+
+    expect(
+      normalizeCatalogAffiliateUrl(
+        'https://www.lazada.vn/products/pdp-i987654321.html',
+        'Nến Thơm Cao Cấp',
+      ),
+    ).toBe('https://www.lazada.vn/products/nen-thom-cao-cap-i987654321.html');
+
+    expect(
+      normalizeCatalogAffiliateUrl(
+        'https://shopee.vn/giftmatch-tea-101',
+        'Trà Thảo Mộc',
+      ),
+    ).toBe('https://shopee.vn/giftmatch-tea-101');
+
+    expect(expandCatalogTagSlugs(['me'])).toEqual(
+      expect.arrayContaining(['me', 'mother']),
+    );
+  });
+
+  it('should deduplicate legacy English relationship tags when Vietnamese tags exist and normalize RECIPIENT category', async () => {
+    tagRepo.find.mockResolvedValueOnce([
+      {
+        id: 10,
+        name: 'Mẹ',
+        slug: 'mother',
+        category: 'RELATIONSHIP',
+        isActive: true,
+      } as TagEntity,
+      {
+        id: 25,
+        name: 'Mẹ',
+        slug: 'me',
+        category: 'RECIPIENT',
+        isActive: true,
+      } as TagEntity,
+      {
+        id: 26,
+        name: '18-25 tuổi',
+        slug: '18_25',
+        category: 'AGE_GROUP',
+        isActive: true,
+      } as TagEntity,
+    ]);
+
+    const tags = await service.listTags();
+    expect(tags.map((t) => ({ slug: t.slug, category: t.category }))).toEqual([
+      { slug: 'me', category: 'RELATIONSHIP' },
+      { slug: '18_25', category: 'AGE_GROUP' },
     ]);
   });
 });

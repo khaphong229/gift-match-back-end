@@ -6178,6 +6178,80 @@ export class WalletService {
     };
   }
 
+  private async resolveSandboxBankHolderNameHint(
+    userId: number,
+  ): Promise<string | null> {
+    const hasVietQrKeys =
+      (
+        process.env.VIETQR_LOOKUP_CLIENT_ID ??
+        process.env.VIETQR_CLIENT_ID ??
+        ''
+      ).trim().length > 0 &&
+      (
+        process.env.VIETQR_LOOKUP_API_KEY ??
+        process.env.VIETQR_API_KEY ??
+        ''
+      ).trim().length > 0;
+    const sandboxLookupEnabled =
+      (process.env.VIETQR_SANDBOX_LOOKUP_ENABLED ?? '').trim().toLowerCase() ===
+      'true';
+    if (hasVietQrKeys || !sandboxLookupEnabled) {
+      return null;
+    }
+
+    try {
+      const existingAccounts = await this.walletRepository.findUserBankAccounts(
+        this.dataSource.manager,
+        userId,
+        false,
+      );
+      const existingName = existingAccounts
+        .map((acc) =>
+          typeof acc.account_name === 'string' ? acc.account_name.trim() : '',
+        )
+        .find((name) => name.length > 0);
+      if (existingName) {
+        return existingName;
+      }
+    } catch {
+      // Bỏ qua lỗi đọc DB cục bộ, thử đọc hồ sơ từ user-service
+    }
+
+    if (!this.http) {
+      return null;
+    }
+
+    try {
+      const baseUrl = getServiceUrl('user-service').replace(/\/+$/, '');
+      const userRes = await this.http.request<{
+        fullName?: string | null;
+        firstName?: string | null;
+        lastName?: string | null;
+        name?: string | null;
+      }>({
+        serviceName: 'user-service',
+        url: `${baseUrl}/api/v1/users/${userId}`,
+        method: 'GET',
+        timeoutMs: 2000,
+        maxRetries: 0,
+      });
+      const data = userRes.data;
+      const fullName =
+        (typeof data?.fullName === 'string' && data.fullName.trim()) ||
+        (typeof data?.name === 'string' && data.name.trim()) ||
+        [data?.firstName, data?.lastName]
+          .filter(
+            (part): part is string =>
+              typeof part === 'string' && part.trim().length > 0,
+          )
+          .join(' ')
+          .trim();
+      return fullName.length > 0 ? fullName : null;
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * M10: `POST /api/v1/wallet/bank-accounts/lookup`
    * Tra cứu tên chủ tài khoản ngân hàng trực tiếp qua VietQR (`/v2/lookup`) trước khi người dùng lưu tài khoản nhận tiền.
@@ -6247,10 +6321,13 @@ export class WalletService {
       );
     }
 
+    const fallbackAccountNameHint =
+      await this.resolveSandboxBankHolderNameHint(normalizedUserId);
     const inquiry =
       await this.bankAccountVerificationService.inquireAccountHolder({
         bankBin,
         accountNumber,
+        fallbackAccountNameHint,
       });
 
     const checkedAt = new Date().toISOString();
@@ -6901,6 +6978,7 @@ export class WalletService {
       await this.bankAccountVerificationService.inquireAccountHolder({
         bankBin: String(existing.bank_bin),
         accountNumber: decryptedAccountNumber,
+        fallbackAccountNameHint: existing.account_name,
       });
 
     let nextIsVerified = false;

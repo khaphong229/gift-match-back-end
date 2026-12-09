@@ -713,6 +713,10 @@ export class GatewayController {
         Number(process.env.HTTP_REMINDER_TIMEOUT_MS ?? 15000),
         defaultTimeoutMs,
       );
+      const matchingTimeoutMs = Math.max(
+        Number(process.env.HTTP_MATCHING_TIMEOUT_MS ?? 15000),
+        defaultTimeoutMs,
+      );
       const uploadTimeoutMs = Math.max(
         Number(process.env.HTTP_UPLOAD_TIMEOUT_MS ?? 120000),
         60000,
@@ -735,6 +739,9 @@ export class GatewayController {
         matched.serviceName === 'user-service' &&
         /^\/api\/v\d+\/auth(?:\/|$)/i.test(fullPath);
       const isReminderServiceRoute = matched.serviceName === 'reminder-service';
+      const isMatchingServiceRoute =
+        matched.serviceName === 'matching-service' ||
+        /^\/api\/v\d+\/matching(?:\/|$)/i.test(fullPath);
 
       const result = await this.resilientHttp.request({
         serviceName: matched.serviceName,
@@ -754,9 +761,11 @@ export class GatewayController {
               ? authTimeoutMs
               : isReminderServiceRoute
                 ? reminderTimeoutMs
-                : targetUrl.includes('/ai/')
-                  ? 10000
-                  : defaultTimeoutMs,
+                : isMatchingServiceRoute
+                  ? matchingTimeoutMs
+                  : targetUrl.includes('/ai/')
+                    ? 10000
+                    : defaultTimeoutMs,
         maxRetries: method === 'GET' ? 2 : 0,
       });
 

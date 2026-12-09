@@ -16,6 +16,10 @@ import {
   parseCsvFilterParam,
 } from '../../common/utils/catalog-text.util';
 import {
+  expandCatalogTagSlugs,
+  normalizeCatalogAffiliateUrl,
+} from '../../common/utils/catalog-url.util';
+import {
   assertHttpsUrl,
   assertPublicHttpsFeedUrl,
   CATALOG_MAX_LIST_LIMIT,
@@ -119,20 +123,34 @@ export class ProductsService {
       qb.andWhere('UPPER(product.merchant_source) = :merchant', { merchant });
     }
 
-    const tagSlugs = parseCsvFilterParam(query.tag);
-    if (tagSlugs.length > 0) {
+    const applyTagGroupFilter = (
+      rawFilter: string | undefined,
+      paramName: string,
+      expandAliases = false,
+    ): void => {
+      const parsed = parseCsvFilterParam(rawFilter);
+      if (parsed.length === 0) {
+        return;
+      }
+      const slugs = expandAliases ? expandCatalogTagSlugs(parsed) : parsed;
       qb.andWhere(
         `EXISTS (
           SELECT 1
-          FROM product_tag pt_filter
-          INNER JOIN tag t_filter ON t_filter.id = pt_filter.tag_id
-          WHERE pt_filter.product_id = product.id
-            AND t_filter.is_active = true
-            AND t_filter.slug IN (:...tagSlugs)
+          FROM product_tag pt_${paramName}
+          INNER JOIN tag t_${paramName} ON t_${paramName}.id = pt_${paramName}.tag_id
+          WHERE pt_${paramName}.product_id = product.id
+            AND t_${paramName}.is_active = true
+            AND t_${paramName}.slug IN (:...${paramName})
         )`,
-        { tagSlugs },
+        { [paramName]: slugs },
       );
-    }
+    };
+
+    applyTagGroupFilter(query.tag, 'tagSlugs', true);
+    applyTagGroupFilter(query.recipient, 'recipientTagSlugs', true);
+    applyTagGroupFilter(query.ageGroup, 'ageGroupTagSlugs', false);
+    applyTagGroupFilter(query.occasion, 'occasionTagSlugs', false);
+    applyTagGroupFilter(query.productType, 'productTypeTagSlugs', false);
 
     const meaningSlugs = parseCsvFilterParam(query.meaning);
     if (meaningSlugs.length > 0) {
@@ -363,7 +381,10 @@ export class ProductsService {
         productId: product.id,
         sku: product.sku,
         clickCount: nextClickCount,
-        redirectUrl: product.affiliateUrl,
+        redirectUrl: normalizeCatalogAffiliateUrl(
+          product.affiliateUrl,
+          product.name,
+        ),
         sourceScreen,
         clickedAt:
           savedClick?.clickedAt instanceof Date

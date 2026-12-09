@@ -137,9 +137,15 @@ export class ResilientHttpService {
 
     let attempt = 0;
     const totalAllowedAttempts = Math.max(1, maxRetries + 1);
+    let lastDownstream5xx: {
+      status: number;
+      errorCode?: string;
+      message?: string;
+    } | null = null;
 
     while (attempt < totalAllowedAttempts) {
       attempt += 1;
+      lastDownstream5xx = null;
       try {
         const wireBody: BodyInit | undefined =
           rawBody !== undefined
@@ -203,6 +209,27 @@ export class ResilientHttpService {
 
         // Lỗi hạ tầng 5xx từ service đích: kích hoạt retry & tính điểm Circuit Breaker
         if (!response.ok) {
+          const bodyRecord =
+            typeof parsedBody === 'object' &&
+            parsedBody !== null &&
+            !Array.isArray(parsedBody)
+              ? (parsedBody as Record<string, unknown>)
+              : null;
+          const downstreamCode =
+            typeof bodyRecord?.errorCode === 'string' &&
+            bodyRecord.errorCode.trim().length > 0
+              ? bodyRecord.errorCode.trim()
+              : undefined;
+          const downstreamMessage =
+            typeof bodyRecord?.message === 'string' &&
+            bodyRecord.message.trim().length > 0
+              ? bodyRecord.message.trim()
+              : undefined;
+          lastDownstream5xx = {
+            status: response.status,
+            errorCode: downstreamCode,
+            message: downstreamMessage,
+          };
           throw new ServiceUnavailableException({
             errorCode: 'DOWNSTREAM_5XX_ERROR',
             message: `${serviceName} trả lỗi hạ tầng HTTP ${response.status}`,
@@ -264,6 +291,20 @@ export class ResilientHttpService {
             errorCode: 'DOWNSTREAM_TIMEOUT',
             message: `Gọi liên service tới ${serviceName} vượt quá thời gian chờ (${timeoutMs}ms) sau ${attempt} lần thử.`,
             serviceName,
+            attempts: attempt,
+            durationMs,
+            circuitState: currentState,
+          });
+        }
+
+        if (lastDownstream5xx) {
+          throw new ServiceUnavailableException({
+            errorCode: lastDownstream5xx.errorCode ?? 'DOWNSTREAM_5XX_ERROR',
+            message:
+              lastDownstream5xx.message ??
+              `${serviceName} gặp sự cố xử lý (HTTP ${lastDownstream5xx.status}) sau ${attempt} lần thử.`,
+            serviceName,
+            downstreamStatus: lastDownstream5xx.status,
             attempts: attempt,
             durationMs,
             circuitState: currentState,

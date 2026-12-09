@@ -124,31 +124,52 @@ function parseAllowedHosts(
   env: EnvSource,
   isProduction: boolean,
   issues: string[],
+  logger: Logger,
 ): string[] {
   const raw = readEnvString(env, 'BILLING_RETURN_URL_ALLOWED_HOSTS');
-  if (raw === undefined) {
-    return [];
-  }
   const hosts: string[] = [];
-  for (const entry of raw.split(',')) {
-    const host = entry.trim().toLowerCase();
-    if (host === '') {
-      continue;
+  if (raw !== undefined) {
+    for (const entry of raw.split(',')) {
+      const host = entry.trim().toLowerCase();
+      if (host === '') {
+        continue;
+      }
+      if (!HOST_PATTERN.test(host)) {
+        issues.push(
+          'BILLING_RETURN_URL_ALLOWED_HOSTS chỉ chứa hostname[:port], không có scheme/path/wildcard',
+        );
+        continue;
+      }
+      if (isProduction && /^(localhost|127\.|0\.0\.0\.0)/.test(host)) {
+        logger.warn(
+          `Bỏ qua host nội bộ "${host}" trong BILLING_RETURN_URL_ALLOWED_HOSTS trên môi trường production.`,
+        );
+        continue;
+      }
+      if (!hosts.includes(host)) {
+        hosts.push(host);
+      }
     }
-    if (!HOST_PATTERN.test(host)) {
-      issues.push(
-        'BILLING_RETURN_URL_ALLOWED_HOSTS chỉ chứa hostname[:port], không có scheme/path/wildcard',
-      );
-      continue;
-    }
-    if (isProduction && /^(localhost|127\.|0\.0\.0\.0)/.test(host)) {
-      issues.push(
-        'BILLING_RETURN_URL_ALLOWED_HOSTS không được chứa localhost ở production',
-      );
-      continue;
-    }
-    hosts.push(host);
   }
+
+  if (hosts.length === 0) {
+    const frontendDomain = readEnvString(env, 'FRONTEND_DOMAIN');
+    if (frontendDomain) {
+      try {
+        const parsed = new URL(frontendDomain);
+        const derivedHost = parsed.host.toLowerCase();
+        if (
+          HOST_PATTERN.test(derivedHost) &&
+          (!isProduction || !/^(localhost|127\.|0\.0\.0\.0)/.test(derivedHost))
+        ) {
+          hosts.push(derivedHost);
+        }
+      } catch {
+        // FRONTEND_DOMAIN không phải URL hợp lệ — bỏ qua
+      }
+    }
+  }
+
   return hosts;
 }
 
@@ -244,7 +265,12 @@ export function buildSecurityConfig(env: EnvSource): SecurityConfig {
     );
   }
 
-  const returnUrlAllowedHosts = parseAllowedHosts(env, isProduction, issues);
+  const returnUrlAllowedHosts = parseAllowedHosts(
+    env,
+    isProduction,
+    issues,
+    logger,
+  );
 
   if (issues.length > 0) {
     throw new BillingConfigValidationError('security', issues);

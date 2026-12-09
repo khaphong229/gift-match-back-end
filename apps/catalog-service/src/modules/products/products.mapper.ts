@@ -1,3 +1,7 @@
+import {
+  normalizeCatalogAffiliateUrl,
+  normalizeCatalogImageUrl,
+} from '../../common/utils/catalog-url.util';
 import { GiftMeaningEntity, ProductEntity, TagEntity } from '../../entities';
 import {
   CatalogMeaningSummary,
@@ -36,10 +40,25 @@ export function toCatalogProductItem(
       isActive: meaning.isActive,
     }));
 
-  const normalizedImages =
+  const normalizedThumbnailUrl = normalizeCatalogImageUrl(entity.thumbnailUrl);
+  const rawImages =
     Array.isArray(entity.images) && entity.images.length > 0
       ? entity.images
       : [entity.thumbnailUrl];
+  const normalizedImages = Array.from(
+    new Set(
+      rawImages
+        .map((url) => normalizeCatalogImageUrl(url))
+        .filter((url) => url.length > 0),
+    ),
+  );
+  if (normalizedImages.length === 0 && normalizedThumbnailUrl) {
+    normalizedImages.push(normalizedThumbnailUrl);
+  }
+  const normalizedAffiliateUrl = normalizeCatalogAffiliateUrl(
+    entity.affiliateUrl,
+    entity.name,
+  );
 
   return {
     id: entity.id,
@@ -52,9 +71,9 @@ export function toCatalogProductItem(
       entity.originalPrice !== null && entity.originalPrice !== undefined
         ? Number(entity.originalPrice)
         : null,
-    thumbnailUrl: entity.thumbnailUrl,
+    thumbnailUrl: normalizedThumbnailUrl,
     images: normalizedImages,
-    affiliateUrl: entity.affiliateUrl,
+    affiliateUrl: normalizedAffiliateUrl,
     merchantSource: entity.merchantSource,
     externalItemId: entity.externalItemId ?? null,
     customMeaningText: entity.customMeaningText ?? '',

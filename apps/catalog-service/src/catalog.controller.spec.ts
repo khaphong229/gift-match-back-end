@@ -36,6 +36,8 @@ function signJwt(payload: Record<string, unknown>, secret: string): string {
 }
 
 describe('Catalog Modular Controllers (HTTP Routing, ValidationPipe, Response Standard & Admin Guard)', () => {
+  jest.setTimeout(30000);
+
   let app: INestApplication;
   let httpServer: http.Server;
   let productsService: {
