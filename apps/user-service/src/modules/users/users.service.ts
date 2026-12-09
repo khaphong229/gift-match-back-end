@@ -14,6 +14,7 @@ import { FileEntity } from '../files/entities/file.entity';
 import { RoleEntity } from '../roles/entities/role.entity';
 import { StatusEntity } from '../statuses/entities/status.entity';
 import { FilesService } from '../files/files.service';
+import { SessionEntity } from '../session/entities/session.entity';
 import { AuthProvidersEnum } from '../auth/auth-providers.enum';
 import { RoleEnum } from '../roles/roles.enum';
 import { StatusEnum } from '../statuses/statuses.enum';
@@ -416,5 +417,23 @@ export class UsersService {
 
   async remove(id: UserEntity['id']): Promise<void> {
     await this.usersRepository.softDelete(Number(id));
+  }
+
+  /**
+   * Xóa vĩnh viễn người dùng khỏi DB (dùng cho Admin).
+   * Session bị xóa trước vì FK `session.userId` là `NO ACTION`;
+   * recipient, wishlist... tự xóa theo `ON DELETE CASCADE`.
+   */
+  async hardRemove(id: UserEntity['id']): Promise<void> {
+    const userId = Number(id);
+    await this.usersRepository.manager.transaction(async (manager) => {
+      await manager
+        .createQueryBuilder()
+        .delete()
+        .from(SessionEntity)
+        .where('"userId" = :userId', { userId })
+        .execute();
+      await manager.delete(UserEntity, { id: userId });
+    });
   }
 }

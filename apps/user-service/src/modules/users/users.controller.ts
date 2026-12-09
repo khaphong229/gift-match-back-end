@@ -137,7 +137,9 @@ export class UsersController {
     return this.usersService.update(id, updateProfileDto);
   }
 
-  @ApiOperation({ summary: 'Xóa mềm người dùng theo ID (Dành cho Admin)' })
+  @ApiOperation({
+    summary: 'Xóa vĩnh viễn người dùng theo ID (Dành cho Admin)',
+  })
   @Delete(':id')
   @ApiParam({
     name: 'id',
@@ -146,6 +148,6 @@ export class UsersController {
   })
   @HttpCode(HttpStatus.NO_CONTENT)
   remove(@Param('id') id: UserEntity['id']): Promise<void> {
-    return this.usersService.remove(id);
+    return this.usersService.hardRemove(id);
   }
 }
