@@ -394,8 +394,8 @@ export class MatchingController {
           simulateDelayMs: dto.simulateCatalogDelayMs,
           simulateFail: dto.simulateCatalogFailure,
         },
-        timeoutMs: 1500,
-        maxRetries: 2,
+        timeoutMs: 5000,
+        maxRetries: 1,
       });
 
       const candidateItems: CandidateProduct[] =

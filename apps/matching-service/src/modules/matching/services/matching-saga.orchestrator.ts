@@ -339,8 +339,8 @@ export class MatchingSagaOrchestrator {
           simulateDelayMs: dto.simulateCatalogDelayMs,
           simulateFail: dto.simulateCatalogFailure,
         },
-        timeoutMs: 1500,
-        maxRetries: appConfig.httpMaxRetries,
+        timeoutMs: Math.max(appConfig.httpTimeoutMs, 5000),
+        maxRetries: Math.min(appConfig.httpMaxRetries, 1),
       });
 
       // Bước 4: Chấm điểm 2 tầng + Fallback bằng MatchingEngineService
