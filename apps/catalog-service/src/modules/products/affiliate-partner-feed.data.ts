@@ -59,7 +59,37 @@ export const BUILTIN_AFFILIATE_PARTNER_FEEDS: Record<
       meaningSlugs: ['chuc-mung', 'yeu-thuong'],
     },
   ],
-  TIKTOK: [],
+  TIKTOK: [
+    {
+      externalItemId: '1731597005814269426',
+      sku: 'TIKTOK-1731597005814269426',
+      name: '[MÃ HỘP QUÀ TẶNG TẾT] 1 Hộp 1,5kg Bánh LSS Biếu Tặng Bánh Ăn Vặt Nội Địa Trung',
+      price: 400_000,
+      originalPrice: 450_000,
+      affiliateUrl:
+        'https://shop.tiktok.com/view/product/1731597005814269426?region=VN&locale=vi-VN',
+      thumbnailUrl: 'https://images.unsplash.com/photo-1549465220-1a8b9238cd48',
+      customMeaningText:
+        'Hương vị thơm ngon ngọt ngào mang lại niềm vui giản dị, chúc bạn những phút giây thưởng thức thật trọn vẹn.',
+      tagSlugs: ['tet'],
+      meaningSlugs: ['chuc-mung', 'yeu-thuong'],
+    },
+    {
+      externalItemId: '1730698859830412495',
+      sku: 'TIKTOK-1730698859830412495',
+      name: 'Bộ Kit DIY In Dấu Tay Và Dấu Chân Lưu Niệm Cho Bé Kèm Khung Ảnh Gỗ',
+      price: 89_000,
+      originalPrice: 120_000,
+      affiliateUrl:
+        'https://shop.tiktok.com/view/product/1730698859830412495?region=VN&locale=vi-VN',
+      thumbnailUrl:
+        'https://images.unsplash.com/photo-1513885535751-8b9238bd345a',
+      customMeaningText:
+        'Lưu giữ trọn vẹn khoảnh khắc tuổi thơ quý giá, món quà kỷ niệm ấm áp dành tặng gia đình nhỏ.',
+      tagSlugs: ['tre-em'],
+      meaningSlugs: ['yeu-thuong', 'chuc-mung'],
+    },
+  ],
   LAZADA: [
     {
       externalItemId: '3247668356',
@@ -90,5 +120,36 @@ export const BUILTIN_AFFILIATE_PARTNER_FEEDS: Record<
       meaningSlugs: ['suc-khoe', 'biet-on'],
     },
   ],
-  TIKI: [],
+  TIKI: [
+    {
+      externalItemId: '274819201',
+      sku: 'TIKI-274819201',
+      name: 'Hộp Quà Nến Thơm Tinh Dầu Thiên Nhiên Hương Hoa Nhài & Gỗ Tuyết Tùng (Tiki Trading)',
+      price: 285_000,
+      originalPrice: 340_000,
+      affiliateUrl:
+        'https://tiki.vn/hop-qua-nen-thom-tinh-dau-thien-nhien-p274819201.html',
+      thumbnailUrl:
+        'https://images.unsplash.com/photo-1602607616141-294c8a6672b6',
+      customMeaningText:
+        'Hương thơm dịu nhẹ giúp thư giãn tinh thần sau ngày dài, thay lời chúc an nhiên gửi người thương.',
+      tagSlugs: ['nen-thom'],
+      meaningSlugs: ['suc-khoe', 'yeu-thuong'],
+    },
+    {
+      externalItemId: '274819202',
+      sku: 'TIKI-274819202',
+      name: 'Bộ Sổ Tay Bìa Da Cao Cấp Kèm Bút Ký Kim Loại Hộp Quà Doanh Nhân (Tiki Trading)',
+      price: 360_000,
+      originalPrice: 420_000,
+      affiliateUrl:
+        'https://tiki.vn/bo-so-tay-bia-da-cao-cap-kem-but-ky-p274819202.html',
+      thumbnailUrl:
+        'https://images.unsplash.com/photo-1583485088034-697b5bc54ccd',
+      customMeaningText:
+        'Đồng hành cùng những ý tưởng lớn và thành công rực rỡ trên chặng đường sự nghiệp phía trước.',
+      tagSlugs: ['cong-so'],
+      meaningSlugs: ['chuc-mung', 'biet-on'],
+    },
+  ],
 };

@@ -22,6 +22,7 @@ import {
 import {
   assertHttpsUrl,
   assertPublicHttpsFeedUrl,
+  CATALOG_ADMIN_MAX_LIST_LIMIT,
   CATALOG_MAX_LIST_LIMIT,
   CATALOG_MAX_PRICE_VND,
   getPgConstraintCode,
@@ -648,6 +649,11 @@ export class ProductsService {
       qb.andWhere('product.status = :status', { status: query.status });
     }
 
+    const merchant = query.merchantSource?.trim().toUpperCase();
+    if (merchant) {
+      qb.andWhere('UPPER(product.merchant_source) = :merchant', { merchant });
+    }
+
     const keyword = query.q?.trim();
     if (keyword) {
       const searchPattern = `%${escapeLikePattern(keyword)}%`;
@@ -665,11 +671,19 @@ export class ProductsService {
     }
 
     qb.orderBy('product.id', 'DESC');
+    const requestedOffset = Number(query.offset);
+    if (
+      Number.isInteger(requestedOffset) &&
+      requestedOffset > 0 &&
+      typeof qb.skip === 'function'
+    ) {
+      qb.skip(requestedOffset);
+    }
     const requestedLimit = Number(query.limit);
     const effectiveLimit =
       Number.isInteger(requestedLimit) && requestedLimit >= 1
-        ? Math.min(requestedLimit, CATALOG_MAX_LIST_LIMIT)
-        : CATALOG_MAX_LIST_LIMIT;
+        ? Math.min(requestedLimit, CATALOG_ADMIN_MAX_LIST_LIMIT)
+        : CATALOG_ADMIN_MAX_LIST_LIMIT;
     if (typeof qb.take === 'function') {
       qb.take(effectiveLimit);
     }

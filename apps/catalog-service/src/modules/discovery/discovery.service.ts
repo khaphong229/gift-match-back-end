@@ -22,8 +22,11 @@ import { CatalogProductItem } from '../products/dto/products.dto';
 import { toCatalogProductItem } from '../products/products.mapper';
 import { ProductsService } from '../products/products.service';
 import {
+  AffiliateDailyClickStat,
   AffiliateMerchantStat,
+  AffiliateProductTrackingStat,
   AffiliateSourceScreenStat,
+  AffiliateStatsPeriod,
   AffiliateStatsResponse,
   CreateDiscoveryCollectionDto,
   DiscoveryCollectionSummary,
@@ -738,7 +741,49 @@ export class DiscoveryService {
     return { deleted: true, id };
   }
 
-  async getAffiliateStats(): Promise<AffiliateStatsResponse> {
+  private buildPeriodDateRange(period: AffiliateStatsPeriod): {
+    startIso: string;
+    endIso: string;
+    dates: string[];
+  } {
+    const endIso = this.getVietnamTodayIsoDate();
+    const [yearStr, monthStr, dayStr] = endIso.split('-');
+    const year = Number(yearStr);
+    const month = Number(monthStr);
+    const day = Number(dayStr);
+
+    const endUtc = new Date(Date.UTC(year, month - 1, day));
+    let startUtc: Date;
+    if (period === 'month') {
+      startUtc = new Date(Date.UTC(year, month - 1, 1));
+    } else {
+      const lookbackDays = period === '30d' ? 29 : 6;
+      startUtc = new Date(endUtc.getTime() - lookbackDays * 86_400_000);
+    }
+
+    const dates: string[] = [];
+    for (
+      let cursor = startUtc.getTime();
+      cursor <= endUtc.getTime();
+      cursor += 86_400_000
+    ) {
+      dates.push(new Date(cursor).toISOString().slice(0, 10));
+    }
+
+    return {
+      startIso: dates[0] ?? endIso,
+      endIso,
+      dates,
+    };
+  }
+
+  async getAffiliateStats(
+    rawPeriod?: AffiliateStatsPeriod,
+  ): Promise<AffiliateStatsResponse> {
+    const period: AffiliateStatsPeriod =
+      rawPeriod === '30d' || rawPeriod === 'month' ? rawPeriod : '7d';
+    const range = this.buildPeriodDateRange(period);
+
     const [
       summaryRaw,
       byMerchantRaw,
@@ -812,13 +857,98 @@ export class DiscoveryService {
       }),
     );
 
+    const trackedClicksTotal = bySourceScreen.reduce(
+      (sum, entry) => sum + entry.totalClicks,
+      0,
+    );
+
+    let dailyClicks: AffiliateDailyClickStat[] = range.dates.map((date) => ({
+      date,
+      totalClicks: 0,
+    }));
+    let periodClicks = Number(clicksLast7Days ?? 0);
+
+    const dailyQb = this.affiliateClickRepo.createQueryBuilder('click');
+    if (dailyQb && typeof dailyQb.select === 'function') {
+      const dailyRaw = await dailyQb
+        .innerJoin('click.product', 'product')
+        .select(
+          "TO_CHAR(click.clicked_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')",
+          'clickDate',
+        )
+        .addSelect('COUNT(click.id)', 'totalClicks')
+        .where(
+          "(click.clicked_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= :startIso::date",
+          { startIso: range.startIso },
+        )
+        .groupBy(
+          "TO_CHAR(click.clicked_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')",
+        )
+        .orderBy(
+          "TO_CHAR(click.clicked_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')",
+          'ASC',
+        )
+        .getRawMany<{
+          clickDate?: string;
+          totalClicks?: string | number;
+        }>();
+
+      const dailyCountMap = new Map<string, number>();
+      for (const row of dailyRaw) {
+        if (row.clickDate) {
+          dailyCountMap.set(row.clickDate, Number(row.totalClicks ?? 0));
+        }
+      }
+      dailyClicks = range.dates.map((date) => ({
+        date,
+        totalClicks: dailyCountMap.get(date) ?? 0,
+      }));
+      periodClicks = dailyClicks.reduce(
+        (sum, entry) => sum + entry.totalClicks,
+        0,
+      );
+    }
+
+    let topProductTracking: AffiliateProductTrackingStat[] = [];
+    const topIds = topProductEntities.map((entity) => entity.id);
+    if (topIds.length > 0) {
+      const trackingQb = this.affiliateClickRepo.createQueryBuilder('click');
+      if (trackingQb && typeof trackingQb.select === 'function') {
+        const trackingRaw = await trackingQb
+          .select('click.product_id', 'productId')
+          .addSelect('COUNT(click.id)', 'trackedClicks')
+          .addSelect(
+            "COALESCE(SUM(CASE WHEN UPPER(click.source_screen) LIKE '%MATCH%' THEN 1 ELSE 0 END), 0)",
+            'matchingClicks',
+          )
+          .where('click.product_id IN (:...topIds)', { topIds })
+          .groupBy('click.product_id')
+          .getRawMany<{
+            productId?: string | number;
+            trackedClicks?: string | number;
+            matchingClicks?: string | number;
+          }>();
+
+        topProductTracking = trackingRaw.map((row) => ({
+          productId: Number(row.productId ?? 0),
+          trackedClicks: Number(row.trackedClicks ?? 0),
+          matchingClicks: Number(row.matchingClicks ?? 0),
+        }));
+      }
+    }
+
     return {
       totalProducts: Number(summaryRaw?.totalProducts ?? 0),
       activeProducts: Number(summaryRaw?.activeProducts ?? 0),
       totalClicks: Number(summaryRaw?.totalClicks ?? 0),
       clicksLast7Days: Number(clicksLast7Days ?? 0),
+      period,
+      periodClicks,
+      trackedClicksTotal,
       byMerchant,
       bySourceScreen,
+      dailyClicks,
+      topProductTracking,
       topTrendingProducts: topProductEntities.map((entity) =>
         toCatalogProductItem(entity, true),
       ),

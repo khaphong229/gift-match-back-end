@@ -178,4 +178,25 @@ describe('ProductsService — Affiliate API Sync (R044 / FN-M03-04)', () => {
     expect(res.updatedCount).toBe(1);
     expect(productRepo.save).toHaveBeenCalledTimes(2);
   });
+
+  it('should preview built-in partner feeds for TIKTOK and TIKI in dryRun mode', async () => {
+    const { service, productRepo } = createMocks();
+    productRepo.find.mockResolvedValue([]);
+
+    const tiktokRes = await service.syncAffiliateProducts({
+      merchantSource: 'TIKTOK',
+      dryRun: true,
+    });
+    const tikiRes = await service.syncAffiliateProducts({
+      merchantSource: 'TIKI',
+      dryRun: true,
+    });
+
+    expect(tiktokRes.valid).toBe(true);
+    expect(tiktokRes.sourceMode).toBe('PARTNER_ADAPTER');
+    expect(tiktokRes.createdCount).toBe(2);
+    expect(tikiRes.valid).toBe(true);
+    expect(tikiRes.sourceMode).toBe('PARTNER_ADAPTER');
+    expect(tikiRes.createdCount).toBe(2);
+  });
 });
