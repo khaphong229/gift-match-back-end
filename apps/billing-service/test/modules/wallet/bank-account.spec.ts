@@ -584,8 +584,6 @@ describe('Wallet User Bank Account Provider Verification & VietQR Directory/Look
 
   it('should verify bank account via VietQR NAPAS inquiry and mark VERIFIED when account holder name matches', async () => {
     process.env.BILLING_BANK_ACCOUNT_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY_32;
-    process.env.VIETQR_LOOKUP_CLIENT_ID = 'test-vietqr-client-id';
-    process.env.VIETQR_LOOKUP_API_KEY = 'test-vietqr-api-key';
 
     const recordedRequests: BankAccountLookupHttpRequest[] = [];
     const mockLookupTransport: BankAccountLookupHttpTransport = {
@@ -619,6 +617,7 @@ describe('Wallet User Bank Account Provider Verification & VietQR Directory/Look
     const userId = 7301;
     const rawAccountNumber = '0011227777';
 
+    // Tạo bản ghi UNVERIFIED trước khi bật khóa VietQR để kiểm tra luồng POST /:id/verify độc lập
     const createRes = await request(ctx.app.getHttpServer())
       .post('/api/v1/wallet/bank-accounts')
       .set(userAuthHeaders(userId))
@@ -630,6 +629,9 @@ describe('Wallet User Bank Account Provider Verification & VietQR Directory/Look
       })
       .expect(200);
     const bankAccountId = createRes.body.id as string;
+
+    process.env.VIETQR_LOOKUP_CLIENT_ID = 'test-vietqr-client-id';
+    process.env.VIETQR_LOOKUP_API_KEY = 'test-vietqr-api-key';
 
     const verifyRes = await request(ctx.app.getHttpServer())
       .post(`/api/v1/wallet/bank-accounts/${bankAccountId}/verify`)
@@ -689,8 +691,6 @@ describe('Wallet User Bank Account Provider Verification & VietQR Directory/Look
 
   it('should mark bank account FAILED when provider returns mismatched holder name or account not found', async () => {
     process.env.BILLING_BANK_ACCOUNT_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY_32;
-    process.env.VIETQR_LOOKUP_CLIENT_ID = 'test-vietqr-client-id';
-    process.env.VIETQR_LOOKUP_API_KEY = 'test-vietqr-api-key';
 
     let callIndex = 0;
     const mockLookupTransport: BankAccountLookupHttpTransport = {
@@ -739,6 +739,9 @@ describe('Wallet User Bank Account Provider Verification & VietQR Directory/Look
       })
       .expect(200);
     const bankAccountId = createRes.body.id as string;
+
+    process.env.VIETQR_LOOKUP_CLIENT_ID = 'test-vietqr-client-id';
+    process.env.VIETQR_LOOKUP_API_KEY = 'test-vietqr-api-key';
 
     // 1. Lệch tên chủ tài khoản -> cập nhật FAILED, không lộ tên người lạ
     const mismatchRes = await request(ctx.app.getHttpServer())
@@ -863,12 +866,15 @@ describe('Wallet User Bank Account Provider Verification & VietQR Directory/Look
       .send({
         bankBin: '970422',
         accountNumber: '1234567777',
+        accountName: 'Nguyễn Văn Phúc',
       })
       .expect(200);
 
     expect(postReqs[0].url).toBe('https://api.vietqr.io/v2/lookup');
     expect(lookupRes.body).toMatchObject({
       found: true,
+      matched: true,
+      reasonCode: 'FOUND',
       bankBin: '970422',
       accountName: 'NGUYEN VAN PHUC',
     });
@@ -943,12 +949,13 @@ describe('Wallet User Bank Account Provider Verification & VietQR Directory/Look
         .send({
           bankBIN: '970436',
           accountNumber: '0123456789',
+          accountName: 'CHU TAI KHOAN GIFTMATCH',
         })
         .expect(200);
 
       expect(lookupRes.body.found).toBe(true);
-      expect(typeof lookupRes.body.accountName).toBe('string');
-      expect(lookupRes.body.accountName.length).toBeGreaterThan(0);
+      expect(lookupRes.body.matched).toBe(true);
+      expect(lookupRes.body.accountName).toBe('CHU TAI KHOAN GIFTMATCH');
     } finally {
       if (prevSandbox === undefined) {
         delete process.env.VIETQR_SANDBOX_LOOKUP_ENABLED;
@@ -982,8 +989,236 @@ describe('Wallet User Bank Account Provider Verification & VietQR Directory/Look
       .send({
         bankBIN: '970436',
         accountNumber: '123456789012345678901',
+        accountName: 'NGUYEN VAN A',
       })
       .expect(400);
     expect(lookupRes.body.errorCode).toBe('INVALID_BANK_ACCOUNT_NUMBER');
+  });
+
+  it('should require accountName on lookup and reject mismatched holder name without leaking provider name', async () => {
+    process.env.BILLING_BANK_ACCOUNT_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY_32;
+    process.env.VIETQR_LOOKUP_CLIENT_ID = 'test-vietqr-client-id';
+    process.env.VIETQR_LOOKUP_API_KEY = 'test-vietqr-api-key';
+
+    const postReqs: BankAccountLookupHttpRequest[] = [];
+    const mockTransport: BankAccountLookupHttpTransport = {
+      postJson: (
+        req: BankAccountLookupHttpRequest,
+      ): Promise<BankAccountLookupHttpResponse> => {
+        postReqs.push(req);
+        return Promise.resolve({
+          status: 200,
+          bodyText: JSON.stringify({
+            code: '00',
+            desc: 'Success',
+            data: { accountName: 'TRAN VAN CHINH CHU' },
+          }),
+        });
+      },
+    };
+
+    ctx = await createBillingTestApp({
+      imports: [WalletModule],
+      overrides: [
+        {
+          token: BANK_ACCOUNT_LOOKUP_HTTP_TRANSPORT,
+          value: mockTransport,
+        },
+      ],
+    });
+
+    const userId = 7310;
+
+    // 1. Không nhập tên chủ tài khoản -> 400 và không gọi VietQR
+    const missingNameRes = await request(ctx.app.getHttpServer())
+      .post('/api/v1/wallet/bank-accounts/lookup')
+      .set(userAuthHeaders(userId))
+      .send({
+        bankBin: '970422',
+        accountNumber: '0123456789',
+        accountName: '   ',
+      })
+      .expect(400);
+    expect(missingNameRes.body.errorCode).toBe('INVALID_BANK_ACCOUNT_NAME');
+    expect(postReqs).toHaveLength(0);
+
+    // 2. Nhập sai tên chủ tài khoản -> found=false, matched=false, ACCOUNT_NAME_MISMATCH, không lộ tên thật
+    const mismatchRes = await request(ctx.app.getHttpServer())
+      .post('/api/v1/wallet/bank-accounts/lookup')
+      .set(userAuthHeaders(userId))
+      .send({
+        bankBin: '970422',
+        accountNumber: '0123456789',
+        accountName: 'NGUYEN VAN SAI',
+      })
+      .expect(200);
+    expect(postReqs).toHaveLength(1);
+    expect(mismatchRes.body).toMatchObject({
+      found: false,
+      matched: false,
+      reasonCode: 'ACCOUNT_NAME_MISMATCH',
+      accountName: null,
+    });
+    expect(JSON.stringify(mismatchRes.body)).not.toContain(
+      'TRAN VAN CHINH CHU',
+    );
+  });
+
+  it('should enforce VietQR verification on create bank account and reject not-found or name mismatch', async () => {
+    process.env.BILLING_BANK_ACCOUNT_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY_32;
+    process.env.VIETQR_LOOKUP_CLIENT_ID = 'test-vietqr-client-id';
+    process.env.VIETQR_LOOKUP_API_KEY = 'test-vietqr-api-key';
+
+    const mockTransport: BankAccountLookupHttpTransport = {
+      postJson: (
+        req: BankAccountLookupHttpRequest,
+      ): Promise<BankAccountLookupHttpResponse> => {
+        const parsed = JSON.parse(req.bodyText) as { accountNumber?: string };
+        if (parsed.accountNumber === '0000000000') {
+          return Promise.resolve({
+            status: 200,
+            bodyText: JSON.stringify({
+              code: '42',
+              desc: 'Account number is invalid',
+              data: null,
+            }),
+          });
+        }
+        return Promise.resolve({
+          status: 200,
+          bodyText: JSON.stringify({
+            code: '00',
+            desc: 'Success',
+            data: { accountName: 'LE THI DUNG' },
+          }),
+        });
+      },
+    };
+
+    ctx = await createBillingTestApp({
+      imports: [WalletModule],
+      overrides: [
+        {
+          token: BANK_ACCOUNT_LOOKUP_HTTP_TRANSPORT,
+          value: mockTransport,
+        },
+      ],
+    });
+
+    const userId = 7311;
+
+    // 1. Số tài khoản không tồn tại -> chặn lưu 422 BANK_ACCOUNT_NOT_FOUND
+    const notFoundCreateRes = await request(ctx.app.getHttpServer())
+      .post('/api/v1/wallet/bank-accounts')
+      .set(userAuthHeaders(userId))
+      .send({
+        bankBIN: '970422',
+        bankName: 'MB Bank',
+        accountName: 'LE THI DUNG',
+        accountNumber: '0000000000',
+      })
+      .expect(422);
+    expect(notFoundCreateRes.body.errorCode).toBe('BANK_ACCOUNT_NOT_FOUND');
+
+    // 2. Sai tên chủ tài khoản -> chặn lưu 422 ACCOUNT_NAME_MISMATCH
+    const mismatchCreateRes = await request(ctx.app.getHttpServer())
+      .post('/api/v1/wallet/bank-accounts')
+      .set(userAuthHeaders(userId))
+      .send({
+        bankBIN: '970422',
+        bankName: 'MB Bank',
+        accountName: 'NGUOI LA',
+        accountNumber: '1234568888',
+      })
+      .expect(422);
+    expect(mismatchCreateRes.body.errorCode).toBe('ACCOUNT_NAME_MISMATCH');
+
+    // 3. Số tài khoản và tên trùng khớp -> cho lưu và tự động đánh dấu VERIFIED
+    const okCreateRes = await request(ctx.app.getHttpServer())
+      .post('/api/v1/wallet/bank-accounts')
+      .set(userAuthHeaders(userId))
+      .send({
+        bankBIN: '970422',
+        bankName: 'MB Bank',
+        accountName: 'LE THI DUNG',
+        accountNumber: '1234568888',
+      })
+      .expect(200);
+    expect(okCreateRes.body).toMatchObject({
+      bankBin: '970422',
+      accountName: 'LE THI DUNG',
+      isVerified: true,
+      verificationStatus: 'VERIFIED',
+    });
+    expect(okCreateRes.body.verifiedAt).toBeTruthy();
+  });
+
+  it('should use VIETQR_CLIENT_ID and VIETQR_API_KEY when VIETQR_LOOKUP_* are empty strings instead of sandbox fallback', async () => {
+    const prevSandbox = process.env.VIETQR_SANDBOX_LOOKUP_ENABLED;
+    process.env.BILLING_BANK_ACCOUNT_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY_32;
+    process.env.VIETQR_CLIENT_ID = 'primary-vietqr-client-id';
+    process.env.VIETQR_API_KEY = 'primary-vietqr-api-key';
+    process.env.VIETQR_LOOKUP_CLIENT_ID = '';
+    process.env.VIETQR_LOOKUP_API_KEY = '   ';
+    process.env.VIETQR_SANDBOX_LOOKUP_ENABLED = 'true';
+
+    const recordedRequests: BankAccountLookupHttpRequest[] = [];
+    const mockTransport: BankAccountLookupHttpTransport = {
+      postJson: (
+        req: BankAccountLookupHttpRequest,
+      ): Promise<BankAccountLookupHttpResponse> => {
+        recordedRequests.push(req);
+        return Promise.resolve({
+          status: 200,
+          bodyText: JSON.stringify({
+            code: '42',
+            desc: 'Account number is invalid',
+            data: null,
+          }),
+        });
+      },
+    };
+
+    try {
+      ctx = await createBillingTestApp({
+        imports: [WalletModule],
+        overrides: [
+          {
+            token: BANK_ACCOUNT_LOOKUP_HTTP_TRANSPORT,
+            value: mockTransport,
+          },
+        ],
+      });
+
+      const lookupRes = await request(ctx.app.getHttpServer())
+        .post('/api/v1/wallet/bank-accounts/lookup')
+        .set(userAuthHeaders(7312))
+        .send({
+          bankBin: '970443',
+          accountNumber: '101020076776',
+          accountName: 'CHU TAI KHOAN GIFTMATCH',
+        })
+        .expect(200);
+
+      expect(recordedRequests).toHaveLength(1);
+      expect(recordedRequests[0].headers['x-client-id']).toBe(
+        'primary-vietqr-client-id',
+      );
+      expect(recordedRequests[0].headers['x-api-key']).toBe(
+        'primary-vietqr-api-key',
+      );
+      expect(lookupRes.body).toMatchObject({
+        found: false,
+        matched: false,
+        reasonCode: 'BANK_ACCOUNT_NOT_FOUND',
+        accountName: null,
+      });
+    } finally {
+      if (prevSandbox === undefined) {
+        delete process.env.VIETQR_SANDBOX_LOOKUP_ENABLED;
+      } else {
+        process.env.VIETQR_SANDBOX_LOOKUP_ENABLED = prevSandbox;
+      }
+    }
   });
 });

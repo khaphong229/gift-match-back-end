@@ -100,6 +100,26 @@ function readTrimmedString(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function firstNonEmptyEnv(...keys: string[]): string {
+  for (const key of keys) {
+    const value = (process.env[key] ?? '').trim();
+    if (value.length > 0) {
+      return value;
+    }
+  }
+  return '';
+}
+
+export function resolveVietQrLookupCredentials(): {
+  clientId: string;
+  apiKey: string;
+} {
+  return {
+    clientId: firstNonEmptyEnv('VIETQR_LOOKUP_CLIENT_ID', 'VIETQR_CLIENT_ID'),
+    apiKey: firstNonEmptyEnv('VIETQR_LOOKUP_API_KEY', 'VIETQR_API_KEY'),
+  };
+}
+
 function resolveTimeoutMs(): number {
   const raw = Number(process.env.VIETQR_LOOKUP_TIMEOUT_MS ?? '');
   if (Number.isFinite(raw) && raw >= 1000 && raw <= 30_000) {
@@ -130,6 +150,25 @@ export class BankAccountVerificationService {
 
   clearBankDirectoryCache(): void {
     this.bankDirectoryCache = null;
+  }
+
+  /**
+   * Kiểm tra nhanh xem cổng tra cứu tài khoản ngân hàng (VietQR hoặc chế độ sandbox phi-production)
+   * đã được cấu hình sẵn sàng hay chưa.
+   */
+  isLookupProviderConfigured(): boolean {
+    const { clientId: vietQrClientId, apiKey: vietQrApiKey } =
+      resolveVietQrLookupCredentials();
+    if (vietQrClientId.length > 0 && vietQrApiKey.length > 0) {
+      return true;
+    }
+
+    const isProduction = process.env.NODE_ENV === 'production';
+    return (
+      !isProduction &&
+      (process.env.VIETQR_SANDBOX_LOOKUP_ENABLED ?? '').trim().toLowerCase() ===
+        'true'
+    );
   }
 
   /**
@@ -242,19 +281,13 @@ export class BankAccountVerificationService {
     accountNumber: string;
     fallbackAccountNameHint?: string | null;
   }): Promise<BankAccountInquiryOutcome> {
-    const vietQrClientId = (
-      process.env.VIETQR_LOOKUP_CLIENT_ID ??
-      process.env.VIETQR_CLIENT_ID ??
-      ''
-    ).trim();
-    const vietQrApiKey = (
-      process.env.VIETQR_LOOKUP_API_KEY ??
-      process.env.VIETQR_API_KEY ??
-      ''
-    ).trim();
+    const { clientId: vietQrClientId, apiKey: vietQrApiKey } =
+      resolveVietQrLookupCredentials();
 
     if (vietQrClientId.length === 0 || vietQrApiKey.length === 0) {
+      const isProduction = process.env.NODE_ENV === 'production';
       const sandboxLookupEnabled =
+        !isProduction &&
         (process.env.VIETQR_SANDBOX_LOOKUP_ENABLED ?? '')
           .trim()
           .toLowerCase() === 'true';

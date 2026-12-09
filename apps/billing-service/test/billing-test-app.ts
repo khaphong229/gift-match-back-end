@@ -1800,20 +1800,20 @@ function executeBillingOpsQuery(
 
     const due = state.outboxEvents
       .filter((oe) => {
+        const leaseExpired =
+          oe.locked_until === null ||
+          oe.locked_until.getTime() <= now.getTime();
+        if (!leaseExpired) {
+          return false;
+        }
+        if (oe.status === 'PROCESSING') {
+          return true;
+        }
         if (oe.status !== 'PENDING' && oe.status !== 'FAILED') {
           return false;
         }
         const dueAt = oe.next_retry_at ?? oe.available_at;
-        if (dueAt.getTime() > now.getTime()) {
-          return false;
-        }
-        if (
-          oe.locked_until !== null &&
-          oe.locked_until.getTime() > now.getTime()
-        ) {
-          return false;
-        }
-        return true;
+        return dueAt.getTime() <= now.getTime();
       })
       .sort((a, b) => {
         const da = (a.next_retry_at ?? a.available_at).getTime();
@@ -9171,6 +9171,17 @@ export function createInMemoryWalletDataSource(
           params[11] instanceof Date
             ? params[11]
             : new Date(String(params[11] ?? Date.now()));
+        const isVerified = params.length > 12 ? Boolean(params[12]) : false;
+        const verificationStatus =
+          params.length > 13 && typeof params[13] === 'string'
+            ? (params[13] as SimUserBankAccountRow['verification_status'])
+            : 'UNVERIFIED';
+        const verifiedAt =
+          params.length > 14 && params[14] !== null && params[14] !== undefined
+            ? params[14] instanceof Date
+              ? params[14]
+              : new Date(String(params[14]))
+            : null;
 
         if (
           !/^enc:v1:[0-9a-f]{24}:[0-9a-f]{32}:[0-9a-f]+$/i.test(
@@ -9224,9 +9235,9 @@ export function createInMemoryWalletDataSource(
           account_number_hash: accountNumberHash,
           account_last4: accountLast4,
           masked_account: maskedAccount,
-          is_verified: false,
-          verification_status: 'UNVERIFIED',
-          verified_at: null,
+          is_verified: isVerified,
+          verification_status: verificationStatus,
+          verified_at: verifiedAt,
           status: 'ACTIVE',
           disabled_at: null,
           disable_reason: null,

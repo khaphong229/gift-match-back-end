@@ -665,6 +665,7 @@ export class GatewayController {
       const isBinaryMediaStream =
         method === 'GET' &&
         (fullPath.startsWith('/api/v1/videos/media/') ||
+          fullPath.startsWith('/api/v1/admin/withdrawals/bills/') ||
           (fullPath.startsWith('/api/v1/files/') &&
             fullPath !== '/api/v1/files/upload'));
 

@@ -53,66 +53,83 @@ export class BillingJobsService implements OnModuleInit, OnApplicationShutdown {
       return;
     }
 
+    const parseSafeIntervalMs = (
+      raw: string | undefined,
+      defaultMs: number,
+      minMs: number,
+    ): number => {
+      if (raw === undefined || raw.trim() === '') {
+        return Math.max(minMs, defaultMs);
+      }
+      const parsed = Number(raw.trim());
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        this.structuredLogger.warn('BACKGROUND_JOB_INVALID_INTERVAL_ENV', {
+          rawValue: raw,
+          fallbackMs: Math.max(minMs, defaultMs),
+        });
+        return Math.max(minMs, defaultMs);
+      }
+      return Math.max(minMs, Math.floor(parsed));
+    };
+
     const scheduleSpecs: Array<{
       jobName: BillingBackgroundJobName;
       intervalMs: number;
     }> = [
       {
         jobName: 'OUTBOX_RETRY_SYNC',
-        intervalMs: Math.max(
+        intervalMs: parseSafeIntervalMs(
+          process.env.BILLING_OUTBOX_POLL_INTERVAL_MS,
+          30_000,
           5_000,
-          Number(process.env.BILLING_OUTBOX_POLL_INTERVAL_MS ?? 30_000),
         ),
       },
       {
         jobName: 'PAYMENT_RECONCILIATION',
-        intervalMs: Math.max(
+        intervalMs: parseSafeIntervalMs(
+          process.env.BILLING_RECONCILE_POLL_INTERVAL_MS,
+          60_000,
           10_000,
-          Number(process.env.BILLING_RECONCILE_POLL_INTERVAL_MS ?? 60_000),
         ),
       },
       {
         jobName: 'PAYOUT_RECONCILIATION',
-        intervalMs: Math.max(
+        intervalMs: parseSafeIntervalMs(
+          process.env.BILLING_PAYOUT_RECONCILE_POLL_INTERVAL_MS,
+          60_000,
           10_000,
-          Number(
-            process.env.BILLING_PAYOUT_RECONCILE_POLL_INTERVAL_MS ?? 60_000,
-          ),
         ),
       },
       {
         jobName: 'STUCK_PENDING',
-        intervalMs: Math.max(
+        intervalMs: parseSafeIntervalMs(
+          process.env.BILLING_STUCK_PENDING_POLL_INTERVAL_MS,
+          120_000,
           15_000,
-          Number(process.env.BILLING_STUCK_PENDING_POLL_INTERVAL_MS ?? 120_000),
         ),
       },
       {
         jobName: 'SUBSCRIPTION_RENEWAL_REMINDER',
-        intervalMs: Math.max(
+        intervalMs: parseSafeIntervalMs(
+          process.env.BILLING_RENEWAL_REMINDER_POLL_INTERVAL_MS,
+          3_600_000,
           60_000,
-          Number(
-            process.env.BILLING_RENEWAL_REMINDER_POLL_INTERVAL_MS ?? 3_600_000,
-          ),
         ),
       },
       {
         jobName: 'SUBSCRIPTION_EXPIRY_DOWNGRADE',
-        intervalMs: Math.max(
+        intervalMs: parseSafeIntervalMs(
+          process.env.BILLING_EXPIRY_DOWNGRADE_POLL_INTERVAL_MS,
+          300_000,
           30_000,
-          Number(
-            process.env.BILLING_EXPIRY_DOWNGRADE_POLL_INTERVAL_MS ?? 300_000,
-          ),
         ),
       },
       {
         jobName: 'WITHDRAWAL_AUTO_REJECT',
-        intervalMs: Math.max(
+        intervalMs: parseSafeIntervalMs(
+          process.env.BILLING_WITHDRAWAL_AUTO_REJECT_POLL_INTERVAL_MS,
+          600_000,
           30_000,
-          Number(
-            process.env.BILLING_WITHDRAWAL_AUTO_REJECT_POLL_INTERVAL_MS ??
-              600_000,
-          ),
         ),
       },
     ];

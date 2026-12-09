@@ -16,14 +16,14 @@ void bootstrapMicroservice(BillingModule, {
   serviceName: 'BillingService-SVC5',
   title: 'GiftMatch — SVC-5: Billing & Gift Coin Service API',
   description:
-    'Microservice M09 (Gói dịch vụ Subscription, Thanh toán tự động Tingee Dynamic VietQR / Payment Gateway / Direct Debit theo Tháng Lịch, Báo cáo & Đối soát) & M10 (Ví Gift Coin, Điểm danh Streak, Vòng quay may mắn, Xem sản phẩm, Video thưởng, Giới thiệu bạn bè, Quy đổi/Rút tiền Chi hộ tự động Tingee Direct Link, Đổi Voucher & Saga nội bộ) — Phụ trách: Phúc (DB: billing_db)',
+    'Microservice M09 (Gói dịch vụ Subscription, Thanh toán tự động payOS Dynamic VietQR / Payment Gateway theo Tháng Lịch, Báo cáo & Đối soát) & M10 (Ví Gift Coin, Điểm danh Streak, Vòng quay may mắn, Xem sản phẩm, Video thưởng, Giới thiệu bạn bè, Quy đổi/Rút tiền Chi hộ tự động payOS Payout & VietQR thủ công, Đổi Voucher & Saga nội bộ) — Phụ trách: Phúc (DB: billing_db)',
   defaultPort: 3005,
   portEnvKey: 'BILLING_SERVICE_PORT',
   tags: [
     {
       name: SWAGGER_TAG_SUBSCRIPTION,
       description:
-        'M09: Gói dịch vụ, tạo lệnh thanh toán VietQR, Direct Debit, tự phục vụ thuê bao, webhook chữ ký số, quản trị & vận hành đối soát',
+        'M09: Gói dịch vụ, tạo lệnh thanh toán payOS VietQR, tự phục vụ thuê bao, webhook chữ ký HMAC-SHA256, quản trị & vận hành đối soát',
     },
     {
       name: SWAGGER_TAG_WALLET,

@@ -1,3 +1,4 @@
+import { createReadStream } from 'node:fs';
 import {
   Body,
   Controller,
@@ -8,9 +9,11 @@ import {
   Param,
   Post,
   Query,
+  Res,
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
 import {
   ApiBody,
@@ -75,6 +78,46 @@ export class AdminWithdrawalController {
     @Body() dto: RunWithdrawalAutoRejectJobDto,
   ): Promise<WithdrawalAutoRejectJobResponseDto> {
     return this.walletService.runPendingWithdrawalAutoRejectJob(dto);
+  }
+
+  @Get('bills/:assetName')
+  @ApiParam({
+    name: 'assetName',
+    description: 'Tên tệp ảnh hóa đơn chuyển khoản local fallback (wd_bill_*)',
+  })
+  @ApiOperation({
+    summary:
+      'M10: [ADMIN] Xem ảnh hóa đơn chuyển khoản rút tiền lưu cục bộ (chỉ dành cho Admin)',
+    description:
+      'Chỉ dành cho ADMIN (bắt buộc JWT ADMIN). Tách biệt hoàn toàn khỏi endpoint công khai /api/v1/videos/media/:assetName để tránh lộ chứng từ chuyển khoản.',
+  })
+  @ApiResponse({ status: 200, description: 'Luồng dữ liệu ảnh hóa đơn' })
+  @ApiResponse({ status: 400, description: 'INVALID_MEDIA_ASSET_NAME' })
+  @ApiResponse({ status: 403, description: 'FORBIDDEN_ROLE' })
+  @ApiResponse({ status: 404, description: 'MEDIA_ASSET_NOT_FOUND' })
+  async streamLocalWithdrawalBill(
+    @Param('assetName') assetName: string,
+    @Res() res: Response,
+  ): Promise<void> {
+    const asset =
+      await this.walletService.resolveLocalWithdrawalBill(assetName);
+    res.setHeader('Content-Type', asset.contentType);
+    res.setHeader('Content-Length', String(asset.sizeBytes));
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.status(HttpStatus.OK);
+
+    const fileStream = createReadStream(asset.filePath);
+    fileStream.on('error', () => {
+      if (!res.headersSent) {
+        res.status(HttpStatus.NOT_FOUND).json({
+          errorCode: 'MEDIA_ASSET_NOT_FOUND',
+          message: 'Không thể đọc tệp ảnh hóa đơn yêu cầu.',
+        });
+      } else {
+        res.end();
+      }
+    });
+    fileStream.pipe(res);
   }
 
   @Get(':id')

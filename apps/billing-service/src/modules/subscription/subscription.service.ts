@@ -3723,6 +3723,7 @@ export class SubscriptionService {
           previousPlanCode,
         };
 
+        const outboxDedupeKey = `svc1-tier-downgrade:${subscriptionId}:${expiredAtIso}`;
         let markedExpired = false;
         await this.inTransaction(async (manager) => {
           markedExpired =
@@ -3734,6 +3735,57 @@ export class SubscriptionService {
                 renewalMetadata: updatedMeta,
               },
             );
+          if (!markedExpired || hasAnotherActivePaidSub) {
+            return;
+          }
+
+          await this.subscriptionRepository.insertOutboxEvent(manager, {
+            aggregateType: 'USER_SUBSCRIPTION',
+            aggregateId: String(subscriptionId),
+            eventType: 'SVC1_SUBSCRIPTION_TIER_SYNC',
+            destination: 'user-service',
+            dedupeKey: outboxDedupeKey,
+            status: 'PENDING',
+            lastError: null,
+            publishedAt: null,
+            createdAt: now,
+            payload: {
+              subscriptionId,
+              userId,
+              tier: 'FREE',
+              maxRecipientsQuota: freePlan.features.maxRecipients,
+              previousPlanCode,
+              expiredAt: expiredAtIso,
+              source: 'SUBSCRIPTION_EXPIRY_DOWNGRADE',
+            },
+          });
+
+          await this.subscriptionRepository.insertBillingAuditLog(manager, {
+            actorType: 'SYSTEM',
+            actorId: 'SYSTEM:SUBSCRIPTION_EXPIRY_DOWNGRADE',
+            action: 'SUBSCRIPTION_EXPIRED_DOWNGRADED_TO_FREE',
+            entityType: 'USER_SUBSCRIPTION',
+            entityId: String(subscriptionId),
+            beforeData: {
+              userId,
+              planCode: previousPlanCode,
+              status: String(row.status),
+              expiresAt: expiredAtIso,
+            },
+            afterData: {
+              userId,
+              tier: 'FREE',
+              maxRecipientsQuota: freePlan.features.maxRecipients,
+              status: 'EXPIRED',
+              tierSyncStatus: 'PENDING_SYNC',
+            },
+            metadata: {
+              previousPlanCode,
+              expiredAt: expiredAtIso,
+              outboxDedupeKey,
+            },
+            now,
+          });
         });
 
         if (!markedExpired) {
@@ -3775,55 +3827,16 @@ export class SubscriptionService {
           ? 'SYNCED'
           : 'PENDING_SYNC';
 
-        await this.inTransaction(async (manager) => {
-          await this.subscriptionRepository.insertOutboxEvent(manager, {
-            aggregateType: 'USER_SUBSCRIPTION',
-            aggregateId: String(subscriptionId),
-            eventType: 'SVC1_SUBSCRIPTION_TIER_SYNC',
-            destination: 'user-service',
-            dedupeKey: `svc1-tier-downgrade:${subscriptionId}:${expiredAtIso}`,
+        await this.subscriptionRepository.updateOutboxEventStatus(
+          this.dataSource.manager,
+          outboxDedupeKey,
+          {
             status: syncRes.ok ? 'PUBLISHED' : 'FAILED',
             lastError: syncRes.ok ? null : syncRes.errorMessage,
             publishedAt: syncRes.ok ? now : null,
-            createdAt: now,
-            payload: {
-              subscriptionId,
-              userId,
-              tier: 'FREE',
-              maxRecipientsQuota: freePlan.features.maxRecipients,
-              previousPlanCode,
-              expiredAt: expiredAtIso,
-              source: 'SUBSCRIPTION_EXPIRY_DOWNGRADE',
-            },
-          });
-
-          await this.subscriptionRepository.insertBillingAuditLog(manager, {
-            actorType: 'SYSTEM',
-            actorId: 'SYSTEM:SUBSCRIPTION_EXPIRY_DOWNGRADE',
-            action: 'SUBSCRIPTION_EXPIRED_DOWNGRADED_TO_FREE',
-            entityType: 'USER_SUBSCRIPTION',
-            entityId: String(subscriptionId),
-            beforeData: {
-              userId,
-              planCode: previousPlanCode,
-              status: String(row.status),
-              expiresAt: expiredAtIso,
-            },
-            afterData: {
-              userId,
-              tier: 'FREE',
-              maxRecipientsQuota: freePlan.features.maxRecipients,
-              status: 'EXPIRED',
-              tierSyncStatus,
-            },
-            metadata: {
-              previousPlanCode,
-              expiredAt: expiredAtIso,
-              tierSyncStatus,
-            },
-            now,
-          });
-        });
+            updatedAt: now,
+          },
+        );
 
         downgradedCount += 1;
         if (!syncRes.ok) {
