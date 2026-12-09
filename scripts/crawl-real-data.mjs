@@ -2769,7 +2769,16 @@ function buildMultiplatformSql(products) {
     }
   }
 
+  const crawlerPrefixes = Array.from(
+    new Set(products.map((p) => String(p.sku || '').split('-')[0]).filter(Boolean)),
+  );
+  const canonicalSkusSql = products.map((p) => `'${sqlEscape(p.sku)}'`).join(', ');
+  const prefixesSql = crawlerPrefixes.map((pref) => `'${sqlEscape(pref)}'`).join(', ');
+
   lines.push(
+    '',
+    '-- Dọn sạch các sản phẩm crawl cũ không còn nằm trong bộ SKU chuẩn hiện tại (giữ nguyên SHOPEE 450 & SP Admin tạo thủ công)',
+    `DELETE FROM product WHERE merchant_source IN ('LAZADA', 'TIKTOK', 'WEBSITE') AND split_part(sku, '-', 1) IN (${prefixesSql}) AND sku NOT IN (${canonicalSkusSql});`,
     '',
     `SELECT setval(pg_get_serial_sequence('tag', 'id'), GREATEST(COALESCE((SELECT MAX(id) FROM tag), 1), 1));`,
     `SELECT setval(pg_get_serial_sequence('product', 'id'), GREATEST(COALESCE((SELECT MAX(id) FROM product), 1), 1));`,

@@ -214,21 +214,26 @@ async function commandSeedCatalog() {
   const cfg = getConnectionConfig('catalog_db');
   console.log(`Kết nối tới catalog_db: ${cfg.user}@${cfg.host}:${cfg.port}\n`);
 
-  console.log('==> [1/3] Nạp danh mục sản phẩm đa sàn & Website thương hiệu (seed-crawled-multiplatform.sql)...');
+  console.log('==> [1/4] Làm mới 450 SP Shopee gốc & thẻ tag chuẩn CSV v3 (seed-catalog-450.sql)...');
+  await executeMultiDbSqlFile('docker/postgres/seed-catalog-450.sql');
+
+  console.log('\n==> [2/4] Làm mới 2.040 SP đa sàn & dọn sạch SP crawl cũ (seed-crawled-multiplatform.sql)...');
   await executeMultiDbSqlFile('docker/postgres/seed-crawled-multiplatform.sql');
 
-  console.log('\n==> [2/3] Đối soát tag, khu vực và Discovery Feed trên riêng catalog_db (seed-real-data.sql)...');
+  console.log('\n==> [3/4] Đối soát đủ 5 nhóm tag, làm mới Discovery trang chủ & dọn wishlist cũ (seed-real-data.sql)...');
   const realDataPath = resolve(BACKEND_ROOT, 'docker/postgres/seed-real-data.sql');
   if (existsSync(realDataPath)) {
-    const sections = splitSqlByConnect(realDataPath).filter((s) => s.db === 'catalog_db');
+    const sections = splitSqlByConnect(realDataPath).filter(
+      (s) => s.db === 'catalog_db' || s.db === 'user_db',
+    );
     for (const section of sections) {
-      await withDbClient('catalog_db', async (client) => {
+      await withDbClient(section.db, async (client) => {
         await client.query(section.sql);
       });
     }
   }
 
-  console.log('\n==> [3/3] Thống kê độ đa dạng catalog_db sau khi nạp:');
+  console.log('\n==> [4/4] Thống kê độ đa dạng catalog_db sau khi nạp:');
   await withDbClient('catalog_db', async (c) => {
     const byMerchant = await c.query(
       "SELECT merchant_source, COUNT(*)::int AS cnt FROM product WHERE deleted_at IS NULL AND status = 'ACTIVE' GROUP BY merchant_source ORDER BY cnt DESC",
