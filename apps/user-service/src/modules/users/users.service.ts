@@ -369,7 +369,16 @@ export class UsersService {
       entity.isOnboarded = updateUserDto.isOnboarded;
     }
 
-    return this.usersRepository.save(entity);
+    if (Number(entity.status?.id) !== Number(StatusEnum.inactive)) {
+      return this.usersRepository.save(entity);
+    }
+
+    // Khóa tài khoản thì thu hồi mọi phiên, để refresh token trên các thiết bị đang đăng nhập hết hiệu lực.
+    return this.usersRepository.manager.transaction(async (manager) => {
+      const saved = await manager.save(entity);
+      await manager.softDelete(SessionEntity, { user: { id: saved.id } });
+      return saved;
+    });
   }
 
   async setReferredByCodeIfEmpty(

@@ -849,7 +849,11 @@ export class AuthService {
     }
 
     const user = await this.usersService.findById(session.user.id);
-    if (!user?.role) {
+    // Tài khoản bị khóa không được cấp token mới, để phiên đang mở tự hết hạn.
+    if (
+      !user?.role ||
+      user.status?.id?.toString() !== StatusEnum.active.toString()
+    ) {
       throw new UnauthorizedException();
     }
 
