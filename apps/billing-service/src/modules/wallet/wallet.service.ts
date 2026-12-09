@@ -17105,7 +17105,10 @@ export class WalletService {
     const baseCoins = Math.max(1, Number(override.checkin_base_coins ?? 10));
     const tierDays = Math.max(
       2,
-      Number(override.checkin_milestone_streak_days ?? 10),
+      Number(
+        override.checkin_milestone_streak_days ??
+          DEFAULT_CHECKIN_REWARD_POLICY.tierDays,
+      ),
     );
     const milestoneCoins = Math.max(
       baseCoins,
@@ -17157,9 +17160,9 @@ export class WalletService {
       checkin: {
         enabled: true,
         baseCoins: 10,
-        tierDays: 10,
+        tierDays: 7,
         tierStepCoins: 10,
-        milestoneStreakDays: 10,
+        milestoneStreakDays: 7,
         milestoneCoins: 20,
         scheduleDays: 7,
       },
@@ -17178,7 +17181,7 @@ export class WalletService {
       effectiveAt: defaultIso,
       updatedByAdminId: null,
       changeReason:
-        'Default v1 coin settings (tiered 10-day check-in +10 coins/tier, referral & paid spin fail-closed)',
+        'Default v1 coin settings (tiered 7-day check-in +10 coins/tier, referral & paid spin fail-closed)',
       auditMetadata: { source: 'migration_seed', provisionalPolicy: false },
       createdAt: defaultIso,
       updatedAt: defaultIso,

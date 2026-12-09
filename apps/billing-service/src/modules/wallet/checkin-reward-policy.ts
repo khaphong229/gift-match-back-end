@@ -11,9 +11,9 @@ export interface CheckinRewardScheduleItem {
 
 /**
  * Cấu hình thưởng điểm danh chuỗi ngày lũy tiến theo bậc (Admin config versioned):
- * - 10 ngày đầu (`streakDay` 1..10): nhận `baseCoins` (+10 Xu / lần).
- * - Cứ mỗi `tierDays` (10 ngày) liên tiếp tiếp theo: cộng thêm `tierStepCoins` (+10 Xu / lần)
- *   => Ngày 11..20: +20 Xu; Ngày 21..30: +30 Xu; Ngày 31..40: +40 Xu...
+ * - 7 ngày đầu (`streakDay` 1..7): nhận `baseCoins` (+10 Xu / lần).
+ * - Cứ mỗi `tierDays` (7 ngày) liên tiếp tiếp theo: cộng thêm `tierStepCoins` (+10 Xu / lần)
+ *   => Ngày 8..14: +20 Xu; Ngày 15..21: +30 Xu; Ngày 22..28: +40 Xu...
  * - Nếu bỏ lỡ >= 1 ngày không điểm danh: reset chuỗi và mức xu thưởng về lại từ đầu (Ngày 1 = +10 Xu).
  * - Khung hiển thị (`scheduleDays`, mặc định 7 ô): khi hoàn thành Ngày 7 (`nextStreakDay = 8`),
  *   tự động chuyển khung sang Ngày 8..14, hoàn thành Ngày 14 chuyển sang Ngày 15..21...
@@ -43,11 +43,11 @@ export interface CheckinScheduleWindow {
 
 export const DEFAULT_CHECKIN_REWARD_POLICY: Readonly<CheckinRewardPolicy> =
   Object.freeze({
-    version: 'tiered-10d-v2',
+    version: 'tiered-7d-v2',
     baseCoins: 10,
-    tierDays: 10,
+    tierDays: 7,
     tierStepCoins: 10,
-    milestoneStreakDays: 10,
+    milestoneStreakDays: 7,
     milestoneCoins: 20,
     scheduleDays: 7,
   });
@@ -61,7 +61,7 @@ export function computeCheckinReward(
   }
   const tierDays = Math.max(
     1,
-    Math.trunc(policy.tierDays ?? policy.milestoneStreakDays ?? 10),
+    Math.trunc(policy.tierDays ?? policy.milestoneStreakDays ?? 7),
   );
   const tierStepCoins = Math.max(
     0,

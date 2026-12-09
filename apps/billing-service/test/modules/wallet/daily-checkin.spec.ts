@@ -53,7 +53,7 @@ describe('Daily Check-in & Status/Streak (M10 — unit + HTTP e2e)', () => {
     });
   });
 
-  it('should reset streak and coins to 10 when missing a day, advance schedule to day 8 after day 7, and step +10 coins every 10 consecutive days', async () => {
+  it('should reset streak and coins to 10 when missing a day, advance schedule to day 8 after day 7, and step +10 coins every 7 consecutive days', async () => {
     const dataSource = createInMemoryWalletDataSource([
       {
         user_id: 7,
@@ -113,23 +113,23 @@ describe('Daily Check-in & Status/Streak (M10 — unit + HTTP e2e)', () => {
       coinBalance: 210,
     });
 
-    // 2. User 8 điểm danh ngày thứ 7 -> nhận 10 xu (thuộc 10 ngày đầu) VÀ lịch hiển thị tự động chuyển sang Ngày 8..14!
+    // 2. User 8 điểm danh ngày thứ 7 -> nhận 10 xu (thuộc 7 ngày đầu) VÀ lịch hiển thị tự động chuyển sang Ngày 8..14 (+20 xu/ngày)!
     const day7Checkin = await service.dailyCheckin(8, day8NovVn);
     expect(day7Checkin).toMatchObject({
       userId: 8,
       coinsEarned: 10,
       currentStreak: 7,
       nextStreakDay: 8,
-      nextRewardCoins: 10,
+      nextRewardCoins: 20,
       wasReset: false,
       windowStartDay: 8,
       windowEndDay: 14,
       coinBalance: 210,
     });
     expect(day7Checkin.schedule.map((s) => [s.streakDay, s.coins])).toEqual([
-      [8, 10],
-      [9, 10],
-      [10, 10],
+      [8, 20],
+      [9, 20],
+      [10, 20],
       [11, 20],
       [12, 20],
       [13, 20],
@@ -144,38 +144,39 @@ describe('Daily Check-in & Status/Streak (M10 — unit + HTTP e2e)', () => {
     expect(statusDay7.rewardPolicy.windowStartDay).toBe(8);
     expect(statusDay7.rewardPolicy.schedule[0]).toMatchObject({
       streakDay: 8,
-      coins: 10,
+      coins: 20,
       checkedIn: false,
       isNext: true,
     });
 
-    // Sang hôm sau User 8 điểm danh Ngày 8 -> Ngày 8 được tick checkedIn=true, Ngày 9 isNext=true
+    // Sang hôm sau User 8 điểm danh Ngày 8 -> nhận 20 xu, Ngày 8 được tick checkedIn=true, Ngày 9 isNext=true
     const day8Checkin = await service.dailyCheckin(8, day9NovVn);
     expect(day8Checkin).toMatchObject({
       currentStreak: 8,
       nextStreakDay: 9,
-      coinsEarned: 10,
+      coinsEarned: 20,
       windowStartDay: 8,
       windowEndDay: 14,
     });
     expect(day8Checkin.schedule[0]).toMatchObject({
       streakDay: 8,
-      coins: 10,
+      coins: 20,
       checkedIn: true,
       isCurrent: true,
       isNext: false,
     });
     expect(day8Checkin.schedule[1]).toMatchObject({
       streakDay: 9,
-      coins: 10,
+      coins: 20,
       checkedIn: false,
       isNext: true,
     });
 
     // 3. User 9 điểm danh liên tiếp 25 ngày:
-    // - Ngày 1..10: +10 xu/ngày
-    // - Ngày 11..20: +20 xu/ngày
-    // - Ngày 21..25: +30 xu/ngày
+    // - Ngày 1..7: +10 xu/ngày
+    // - Ngày 8..14: +20 xu/ngày
+    // - Ngày 15..21: +30 xu/ngày
+    // - Ngày 22..25: +40 xu/ngày
     const baseMs = new Date('2026-10-01T03:00:00.000Z').getTime();
     const earnedByDay: number[] = [];
     for (let i = 0; i < 25; i += 1) {
@@ -186,9 +187,10 @@ describe('Daily Check-in & Status/Streak (M10 — unit + HTTP e2e)', () => {
       earnedByDay.push(res.coinsEarned);
       expect(res.currentStreak).toBe(i + 1);
     }
-    expect(earnedByDay.slice(0, 10)).toEqual(Array(10).fill(10));
-    expect(earnedByDay.slice(10, 20)).toEqual(Array(10).fill(20));
-    expect(earnedByDay.slice(20, 25)).toEqual(Array(5).fill(30));
+    expect(earnedByDay.slice(0, 7)).toEqual(Array(7).fill(10));
+    expect(earnedByDay.slice(7, 14)).toEqual(Array(7).fill(20));
+    expect(earnedByDay.slice(14, 21)).toEqual(Array(7).fill(30));
+    expect(earnedByDay.slice(21, 25)).toEqual(Array(4).fill(40));
 
     // Bỏ lỡ ngày thứ 26 (i = 25), điểm danh lại ngày thứ 27 (i = 26) -> reset về Ngày 1 nhận 10 xu!
     const resetAfter25 = await service.dailyCheckin(
@@ -315,11 +317,11 @@ describe('Daily Check-in & Status/Streak (M10 — unit + HTTP e2e)', () => {
         month: '2026-11',
         checkedInDates: ['2026-11-06', '2026-11-07'],
         rewardPolicy: {
-          version: 'tiered-10d-v2',
+          version: 'tiered-7d-v2',
           baseCoins: 10,
-          tierDays: 10,
+          tierDays: 7,
           tierStepCoins: 10,
-          milestoneStreakDays: 10,
+          milestoneStreakDays: 7,
           milestoneCoins: 20,
           windowStartDay: 1,
           windowEndDay: 7,
