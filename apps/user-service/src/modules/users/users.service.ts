@@ -113,6 +113,13 @@ export class UsersService {
         .join(' ') ||
         null);
 
+    const resolvedAvatarUrl =
+      createUserDto.avatarUrl !== undefined
+        ? createUserDto.avatarUrl
+        : photo
+          ? this.filesService.resolvePublicUrl(photo)
+          : null;
+
     const entity = this.usersRepository.create({
       firstName: createUserDto.firstName,
       lastName: createUserDto.lastName,
@@ -130,7 +137,7 @@ export class UsersService {
       otpCode: createUserDto.otpCode,
       otpExpiresAt: createUserDto.otpExpiresAt,
       referredByCode: createUserDto.referredByCode ?? null,
-      avatarUrl: createUserDto.avatarUrl ?? null,
+      avatarUrl: resolvedAvatarUrl,
     });
 
     return this.usersRepository.save(entity);
@@ -252,6 +259,7 @@ export class UsersService {
       entity.email = null;
     }
 
+    let uploadedPhotoUrl: string | undefined;
     if (updateUserDto.photo?.id) {
       const fileObject = await this.filesService.findById(
         updateUserDto.photo.id,
@@ -265,6 +273,7 @@ export class UsersService {
         });
       }
       entity.photo = fileObject;
+      uploadedPhotoUrl = this.filesService.resolvePublicUrl(fileObject);
     } else if (updateUserDto.photo === null) {
       entity.photo = null;
     }
@@ -346,6 +355,14 @@ export class UsersService {
     }
     if (updateUserDto.avatarUrl !== undefined) {
       entity.avatarUrl = updateUserDto.avatarUrl;
+      if (
+        updateUserDto.avatarUrl === null &&
+        updateUserDto.photo === undefined
+      ) {
+        entity.photo = null;
+      }
+    } else if (uploadedPhotoUrl !== undefined) {
+      entity.avatarUrl = uploadedPhotoUrl;
     }
     if (updateUserDto.isOnboarded !== undefined) {
       entity.isOnboarded = updateUserDto.isOnboarded;
