@@ -74,6 +74,17 @@ interface ProductWriteRepositories {
 
 @Injectable()
 export class ProductsService {
+  private candidateProductsCache: {
+    items: CatalogProductItem[];
+    expiresAt: number;
+  } | null = null;
+  private candidateProductsInFlight: Promise<CatalogProductItem[]> | null =
+    null;
+  private readonly candidateCacheTtlMs = Math.max(
+    0,
+    Number(process.env.CATALOG_CANDIDATES_CACHE_TTL_MS ?? 60_000),
+  );
+
   constructor(
     @InjectRepository(ProductEntity)
     private readonly productRepo: Repository<ProductEntity>,
@@ -587,6 +598,7 @@ export class ProductsService {
         return created;
       });
 
+      this.invalidateCandidateCache();
       return this.getAdminProductById(saved.id);
     } catch (error) {
       if (getPgConstraintCode(error) === '23505') {
@@ -791,6 +803,7 @@ export class ProductsService {
       throw error;
     }
 
+    this.invalidateCandidateCache();
     return this.getAdminProductById(id);
   }
 
@@ -814,6 +827,7 @@ export class ProductsService {
     }
 
     await this.productRepo.update({ id }, { status });
+    this.invalidateCandidateCache();
     return this.getAdminProductById(id);
   }
 
@@ -842,6 +856,7 @@ export class ProductsService {
       await repos.products.update({ id }, { status: 'HIDDEN' });
       await repos.products.softDelete({ id });
     });
+    this.invalidateCandidateCache();
 
     return {
       deleted: true,
@@ -1145,6 +1160,7 @@ export class ProductsService {
         order: { id: 'ASC' },
       });
 
+      this.invalidateCandidateCache();
       return {
         valid: true,
         dryRun: false,
@@ -1163,31 +1179,15 @@ export class ProductsService {
     }
   }
 
-  async getCandidateProducts(input?: CandidateProductsDto) {
-    const body = input ?? {};
-    const delayMs = Number(body.simulateDelayMs);
-    if (Number.isFinite(delayMs) && delayMs > 0) {
-      await delay(Math.min(delayMs, 10000));
-    }
-    if (body.simulateFail) {
-      throw new ServiceUnavailableException({
-        errorCode: 'SIMULATED_CATALOG_OUTAGE',
-        message:
-          'Giả lập lỗi sập hạ tầng tại Catalog Service để kiểm thử Saga và Circuit Breaker.',
-      });
-    }
+  private invalidateCandidateCache(): void {
+    this.candidateProductsCache = null;
+  }
 
+  private async loadActiveCandidateProducts(): Promise<CatalogProductItem[]> {
     const qb = this.productRepo
       .createQueryBuilder('product')
-      .where('product.status = :status', { status: 'ACTIVE' });
-
-    if (body.budgetMax !== undefined && !Number.isNaN(Number(body.budgetMax))) {
-      qb.andWhere('product.price <= :maxPrice', {
-        maxPrice: Number(body.budgetMax),
-      });
-    }
-
-    qb.orderBy('product.clickCount', 'DESC')
+      .where('product.status = :status', { status: 'ACTIVE' })
+      .orderBy('product.clickCount', 'DESC')
       .addOrderBy('product.rating', 'DESC')
       .addOrderBy('product.id', 'ASC');
 
@@ -1237,7 +1237,49 @@ export class ProductsService {
       }
     }
 
-    const active = entities.map((entity) => toCatalogProductItem(entity));
+    return entities.map((entity) => toCatalogProductItem(entity));
+  }
+
+  async getCandidateProducts(input?: CandidateProductsDto) {
+    const body = input ?? {};
+    const delayMs = Number(body.simulateDelayMs);
+    if (Number.isFinite(delayMs) && delayMs > 0) {
+      await delay(Math.min(delayMs, 10000));
+    }
+    if (body.simulateFail) {
+      throw new ServiceUnavailableException({
+        errorCode: 'SIMULATED_CATALOG_OUTAGE',
+        message:
+          'Giả lập lỗi sập hạ tầng tại Catalog Service để kiểm thử Saga và Circuit Breaker.',
+      });
+    }
+
+    let active: CatalogProductItem[];
+    if (
+      this.candidateCacheTtlMs > 0 &&
+      this.candidateProductsCache &&
+      this.candidateProductsCache.expiresAt > Date.now()
+    ) {
+      active = this.candidateProductsCache.items;
+    } else {
+      this.candidateProductsInFlight ??= this.loadActiveCandidateProducts();
+      try {
+        active = await this.candidateProductsInFlight;
+        if (this.candidateCacheTtlMs > 0) {
+          this.candidateProductsCache = {
+            items: active,
+            expiresAt: Date.now() + this.candidateCacheTtlMs,
+          };
+        }
+      } finally {
+        this.candidateProductsInFlight = null;
+      }
+    }
+
+    const maxPrice =
+      body.budgetMax !== undefined && !Number.isNaN(Number(body.budgetMax))
+        ? Number(body.budgetMax)
+        : undefined;
     const avoid = new Set(
       (body.avoidSlugs ?? [])
         .map((s) => s.trim().toLowerCase())
@@ -1255,6 +1297,9 @@ export class ProductsService {
       .map((kw) => normalizeText(kw))
       .filter((kw) => kw.length >= 2);
     const candidates = active.filter((p) => {
+      if (maxPrice !== undefined && p.price > maxPrice) {
+        return false;
+      }
       if (p.tagSlugs.some((t) => avoid.has(t))) {
         return false;
       }
@@ -1469,6 +1514,7 @@ export class ProductsService {
       order: { id: 'ASC' },
     });
 
+    this.invalidateCandidateCache();
     return {
       valid: true,
       dryRun: false,

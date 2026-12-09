@@ -34,6 +34,7 @@ export class GigiAiService {
   private readonly model: string;
   private readonly groqApiKey?: string;
   private readonly groqModel: string;
+  private readonly primaryProvider: 'groq' | 'gemini';
   private readonly intentCache = new Map<string, CachedIntent>();
   private readonly CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 giờ
   private readonly MAX_CACHE_SIZE = 5000;
@@ -60,6 +61,12 @@ export class GigiAiService {
       this.configService.get<string>('app.groqModel', { infer: true }) ??
       process.env.GROQ_MODEL ??
       'qwen/qwen3.8-27b';
+    const configuredProvider =
+      this.configService.get<string>('app.aiPrimaryProvider', {
+        infer: true,
+      }) ?? process.env.AI_PRIMARY_PROVIDER;
+    this.primaryProvider =
+      configuredProvider?.toLowerCase() === 'gemini' ? 'gemini' : 'groq';
 
     if (this.apiKey) {
       this.logger.log(
@@ -117,37 +124,45 @@ export class GigiAiService {
     }
 
     let result: GigiAiParsedResult | null = null;
-    const deadlineAt = Date.now() + 8600;
+    const deadlineAt = Date.now() + 6500;
+    const providers: Array<'groq' | 'gemini'> =
+      this.primaryProvider === 'gemini'
+        ? ['gemini', 'groq']
+        : ['groq', 'gemini'];
 
-    // 1. Nếu có cấu hình GEMINI_API_KEY, gọi mô hình Gemini với Guardrails
-    if (this.apiKey) {
-      try {
-        result = await this.callGeminiWithGuardrails(
-          trimmed,
-          context,
-          deadlineAt,
-        );
-      } catch (err: unknown) {
-        const errorMsg = err instanceof Error ? err.message : String(err);
-        this.logger.warn(
-          `Gemini API call failed (${errorMsg}), trying fallback providers.`,
-        );
+    for (let idx = 0; idx < providers.length; idx++) {
+      if (result) break;
+      const provider = providers[idx];
+      if (idx > 0 && deadlineAt - Date.now() < 1000) {
+        break;
       }
-    }
 
-    // 1b. Nếu Gemini lỗi/quá tải và có GROQ_API_KEY, gọi Groq làm tầng dự phòng
-    if (!result && this.groqApiKey && deadlineAt - Date.now() >= 1000) {
-      try {
-        result = await this.callGroqWithGuardrails(
-          trimmed,
-          context,
-          deadlineAt,
-        );
-      } catch (err: unknown) {
-        const errorMsg = err instanceof Error ? err.message : String(err);
-        this.logger.warn(
-          `Groq API call failed (${errorMsg}), activating rule-based fallback parser.`,
-        );
+      if (provider === 'groq' && this.groqApiKey) {
+        try {
+          result = await this.callGroqWithGuardrails(
+            trimmed,
+            context,
+            deadlineAt,
+          );
+        } catch (err: unknown) {
+          const errorMsg = err instanceof Error ? err.message : String(err);
+          this.logger.warn(
+            `Groq API call failed (${errorMsg}), trying fallback providers.`,
+          );
+        }
+      } else if (provider === 'gemini' && this.apiKey) {
+        try {
+          result = await this.callGeminiWithGuardrails(
+            trimmed,
+            context,
+            deadlineAt,
+          );
+        } catch (err: unknown) {
+          const errorMsg = err instanceof Error ? err.message : String(err);
+          this.logger.warn(
+            `Gemini API call failed (${errorMsg}), trying fallback providers.`,
+          );
+        }
       }
     }
 

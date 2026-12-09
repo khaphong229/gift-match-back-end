@@ -808,6 +808,7 @@ describe('GigiAiService (Semantic Intent Extractor & Strict Guardrails)', () => 
           if (key === 'app.geminiModel') return 'gemini-flash-lite-latest';
           if (key === 'app.groqApiKey') return 'fake-groq-key';
           if (key === 'app.groqModel') return 'qwen/qwen3.8-27b';
+          if (key === 'app.aiPrimaryProvider') return 'gemini';
           return undefined;
         }),
       } as unknown as ConfigService;
@@ -871,6 +872,53 @@ describe('GigiAiService (Semantic Intent Extractor & Strict Guardrails)', () => 
       expect(groqUrl).toBe('https://api.groq.com/openai/v1/chat/completions');
       expect((groqInit.headers as Record<string, string>).Authorization).toBe(
         'Bearer fake-groq-key',
+      );
+    });
+
+    it('should prefer Groq first by default when both Groq and Gemini keys exist', async () => {
+      const configGroqFirst = {
+        get: jest.fn((key: string) => {
+          if (key === 'app.geminiApiKey') return 'fake-gemini-key';
+          if (key === 'app.geminiModel') return 'gemini-flash-lite-latest';
+          if (key === 'app.groqApiKey') return 'fake-groq-key';
+          if (key === 'app.groqModel') return 'qwen/qwen3.8-27b';
+          return undefined;
+        }),
+      } as unknown as ConfigService;
+
+      const fetchMock = jest.fn().mockResolvedValueOnce({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    isGiftRelated: true,
+                    replyMessage: 'Quà cho crush thật tinh tế!',
+                    nextStep: 'budget',
+                    readyToRecommend: false,
+                    extractedCriteria: {
+                      relationship: 'lover',
+                      recipientName: 'Crush',
+                    },
+                  }),
+                },
+              },
+            ],
+          }),
+      } as Response);
+      global.fetch = fetchMock;
+
+      const service = new GigiAiService(configGroqFirst);
+      const result = await service.parseUserIntent(
+        'tìm quà cho crush mới quen',
+      );
+
+      expect(result.source).toBe('groq');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect((fetchMock.mock.calls[0] as [string])[0]).toBe(
+        'https://api.groq.com/openai/v1/chat/completions',
       );
     });
 

@@ -25,6 +25,8 @@ export function buildAppConfig(
     geminiModel: env.GEMINI_MODEL ?? 'gemini-flash-lite-latest',
     groqApiKey: env.GROQ_API_KEY,
     groqModel: env.GROQ_MODEL ?? 'qwen/qwen3.8-27b',
+    aiPrimaryProvider:
+      env.AI_PRIMARY_PROVIDER?.toLowerCase() === 'gemini' ? 'gemini' : 'groq',
   };
 }
 
