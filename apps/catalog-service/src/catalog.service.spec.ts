@@ -437,6 +437,22 @@ describe('CatalogService (M03 Public Catalog, Idempotent Seed & Affiliate Click)
     expect(qb._calls.orderBy).toContainEqual(['product.price', 'ASC']);
   });
 
+  it('should filter active products by location tag slug', async () => {
+    const product = buildMockProductEntity();
+    const qb = createQueryBuilderMock([product]);
+    productRepo.createQueryBuilder.mockReturnValue(qb as never);
+
+    const results = await service.listProducts({
+      location: 'ha-noi,da-lat',
+    });
+
+    expect(results).toHaveLength(1);
+    expect(qb._calls.andWhere).toContainEqual([
+      expect.stringContaining('locationTagSlugs'),
+      { locationTagSlugs: ['ha-noi', 'da-lat'] },
+    ]);
+  });
+
   it('should return active tags and gift meanings sorted properly from listTags and listMeanings', async () => {
     tagRepo.find.mockResolvedValueOnce([
       {

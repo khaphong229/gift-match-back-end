@@ -129,6 +129,18 @@ export class ListProductsQueryDto {
   productType?: string;
 
   @ApiPropertyOptional({
+    example: 'ha-noi,da-lat',
+    description:
+      'Slug nhóm Khu vực & Địa điểm (LOCATION), cách nhau bởi dấu phẩy',
+  })
+  @IsOptional()
+  @Transform(({ value }) =>
+    Array.isArray(value) ? value.join(',') : (value as string | undefined),
+  )
+  @IsString()
+  location?: string;
+
+  @ApiPropertyOptional({
     example: 'biet-on,suc-khoe',
     description: 'Một hoặc nhiều slug Ý nghĩa món quà cách nhau bởi dấu phẩy',
   })
