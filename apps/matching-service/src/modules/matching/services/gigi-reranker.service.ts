@@ -63,6 +63,7 @@ export class GigiRerankerService {
   private readonly model: string;
   private readonly groqApiKey: string;
   private readonly groqModel: string;
+  private readonly primaryProvider: 'groq' | 'gemini';
 
   constructor(@Optional() private readonly configService?: ConfigService) {
     const fromConfig = this.configService?.get<string>('app.geminiApiKey', {
@@ -86,6 +87,12 @@ export class GigiRerankerService {
       this.configService?.get<string>('app.groqModel', { infer: true }) ??
       process.env.GROQ_MODEL ??
       'qwen/qwen3.8-27b';
+    const configuredProvider =
+      this.configService?.get<string>('app.aiPrimaryProvider', {
+        infer: true,
+      }) ?? process.env.AI_PRIMARY_PROVIDER;
+    this.primaryProvider =
+      configuredProvider?.toLowerCase() === 'gemini' ? 'gemini' : 'groq';
   }
 
   /**
@@ -101,43 +108,52 @@ export class GigiRerankerService {
     }
 
     const shortlist = candidates.slice(0, 12);
-    const deadlineAt = Date.now() + 8500;
+    const deadlineAt = Date.now() + 5500;
+    const providers: Array<'groq' | 'gemini'> =
+      this.primaryProvider === 'gemini'
+        ? ['gemini', 'groq']
+        : ['groq', 'gemini'];
 
-    if (this.apiKey) {
-      try {
-        const aiPicks = await this.callGeminiReranker(
-          shortlist,
-          context,
-          deadlineAt,
-        );
-        if (aiPicks) {
-          return this.assembleRankedList(candidates, aiPicks, 'gemini');
-        }
-      } catch (err) {
-        this.logger.warn(
-          `[Tier 3 Re-ranker] Gemini unavailable or timed out: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
+    for (let idx = 0; idx < providers.length; idx++) {
+      const provider = providers[idx];
+      if (idx > 0 && deadlineAt - Date.now() < 1000) {
+        break;
       }
-    }
 
-    if (this.groqApiKey && deadlineAt - Date.now() >= 1000) {
-      try {
-        const groqPicks = await this.callGroqReranker(
-          shortlist,
-          context,
-          deadlineAt,
-        );
-        if (groqPicks) {
-          return this.assembleRankedList(candidates, groqPicks, 'groq');
+      if (provider === 'groq' && this.groqApiKey) {
+        try {
+          const groqPicks = await this.callGroqReranker(
+            shortlist,
+            context,
+            deadlineAt,
+          );
+          if (groqPicks) {
+            return this.assembleRankedList(candidates, groqPicks, 'groq');
+          }
+        } catch (err) {
+          this.logger.warn(
+            `[Tier 3 Re-ranker] Groq unavailable or timed out: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
         }
-      } catch (err) {
-        this.logger.warn(
-          `[Tier 3 Re-ranker] Groq unavailable or timed out, using deterministic stratified fallback: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
+      } else if (provider === 'gemini' && this.apiKey) {
+        try {
+          const aiPicks = await this.callGeminiReranker(
+            shortlist,
+            context,
+            deadlineAt,
+          );
+          if (aiPicks) {
+            return this.assembleRankedList(candidates, aiPicks, 'gemini');
+          }
+        } catch (err) {
+          this.logger.warn(
+            `[Tier 3 Re-ranker] Gemini unavailable or timed out: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+        }
       }
     }
 

@@ -199,6 +199,7 @@ describe('GigiRerankerService (Tier 3 Hybrid AI)', () => {
         if (key === 'app.geminiModel') return 'gemini-flash-lite-latest';
         if (key === 'app.groqApiKey') return 'fake-groq-key';
         if (key === 'app.groqModel') return 'qwen/qwen3.8-27b';
+        if (key === 'app.aiPrimaryProvider') return 'gemini';
         return '';
       }),
     } as unknown as ConfigService;
@@ -245,5 +246,58 @@ describe('GigiRerankerService (Tier 3 Hybrid AI)', () => {
     expect(ranked[0].psychologicalRole).toBe('unique');
     expect(ranked[0].rerankSource).toBe('groq');
     expect(ranked[0].aiReason).toContain('Lan');
+  });
+
+  it('should prefer Groq first by default when both Groq and Gemini keys exist', async () => {
+    const configMock = {
+      get: jest.fn((key: string) => {
+        if (key === 'app.geminiApiKey') return 'test-key';
+        if (key === 'app.geminiModel') return 'gemini-flash-lite-latest';
+        if (key === 'app.groqApiKey') return 'fake-groq-key';
+        if (key === 'app.groqModel') return 'qwen/qwen3.8-27b';
+        return undefined;
+      }),
+    } as unknown as ConfigService;
+
+    const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValueOnce({
+      ok: true,
+      json: () =>
+        Promise.resolve({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  picks: [
+                    {
+                      role: 'unique',
+                      productId: 101,
+                      aiReason: 'Nến thơm dịu nhẹ cho buổi hẹn đầu.',
+                    },
+                    {
+                      role: 'safe',
+                      productId: 102,
+                      aiReason: 'Bình giữ nhiệt tiện dụng hằng ngày.',
+                    },
+                    {
+                      role: 'premium',
+                      productId: 103,
+                      aiReason: 'Set khăn lụa chỉn chu và tinh tế.',
+                    },
+                  ],
+                }),
+              },
+            },
+          ],
+        }),
+    } as Response);
+
+    const service = new GigiRerankerService(configMock);
+    const ranked = await service.rerankAndExplain(sampleCandidates, context);
+
+    expect(ranked[0].rerankSource).toBe('groq');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect((fetchSpy.mock.calls[0] as [string])[0]).toBe(
+      'https://api.groq.com/openai/v1/chat/completions',
+    );
   });
 });
