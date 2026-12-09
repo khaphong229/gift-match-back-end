@@ -43,6 +43,71 @@ const REQUEST_HEADERS = {
 };
 
 const TAXONOMY_SEED_TAGS = [
+  // 15 Nhóm sở thích & ngành hàng cốt lõi (Core-15 INTEREST — đồng bộ seed-catalog-450.sql & CSV v3)
+  { slug: 'cham-soc-suc-khoe', name: 'Chăm sóc sức khỏe', category: 'INTEREST' },
+  { slug: 'do-an-vat', name: 'Đồ ăn vặt', category: 'INTEREST' },
+  { slug: 'do-cong-so', name: 'Đồ công sở', category: 'INTEREST' },
+  { slug: 'do-da', name: 'Đồ da', category: 'INTEREST' },
+  { slug: 'do-gia-dung', name: 'Đồ gia dụng', category: 'INTEREST' },
+  { slug: 'me-va-be', name: 'Mẹ và bé', category: 'INTEREST' },
+  { slug: 'my-pham', name: 'Mỹ phẩm & Làm đẹp', category: 'INTEREST' },
+  { slug: 'nen-thom', name: 'Nến thơm thư giãn', category: 'INTEREST' },
+  { slug: 'phu-kien', name: 'Phụ kiện thời trang', category: 'INTEREST' },
+  { slug: 'thoi-trang', name: 'Thời trang', category: 'INTEREST' },
+  { slug: 'thu-cong', name: 'Đồ thủ công mỹ nghệ', category: 'INTEREST' },
+  { slug: 'tra-thao-moc', name: 'Trà & Thảo mộc', category: 'INTEREST' },
+  { slug: 'trang-suc', name: 'Trang sức', category: 'INTEREST' },
+  { slug: 'khan-lua', name: 'Khăn lụa cao cấp', category: 'INTEREST' },
+  { slug: 'but-ky', name: 'Bút ký cao cấp', category: 'INTEREST' },
+
+  // 10 Nhóm loại sản phẩm mở rộng (Extended INTEREST)
+  { slug: 'sach-van-phong-pham', name: 'Sách & Văn phòng phẩm', category: 'INTEREST' },
+  { slug: 'cong-nghe', name: 'Công nghệ & Phụ kiện số', category: 'INTEREST' },
+  { slug: 'nuoc-hoa', name: 'Nước hoa chính hãng', category: 'INTEREST' },
+  { slug: 'socola-banh-ngot', name: 'Socola & Bánh ngọt', category: 'INTEREST' },
+  { slug: 'gio-qua-trai-cay', name: 'Giỏ quà & Trái cây', category: 'INTEREST' },
+  { slug: 'dac-san-vung-mien', name: 'Đặc sản vùng miền', category: 'INTEREST' },
+  { slug: 'do-choi-boardgame', name: 'Đồ chơi & Boardgame', category: 'INTEREST' },
+  { slug: 'dong-ho', name: 'Đồng hồ & Mắt kính', category: 'INTEREST' },
+  { slug: 'the-thao-du-lich', name: 'Thể thao & Du lịch', category: 'INTEREST' },
+  { slug: 'cay-canh-decor', name: 'Cây cảnh & Decor', category: 'INTEREST' },
+
+  // 9 Đối tượng người nhận (RELATIONSHIP)
+  { slug: 'me', name: 'Mẹ', category: 'RELATIONSHIP' },
+  { slug: 'bo', name: 'Bố', category: 'RELATIONSHIP' },
+  { slug: 'nguoi-yeu', name: 'Người yêu / Bạn đời', category: 'RELATIONSHIP' },
+  { slug: 'ban-be', name: 'Bạn bè', category: 'RELATIONSHIP' },
+  { slug: 'dong-nghiep', name: 'Đồng nghiệp', category: 'RELATIONSHIP' },
+  { slug: 'sep', name: 'Sếp / Cấp trên', category: 'RELATIONSHIP' },
+  { slug: 'doi-tac', name: 'Đối tác kinh doanh', category: 'RELATIONSHIP' },
+  { slug: 'tre-em', name: 'Trẻ em / Bé yêu', category: 'RELATIONSHIP' },
+  { slug: 'thay-co', name: 'Thầy cô', category: 'RELATIONSHIP' },
+
+  // 15 Dịp tặng chuẩn (OCCASION)
+  { slug: 'sinh-nhat', name: 'Sinh nhật', category: 'OCCASION' },
+  { slug: 'tet', name: 'Tết Nguyên Đán', category: 'OCCASION' },
+  { slug: 'giang-sinh', name: 'Giáng sinh Noel', category: 'OCCASION' },
+  { slug: '8-3', name: 'Quốc tế Phụ nữ 8/3', category: 'OCCASION' },
+  { slug: '20-10', name: 'Phụ nữ Việt Nam 20/10', category: 'OCCASION' },
+  { slug: 'ky-niem', name: 'Kỷ niệm', category: 'OCCASION' },
+  { slug: 'tan-gia', name: 'Tân gia', category: 'OCCASION' },
+  { slug: 'ky-hop-dong', name: 'Ký hợp đồng / Đối tác', category: 'OCCASION' },
+  { slug: 'tot-nghiep', name: 'Lễ tốt nghiệp', category: 'OCCASION' },
+  { slug: 'dam-cuoi', name: 'Mừng đám cưới', category: 'OCCASION' },
+  { slug: 'trung-thu', name: 'Tết Trung thu', category: 'OCCASION' },
+  { slug: 'tham-om', name: 'Thăm hỏi sức khỏe', category: 'OCCASION' },
+  { slug: 'thang-chuc', name: 'Mừng thăng chức', category: 'OCCASION' },
+  { slug: 'valentine', name: 'Lễ Tình nhân 14/2', category: 'OCCASION' },
+  { slug: '20-11', name: 'Nhà giáo Việt Nam 20/11', category: 'OCCASION' },
+
+  // 6 Nhóm độ tuổi chuẩn (AGE_GROUP)
+  { slug: 'under_18', name: 'Dưới 18 tuổi', category: 'AGE_GROUP' },
+  { slug: '18_25', name: '18-25 tuổi', category: 'AGE_GROUP' },
+  { slug: '26_35', name: '26-35 tuổi', category: 'AGE_GROUP' },
+  { slug: '36_45', name: '36-45 tuổi', category: 'AGE_GROUP' },
+  { slug: '46_60', name: '46-60 tuổi', category: 'AGE_GROUP' },
+  { slug: 'over_60', name: 'Trên 60 tuổi', category: 'AGE_GROUP' },
+
   // 12 Khu vực & Địa điểm Việt Nam (LOCATION)
   { slug: 'ha-noi', name: 'Hà Nội', category: 'LOCATION' },
   { slug: 'tp-hcm', name: 'TP. Hồ Chí Minh', category: 'LOCATION' },
@@ -56,35 +121,6 @@ const TAXONOMY_SEED_TAGS = [
   { slug: 'tay-bac', name: 'Tây Bắc · Hà Giang', category: 'LOCATION' },
   { slug: 'tay-nguyen', name: 'Tây Nguyên · Đắk Lắk', category: 'LOCATION' },
   { slug: 'phu-quoc', name: 'Phú Quốc · Kiên Giang', category: 'LOCATION' },
-
-  // 10 Nhóm loại sản phẩm mở rộng (INTEREST)
-  { slug: 'sach-van-phong-pham', name: 'Sách & Văn phòng phẩm', category: 'INTEREST' },
-  { slug: 'cong-nghe', name: 'Công nghệ & Phụ kiện số', category: 'INTEREST' },
-  { slug: 'nuoc-hoa', name: 'Nước hoa chính hãng', category: 'INTEREST' },
-  { slug: 'socola-banh-ngot', name: 'Socola & Bánh ngọt', category: 'INTEREST' },
-  { slug: 'gio-qua-trai-cay', name: 'Giỏ quà & Trái cây', category: 'INTEREST' },
-  { slug: 'dac-san-vung-mien', name: 'Đặc sản vùng miền', category: 'INTEREST' },
-  { slug: 'do-choi-boardgame', name: 'Đồ chơi & Boardgame', category: 'INTEREST' },
-  { slug: 'dong-ho', name: 'Đồng hồ & Mắt kính', category: 'INTEREST' },
-  { slug: 'the-thao-du-lich', name: 'Thể thao & Du lịch', category: 'INTEREST' },
-  { slug: 'cay-canh-decor', name: 'Cây cảnh & Decor', category: 'INTEREST' },
-
-  // Dịp tặng bổ sung (OCCASION)
-  { slug: 'tot-nghiep', name: 'Lễ tốt nghiệp', category: 'OCCASION' },
-  { slug: 'dam-cuoi', name: 'Mừng đám cưới', category: 'OCCASION' },
-  { slug: 'trung-thu', name: 'Tết Trung thu', category: 'OCCASION' },
-  { slug: 'tham-om', name: 'Thăm hỏi sức khỏe', category: 'OCCASION' },
-  { slug: 'thang-chuc', name: 'Mừng thăng chức', category: 'OCCASION' },
-  { slug: 'valentine', name: 'Lễ Tình nhân 14/2', category: 'OCCASION' },
-  { slug: '20-11', name: 'Nhà giáo Việt Nam 20/11', category: 'OCCASION' },
-
-  // Nhóm độ tuổi chuẩn (AGE_GROUP)
-  { slug: 'under_18', name: 'Dưới 18 tuổi', category: 'AGE_GROUP' },
-  { slug: '18_25', name: '18-25 tuổi', category: 'AGE_GROUP' },
-  { slug: '26_35', name: '26-35 tuổi', category: 'AGE_GROUP' },
-  { slug: '36_45', name: '36-45 tuổi', category: 'AGE_GROUP' },
-  { slug: '46_60', name: '46-60 tuổi', category: 'AGE_GROUP' },
-  { slug: 'over_60', name: 'Trên 60 tuổi', category: 'AGE_GROUP' },
 ];
 
 const LOCATION_LABELS = {
@@ -1689,18 +1725,954 @@ async function crawlVietQrBanks() {
   return validBanks;
 }
 
+const LOCATION_SLUG_SET = new Set(Object.keys(LOCATION_LABELS));
+
+const CORE_15_INTERESTS = new Set([
+  'cham-soc-suc-khoe',
+  'do-an-vat',
+  'do-cong-so',
+  'do-da',
+  'do-gia-dung',
+  'me-va-be',
+  'my-pham',
+  'nen-thom',
+  'phu-kien',
+  'thoi-trang',
+  'thu-cong',
+  'tra-thao-moc',
+  'trang-suc',
+  'khan-lua',
+  'but-ky',
+]);
+
+// Bộ thông điệp ý nghĩa chuẩn hóa theo giftmatch_coverage_matrix_450_v3.csv + 10 nhóm mở rộng
+const MEANING_STATEMENTS_V3 = {
+  'cham-soc-suc-khoe': [
+    'Món quà thay lời quan tâm chân thành, chúc người thân yêu luôn dồi dào sức khỏe và thư thái.',
+    'Gửi trao sự chăm sóc ấm áp mỗi ngày, mong bố mẹ và người thương luôn khỏe mạnh, bình an.',
+    'Món quà ý nghĩa thay lời tri ân sâu sắc, chúc người nhận luôn an vui và khỏe mạnh dài lâu.',
+    'Trao gửi sức khỏe vàng cùng lời chúc bình an, dẻo dai và tràn đầy năng lượng tích cực mỗi ngày.',
+  ],
+  'do-gia-dung': [
+    'Gửi tặng sự tiện ích tinh tế cho không gian sống thêm gọn gàng, ấm cúng và đong đầy hạnh phúc.',
+    'Trao gửi lời chúc tân gia bình an, thịnh vượng qua món đồ gia dụng hữu ích và trang nhã mỗi ngày.',
+    'Món quà ấm áp chăm chút tổ ấm nhỏ, chúc gia đình bạn luôn sum vầy, tiện nghi và ngập tràn tiếng cười.',
+    'Chúc tổ ấm của bạn luôn rộn ràng niềm vui, ấm áp yêu thương và đủ đầy trong từng khoảnh khắc.',
+  ],
+  'me-va-be': [
+    'Món quà ấm áp đồng hành cùng mẹ và bé, chúc hai mẹ con luôn khỏe mạnh, bình an từng ngày.',
+    'Gửi tặng mẹ bầu sự nâng niu dịu dàng để mỗi ngày thai kỳ đều tràn ngập niềm vui và hạnh phúc.',
+    'Chúc mẹ bầu luôn êm ái, nhẹ nhàng và rạng rỡ trong suốt hành trình thiêng liêng đón bé chào đời.',
+    'Món quà đáng yêu thay lời chúc bé yêu hay ăn chóng lớn, luôn rạng rỡ nụ cười hồn nhiên mỗi ngày.',
+  ],
+  'my-pham': [
+    'Trao gửi hương sắc ngọt ngào thay lời quan tâm chân thành đến người phụ nữ bạn luôn trân quý.',
+    'Chúc bạn luôn giữ mãi nét thanh xuân rạng ngời, làn da mịn màng và nụ cười tươi tắn nhất.',
+    'Gửi tặng sự nâng niu tinh tế để mỗi ngày trôi qua bạn đều tươi tắn, yêu đời và hạnh phúc.',
+    'Món quà chăm sóc dịu dàng giúp người nhận thêm rạng rỡ, tự tin và tỏa sáng trong mọi khoảnh khắc.',
+  ],
+  'my-pham-male': [
+    'Gửi tặng sự chăm sóc gọn gàng và lịch lãm, chúc phái mạnh luôn phong độ, tự tin mỗi ngày.',
+    'Món quà thiết thực giúp khởi đầu ngày mới sảng khoái, tràn đầy năng lượng và bản lĩnh.',
+    'Trao gửi hương thơm nam tính đầy cuốn hút, chúc bạn luôn tỏa sáng và thành công vững vàng.',
+  ],
+  'nen-thom': [
+    'Món quà tinh tế xoa dịu mọi căng thẳng, thay lời chúc an nhiên và ấm áp gửi đến ngôi nhà bạn.',
+    'Hương thơm dịu nhẹ lan tỏa sự ấm áp, mang đến không gian thư giãn bình yên cho người thương yêu.',
+    'Gửi tặng ánh nến lung linh cùng hương thơm ngọt ngào, chúc cuộc sống của bạn luôn ngập tràn bình an.',
+    'Chút hương tinh dầu dịu êm vỗ về tâm hồn, chúc mỗi buổi tối của bạn đều nhẹ nhàng và trọn vẹn.',
+  ],
+  'phu-kien': [
+    'Gửi tặng điểm nhấn thời trang tinh tế, chúc bạn luôn tự tin, rạng rỡ và tỏa sáng theo cách riêng.',
+    'Món phụ kiện nhỏ xinh tô điểm phong cách mỗi ngày, thay lời chúc may mắn và niềm vui gửi đến bạn.',
+    'Món quà dễ thương mang theo sự quan tâm chân thành, mong niềm vui nhỏ bé luôn đồng hành bên bạn.',
+    'Trao gửi sự tinh tế và tiện dụng mỗi ngày, chúc người thương yêu luôn tươi tắn và hạnh phúc.',
+  ],
+  'thoi-trang': [
+    'Gửi tặng phong cách tinh tế cùng lời chúc may mắn, tự tin và tràn ngập niềm vui trong cuộc sống.',
+    'Trang phục tinh tế thay lời quan tâm dịu dàng, mong bạn luôn cảm thấy thoải mái và rạng ngời nhất.',
+    'Món quà thời trang ấm áp nâng niu từng khoảnh khắc, chúc người nhận luôn tươi trẻ, phong cách và yêu đời.',
+    'Thiết kế thanh lịch, thoải mái giúp bạn tự tin tỏa sáng, thay lời chúc luôn rạng rỡ và hạnh phúc.',
+  ],
+  'tra-thao-moc': [
+    'Món quà dưỡng sinh tinh tế mang lại phút giây thư giãn nhẹ nhàng và nguồn năng lượng an lành.',
+    'Hương trà thảo mộc thanh khiết thay lời chúc sức khỏe dồi dào, tâm hồn thư thái và bình an.',
+    'Chén trà ấm áp kết nối yêu thương, thay lời tri ân chân thành và chúc người nhận luôn mạnh khỏe.',
+    'Gửi tặng thức quà tinh túy từ thiên nhiên cùng lời chúc an khang, thịnh vượng đến người trân quý.',
+  ],
+  'trang-suc': [
+    'Trao gửi yêu thương thuần khiết qua thiết kế tinh xảo, mong niềm vui luôn nở rộ trên môi bạn.',
+    'Gửi trao vẻ đẹp thanh lịch cùng lời chúc bình an, hạnh phúc luôn đồng hành bên người thương yêu.',
+    'Món trang sức tinh tế thay lời chúc may mắn, rạng rỡ và tỏa sáng gửi đến người bạn trân quý.',
+    'Điểm nhấn lấp lánh tôn vinh nét duyên dáng, thay lời nhắn nhủ trân trọng dành riêng cho bạn.',
+    'Món quà nhỏ xinh lưu giữ kỷ niệm ngọt ngào, chúc bạn luôn tự tin và ngời sáng mỗi ngày.',
+  ],
+  'trang-suc-male': [
+    'Thiết kế bạc thủ công mạnh mẽ và tinh xảo, gửi trao lời chúc bản lĩnh, tự tin và thành công.',
+    'Điểm nhấn phong cách đậm chất cá tính, đồng hành cùng người nhận trên mọi cột mốc đáng nhớ.',
+    'Món trang sức tinh gọn khẳng định khí chất riêng, thay lời chúc may mắn và vạn sự hanh thông.',
+  ],
+  'do-an-vat': [
+    'Hương vị thơm ngon ngọt ngào mang lại niềm vui giản dị, chúc bạn những phút giây thưởng thức thật trọn vẹn.',
+    'Món quà vặt hấp dẫn thay lời quan tâm dễ thương, tiếp thêm năng lượng vui tươi cho ngày mới của bạn.',
+    'Thức quà thơm ngon đậm đà hương vị, chúc người nhận luôn vui vẻ, yêu đời và tràn đầy năng lượng.',
+    'Gửi tặng chút ngọt ngào ấm áp để mỗi khoảnh khắc sum họp cùng bạn bè, người thân thêm rộn rã.',
+  ],
+  'do-da': [
+    'Món quà tinh tế khẳng định phong thái lịch lãm, gửi gắm sự trân trọng và lời chúc may mắn đến bạn.',
+    'Thiết kế sang trọng, bền bỉ thay lời chúc thành công, vững vàng và thăng tiến trên mọi chặng đường.',
+    'Phụ kiện da sang trọng đồng hành cùng bạn mỗi ngày, thay lời chúc thuận lợi và vạn sự hanh thông.',
+    'Trao gửi nét đẹp thanh lịch vượt thời gian, chúc người nhận luôn tự tin tỏa sáng và gặt hái thành công.',
+  ],
+  'do-cong-so': [
+    'Gửi trao sự chỉn chu và lời chúc công việc thuận lợi, gặt hái thật nhiều thành tựu đáng tự hào.',
+    'Người bạn đồng hành tinh tế mỗi ngày làm việc, chúc bạn luôn vững bước và thành công rạng rỡ.',
+    'Món quà thiết thực đồng hành nơi công sở, chúc bạn luôn tràn đầy cảm hứng và thăng tiến rực rỡ.',
+  ],
+  'thu-cong': [
+    'Gửi trao tác phẩm thủ công độc đáo thay lời tri ân sâu sắc và chúc người nhận luôn an vui.',
+    'Nét đẹp thủ công ấm áp mang lại sự bình yên, tinh tế cho không gian sống của người trân quý.',
+    'Từng đường nét tỉ mỉ gói trọn tấm lòng chân thành, lưu giữ kỷ niệm đẹp bền lâu cùng năm tháng.',
+  ],
+  'khan-lua': [
+    'Dải lụa mềm mại thanh lịch gói trọn sự trân quý dành tặng người phụ nữ tuyệt vời trong lòng bạn.',
+    'Nét dịu dàng sang trọng từ chất lụa tơ tằm, thay lời tri ân sâu sắc và lời chúc luôn rạng ngời.',
+    'Món quà tinh tế nâng niu vẻ đẹp duyên dáng, gửi gắm tình cảm ấm áp và lòng biết ơn chân thành.',
+  ],
+  'but-ky': [
+    'Cây bút ký trang trọng thay lời chúc sự nghiệp hanh thông, thăng tiến vững vàng và gặt hái đỉnh cao.',
+    'Gửi trao dấu ấn tri ân sâu sắc, chúc từng nét ký đều mở ra thành công và cột mốc rực rỡ.',
+    'Món quà tinh tế đồng hành cùng những quyết định quan trọng, chúc công việc thuận buồm xuôi gió.',
+  ],
+  // Thông điệp chuyên biệt cho 10 nhóm ngành hàng mở rộng
+  'nuoc-hoa': [
+    'Làn hương tinh tế lưu giữ dấu ấn riêng biệt, thay lời yêu thương ngọt ngào và sự trân quý sâu sắc.',
+    'Trao gửi nốt hương quyến rũ để mỗi khoảnh khắc bên nhau thêm đáng nhớ và ngập tràn cảm xúc.',
+    'Hương thơm đẳng cấp tôn vinh khí chất tự tin, chúc bạn luôn tỏa sáng trong mọi buổi gặp gỡ.',
+  ],
+  'cong-nghe': [
+    'Món quà công nghệ thông minh nâng tầm trải nghiệm mỗi ngày, chúc công việc và cuộc sống luôn hiệu quả.',
+    'Thiết bị tiện ích hiện đại đồng hành cùng từng dự án lớn, chúc bạn vững bước chinh phục mục tiêu mới.',
+    'Gửi trao giải pháp công nghệ tinh gọn giúp từng phút giây học tập, làm việc và thư giãn thêm trọn vẹn.',
+  ],
+  'sach-van-phong-pham': [
+    'Ấn phẩm tri thức tinh tuyển nuôi dưỡng tâm hồn sâu lắng, chúc hành trình phía trước luôn rực rỡ.',
+    'Trang giấy tinh khôi đồng hành cùng những ý tưởng lớn, chúc bạn luôn giữ trọn cảm hứng và sáng tạo.',
+    'Gửi tặng món quà tri thức đầy ý nghĩa, thay lời chúc bình an, trưởng thành và thành công vững bước.',
+  ],
+  'socola-banh-ngot': [
+    'Vị ngọt ngào tinh tế tan chảy nơi đầu lưỡi, gửi gắm yêu thương chân thành và niềm vui trọn vẹn.',
+    'Hộp bánh socola thượng hạng gói trọn sự ngọt ngào, làm rộn ràng từng khoảnh khắc sum vầy bên nhau.',
+    'Chút dư vị ngọt dịu đầy cảm xúc thay lời chúc hạnh phúc, ấm áp gửi tới người bạn luôn thương mến.',
+  ],
+  'gio-qua-trai-cay': [
+    'Giỏ quà trái cây tươi lành sang trọng thay lời chúc sức khỏe dồi dào, an khang và sung túc.',
+    'Tuyển chọn hoa quả tươi ngon giàu dinh dưỡng, gửi trọn tấm lòng hiếu thảo và lời chúc bình an.',
+    'Món quà sức khỏe trang nhã thể hiện sự trân trọng sâu sắc, chúc gia đình luôn viên mãn, tươi vui.',
+  ],
+  'dac-san-vung-mien': [
+    'Hương vị đặc sản tinh hoa vùng miền gói trọn tấm lòng trân quý, chúc sum vầy đầm ấm và an khang.',
+    'Thức quà đậm đà bản sắc Việt thay lời tri ân chân thành, gửi trao hương vị quê nhà đầy ấm áp.',
+    'Tinh túy sản vật địa phương tuyển chọn kỹ lưỡng, chúc người nhận sức khỏe dồi dào và vạn sự như ý.',
+  ],
+  'do-choi-boardgame': [
+    'Gửi tặng những giây phút giải trí thật vui vẻ, giúp tình bạn và tình yêu thêm gắn bó bền chặt.',
+    'Món quà khuấy động mọi cuộc vui, gắn kết tình cảm và mang lại những tràng cười sảng khoái bên nhau.',
+    'Món quà dễ thương mang lại niềm vui bất ngờ, khơi dậy trí tưởng tượng bay bổng và năng lượng tích cực.',
+  ],
+  'dong-ho': [
+    'Món quà lưu giữ từng khoảnh khắc quý giá bên nhau, chúc bạn luôn bản lĩnh, đúng nhịp và thành công.',
+    'Thiết kế tinh xảo khẳng định phong cách riêng, thay lời chúc thời gian luôn mang tới điều tốt đẹp nhất.',
+    'Điểm nhấn thanh lịch đồng hành theo từng nhịp sống, gửi gắm sự trân trọng bền lâu theo năm tháng.',
+  ],
+  'the-thao-du-lich': [
+    'Đồng hành vững vàng trên mọi hành trình khám phá, chúc bạn luôn khỏe khoắn, tự do và tràn đầy nhiệt huyết.',
+    'Món quà năng động tiếp thêm cảm hứng vận động mỗi ngày, chúc sức khỏe dẻo dai và chinh phục đỉnh cao mới.',
+    'Gửi trao người bạn đường bền bỉ cho những chuyến đi đáng nhớ, chúc mọi nẻo đường đều bình an.',
+  ],
+  'cay-canh-decor': [
+    'Mang sắc xanh và nét ấm cúng tới góc nhỏ thân quen, chúc không gian sống luôn tươi mới và bình an.',
+    'Điểm nhấn trang trí tinh tế tô điểm tổ ấm thêm dịu êm, chúc mỗi ngày về nhà đều tràn ngập năng lượng lành.',
+    'Món quà decor trang nhã gửi gắm lời chúc an yên, hài hòa và khởi đầu nhiều may mắn mới.',
+  ],
+};
+
+function hashSkuIndex(sku, modulo) {
+  let h = 2166136261;
+  const s = String(sku ?? '');
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h) % Math.max(1, modulo);
+}
+
+function getHostnameSafe(rawUrl) {
+  try {
+    return new URL(String(rawUrl ?? '')).hostname.replace(/^www\./, '').toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+function inferProductGenderV3(nameNorm, fullNorm, host) {
+  const isUnisexExplicit = /\b(unisex|nam nu|nam va nu|cap doi|couple|cho ca nam va nu|ca nam lan nu)\b/i.test(nameNorm);
+  if (isUnisexExplicit) {
+    return 'unisex';
+  }
+
+  // Khớp logic menProductRegex / womenProductRegex trong matching-engine.service.ts
+  const maleNameRe =
+    /\b(nam gioi|danh cho nam|cho nam|phai manh|ban trai|quy ong|gentleman|for men|men'?s|iroman|romano|x-?men|vi nam|that lung nam|day nit nam|nuoc hoa nam|ao nam|ao so mi nam|ao thun nam|ao polo nam|giay nam|dep nam|dong ho nam|kinh nam|ca vat|caravat|cao rau|dao cao rau|bot ve sinh nam|sua tam nam|tam goi nam|tam goi 2in1|tam goi 3in1|dau goi nam|sua rua mat nam|sap vuot toc|boxer nam|do lot nam|quanao nam|balo nam|tui deo cheo nam|nhan nam|vong tay nam|day chuyen nam)\b/i;
+
+  const femaleNameRe =
+    /\b(danh cho nu|cho nu|phai dep|ban gai|phu nu|quy co|for women|women'?s|for her|son moi|son duong|son kem|son thoi|son bong|son tint|phan ma|ma hong|phan phu|phan nuoc|cushion|kem nen|mascara|ke mat|eyeliner|tay trang|bong tai|khuyen tai|day chuyen nu|lac tay nu|vong tay nu|nhan nu|khan lua nu|khan choang nu|vay|dam|ao dai|ao kieu|chan vay|tui xach nu|vi nu|nuoc hoa nu|giay cao got|guoc|kep toc|cai toc|day buoc toc|scrunchie|do lot nu|ao nguc|bra|do ngu nu|mat na giay|kem duong trang|serum duong da|kem chong nang nu|me bau|ba bau|sau sinh|cho con bu|be gai)\b/i;
+
+  const isMaleName = maleNameRe.test(nameNorm);
+  const isFemaleName = femaleNameRe.test(nameNorm);
+
+  if (isMaleName && !isFemaleName) return 'male';
+  if (isFemaleName && !isMaleName) return 'female';
+
+  // Domain thương hiệu đặc thù giới tính (chỉ áp dụng khi tên sản phẩm không nói ngược lại)
+  if (host === 'marc.com.vn' || host === 'katjewelry.vn' || host === 'latashop.com') {
+    return 'female';
+  }
+  if (host === 'thegioiskinfood.com') {
+    return /\b(nam|men)\b/i.test(fullNorm) ? 'unisex' : 'female';
+  }
+  if (host === 'helios.vn') {
+    return /\b(nu|woman|women)\b/i.test(nameNorm) ? 'female' : 'male';
+  }
+  if (host === 'leonardo.vn') {
+    return /\b(nu|tui xach nu|vi nu)\b/i.test(nameNorm) ? 'female' : 'male';
+  }
+  if (host === 'namperfume.net') {
+    if (/\b(homme|pour homme|for men|men|nam|edt nam|edp nam)\b/i.test(fullNorm)) return 'male';
+    if (/\b(femme|pour femme|for women|women|nu|lady|miss|her)\b/i.test(fullNorm)) return 'female';
+  }
+
+  return 'unisex';
+}
+
+function classifyGiftTaxonomyV3({
+  sku,
+  name,
+  description,
+  price,
+  affiliateUrl,
+  existingTags = [],
+}) {
+  const nameNorm = normalizeAscii(name);
+  const descNorm = normalizeAscii(description);
+  const fullNorm = `${nameNorm} ${descNorm}`;
+  const host = getHostnameSafe(affiliateUrl);
+  const gender = inferProductGenderV3(nameNorm, fullNorm, host);
+
+  // Bảo toàn Location thật từ dữ liệu gốc (tối đa 2 khu vực)
+  const existingLocations = Array.from(
+    new Set(existingTags.filter((t) => LOCATION_SLUG_SET.has(t))),
+  );
+  const inferredLocations =
+    existingLocations.length > 0
+      ? existingLocations.slice(0, 2)
+      : inferLocations(fullNorm, ['tp-hcm']).slice(0, 2);
+  const locations = inferredLocations.length > 0 ? inferredLocations : ['tp-hcm'];
+
+  let primaryTag = '';
+  const secondaryInterests = new Set();
+
+  // 1. Mẹ bầu & Trẻ sơ sinh THẬT SỰ (cực kỳ nghiêm ngặt vì matching-hard-filter chặn me-va-be với mọi người lớn!)
+  const isTrueMaternityOrInfant =
+    /\b(me bau|ba bau|thai ky|sau sinh|cho con bu|loi sua|may hut sua|tui tru sua|pregnacare|combo di sinh|do so sinh|tre so sinh|be so sinh|newborn|ta bim|bim ta|binh sua|num ti|bot an dam|khan sua|quan ao so sinh|bo so sinh|round mom and square baby|me va be)\b/i.test(
+      nameNorm,
+    ) && !/\b(moc khoa|gau bong|boardgame|lego|labubu|kuromi|cinnamoroll|bup be|blind box|hop mu|may loc khong khi)\b/i.test(nameNorm);
+
+  // 2. Xác định các tín hiệu đặc trưng trên TÊN sản phẩm trước (tránh boilerplate ở description gây nhiễu)
+  const isPerfume =
+    host === 'namperfume.net' ||
+    /\b(nuoc hoa|perfume|eau de parfum|eau de toilette|edp|edt|cologne|body mist|xit thom toan than|parfum)\b/i.test(nameNorm);
+  const isCandle =
+    host === 'henygarden.com' ||
+    host === 'carpediem.vn' ||
+    /\b(nen thom|sap thom|tinh dau thom|tinh dau khuech tan|khuech tan tinh dau|may xong tinh dau|tui thom|candle|diffuser|tram huong)\b/i.test(nameNorm);
+  const isSilkScarf =
+    /\b(khan lua|lua to tam|khan choang lua|khan quang co lua|silk scarf)\b/i.test(nameNorm);
+  const isSigningPen =
+    /\b(but ky|but may|but bi cao cap|parker|picasso|lamy|but go khac ten|but kim loai khac ten)\b/i.test(nameNorm);
+  const isJewelry =
+    host === 'helios.vn' ||
+    host === 'katjewelry.vn' ||
+    /\b(trang suc|day chuyen|vong co|vong tay|lac tay|lac chan|bong tai|khuyen tai|nhan bac|nhan vang|nhan doi|bac 925|s925|ngoc trai|charm bac|cai ao)\b/i.test(nameNorm);
+  const isFruitHamper =
+    host === 'kleverfruits.com.vn' ||
+    host === 'farmersmarket.vn' ||
+    /\b(gio trai cay|gio qua trai cay|hop trai cay|trai cay nhap khau|tao envy|nho mau don|le han quoc|cherry my|kiwi vang|hop qua suc khoe)\b/i.test(nameNorm);
+  const isTeaOrCoffee =
+    host === 'traviet.com' ||
+    /\b(tra thao moc|tra sen|tra o long|tra oolong|tra shan tuyet|tra thai nguyen|tra cung dinh|tra hoa|tra atiso|tra xanh|tra den|hong tra|tra bach|hop qua tra|set qua tra|matcha|ca phe rang xay|ca phe phin|ca phe dac san|ca phe buon ma thuot|coffee)\b/i.test(nameNorm);
+  const isHealthTonic =
+    /\b(yen sao|to yen|dong trung ha thao|nhan sam|hong sam|sam ngoc linh|linh chi|mat ong|saffron|nhuy hoa nghe tay|hat dinh duong|hat macca|hat dieu|oc cho|hanh nhan|omega 3|collagen|vitamin|may massage|goi massage|bon ngam chan|tinh nghe|thuc pham chuc nang|cham soc suc khoe|dau goi thao duoc)\b/i.test(nameNorm);
+  const isChocolateOrCake =
+    host === 'maisonmarou.com' ||
+    host === 'legendary.com.vn' ||
+    (host !== 'thegioiskinfood.com' &&
+      !/\b(sua rua mat|cleanser|serum|toner|skincare|my pham|kem duong|dau goi|sua tam)\b/i.test(nameNorm) &&
+      /\b(socola|chocolate|cacao|truffle|macaron|banh trung thu|banh quy|cookies|banh bong lan|banh keo|banh pia|keo dua|keo nougat|o mai|mut tet|mut da lat|banh com|me xung|tra sua)\b/i.test(nameNorm));
+  const isCasualSnack =
+    /\b(an vat|do an vat|kho ga|kho bo|com chay|snack|keo deo|keo mut|banh trang|rong bien|hat huong duong|bim bim|banh quy|banh pia|keo dua|o mai|mut|me xung)\b/i.test(nameNorm);
+  const isBookOrStationery =
+    host === 'crabit.vn' ||
+    host === 'alphabooks.vn' ||
+    host === 'nhanam.vn' ||
+    /\b(sach |tieu thuyet|truyen ngan|tap tho|tu sach|combo sach|so tay|so bi|so da|so lo xo|planner|lich de ban|lich 202|bookmark|kep sach|van phong pham|notebook|journal|thiep chuc mung|but highlight|washitape)\b/i.test(nameNorm);
+  const isTechGadget =
+    host === 'hyperwork.vn' ||
+    /\b(tai nghe|airpods|loa bluetooth|loa mini|ban phim|chuot khong day|chuot gaming|sac du phong|pin du phong|cap sac|cu sac|hub usb|webcam|gia do laptop|arm man hinh|den man hinh|den ban led|quat mini|quat cam tay|may anh|may in anh|dong ho thong minh|smartwatch|may loc khong khi|ban chai dien|may tam nuoc|may say toc|may pha ca phe|cong nghe|bluetooth|type-?c)\b/i.test(nameNorm);
+  const isWatchOrEyewear =
+    /\b(dong ho deo tay|dong ho nam|dong ho nu|dong ho co|dong ho quartz|casio|citizen|seiko|daniel wellington|orient|tissot|mat kinh|kinh mat|kinh ram|gong kinh)\b/i.test(nameNorm);
+  const isToyOrBoardgame =
+    /\b(lego|boardgame|board game|bai ma soi|werewolf|co ty phu|uno|rubik|bau cua|gau bong|thu nhoi bong|bup be|mo hinh lap rap|mo hinh|blind box|hop mu|tui mu|labubu|kuromi|cinnamoroll|hello kitty|minion|naruto|sanrio|babythree|do choi|xep hinh)\b/i.test(nameNorm);
+  const isLeatherGoods =
+    host === 'leonardo.vn' ||
+    host === 'latashop.com' ||
+    /\b(vi da|vi nam|vi nu|vi cam tay|vi dung the|cardholder|that lung|day nit|cap da|tui xach da|clutch|balo da|do da|da bo|da that)\b/i.test(nameNorm);
+  const isCosmetics =
+    host === 'thegioiskinfood.com' ||
+    /\b(my pham|skincare|son moi|son duong|son kem|son thoi|son bong|son tint|kem duong|serum|toner|sua rua mat|tay trang|kem chong nang|mat na|phan ma|ma hong|cushion|kem nen|mascara|dau goi|dau xa|sua tam|tam goi|duong the|body lotion|tay te bao chet|xem da|kem tay|duong am|duong moi|iroman|romano)\b/i.test(nameNorm);
+  const isSportsTravel =
+    host === 'bitis.com.vn' ||
+    /\b(giay the thao|giay chay bo|hunter|sneaker|vali|balo du lich|tui du lich|tham yoga|vot cau long|binh nuoc the thao|cam trai|camping|leu trai|the thao|du lich)\b/i.test(nameNorm);
+  const isFashion =
+    host === 'marc.com.vn' ||
+    /\b(thoi trang|ao so mi|ao thun|ao polo|ao khoac|ao len|ao dai|vay|dam|chan vay|quan jean|quan tay|quan short|giay|dep|sandal|guoc|mu luoi trai|non|tat vo|set tat|doi tat|khan choang|khan quang|tui tote|tui vai|tui deo cheo|tui xach|balo|do ngu|pijama)\b/i.test(nameNorm);
+  const isHomeware =
+    /\b(binh giu nhiet|ly giu nhiet|coc giu nhiet|am tra|bo am chen|am chen|gom su|ly su|coc su|ca su|bat dia|chen dia|noi |chao |binh nuoc|may xay|may ep|am sieu toc|gia dung|chan ga|goi om|khan tam|bo khan)\b/i.test(nameNorm);
+  const isPlantDecor =
+    /\b(cay canh|chau cay|sen da|xuong rong|terrarium|hoa sap|hoa kho|hoa lua|hoa vinh cuu|bo hoa|den ngu|den trang tri|khung anh|khung hinh|tuong trang tri|lo hoa|binh hoa|tranh treo|tranh canvas|tranh go|dong ho treo tuong|decor|trang tri phong)\b/i.test(nameNorm);
+  const isCraft =
+    host === 'thecrafthouse.vn' ||
+    /\b(thu cong|handmade|my nghe|son mai|den long|theu tay|moc len|len handmade|tranh gao|tranh cat|tranh theu|bat trang|lang nghe|qua luu niem)\b/i.test(nameNorm);
+  const isOfficeGear =
+    /\b(cong so|van phong|goi chu u|goi co|goi tua lung|lot chuot|gia do dien thoai|gia do laptop|kep tai lieu|namecard|hop dung danh thiep|ca vat|khuy mang set|set qua doanh nghiep|qua tang doanh nghiep)\b/i.test(nameNorm);
+  const isRegionalSpecialty =
+    /\b(dac san|ocop|bat trang|bao loc|shan tuyet|buon ma thuot|phu quoc|cung dinh|banh com|o mai|da lat|ha giang|tay bac|tay nguyen|ben tre|soc trang|mien tay|nha trang|khanh hoa|hoi an|hue)\b/i.test(fullNorm);
+
+  const isFormalGiftBox =
+    price >= 450000 ||
+    /\b(hop qua|set qua|gio qua|bieu|cao cap|thuong hang|doanh nghiep|tet|trung thu)\b/i.test(nameNorm);
+
+  // 3. Phân loại primaryTag (bắt buộc thuộc Core-15) + secondaryInterests (0-2 tag)
+  if (isTrueMaternityOrInfant) {
+    primaryTag = 'me-va-be';
+  } else if (isPerfume) {
+    primaryTag = 'my-pham';
+    secondaryInterests.add('nuoc-hoa');
+  } else if (isCandle) {
+    primaryTag = 'nen-thom';
+    if (isPlantDecor) secondaryInterests.add('cay-canh-decor');
+  } else if (isSilkScarf) {
+    primaryTag = 'khan-lua';
+    secondaryInterests.add('thoi-trang');
+  } else if (isSigningPen) {
+    primaryTag = 'but-ky';
+    secondaryInterests.add('sach-van-phong-pham');
+    if (price >= 250000) secondaryInterests.add('do-cong-so');
+  } else if (isFruitHamper) {
+    primaryTag = 'cham-soc-suc-khoe';
+    secondaryInterests.add('gio-qua-trai-cay');
+    if (isRegionalSpecialty) secondaryInterests.add('dac-san-vung-mien');
+  } else if (isTeaOrCoffee) {
+    primaryTag = 'tra-thao-moc';
+    if (isRegionalSpecialty) secondaryInterests.add('dac-san-vung-mien');
+    else if (isHealthTonic || price >= 350000) secondaryInterests.add('cham-soc-suc-khoe');
+  } else if (isHealthTonic) {
+    primaryTag = 'cham-soc-suc-khoe';
+    if (isRegionalSpecialty) secondaryInterests.add('dac-san-vung-mien');
+    else if (isFruitHamper) secondaryInterests.add('gio-qua-trai-cay');
+  } else if (isChocolateOrCake) {
+    // Hộp bánh trung thu / socola biếu cao cấp >= 450k không gắn do-an-vat để không bị tone formal hard-block!
+    if (
+      price >= 450000 &&
+      (host === 'maisonmarou.com' ||
+        host === 'legendary.com.vn' ||
+        /\b(hop qua|set qua|trung thu|tet|bieu|cao cap|thuong hang|gift box|box of|collection|bundle|set of|edition|hamper|masterclass)\b/i.test(
+          nameNorm,
+        ))
+    ) {
+      primaryTag = 'tra-thao-moc';
+      secondaryInterests.add('socola-banh-ngot');
+    } else {
+      primaryTag = 'do-an-vat';
+      secondaryInterests.add('socola-banh-ngot');
+    }
+    if (isRegionalSpecialty) secondaryInterests.add('dac-san-vung-mien');
+  } else if (isCasualSnack) {
+    primaryTag = price >= 450000 ? 'tra-thao-moc' : 'do-an-vat';
+    if (isRegionalSpecialty) secondaryInterests.add('dac-san-vung-mien');
+  } else if (isJewelry) {
+    primaryTag = 'trang-suc';
+    if (isCraft) secondaryInterests.add('thu-cong');
+  } else if (isWatchOrEyewear) {
+    primaryTag = 'phu-kien';
+    secondaryInterests.add('dong-ho');
+  } else if (isToyOrBoardgame) {
+    primaryTag = /\b(mo hinh go|diy|thu cong|handmade)\b/i.test(nameNorm) ? 'thu-cong' : 'phu-kien';
+    secondaryInterests.add('do-choi-boardgame');
+  } else if (isBookOrStationery) {
+    if (host === 'alphabooks.vn' || host === 'nhanam.vn' || /\b(sach |tieu thuyet|truyen|tho|thiep|bookmark)\b/i.test(nameNorm)) {
+      primaryTag = 'thu-cong';
+      secondaryInterests.add('sach-van-phong-pham');
+    } else if (/\b(doanh nghiep|cong so|van phong|bi da|bia da)\b/i.test(nameNorm)) {
+      primaryTag = 'do-cong-so';
+      secondaryInterests.add('sach-van-phong-pham');
+    } else {
+      primaryTag = 'thu-cong';
+      secondaryInterests.add('sach-van-phong-pham');
+    }
+  } else if (isTechGadget) {
+    if (host === 'hyperwork.vn' || /\b(laptop|arm man hinh|ban phim|chuot|hub usb|webcam|den man hinh)\b/i.test(nameNorm)) {
+      primaryTag = 'do-cong-so';
+      secondaryInterests.add('cong-nghe');
+    } else if (/\b(may pha ca phe|may loc khong khi|may xay|may ep|ban chai dien|may tam nuoc|may say toc)\b/i.test(nameNorm)) {
+      primaryTag = 'do-gia-dung';
+      secondaryInterests.add('cong-nghe');
+    } else {
+      primaryTag = 'phu-kien';
+      secondaryInterests.add('cong-nghe');
+    }
+  } else if (isLeatherGoods) {
+    primaryTag = 'do-da';
+    secondaryInterests.add('phu-kien');
+  } else if (isCosmetics) {
+    primaryTag = 'my-pham';
+  } else if (isSportsTravel) {
+    primaryTag = /\b(giay|dep|ao|quan|hunter|sneaker)\b/i.test(nameNorm) ? 'thoi-trang' : 'phu-kien';
+    secondaryInterests.add('the-thao-du-lich');
+  } else if (isHomeware) {
+    primaryTag = 'do-gia-dung';
+    if (isCraft || /\b(bat trang|gom su)\b/i.test(nameNorm)) secondaryInterests.add('thu-cong');
+    if (isRegionalSpecialty) secondaryInterests.add('dac-san-vung-mien');
+  } else if (isPlantDecor) {
+    primaryTag = /\b(den ngu|khung anh|lo hoa|binh hoa|dong ho treo)\b/i.test(nameNorm) ? 'do-gia-dung' : 'thu-cong';
+    secondaryInterests.add('cay-canh-decor');
+  } else if (isCraft) {
+    primaryTag = 'thu-cong';
+    if (isRegionalSpecialty) secondaryInterests.add('dac-san-vung-mien');
+  } else if (isFashion) {
+    primaryTag = 'thoi-trang';
+    if (/\b(tui|balo|mu|non|tat|vo|khan)\b/i.test(nameNorm)) secondaryInterests.add('phu-kien');
+  } else if (isOfficeGear) {
+    primaryTag = 'do-cong-so';
+  } else {
+    // Fallback an toàn dựa trên tag cũ hợp lệ thuộc Core-15 (trừ me-va-be / do-an-vat nếu formal)
+    const fallbackCore = existingTags.find(
+      (t) => CORE_15_INTERESTS.has(t) && t !== 'me-va-be' && !(isFormalGiftBox && t === 'do-an-vat'),
+    );
+    primaryTag = fallbackCore ?? 'phu-kien';
+  }
+
+  // Bảo đảm secondaryInterests không trùng primaryTag và không vi phạm hard-filter
+  secondaryInterests.delete(primaryTag);
+  secondaryInterests.delete('me-va-be');
+  if (isFormalGiftBox) {
+    secondaryInterests.delete('do-an-vat');
+  }
+  if (
+    ['my-pham', 'trang-suc', 'nen-thom'].includes(primaryTag) ||
+    secondaryInterests.has('nuoc-hoa') ||
+    secondaryInterests.has('socola-banh-ngot') ||
+    secondaryInterests.has('do-choi-boardgame')
+  ) {
+    secondaryInterests.delete('do-cong-so');
+    secondaryInterests.delete('do-da');
+  }
+  const secondaryList = Array.from(secondaryInterests).slice(0, 2);
+
+  // 4. Chọn RELATIONSHIP (2-4 tag tập trung), OCCASION (3-5 tag), AGE_GROUP (1-3 tag), MEANINGS (2-3 tag)
+  const rels = new Set();
+  const occasions = new Set();
+  const ages = new Set();
+  const meanings = new Set();
+
+  if (primaryTag === 'me-va-be') {
+    rels.add('tre-em');
+    rels.add('me');
+    occasions.add('sinh-nhat');
+    occasions.add('tham-om');
+    occasions.add('tet');
+    ages.add('under_18');
+    ages.add('26_35');
+    meanings.add('yeu-thuong');
+    meanings.add('suc-khoe');
+  } else if (secondaryList.includes('do-choi-boardgame')) {
+    rels.add('ban-be');
+    rels.add('nguoi-yeu');
+    rels.add('tre-em');
+    occasions.add('sinh-nhat');
+    occasions.add('giang-sinh');
+    occasions.add('valentine');
+    occasions.add('trung-thu');
+    ages.add('under_18');
+    ages.add('18_25');
+    meanings.add('yeu-thuong');
+    meanings.add('chuc-mung');
+  } else if (primaryTag === 'tra-thao-moc') {
+    rels.add('me');
+    rels.add('bo');
+    rels.add('thay-co');
+    if (price >= 350000) {
+      rels.add('sep');
+    } else {
+      rels.add('dong-nghiep');
+    }
+    occasions.add('tet');
+    occasions.add('20-11');
+    occasions.add('tham-om');
+    occasions.add('sinh-nhat');
+    if (price >= 450000) occasions.add('trung-thu');
+    ages.add('36_45');
+    ages.add('46_60');
+    ages.add('over_60');
+    meanings.add('suc-khoe');
+    meanings.add('biet-on');
+    meanings.add('binh-an');
+  } else if (primaryTag === 'cham-soc-suc-khoe') {
+    rels.add('me');
+    rels.add('bo');
+    if (secondaryList.includes('gio-qua-trai-cay') || price >= 500000) {
+      rels.add('sep');
+      rels.add('doi-tac');
+    } else {
+      rels.add('thay-co');
+      rels.add('nguoi-yeu');
+    }
+    occasions.add('tham-om');
+    occasions.add('tet');
+    occasions.add('sinh-nhat');
+    occasions.add('20-10');
+    if (secondaryList.includes('gio-qua-trai-cay')) occasions.add('tan-gia');
+    ages.add('36_45');
+    ages.add('46_60');
+    ages.add('over_60');
+    meanings.add('suc-khoe');
+    meanings.add('biet-on');
+  } else if (primaryTag === 'nen-thom') {
+    rels.add('nguoi-yeu');
+    rels.add('ban-be');
+    rels.add('dong-nghiep');
+    if (price >= 300000) rels.add('me');
+    occasions.add('sinh-nhat');
+    occasions.add('giang-sinh');
+    occasions.add('valentine');
+    occasions.add('tan-gia');
+    occasions.add('8-3');
+    ages.add('18_25');
+    ages.add('26_35');
+    meanings.add('binh-an');
+    meanings.add('yeu-thuong');
+  } else if (primaryTag === 'my-pham') {
+    rels.add('nguoi-yeu');
+    rels.add('ban-be');
+    if (gender === 'male') {
+      rels.add('bo');
+      if (price >= 600000) rels.add('sep');
+    } else {
+      rels.add('me');
+      if (price >= 500000) rels.add('thay-co');
+    }
+    occasions.add('sinh-nhat');
+    occasions.add('valentine');
+    occasions.add('ky-niem');
+    if (gender !== 'male') {
+      occasions.add('8-3');
+      occasions.add('20-10');
+    } else {
+      occasions.add('giang-sinh');
+    }
+    ages.add('18_25');
+    ages.add('26_35');
+    if (price >= 700000) ages.add('36_45');
+    meanings.add('yeu-thuong');
+    meanings.add('chuc-mung');
+  } else if (primaryTag === 'trang-suc') {
+    rels.add('nguoi-yeu');
+    rels.add('ban-be');
+    if (gender === 'male') {
+      if (price >= 800000) rels.add('sep');
+      rels.add('bo');
+    } else {
+      rels.add('me');
+    }
+    occasions.add('valentine');
+    occasions.add('ky-niem');
+    occasions.add('sinh-nhat');
+    if (gender !== 'male') {
+      occasions.add('8-3');
+      occasions.add('20-10');
+    } else {
+      occasions.add('giang-sinh');
+    }
+    ages.add('18_25');
+    ages.add('26_35');
+    if (price >= 1000000) ages.add('36_45');
+    meanings.add('yeu-thuong');
+    meanings.add('chuc-mung');
+  } else if (primaryTag === 'khan-lua') {
+    rels.add('me');
+    rels.add('thay-co');
+    rels.add('nguoi-yeu');
+    if (price >= 500000) rels.add('sep');
+    occasions.add('20-10');
+    occasions.add('8-3');
+    occasions.add('20-11');
+    occasions.add('sinh-nhat');
+    occasions.add('tet');
+    ages.add('26_35');
+    ages.add('36_45');
+    ages.add('46_60');
+    meanings.add('biet-on');
+    meanings.add('yeu-thuong');
+  } else if (primaryTag === 'but-ky') {
+    rels.add('sep');
+    rels.add('doi-tac');
+    rels.add('thay-co');
+    rels.add('dong-nghiep');
+    occasions.add('20-11');
+    occasions.add('thang-chuc');
+    occasions.add('ky-hop-dong');
+    occasions.add('tot-nghiep');
+    occasions.add('sinh-nhat');
+    ages.add('26_35');
+    ages.add('36_45');
+    ages.add('46_60');
+    meanings.add('thang-tien');
+    meanings.add('biet-on');
+  } else if (primaryTag === 'do-da') {
+    rels.add('nguoi-yeu');
+    if (gender === 'female') {
+      rels.add('me');
+    } else {
+      rels.add('bo');
+    }
+    rels.add('sep');
+    if (price >= 800000) rels.add('doi-tac');
+    else rels.add('ban-be');
+    occasions.add('sinh-nhat');
+    occasions.add('ky-niem');
+    occasions.add('thang-chuc');
+    occasions.add('tet');
+    if (gender === 'female') occasions.add('20-10');
+    ages.add('26_35');
+    ages.add('36_45');
+    meanings.add('thang-tien');
+    meanings.add('yeu-thuong');
+  } else if (primaryTag === 'do-cong-so') {
+    rels.add('dong-nghiep');
+    rels.add('sep');
+    rels.add('ban-be');
+    if (price >= 600000) rels.add('doi-tac');
+    occasions.add('sinh-nhat');
+    occasions.add('thang-chuc');
+    occasions.add('tot-nghiep');
+    occasions.add('ky-hop-dong');
+    ages.add('26_35');
+    ages.add('36_45');
+    meanings.add('thang-tien');
+    meanings.add('chuc-mung');
+  } else if (primaryTag === 'do-gia-dung') {
+    rels.add('me');
+    rels.add('ban-be');
+    rels.add('dong-nghiep');
+    if (price >= 500000) rels.add('bo');
+    occasions.add('tan-gia');
+    occasions.add('dam-cuoi');
+    occasions.add('tet');
+    occasions.add('sinh-nhat');
+    ages.add('26_35');
+    ages.add('36_45');
+    if (price >= 500000) ages.add('46_60');
+    meanings.add('binh-an');
+    meanings.add('chuc-mung');
+  } else if (primaryTag === 'thu-cong') {
+    if (secondaryList.includes('sach-van-phong-pham')) {
+      rels.add('ban-be');
+      rels.add('nguoi-yeu');
+      rels.add('thay-co');
+      rels.add('dong-nghiep');
+      occasions.add('sinh-nhat');
+      occasions.add('tot-nghiep');
+      occasions.add('20-11');
+      occasions.add('giang-sinh');
+      ages.add('18_25');
+      ages.add('26_35');
+      meanings.add('binh-an');
+      meanings.add('biet-on');
+    } else if (secondaryList.includes('cay-canh-decor')) {
+      rels.add('ban-be');
+      rels.add('dong-nghiep');
+      rels.add('nguoi-yeu');
+      rels.add('me');
+      occasions.add('tan-gia');
+      occasions.add('sinh-nhat');
+      occasions.add('valentine');
+      occasions.add('8-3');
+      ages.add('18_25');
+      ages.add('26_35');
+      meanings.add('binh-an');
+      meanings.add('yeu-thuong');
+    } else {
+      rels.add('thay-co');
+      rels.add('doi-tac');
+      rels.add('me');
+      rels.add('ban-be');
+      occasions.add('tan-gia');
+      occasions.add('20-11');
+      occasions.add('tet');
+      occasions.add('sinh-nhat');
+      ages.add('26_35');
+      ages.add('36_45');
+      meanings.add('biet-on');
+      meanings.add('binh-an');
+    }
+  } else if (primaryTag === 'do-an-vat') {
+    rels.add('ban-be');
+    rels.add('nguoi-yeu');
+    rels.add('dong-nghiep');
+    if (secondaryList.includes('dac-san-vung-mien')) rels.add('me');
+    occasions.add('sinh-nhat');
+    occasions.add('giang-sinh');
+    if (secondaryList.includes('socola-banh-ngot')) {
+      occasions.add('valentine');
+      occasions.add('trung-thu');
+    } else {
+      occasions.add('tet');
+    }
+    ages.add('18_25');
+    ages.add('26_35');
+    meanings.add('yeu-thuong');
+    meanings.add('chuc-mung');
+  } else if (primaryTag === 'thoi-trang') {
+    rels.add('nguoi-yeu');
+    rels.add('ban-be');
+    if (gender === 'male') rels.add('bo');
+    else rels.add('me');
+    if (secondaryList.includes('the-thao-du-lich')) rels.add('dong-nghiep');
+    occasions.add('sinh-nhat');
+    occasions.add('tet');
+    occasions.add('giang-sinh');
+    if (gender !== 'male') {
+      occasions.add('8-3');
+      occasions.add('20-10');
+    } else {
+      occasions.add('ky-niem');
+    }
+    ages.add('18_25');
+    ages.add('26_35');
+    if (price >= 700000) ages.add('36_45');
+    meanings.add('yeu-thuong');
+    meanings.add('chuc-mung');
+  } else {
+    // primaryTag === 'phu-kien' (bao gồm cong-nghe, dong-ho, the-thao-du-lich, phụ kiện nhỏ)
+    rels.add('ban-be');
+    rels.add('nguoi-yeu');
+    rels.add('dong-nghiep');
+    if (secondaryList.includes('dong-ho') || price >= 800000) {
+      rels.add('sep');
+    }
+    occasions.add('sinh-nhat');
+    occasions.add('giang-sinh');
+    if (secondaryList.includes('dong-ho')) {
+      occasions.add('ky-niem');
+      occasions.add('thang-chuc');
+    } else if (secondaryList.includes('cong-nghe')) {
+      occasions.add('tot-nghiep');
+      occasions.add('thang-chuc');
+    } else {
+      occasions.add('valentine');
+      if (gender !== 'male') occasions.add('8-3');
+    }
+    ages.add('18_25');
+    ages.add('26_35');
+    if (price < 100000 && !secondaryList.includes('dong-ho')) ages.add('under_18');
+    meanings.add(secondaryList.includes('dong-ho') || secondaryList.includes('cong-nghe') ? 'thang-tien' : 'yeu-thuong');
+    meanings.add('chuc-mung');
+  }
+
+  // Điều chỉnh theo phân khúc giá (nguyên tắc CSV v3: <120k thiên trẻ/bạn bè; >=1.5M thêm sếp/đối tác nếu hợp lý)
+  if (price >= 1500000 && primaryTag !== 'me-va-be' && !secondaryList.includes('do-choi-boardgame')) {
+    rels.add('sep');
+    if (['tra-thao-moc', 'cham-soc-suc-khoe', 'but-ky', 'do-da', 'do-cong-so', 'thu-cong', 'do-gia-dung'].includes(primaryTag)) {
+      rels.add('doi-tac');
+    }
+    ages.add('36_45');
+  }
+
+  // ÉP LUẬT GIỚI TÍNH NGHIÊM NGẶT (giống giftmatch_coverage_matrix_450_v3.csv)
+  if (gender === 'male') {
+    rels.delete('me');
+    rels.delete('mother');
+    occasions.delete('8-3');
+    occasions.delete('20-10');
+    if (rels.size < 2) {
+      rels.add('nguoi-yeu');
+      rels.add('ban-be');
+    }
+    if (occasions.size < 3) {
+      occasions.add('sinh-nhat');
+      occasions.add('ky-niem');
+      occasions.add('giang-sinh');
+    }
+  } else if (gender === 'female') {
+    rels.delete('bo');
+    rels.delete('father');
+    if (rels.size < 2) {
+      rels.add('nguoi-yeu');
+      rels.add('ban-be');
+    }
+    if (occasions.size < 3) {
+      occasions.add('sinh-nhat');
+      occasions.add('8-3');
+      occasions.add('20-10');
+    }
+  }
+
+  // Giới hạn số lượng tag mỗi nhóm để không làm loãng Jaccard MMR
+  const finalRels = Array.from(rels).slice(0, 4);
+  const finalOccasions = Array.from(occasions).slice(0, 5);
+  const finalAges = Array.from(ages).slice(0, 3);
+  const finalMeanings = Array.from(meanings).slice(0, 3);
+  if (finalMeanings.length === 0) finalMeanings.push('chuc-mung');
+
+  // Thứ tự tag BẮT BUỘC: [primaryTag, ...secondaryInterests, ...relationships, ...occasions, ...ageGroups, ...locations]
+  const orderedTags = Array.from(
+    new Set([
+      primaryTag,
+      ...secondaryList,
+      ...finalRels,
+      ...finalOccasions,
+      ...finalAges,
+      ...locations,
+    ]),
+  );
+
+  // Chọn thông điệp ý nghĩa giàu sắc thái từ bộ template CSV v3 (ưu tiên nhóm chuyên biệt + giới tính)
+  let quotePool = MEANING_STATEMENTS_V3[primaryTag] ?? MEANING_STATEMENTS_V3['phu-kien'];
+  if (primaryTag === 'my-pham' && gender === 'male' && !secondaryList.includes('nuoc-hoa')) {
+    quotePool = MEANING_STATEMENTS_V3['my-pham-male'];
+  } else if (primaryTag === 'trang-suc' && gender === 'male') {
+    quotePool = MEANING_STATEMENTS_V3['trang-suc-male'];
+  } else if (secondaryList.length > 0 && MEANING_STATEMENTS_V3[secondaryList[0]]) {
+    quotePool = MEANING_STATEMENTS_V3[secondaryList[0]];
+  }
+  const customMeaningText = quotePool[hashSkuIndex(sku, quotePool.length)];
+
+  return {
+    gender,
+    primaryTag,
+    tags: orderedTags,
+    meanings: finalMeanings,
+    customMeaningText,
+  };
+}
+
+function parseSqlValuesLine(valuesStr) {
+  const vals = [];
+  let i = 0;
+  const n = valuesStr.length;
+  while (i < n) {
+    while (i < n && /[\s,]/.test(valuesStr[i])) i += 1;
+    if (i >= n) break;
+    if (valuesStr[i] === "'") {
+      i += 1;
+      let s = '';
+      while (i < n) {
+        if (valuesStr[i] === "'" && valuesStr[i + 1] === "'") {
+          s += "'";
+          i += 2;
+        } else if (valuesStr[i] === "'") {
+          i += 1;
+          break;
+        } else {
+          s += valuesStr[i];
+          i += 1;
+        }
+      }
+      if (valuesStr.slice(i, i + 7) === '::jsonb') i += 7;
+      vals.push(s);
+    } else {
+      const start = i;
+      while (i < n && valuesStr[i] !== ',' && valuesStr[i] !== ')') i += 1;
+      const token = valuesStr.slice(start, i).trim();
+      vals.push(token === 'NULL' ? null : Number(token));
+    }
+  }
+  return vals;
+}
+
+function loadProductsFromMultiplatformSql(sqlPath) {
+  const sql = readFileSync(sqlPath, 'utf8');
+  const lines = sql.split(/\r?\n/);
+  const products = [];
+  const bySku = new Map();
+
+  for (const line of lines) {
+    if (line.startsWith('INSERT INTO product (')) {
+      const startIdx = line.indexOf('VALUES (') + 8;
+      const endIdx = line.lastIndexOf(') ON CONFLICT');
+      const vals = parseSqlValuesLine(line.slice(startIdx, endIdx));
+      if (vals.length !== 16) {
+        throw new Error(`Không thể phân tích dòng SQL sản phẩm (${vals.length} cột): ${line.slice(0, 120)}`);
+      }
+      const p = {
+        sku: String(vals[0]),
+        name: String(vals[1]),
+        slug: String(vals[2]),
+        description: String(vals[3]),
+        price: Number(vals[4]),
+        originalPrice: Number(vals[5]),
+        thumbnailUrl: String(vals[6]),
+        images: JSON.parse(String(vals[7])),
+        affiliateUrl: String(vals[8]),
+        merchantSource: String(vals[9]),
+        externalItemId: String(vals[10]),
+        customMeaningText: String(vals[11]),
+        rating: Number(vals[12]),
+        reviewCount: Number(vals[13]),
+        clickCount: Number(vals[14]),
+        tags: [],
+        meanings: [],
+      };
+      products.push(p);
+      bySku.set(p.sku, p);
+    } else if (line.startsWith('INSERT INTO product_tag ')) {
+      const m = line.match(/t\.slug = '([^']+)' WHERE p\.sku = '([^']+)'/);
+      if (m && bySku.has(m[2])) {
+        bySku.get(m[2]).tags.push(m[1]);
+      }
+    } else if (line.startsWith('INSERT INTO product_meaning ')) {
+      const m = line.match(/m\.slug = '([^']+)' WHERE p\.sku = '([^']+)'/);
+      if (m && bySku.has(m[2])) {
+        bySku.get(m[2]).meanings.push(m[1]);
+      }
+    }
+  }
+
+  return products;
+}
+
 function buildMultiplatformSql(products) {
   const merchants = [...new Set(products.map((p) => p.merchantSource))].join(', ');
   const lines = [
     '-- =============================================================================',
     `-- GIFTMATCH — REAL CRAWLED MULTI-PLATFORM CATALOG (${products.length} sản phẩm thật từ: ${merchants})`,
     `-- Generated at: ${new Date().toISOString()}`,
-    '-- 100% URL sản phẩm thật, ảnh CDN thật, giá VND thật (không fake/Unsplash)',
+    '-- 100% URL sản phẩm thật, ảnh CDN thật, giá VND thật, chuẩn hóa Tag & Ý nghĩa theo CSV v3 + AI Matching',
     '-- =============================================================================',
     '\\connect catalog_db',
     'BEGIN;',
     '',
-    '-- Bổ sung tự động toàn bộ Tag Khu vực (LOCATION), Ngành hàng mới (INTEREST), Dịp tặng (OCCASION), Độ tuổi (AGE_GROUP)',
+    '-- Bổ sung tự động đầy đủ Taxonomy (15 Core INTEREST, 10 Extended INTEREST, 9 RELATIONSHIP, 15 OCCASION, 6 AGE_GROUP, 12 LOCATION)',
   ];
 
   for (const tag of TAXONOMY_SEED_TAGS) {
@@ -1735,6 +2707,14 @@ function buildMultiplatformSql(products) {
         `rating = EXCLUDED.rating, review_count = EXCLUDED.review_count, ` +
         `status = CASE WHEN product.status = 'HIDDEN' THEN 'HIDDEN' ELSE 'ACTIVE' END, ` +
         `deleted_at = product.deleted_at;`,
+    );
+
+    // Dọn tag & ý nghĩa cũ theo từng SKU (giống seed-catalog-450.sql) để re-seed luôn sạch và chính xác 100%
+    lines.push(
+      `DELETE FROM product_tag WHERE product_id = (SELECT id FROM product WHERE sku = '${sqlEscape(p.sku)}');`,
+    );
+    lines.push(
+      `DELETE FROM product_meaning WHERE product_id = (SELECT id FROM product WHERE sku = '${sqlEscape(p.sku)}');`,
     );
 
     for (const tagSlug of p.tags) {
@@ -1820,6 +2800,61 @@ function computeStats(products) {
 }
 
 async function main() {
+  if (process.argv.includes('--retag-only')) {
+    console.log(`==> [--retag-only] Đang đọc ${MULTIPLATFORM_SQL_PATH} và chuẩn hóa Tag/Ý nghĩa theo chuẩn CSV v3...`);
+    const existingProducts = loadProductsFromMultiplatformSql(MULTIPLATFORM_SQL_PATH);
+    const retagged = existingProducts.map((item) => {
+      const classified = classifyGiftTaxonomyV3({
+        sku: item.sku,
+        name: item.name,
+        description: item.description,
+        price: item.price,
+        affiliateUrl: item.affiliateUrl,
+        existingTags: Array.from(item.tags ?? []),
+      });
+      return {
+        ...item,
+        tags: classified.tags,
+        meanings: classified.meanings,
+        customMeaningText: classified.customMeaningText,
+      };
+    });
+
+    writeFileSync(MULTIPLATFORM_SQL_PATH, buildMultiplatformSql(retagged), 'utf8');
+    const stats = computeStats(retagged);
+    const primaryDist = {};
+    const genderDist = { male: 0, female: 0, unisex: 0 };
+    const uniqueQuotes = new Set();
+    for (const item of retagged) {
+      const classified = classifyGiftTaxonomyV3({
+        sku: item.sku,
+        name: item.name,
+        description: item.description,
+        price: item.price,
+        affiliateUrl: item.affiliateUrl,
+        existingTags: item.tags,
+      });
+      primaryDist[classified.primaryTag] = (primaryDist[classified.primaryTag] ?? 0) + 1;
+      genderDist[classified.gender] += 1;
+      uniqueQuotes.add(item.customMeaningText);
+    }
+    console.log(`==> Đã chuẩn hóa và ghi lại ${retagged.length} sản phẩm vào: ${MULTIPLATFORM_SQL_PATH}`);
+    console.log(
+      JSON.stringify(
+        {
+          totalRetaggedProducts: retagged.length,
+          byMerchant: stats.byMerchant,
+          genderDistribution: genderDist,
+          primaryTagDistribution: primaryDist,
+          uniqueMeaningStatements: uniqueQuotes.size,
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+
   console.log('==> [1/5] Kiểm tra Tiki Public Catalog API (không bypass WAF/CAPTCHA)...');
   const tikiResult = await crawlTikiProducts();
   console.log(
@@ -1852,7 +2887,7 @@ async function main() {
     ...tiktokResult.products,
   ];
 
-  // Đảm bảo không trùng slug toàn cục giữa các nguồn
+  // Đảm bảo không trùng slug toàn cục giữa các nguồn & chuẩn hóa Tag/Ý nghĩa theo chuẩn CSV v3
   const seenSlugs = new Set();
   const dedupedCrawled = [];
   for (const item of allCrawled) {
@@ -1861,7 +2896,21 @@ async function main() {
       candidate = `${candidate.slice(0, 200)}-${dedupedCrawled.length}`;
     }
     seenSlugs.add(candidate);
-    dedupedCrawled.push({ ...item, slug: candidate });
+    const classified = classifyGiftTaxonomyV3({
+      sku: item.sku,
+      name: item.name,
+      description: item.description,
+      price: item.price,
+      affiliateUrl: item.affiliateUrl,
+      existingTags: Array.from(item.tags ?? []),
+    });
+    dedupedCrawled.push({
+      ...item,
+      slug: candidate,
+      tags: classified.tags,
+      meanings: classified.meanings,
+      customMeaningText: classified.customMeaningText,
+    });
   }
 
   mkdirSync(dirname(MULTIPLATFORM_SQL_PATH), { recursive: true });

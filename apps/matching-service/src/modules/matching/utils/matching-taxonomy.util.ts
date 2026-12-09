@@ -432,3 +432,117 @@ export function computeVietnameseSemanticSimilarity(
   const norm = overlap / Math.sqrt(queryGrams.size * productGrams.size);
   return Math.min(1, Number(norm.toFixed(3)));
 }
+
+export const CORE_CATALOG_INTEREST_SLUGS = new Set<string>([
+  'cham-soc-suc-khoe',
+  'do-an-vat',
+  'do-cong-so',
+  'do-da',
+  'do-gia-dung',
+  'me-va-be',
+  'my-pham',
+  'nen-thom',
+  'phu-kien',
+  'thoi-trang',
+  'thu-cong',
+  'tra-thao-moc',
+  'trang-suc',
+  'khan-lua',
+  'but-ky',
+]);
+
+export const EXTENDED_CATALOG_INTEREST_SLUGS = new Set<string>([
+  'sach-van-phong-pham',
+  'cong-nghe',
+  'nuoc-hoa',
+  'socola-banh-ngot',
+  'gio-qua-trai-cay',
+  'dac-san-vung-mien',
+  'do-choi-boardgame',
+  'dong-ho',
+  'the-thao-du-lich',
+  'cay-canh-decor',
+]);
+
+export const ALL_CATALOG_INTEREST_SLUGS = new Set<string>([
+  ...CORE_CATALOG_INTEREST_SLUGS,
+  ...EXTENDED_CATALOG_INTEREST_SLUGS,
+]);
+
+export const NON_CATEGORY_METADATA_TAG_SLUGS = new Set<string>([
+  // Occasions (legacy + extended)
+  'tet',
+  'sinh-nhat',
+  '20-10',
+  '8-3',
+  '20-11',
+  'giang-sinh',
+  'tan-gia',
+  'ky-niem',
+  'ky-hop-dong',
+  'valentine',
+  'tot-nghiep',
+  'dam-cuoi',
+  'trung-thu',
+  'tham-om',
+  'thang-chuc',
+  // Relationships (VN + EN aliases)
+  'me',
+  'bo',
+  'nguoi-yeu',
+  'ban-be',
+  'dong-nghiep',
+  'sep',
+  'doi-tac',
+  'tre-em',
+  'thay-co',
+  'mother',
+  'father',
+  'partner',
+  'friend',
+  'boss',
+  'colleague',
+  'teacher',
+  // Age groups
+  'under_18',
+  '18_25',
+  '26_35',
+  '26_40',
+  '36_45',
+  '41_60',
+  '46_60',
+  'over_60',
+  // Locations (12 khu vực Việt Nam)
+  'ha-noi',
+  'tp-hcm',
+  'da-nang',
+  'da-lat',
+  'hue',
+  'hoi-an',
+  'hai-phong',
+  'can-tho',
+  'nha-trang',
+  'tay-bac',
+  'tay-nguyen',
+  'phu-quoc',
+]);
+
+/**
+ * Xác định danh mục quà tặng chính (primaryCategory) từ danh sách tagSlugs,
+ * luôn ưu tiên INTEREST slug chuẩn và loại bỏ toàn bộ tag LOCATION / AGE_GROUP / RELATIONSHIP / OCCASION.
+ */
+export function resolvePrimaryCategorySlug(tagSlugs: string[]): string {
+  const normalized = tagSlugs
+    .map((slug) => slug.trim().toLowerCase())
+    .filter(Boolean);
+  const directInterest = normalized.find((slug) =>
+    ALL_CATALOG_INTEREST_SLUGS.has(slug),
+  );
+  if (directInterest) {
+    return directInterest;
+  }
+  const nonMetadata = normalized.find(
+    (slug) => !NON_CATEGORY_METADATA_TAG_SLUGS.has(slug),
+  );
+  return nonMetadata ?? 'general';
+}
