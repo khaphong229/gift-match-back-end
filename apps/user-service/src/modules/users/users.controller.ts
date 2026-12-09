@@ -80,17 +80,18 @@ export class UsersController {
       limit = 50;
     }
 
-    return infinityPagination(
-      await this.usersService.findManyWithPagination({
+    const { data, totalItems } = await this.usersService.findManyWithPagination(
+      {
         filterOptions: query?.filters,
         sortOptions: query?.sort,
         paginationOptions: {
           page,
           limit,
         },
-      }),
-      { page, limit },
+      },
     );
+
+    return infinityPagination(data, { page, limit }, totalItems);
   }
 
   @ApiOperation({ summary: 'Xem chi tiết người dùng theo ID (Dành cho Admin)' })
