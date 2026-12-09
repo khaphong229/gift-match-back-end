@@ -300,4 +300,70 @@ describe('GigiRerankerService (Tier 3 Hybrid AI)', () => {
       'https://api.groq.com/openai/v1/chat/completions',
     );
   });
+
+  it('should rotate to the second Groq key when the first key returns 429', async () => {
+    const configMock = {
+      get: jest.fn((key: string) => {
+        if (key === 'app.geminiApiKey') return '';
+        if (key === 'app.groqApiKey') return 'fake-groq-1,fake-groq-2';
+        if (key === 'app.groqModel') return 'qwen/qwen3.8-27b';
+        return undefined;
+      }),
+    } as unknown as ConfigService;
+
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce({ ok: false, status: 429 } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    picks: [
+                      {
+                        role: 'unique',
+                        productId: 101,
+                        aiReason: 'Nến thơm dịu nhẹ.',
+                      },
+                      {
+                        role: 'safe',
+                        productId: 102,
+                        aiReason: 'Bình giữ nhiệt tiện lợi.',
+                      },
+                      {
+                        role: 'premium',
+                        productId: 103,
+                        aiReason: 'Set khăn lụa tinh tế.',
+                      },
+                    ],
+                  }),
+                },
+              },
+            ],
+          }),
+      } as Response);
+
+    const service = new GigiRerankerService(configMock);
+    const ranked = await service.rerankAndExplain(sampleCandidates, context);
+
+    expect(ranked[0].rerankSource).toBe('groq');
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    const auth1 = (
+      (fetchSpy.mock.calls[0] as [string, RequestInit])[1].headers as Record<
+        string,
+        string
+      >
+    ).Authorization;
+    const auth2 = (
+      (fetchSpy.mock.calls[1] as [string, RequestInit])[1].headers as Record<
+        string,
+        string
+      >
+    ).Authorization;
+    expect(auth1).toBe('Bearer fake-groq-1');
+    expect(auth2).toBe('Bearer fake-groq-2');
+  });
 });

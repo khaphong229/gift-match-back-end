@@ -19,6 +19,7 @@ import {
   resolveNextStep,
 } from './gigi-ai/gigi-criteria-normalizer.util';
 import { parseRuleBasedFallback } from './gigi-ai/gigi-rule-fallback.util';
+import { getRotatedKeys, parseApiKeyList } from './gigi-ai/ai-key-pool.util';
 
 export { parseBudget } from './gigi-ai/gigi-budget-parser.util';
 
@@ -30,11 +31,13 @@ interface CachedIntent {
 @Injectable()
 export class GigiAiService {
   private readonly logger = new Logger(GigiAiService.name);
-  private readonly apiKey?: string;
+  private readonly geminiApiKeys: string[];
   private readonly model: string;
-  private readonly groqApiKey?: string;
+  private readonly groqApiKeys: string[];
   private readonly groqModel: string;
   private readonly primaryProvider: 'groq' | 'gemini';
+  private geminiKeyCursor = 0;
+  private groqKeyCursor = 0;
   private readonly intentCache = new Map<string, CachedIntent>();
   private readonly CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 giờ
   private readonly MAX_CACHE_SIZE = 5000;
@@ -43,8 +46,13 @@ export class GigiAiService {
     const fromConfig = this.configService.get<string>('app.geminiApiKey', {
       infer: true,
     });
-    this.apiKey =
-      fromConfig !== undefined ? fromConfig : process.env.GEMINI_API_KEY || '';
+    this.geminiApiKeys =
+      fromConfig !== undefined
+        ? parseApiKeyList(fromConfig)
+        : parseApiKeyList(
+            process.env.GEMINI_API_KEY,
+            process.env.GEMINI_API_KEYS,
+          );
     this.model =
       this.configService.get<string>('app.geminiModel', { infer: true }) ??
       process.env.GEMINI_MODEL ??
@@ -53,10 +61,10 @@ export class GigiAiService {
     const groqFromConfig = this.configService.get<string>('app.groqApiKey', {
       infer: true,
     });
-    this.groqApiKey =
+    this.groqApiKeys =
       groqFromConfig !== undefined
-        ? groqFromConfig
-        : process.env.GROQ_API_KEY || '';
+        ? parseApiKeyList(groqFromConfig)
+        : parseApiKeyList(process.env.GROQ_API_KEY, process.env.GROQ_API_KEYS);
     this.groqModel =
       this.configService.get<string>('app.groqModel', { infer: true }) ??
       process.env.GROQ_MODEL ??
@@ -68,9 +76,9 @@ export class GigiAiService {
     this.primaryProvider =
       configuredProvider?.toLowerCase() === 'gemini' ? 'gemini' : 'groq';
 
-    if (this.apiKey) {
+    if (this.geminiApiKeys.length > 0) {
       this.logger.log(
-        `GigiAiService initialized with Gemini API (model: ${this.model})`,
+        `GigiAiService initialized with Gemini API (model: ${this.model}, keys: ${this.geminiApiKeys.length})`,
       );
     } else {
       this.logger.warn(
@@ -78,9 +86,9 @@ export class GigiAiService {
       );
     }
 
-    if (this.groqApiKey) {
+    if (this.groqApiKeys.length > 0) {
       this.logger.log(
-        `GigiAiService Groq fallback enabled (model: ${this.groqModel})`,
+        `GigiAiService Groq enabled (model: ${this.groqModel}, keys: ${this.groqApiKeys.length})`,
       );
     }
   }
@@ -137,7 +145,7 @@ export class GigiAiService {
         break;
       }
 
-      if (provider === 'groq' && this.groqApiKey) {
+      if (provider === 'groq' && this.groqApiKeys.length > 0) {
         try {
           result = await this.callGroqWithGuardrails(
             trimmed,
@@ -150,7 +158,7 @@ export class GigiAiService {
             `Groq API call failed (${errorMsg}), trying fallback providers.`,
           );
         }
-      } else if (provider === 'gemini' && this.apiKey) {
+      } else if (provider === 'gemini' && this.geminiApiKeys.length > 0) {
         try {
           result = await this.callGeminiWithGuardrails(
             trimmed,
@@ -178,7 +186,7 @@ export class GigiAiService {
       result.isGiftRelated &&
       (result.source === 'gemini' ||
         result.source === 'groq' ||
-        (!this.apiKey && !this.groqApiKey))
+        (this.geminiApiKeys.length === 0 && this.groqApiKeys.length === 0))
     ) {
       if (this.intentCache.size >= this.MAX_CACHE_SIZE) {
         const oldestKey = this.intentCache.keys().next().value;
@@ -284,58 +292,87 @@ export class GigiAiService {
         : [this.model];
 
     for (let idx = 0; idx < modelsToTry.length; idx++) {
-      const remainingMs = deadlineAt - Date.now();
-      if (idx > 0 && remainingMs < 1500) {
+      const remainingModelMs = deadlineAt - Date.now();
+      if (idx > 0 && remainingModelMs < 1500) {
         break;
       }
       const modelName = modelsToTry[idx];
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`;
-      const controller = new AbortController();
-      const timeoutMs = Math.max(
-        500,
-        Math.min(idx === 0 ? 2800 : 2000, remainingMs),
+      const rotatedKeys = getRotatedKeys(
+        this.geminiApiKeys,
+        this.geminiKeyCursor,
       );
-      const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
-      try {
-        const res = await fetch(url, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': this.apiKey!,
-          },
-          body: JSON.stringify(requestPayload),
-          signal: controller.signal,
-        });
+      for (const { key, index: keyIndex } of rotatedKeys) {
+        const remainingMs = deadlineAt - Date.now();
+        if (remainingMs < 500) {
+          break;
+        }
+        const controller = new AbortController();
+        const timeoutMs = Math.max(
+          500,
+          Math.min(idx === 0 ? 2800 : 2000, remainingMs),
+        );
+        const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
-        if (!res.ok) {
-          const errorText = await res.text();
-          this.logger.warn(
-            `Gemini API (${modelName}) returned status ${res.status}: ${errorText}`,
-          );
-          if (res.status === 503 || res.status === 429 || res.status === 404) {
+        try {
+          const res = await fetch(url, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': key,
+            },
+            body: JSON.stringify(requestPayload),
+            signal: controller.signal,
+          });
+
+          if (!res.ok) {
+            const errorText = await res.text();
+            this.logger.warn(
+              `Gemini API (${modelName}, key #${keyIndex + 1}/${this.geminiApiKeys.length}) returned status ${res.status}: ${errorText}`,
+            );
+            if (
+              res.status === 429 ||
+              res.status === 401 ||
+              res.status === 403 ||
+              res.status === 503
+            ) {
+              this.geminiKeyCursor = (keyIndex + 1) % this.geminiApiKeys.length;
+              continue;
+            }
+            if (res.status === 404) {
+              break;
+            }
+            return null;
+          }
+
+          const data = (await res.json()) as {
+            candidates?: Array<{
+              content?: { parts?: Array<{ text?: string }> };
+            }>;
+          };
+
+          const rawJson = data.candidates?.[0]?.content?.parts?.[0]?.text;
+          if (!rawJson) {
             continue;
           }
-          return null;
+
+          this.geminiKeyCursor = (keyIndex + 1) % this.geminiApiKeys.length;
+          return this.processLlmJsonPayload(
+            rawJson,
+            message,
+            context,
+            'gemini',
+          );
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
+          this.logger.warn(
+            `Gemini API (${modelName}, key #${keyIndex + 1}/${this.geminiApiKeys.length}) error: ${msg}`,
+          );
+          this.geminiKeyCursor = (keyIndex + 1) % this.geminiApiKeys.length;
+        } finally {
+          clearTimeout(timeout);
         }
-
-        const data = (await res.json()) as {
-          candidates?: Array<{
-            content?: { parts?: Array<{ text?: string }> };
-          }>;
-        };
-
-        const rawJson = data.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (!rawJson) {
-          continue;
-        }
-
-        return this.processLlmJsonPayload(rawJson, message, context, 'gemini');
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        this.logger.warn(`Gemini API (${modelName}) error: ${msg}`);
-      } finally {
-        clearTimeout(timeout);
       }
     }
 
@@ -376,14 +413,12 @@ export class GigiAiService {
     ];
 
     for (let idx = 0; idx < groqModelsToTry.length; idx++) {
-      const remainingMs = deadlineAt - Date.now();
-      if (idx > 0 && remainingMs < 2000) {
+      const remainingModelMs = deadlineAt - Date.now();
+      if (idx > 0 && remainingModelMs < 2000) {
         break;
       }
       const groqModelName = groqModelsToTry[idx];
-      const controller = new AbortController();
-      const timeoutMs = Math.max(800, Math.min(4500, remainingMs));
-      const timeout = setTimeout(() => controller.abort(), timeoutMs);
+      const rotatedKeys = getRotatedKeys(this.groqApiKeys, this.groqKeyCursor);
 
       const groqPayload: Record<string, unknown> = {
         model: groqModelName,
@@ -402,47 +437,67 @@ export class GigiAiService {
         groqPayload.reasoning_effort = 'low';
       }
 
-      try {
-        const res = await fetch(
-          'https://api.groq.com/openai/v1/chat/completions',
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${this.groqApiKey!}`,
-            },
-            body: JSON.stringify(groqPayload),
-            signal: controller.signal,
-          },
-        );
+      for (const { key, index: keyIndex } of rotatedKeys) {
+        const remainingMs = deadlineAt - Date.now();
+        if (remainingMs < 800) {
+          break;
+        }
+        const controller = new AbortController();
+        const timeoutMs = Math.max(800, Math.min(4500, remainingMs));
+        const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
-        if (!res.ok) {
-          const errorText = await res.text();
-          this.logger.warn(
-            `Groq API (${groqModelName}) returned status ${res.status}: ${errorText}`,
+        try {
+          const res = await fetch(
+            'https://api.groq.com/openai/v1/chat/completions',
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${key}`,
+              },
+              body: JSON.stringify(groqPayload),
+              signal: controller.signal,
+            },
           );
-          if (idx + 1 < groqModelsToTry.length) {
+
+          if (!res.ok) {
+            const errorText = await res.text();
+            this.logger.warn(
+              `Groq API (${groqModelName}, key #${keyIndex + 1}/${this.groqApiKeys.length}) returned status ${res.status}: ${errorText}`,
+            );
+            this.groqKeyCursor = (keyIndex + 1) % this.groqApiKeys.length;
+            if (
+              res.status === 429 ||
+              res.status === 401 ||
+              res.status === 403 ||
+              res.status === 503
+            ) {
+              continue;
+            }
+            break;
+          }
+
+          const data = (await res.json()) as {
+            choices?: Array<{
+              message?: { content?: string };
+            }>;
+          };
+          const rawJson = data.choices?.[0]?.message?.content;
+          if (!rawJson) {
             continue;
           }
-          return null;
-        }
 
-        const data = (await res.json()) as {
-          choices?: Array<{
-            message?: { content?: string };
-          }>;
-        };
-        const rawJson = data.choices?.[0]?.message?.content;
-        if (!rawJson) {
-          continue;
+          this.groqKeyCursor = (keyIndex + 1) % this.groqApiKeys.length;
+          return this.processLlmJsonPayload(rawJson, message, context, 'groq');
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
+          this.logger.warn(
+            `Groq API (${groqModelName}, key #${keyIndex + 1}/${this.groqApiKeys.length}) error: ${msg}`,
+          );
+          this.groqKeyCursor = (keyIndex + 1) % this.groqApiKeys.length;
+        } finally {
+          clearTimeout(timeout);
         }
-
-        return this.processLlmJsonPayload(rawJson, message, context, 'groq');
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        this.logger.warn(`Groq API (${groqModelName}) error: ${msg}`);
-      } finally {
-        clearTimeout(timeout);
       }
     }
 
