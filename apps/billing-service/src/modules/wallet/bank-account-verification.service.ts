@@ -240,6 +240,7 @@ export class BankAccountVerificationService {
   async inquireAccountHolder(input: {
     bankBin: string;
     accountNumber: string;
+    fallbackAccountNameHint?: string | null;
   }): Promise<BankAccountInquiryOutcome> {
     const vietQrClientId = (
       process.env.VIETQR_LOOKUP_CLIENT_ID ??
@@ -253,9 +254,32 @@ export class BankAccountVerificationService {
     ).trim();
 
     if (vietQrClientId.length === 0 || vietQrApiKey.length === 0) {
+      const sandboxLookupEnabled =
+        (process.env.VIETQR_SANDBOX_LOOKUP_ENABLED ?? '')
+          .trim()
+          .toLowerCase() === 'true';
+
+      if (sandboxLookupEnabled) {
+        const normalizedHint = normalizeBankHolderNameForComparison(
+          input.fallbackAccountNameHint ?? '',
+        );
+        this.logger.warn(
+          'Chưa cấu hình VIETQR_CLIENT_ID / VIETQR_API_KEY — sử dụng chế độ tra cứu dự phòng (VIETQR_SANDBOX_LOOKUP_ENABLED=true).',
+        );
+        return {
+          status: 'FOUND',
+          provider: 'VIETQR_NAPAS',
+          accountName: normalizedHint || 'CHU TAI KHOAN GIFTMATCH',
+          providerCode: 'SANDBOX_UAT',
+        };
+      }
+
+      this.logger.warn(
+        'Từ chối tra cứu chủ tài khoản do chưa cấu hình VIETQR_CLIENT_ID và VIETQR_API_KEY.',
+      );
       throw createProviderServiceUnavailableException(
         'BANK_VERIFICATION_PROVIDER_NOT_CONFIGURED',
-        'Chưa cấu hình VIETQR_CLIENT_ID và VIETQR_API_KEY để tra cứu tên chủ tài khoản qua VietQR.',
+        'Tính năng tra cứu tự động tên chủ tài khoản ngân hàng chưa được kích hoạt. Vui lòng nhập trực tiếp tên chủ tài khoản không dấu.',
       );
     }
 

@@ -6,6 +6,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { slugifyCatalogText } from '../../common/utils/catalog-text.util';
+import { LEGACY_ENGLISH_TO_VIETNAMESE_RELATIONSHIP_SLUG } from '../../common/utils/catalog-url.util';
 import {
   getPgConstraintCode,
   isValidPgInt4Id,
@@ -19,6 +20,11 @@ import {
   UpdateGiftMeaningDto,
   UpdateTagDto,
 } from './dto/taxonomy.dto';
+
+function normalizeTagCategory(rawCategory: string): string {
+  const upper = rawCategory.trim().toUpperCase();
+  return upper === 'RECIPIENT' ? 'RELATIONSHIP' : upper;
+}
 
 @Injectable()
 export class TaxonomyService {
@@ -34,13 +40,20 @@ export class TaxonomyService {
       where: { isActive: true },
       order: { category: 'ASC', id: 'ASC' },
     });
-    return tags.map((tag) => ({
-      id: tag.id,
-      name: tag.name,
-      slug: tag.slug,
-      category: tag.category,
-      isActive: tag.isActive,
-    }));
+    const activeSlugs = new Set(tags.map((tag) => tag.slug));
+    return tags
+      .filter((tag) => {
+        const canonicalViSlug =
+          LEGACY_ENGLISH_TO_VIETNAMESE_RELATIONSHIP_SLUG[tag.slug];
+        return !(canonicalViSlug && activeSlugs.has(canonicalViSlug));
+      })
+      .map((tag) => ({
+        id: tag.id,
+        name: tag.name,
+        slug: tag.slug,
+        category: normalizeTagCategory(tag.category),
+        isActive: tag.isActive,
+      }));
   }
 
   async listMeanings(): Promise<CatalogMeaningSummary[]> {
@@ -84,7 +97,7 @@ export class TaxonomyService {
       const saved = await this.tagRepo.save({
         name: dto.name.trim(),
         slug,
-        category: dto.category.trim().toUpperCase(),
+        category: normalizeTagCategory(dto.category),
         isActive: dto.isActive ?? true,
       });
       return {
@@ -142,8 +155,8 @@ export class TaxonomyService {
         slug: nextSlug,
         category:
           dto.category !== undefined
-            ? dto.category.trim().toUpperCase()
-            : existing.category,
+            ? normalizeTagCategory(dto.category)
+            : normalizeTagCategory(existing.category),
         isActive: dto.isActive ?? existing.isActive,
       });
       return {

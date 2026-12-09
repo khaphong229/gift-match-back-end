@@ -8,6 +8,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { markPassthroughHttpException } from '@app/common';
 import {
   buildSubscriptionTransferContent,
   buildVietQrQuickLinkUrl,
@@ -259,11 +260,13 @@ export class BillingPaymentProviderAdapter implements PaymentProviderTransport {
           `Tạo link thanh toán payOS thất bại cho đơn ${req.orderCode}: ${mapped.errorCode} (${mapped.providerCode ?? 'n/a'})`,
         );
         if (mapped.httpStatus >= 500) {
-          throw new ServiceUnavailableException({
-            errorCode: mapped.errorCode,
-            message:
-              'Không thể khởi tạo mã thanh toán QR payOS lúc này. Vui lòng thử lại sau.',
-          });
+          throw markPassthroughHttpException(
+            new ServiceUnavailableException({
+              errorCode: mapped.errorCode,
+              message:
+                'Không thể khởi tạo mã thanh toán QR payOS lúc này. Vui lòng thử lại sau.',
+            }),
+          );
         }
         throw new BadRequestException({
           errorCode: mapped.errorCode,
@@ -274,28 +277,49 @@ export class BillingPaymentProviderAdapter implements PaymentProviderTransport {
       }
     }
 
-    if (this.isProduction()) {
+    const allowProductionVietQrFallback =
+      (process.env.PAYOS_VIETQR_FALLBACK_ENABLED ?? '').trim().toLowerCase() ===
+      'true';
+
+    if (this.isProduction() && !allowProductionVietQrFallback) {
       this.logger.error(
         'Từ chối tạo payment link payOS trên Production do thiếu cấu hình PAYOS_CLIENT_ID / PAYOS_API_KEY / PAYOS_CHECKSUM_KEY.',
       );
-      throw new ServiceUnavailableException({
-        errorCode: 'PAYMENT_PROVIDER_NOT_CONFIGURED',
-        message:
-          'Cổng thanh toán PAYOS chưa được cấu hình đầy đủ trên môi trường Production.',
-      });
+      throw markPassthroughHttpException(
+        new ServiceUnavailableException({
+          errorCode: 'PAYMENT_PROVIDER_NOT_CONFIGURED',
+          message:
+            'Cổng thanh toán PAYOS chưa được cấu hình đầy đủ trên môi trường Production.',
+        }),
+      );
     }
 
-    const demoBin = '970422';
-    const demoAccount = '0000123456789';
+    if (this.isProduction()) {
+      this.logger.warn(
+        `Chưa có PAYOS credentials — sử dụng mã VietQR QuickLink dự phòng cho đơn ${req.orderCode} (PAYOS_VIETQR_FALLBACK_ENABLED=true).`,
+      );
+    }
+
+    const fallbackBin =
+      (process.env.VIETQR_RECEIVER_BANK_BIN ?? '970422').trim() || '970422';
+    const fallbackAccount =
+      (process.env.VIETQR_RECEIVER_ACCOUNT_NUMBER ?? '0000123456789').trim() ||
+      '0000123456789';
+    const fallbackAccountName =
+      (
+        process.env.VIETQR_RECEIVER_ACCOUNT_NAME ?? 'GIFTMATCH PAYOS UAT'
+      ).trim() || 'GIFTMATCH PAYOS UAT';
+    const fallbackBankName =
+      (process.env.VIETQR_RECEIVER_BANK_NAME ?? 'MB').trim() || 'MB';
     const checkoutUrl = `https://pay.payos.vn/web/uat-${req.payosOrderCode}`;
     const qrCodeImage = buildVietQrQuickLinkUrl({
-      bankCodeOrBin: demoBin,
-      accountNumber: demoAccount,
+      bankCodeOrBin: fallbackBin,
+      accountNumber: fallbackAccount,
       amount: req.amount,
       transferContent: payosDescription,
-      accountName: 'GIFTMATCH PAYOS UAT',
+      accountName: fallbackAccountName,
     });
-    const qrCode = `00020101021238570010A00000072701270006${demoBin}0113${demoAccount}530370454${String(req.amount).length.toString().padStart(2, '0')}${req.amount}5802VN62${String(payosDescription.length + 4).padStart(2, '0')}08${String(payosDescription.length).padStart(2, '0')}${payosDescription}6304PYOS`;
+    const qrCode = `00020101021238570010A00000072701270006${fallbackBin}01${String(fallbackAccount.length).padStart(2, '0')}${fallbackAccount}530370454${String(req.amount).length.toString().padStart(2, '0')}${req.amount}5802VN62${String(payosDescription.length + 4).padStart(2, '0')}08${String(payosDescription.length).padStart(2, '0')}${payosDescription}6304PYOS`;
 
     return {
       provider: 'PAYOS',
@@ -305,10 +329,10 @@ export class BillingPaymentProviderAdapter implements PaymentProviderTransport {
       qrCodeUrl: qrCodeImage,
       qrCode,
       qrCodeImage,
-      qrAccount: demoAccount,
-      accountName: 'GIFTMATCH PAYOS UAT',
-      bankName: 'MB',
-      bankBin: demoBin,
+      qrAccount: fallbackAccount,
+      accountName: fallbackAccountName,
+      bankName: fallbackBankName,
+      bankBin: fallbackBin,
       referenceLabelCode: req.orderCode,
       transferContent: payosDescription,
       expiresAt: req.expiresAt,

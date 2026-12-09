@@ -17,6 +17,7 @@ import {
 import {
   CATALOG_MAX_CSV_BYTES,
   CATALOG_MAX_LIST_LIMIT,
+  CATALOG_MAX_PRICE_VND,
   emptyToUndefined,
   PG_INT4_MAX,
   toOptionalNumber,
@@ -82,6 +83,52 @@ export class ListProductsQueryDto {
   tag?: string;
 
   @ApiPropertyOptional({
+    example: 'me,ban-be',
+    description:
+      'Slug nhóm Đối tượng nhận quà (RELATIONSHIP), cách nhau bởi dấu phẩy',
+  })
+  @IsOptional()
+  @Transform(({ value }) =>
+    Array.isArray(value) ? value.join(',') : (value as string | undefined),
+  )
+  @IsString()
+  recipient?: string;
+
+  @ApiPropertyOptional({
+    example: '26_35,36_45',
+    description: 'Slug nhóm Độ tuổi (AGE_GROUP), cách nhau bởi dấu phẩy',
+  })
+  @IsOptional()
+  @Transform(({ value }) =>
+    Array.isArray(value) ? value.join(',') : (value as string | undefined),
+  )
+  @IsString()
+  ageGroup?: string;
+
+  @ApiPropertyOptional({
+    example: 'sinh-nhat,valentine',
+    description:
+      'Slug nhóm Mục đích & Dịp tặng (OCCASION), cách nhau bởi dấu phẩy',
+  })
+  @IsOptional()
+  @Transform(({ value }) =>
+    Array.isArray(value) ? value.join(',') : (value as string | undefined),
+  )
+  @IsString()
+  occasion?: string;
+
+  @ApiPropertyOptional({
+    example: 'tra-thao-moc,nen-thom',
+    description: 'Slug nhóm Loại sản phẩm (INTEREST), cách nhau bởi dấu phẩy',
+  })
+  @IsOptional()
+  @Transform(({ value }) =>
+    Array.isArray(value) ? value.join(',') : (value as string | undefined),
+  )
+  @IsString()
+  productType?: string;
+
+  @ApiPropertyOptional({
     example: 'biet-on,suc-khoe',
     description: 'Một hoặc nhiều slug Ý nghĩa món quà cách nhau bởi dấu phẩy',
   })
@@ -114,29 +161,37 @@ export class ListProductsQueryDto {
 export class CreateProductDto {
   @ApiProperty({ example: 'GM-TEA-101' })
   @Transform(trimIfString)
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(64)
+  @IsString({ message: 'Mã SKU phải là chuỗi ký tự.' })
+  @IsNotEmpty({ message: 'Vui lòng nhập mã SKU sản phẩm.' })
+  @MaxLength(64, { message: 'Mã SKU không được vượt quá 64 ký tự.' })
   sku: string;
 
   @ApiProperty({
     example: 'Bộ quà Trà Thảo Mộc Đông Trùng Hạ Thảo Thượng Hạng',
   })
   @Transform(trimIfString)
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(200)
+  @IsString({ message: 'Tên sản phẩm phải là chuỗi ký tự.' })
+  @IsNotEmpty({ message: 'Vui lòng nhập tên sản phẩm.' })
+  @MaxLength(200, { message: 'Tên sản phẩm không được vượt quá 200 ký tự.' })
   name: string;
 
   @ApiProperty({ example: 650000 })
   @Type(() => Number)
-  @IsNumber()
+  @IsNumber({}, { message: 'Giá bán phải là số hợp lệ.' })
+  @Min(1, { message: 'Giá bán phải lớn hơn 0đ.' })
+  @Max(CATALOG_MAX_PRICE_VND, {
+    message: 'Giá bán vượt quá giới hạn cho phép.',
+  })
   price: number;
 
   @ApiPropertyOptional({ example: 820000 })
   @IsOptional()
   @Transform(toOptionalNumber)
-  @IsNumber()
+  @IsNumber({}, { message: 'Giá gốc phải là số hợp lệ.' })
+  @Min(1, { message: 'Giá gốc phải lớn hơn 0đ.' })
+  @Max(CATALOG_MAX_PRICE_VND, {
+    message: 'Giá gốc vượt quá giới hạn cho phép.',
+  })
   originalPrice?: number;
 
   @ApiPropertyOptional({
@@ -144,47 +199,53 @@ export class CreateProductDto {
   })
   @IsOptional()
   @Transform(emptyToUndefined)
-  @IsString()
-  @MaxLength(500)
+  @IsString({ message: 'Đường dẫn ảnh đại diện phải là chuỗi URL hợp lệ.' })
+  @MaxLength(500, {
+    message: 'Đường dẫn ảnh đại diện không được vượt quá 500 ký tự.',
+  })
   thumbnailUrl?: string;
 
   @ApiProperty({ example: 'https://shopee.vn/giftmatch-tea-101' })
   @Transform(trimIfString)
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Đường dẫn mua hàng (Affiliate URL) phải là chuỗi.' })
+  @IsNotEmpty({
+    message: 'Vui lòng nhập đường dẫn mua hàng (Affiliate URL).',
+  })
   affiliateUrl: string;
 
   @ApiPropertyOptional({ example: 'SHOPEE' })
   @IsOptional()
-  @IsString()
-  @MaxLength(50)
+  @IsString({ message: 'Nguồn sàn TMĐT phải là chuỗi ký tự.' })
+  @MaxLength(50, { message: 'Nguồn sàn TMĐT không được vượt quá 50 ký tự.' })
   merchantSource?: string;
 
   @ApiProperty({
     example: 'Chúc người nhận luôn bình an, khỏe mạnh và thư thái',
   })
   @IsOptional()
-  @IsString()
-  @MaxLength(300)
+  @IsString({ message: 'Thông điệp ý nghĩa riêng phải là chuỗi ký tự.' })
+  @MaxLength(300, {
+    message: 'Thông điệp ý nghĩa riêng không được vượt quá 300 ký tự.',
+  })
   customMeaningText: string;
 
   @ApiPropertyOptional({ example: 'Mô tả chi tiết sản phẩm...' })
   @IsOptional()
-  @IsString()
+  @IsString({ message: 'Mô tả sản phẩm phải là chuỗi ký tự.' })
   description?: string;
 
   @ApiPropertyOptional({
     example: ['tra-thao-moc', 'cham-soc-suc-khoe', 'mother', '46_60'],
   })
   @IsOptional()
-  @IsArray()
-  @IsString({ each: true })
+  @IsArray({ message: 'Danh sách tag phải là mảng chuỗi.' })
+  @IsString({ each: true, message: 'Mỗi tag phải là chuỗi slug hợp lệ.' })
   tagSlugs?: string[];
 
   @ApiPropertyOptional({ example: ['suc-khoe', 'biet-on'] })
   @IsOptional()
-  @IsArray()
-  @IsString({ each: true })
+  @IsArray({ message: 'Danh sách ý nghĩa phải là mảng chuỗi.' })
+  @IsString({ each: true, message: 'Mỗi ý nghĩa phải là chuỗi slug hợp lệ.' })
   meaningSlugs?: string[];
 }
 
@@ -279,73 +340,90 @@ export class UpdateProductDto {
   @ApiPropertyOptional({ example: 'Hộp Quà Trà Thảo Mộc Thượng Hạng (Mới)' })
   @IsOptional()
   @Transform(trimIfString)
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(200)
+  @IsString({ message: 'Tên sản phẩm phải là chuỗi ký tự.' })
+  @IsNotEmpty({ message: 'Tên sản phẩm không được để trống.' })
+  @MaxLength(200, { message: 'Tên sản phẩm không được vượt quá 200 ký tự.' })
   name?: string;
 
   @ApiPropertyOptional({ example: 680000 })
   @IsOptional()
   @Transform(toOptionalNumber)
-  @IsNumber()
+  @IsNumber({}, { message: 'Giá bán phải là số hợp lệ.' })
+  @Min(1, { message: 'Giá bán phải lớn hơn 0đ.' })
+  @Max(CATALOG_MAX_PRICE_VND, {
+    message: 'Giá bán vượt quá giới hạn cho phép.',
+  })
   price?: number;
 
   @ApiPropertyOptional({ example: 850000 })
   @IsOptional()
   @Transform(toOptionalNumber)
-  @IsNumber()
+  @IsNumber({}, { message: 'Giá gốc phải là số hợp lệ.' })
+  @Min(1, { message: 'Giá gốc phải lớn hơn 0đ.' })
+  @Max(CATALOG_MAX_PRICE_VND, {
+    message: 'Giá gốc vượt quá giới hạn cho phép.',
+  })
   originalPrice?: number;
 
   @ApiPropertyOptional({
     example: 'https://images.unsplash.com/photo-1544787219-7f47ccb76574',
   })
   @IsOptional()
+  @Transform(emptyToUndefined)
   @Transform(trimIfString)
-  @IsString()
-  @MaxLength(500)
+  @IsString({ message: 'Đường dẫn ảnh đại diện phải là chuỗi URL hợp lệ.' })
+  @MaxLength(500, {
+    message: 'Đường dẫn ảnh đại diện không được vượt quá 500 ký tự.',
+  })
   thumbnailUrl?: string;
 
   @ApiPropertyOptional({ example: 'https://shopee.vn/giftmatch-tea-101' })
   @IsOptional()
   @Transform(trimIfString)
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Đường dẫn mua hàng (Affiliate URL) phải là chuỗi.' })
+  @IsNotEmpty({
+    message: 'Đường dẫn mua hàng (Affiliate URL) không được để trống.',
+  })
   affiliateUrl?: string;
 
   @ApiPropertyOptional({ example: 'SHOPEE' })
   @IsOptional()
-  @IsString()
-  @MaxLength(50)
+  @IsString({ message: 'Nguồn sàn TMĐT phải là chuỗi ký tự.' })
+  @MaxLength(50, { message: 'Nguồn sàn TMĐT không được vượt quá 50 ký tự.' })
   merchantSource?: string;
 
   @ApiPropertyOptional({
     example: 'Chúc người nhận luôn bình an, khỏe mạnh và thư thái',
   })
   @IsOptional()
-  @IsString()
-  @MaxLength(300)
+  @IsString({ message: 'Thông điệp ý nghĩa riêng phải là chuỗi ký tự.' })
+  @MaxLength(300, {
+    message: 'Thông điệp ý nghĩa riêng không được vượt quá 300 ký tự.',
+  })
   customMeaningText?: string;
 
   @ApiPropertyOptional({ example: 'Mô tả chi tiết sản phẩm...' })
   @IsOptional()
-  @IsString()
+  @IsString({ message: 'Mô tả sản phẩm phải là chuỗi ký tự.' })
   description?: string;
 
   @ApiPropertyOptional({ example: ['tra-thao-moc', 'mother'] })
   @IsOptional()
-  @IsArray()
-  @IsString({ each: true })
+  @IsArray({ message: 'Danh sách tag phải là mảng chuỗi.' })
+  @IsString({ each: true, message: 'Mỗi tag phải là chuỗi slug hợp lệ.' })
   tagSlugs?: string[];
 
   @ApiPropertyOptional({ example: ['suc-khoe', 'biet-on'] })
   @IsOptional()
-  @IsArray()
-  @IsString({ each: true })
+  @IsArray({ message: 'Danh sách ý nghĩa phải là mảng chuỗi.' })
+  @IsString({ each: true, message: 'Mỗi ý nghĩa phải là chuỗi slug hợp lệ.' })
   meaningSlugs?: string[];
 
   @ApiPropertyOptional({ enum: PRODUCT_STATUS_VALUES })
   @IsOptional()
-  @IsIn(PRODUCT_STATUS_VALUES)
+  @IsIn(PRODUCT_STATUS_VALUES, {
+    message: 'Trạng thái sản phẩm không hợp lệ (ACTIVE, HIDDEN, OUT_OF_STOCK).',
+  })
   status?: ProductStatus;
 }
 

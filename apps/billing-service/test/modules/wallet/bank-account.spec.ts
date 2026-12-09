@@ -928,4 +928,33 @@ describe('Wallet User Bank Account Provider Verification & VietQR Directory/Look
       .expect(422);
     expect(disabledRes.body.errorCode).toBe('BANK_ACCOUNT_DISABLED');
   });
+
+  it('should support sandbox bank lookup when VIETQR_SANDBOX_LOOKUP_ENABLED=true and VietQR keys are unset', async () => {
+    const prevSandbox = process.env.VIETQR_SANDBOX_LOOKUP_ENABLED;
+    process.env.BILLING_BANK_ACCOUNT_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY_32;
+    process.env.VIETQR_SANDBOX_LOOKUP_ENABLED = 'true';
+    try {
+      ctx = await createBillingTestApp({
+        imports: [WalletModule],
+      });
+      const lookupRes = await request(ctx.app.getHttpServer())
+        .post('/api/v1/wallet/bank-accounts/lookup')
+        .set(userAuthHeaders(7308))
+        .send({
+          bankBIN: '970436',
+          accountNumber: '0123456789',
+        })
+        .expect(200);
+
+      expect(lookupRes.body.found).toBe(true);
+      expect(typeof lookupRes.body.accountName).toBe('string');
+      expect(lookupRes.body.accountName.length).toBeGreaterThan(0);
+    } finally {
+      if (prevSandbox === undefined) {
+        delete process.env.VIETQR_SANDBOX_LOOKUP_ENABLED;
+      } else {
+        process.env.VIETQR_SANDBOX_LOOKUP_ENABLED = prevSandbox;
+      }
+    }
+  });
 });

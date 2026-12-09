@@ -536,6 +536,98 @@ describe('GatewayController (ADM01 Admin Guard, Routing & Headers)', () => {
     expect(noContentRes.json).not.toHaveBeenCalled();
   });
 
+  it('should allow more time for User Service auth requests without retrying non-idempotent POSTs', async () => {
+    process.env.HTTP_TIMEOUT_MS = '3000';
+    delete process.env.HTTP_AUTH_TIMEOUT_MS;
+    const spy = jest.spyOn(resilientHttp, 'request').mockResolvedValueOnce({
+      status: HttpStatus.OK,
+      data: { token: 'access-token' },
+      telemetry: {
+        serviceName: 'user-service',
+        attempts: 1,
+        durationMs: 25,
+        circuitState: 'CLOSED',
+      },
+    });
+
+    await controller.proxyRequest(
+      {
+        ip: '198.51.100.24',
+        method: 'POST',
+        originalUrl: '/api/v1/auth/email/login',
+        headers: {},
+        body: { email: 'user@example.com', password: 'secret' },
+      } as unknown as Request,
+      createMockResponse() as unknown as Response,
+    );
+
+    expect(spy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        serviceName: 'user-service',
+        url: 'http://localhost:3001/api/v1/auth/email/login',
+        timeoutMs: 15000,
+        maxRetries: 0,
+      }),
+    );
+  });
+
+  it('should route admin notification-logs and broadcasts to reminder-service with extended timeout', async () => {
+    process.env.HTTP_TIMEOUT_MS = '3000';
+    delete process.env.HTTP_REMINDER_TIMEOUT_MS;
+    const adminToken = jwtService.sign({
+      id: 1,
+      role: { id: 1, name: 'Admin' },
+    });
+    const spy = jest.spyOn(resilientHttp, 'request').mockResolvedValue({
+      status: HttpStatus.OK,
+      data: { items: [] },
+      telemetry: {
+        serviceName: 'reminder-service',
+        attempts: 1,
+        durationMs: 15,
+        circuitState: 'CLOSED',
+      },
+    });
+
+    await controller.proxyRequest(
+      {
+        ip: '198.51.100.25',
+        method: 'GET',
+        originalUrl: '/api/v1/admin/notification-logs?page=1&limit=10',
+        headers: { authorization: `Bearer ${adminToken}` },
+      } as unknown as Request,
+      createMockResponse() as unknown as Response,
+    );
+
+    expect(spy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        serviceName: 'reminder-service',
+        url: 'http://localhost:3004/api/v1/admin/notification-logs?page=1&limit=10',
+        timeoutMs: 15000,
+        maxRetries: 2,
+      }),
+    );
+
+    await controller.proxyRequest(
+      {
+        ip: '198.51.100.26',
+        method: 'GET',
+        originalUrl: '/api/v1/admin/broadcasts',
+        headers: { authorization: `Bearer ${adminToken}` },
+      } as unknown as Request,
+      createMockResponse() as unknown as Response,
+    );
+
+    expect(spy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        serviceName: 'reminder-service',
+        url: 'http://localhost:3004/api/v1/admin/broadcasts',
+        timeoutMs: 15000,
+        maxRetries: 2,
+      }),
+    );
+  });
+
   it('should fail closed with 500 GATEWAY_JWT_MISCONFIGURED in production when AUTH_JWT_SECRET is missing or weak', async () => {
     process.env.NODE_ENV = 'production';
     for (const badSecret of [
