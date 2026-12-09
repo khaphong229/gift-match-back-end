@@ -214,10 +214,10 @@ async function commandSeedCatalog() {
   const cfg = getConnectionConfig('catalog_db');
   console.log(`Kết nối tới catalog_db: ${cfg.user}@${cfg.host}:${cfg.port}\n`);
 
-  console.log('==> [1/4] Làm mới 450 SP Shopee gốc & thẻ tag chuẩn CSV v3 (seed-catalog-450.sql)...');
+  console.log('==> [1/4] Làm mới 110 SP Shopee tuyển chọn & thẻ tag chuẩn CSV v3 (seed-catalog-450.sql)...');
   await executeMultiDbSqlFile('docker/postgres/seed-catalog-450.sql');
 
-  console.log('\n==> [2/4] Làm mới 2.040 SP đa sàn & dọn sạch SP crawl cũ (seed-crawled-multiplatform.sql)...');
+  console.log('\n==> [2/4] Làm mới 390 SP đa sàn (Website, Lazada, TikTok) & dọn sạch SP thừa ngoài bộ 500 SP (seed-crawled-multiplatform.sql)...');
   await executeMultiDbSqlFile('docker/postgres/seed-crawled-multiplatform.sql');
 
   console.log('\n==> [3/4] Đối soát đủ 5 nhóm tag, làm mới Discovery trang chủ & dọn wishlist cũ (seed-real-data.sql)...');

@@ -118,9 +118,9 @@ jobs:
                 psql -v ON_ERROR_STOP=1 -U "$DB_USER" -d postgres < docker/postgres/init-multi-db.sql
             fi
 
-            # Đồng bộ idempotent 450 SP Shopee gốc & thẻ tag chuẩn CSV v3 (giữ nguyên trạng thái HIDDEN/deleted_at)
+            # Đồng bộ idempotent 110 SP Shopee tuyển chọn & thẻ tag chuẩn CSV v3 (giữ nguyên trạng thái HIDDEN/deleted_at)
             if [ -f docker/postgres/seed-catalog-450.sql ]; then
-              echo "==> Đồng bộ 450 SP Shopee gốc & thẻ tag (seed-catalog-450.sql)..."
+              echo "==> Đồng bộ 110 SP Shopee tuyển chọn & thẻ tag (seed-catalog-450.sql)..."
               docker exec -i -e PGPASSWORD="$DB_PASS" giftmatch-postgres \
                 psql -v ON_ERROR_STOP=1 -U "$DB_USER" -d postgres < docker/postgres/seed-catalog-450.sql
             fi
