@@ -436,12 +436,8 @@ export class UsersService {
   async hardRemove(id: UserEntity['id']): Promise<void> {
     const userId = Number(id);
     await this.usersRepository.manager.transaction(async (manager) => {
-      await manager
-        .createQueryBuilder()
-        .delete()
-        .from(SessionEntity)
-        .where('"userId" = :userId', { userId })
-        .execute();
+      // Dùng quan hệ của entity để TypeORM tự map đúng tên cột (user_id).
+      await manager.delete(SessionEntity, { user: { id: userId } });
       await manager.delete(UserEntity, { id: userId });
     });
   }
