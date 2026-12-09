@@ -47,7 +47,7 @@ export class MatchingEngineService {
 
     // Đa dạng hóa danh mục gợi ý MMR (Maximal Marginal Relevance)
     // MMR Score = lambda * NormalizedScore - (1 - lambda) * CategorySimilarity
-    const reranked = applyMmrReranking(scored, ctx.mmrLambda).slice(0, 15);
+    const reranked = applyMmrReranking(scored, ctx.mmrLambda, 15);
 
     // Đánh số thứ hạng rankOrder
     return reranked.map((item, idx) => ({

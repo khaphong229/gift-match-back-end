@@ -922,6 +922,68 @@ describe('GigiAiService (Semantic Intent Extractor & Strict Guardrails)', () => 
       );
     });
 
+    it('should rotate to the second Groq API key when the first key returns 429', async () => {
+      const configMultiGroq = {
+        get: jest.fn((key: string) => {
+          if (key === 'app.geminiApiKey') return '';
+          if (key === 'app.groqApiKey') return 'fake-groq-1,fake-groq-2';
+          if (key === 'app.groqModel') return 'qwen/qwen3.8-27b';
+          return undefined;
+        }),
+      } as unknown as ConfigService;
+
+      const fetchMock = jest
+        .fn()
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 429,
+          text: () => Promise.resolve('rate limit'),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      isGiftRelated: true,
+                      replyMessage: 'Đã xoay sang key 2!',
+                      nextStep: 'budget',
+                      readyToRecommend: false,
+                      extractedCriteria: {
+                        relationship: 'friend',
+                        recipientName: 'Bạn thân',
+                      },
+                    }),
+                  },
+                },
+              ],
+            }),
+        } as Response);
+      global.fetch = fetchMock;
+
+      const service = new GigiAiService(configMultiGroq);
+      const result = await service.parseUserIntent('mua quà sinh nhật cho bạn');
+
+      expect(result.source).toBe('groq');
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      const auth1 = (
+        (fetchMock.mock.calls[0] as [string, RequestInit])[1].headers as Record<
+          string,
+          string
+        >
+      ).Authorization;
+      const auth2 = (
+        (fetchMock.mock.calls[1] as [string, RequestInit])[1].headers as Record<
+          string,
+          string
+        >
+      ).Authorization;
+      expect(auth1).toBe('Bearer fake-groq-1');
+      expect(auth2).toBe('Bearer fake-groq-2');
+    });
+
     it('should understand natural/typo dating milestones and arbitrary custom occasions without misparsing "2 đứa" as budget', async () => {
       const loverCtx = {
         currentStep: 'occasion' as const,

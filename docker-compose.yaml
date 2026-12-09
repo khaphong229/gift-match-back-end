@@ -149,6 +149,7 @@ services:
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-flash-lite-latest}
       GROQ_API_KEY: ${GROQ_API_KEY:-}
       GROQ_MODEL: ${GROQ_MODEL:-qwen/qwen3.8-27b}
+      AI_PRIMARY_PROVIDER: ${AI_PRIMARY_PROVIDER:-groq}
     depends_on:
       - user-service
       - catalog-service
