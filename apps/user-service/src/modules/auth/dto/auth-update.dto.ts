@@ -44,7 +44,11 @@ export class AuthUpdateDto {
   })
   @IsOptional()
   @IsUrl(
-    { protocols: ['https'], require_protocol: true },
+    {
+      protocols: ['https', 'http'],
+      require_protocol: true,
+      require_tld: false,
+    },
     { message: 'invalidAvatarUrl' },
   )
   @MaxLength(2048)

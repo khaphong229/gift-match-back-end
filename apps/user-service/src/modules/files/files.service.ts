@@ -49,4 +49,14 @@ export class FilesService {
       where: { id: In(ids) },
     });
   }
+
+  resolvePublicUrl(file: Pick<FileEntity, 'path'>): string {
+    if (file.path.startsWith('/')) {
+      const backendDomain =
+        this.configService.get('app.backendDomain', { infer: true }) ??
+        'http://localhost';
+      return `${backendDomain}${file.path}`;
+    }
+    return file.path;
+  }
 }

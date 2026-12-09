@@ -2,7 +2,13 @@ import { PartialType, ApiPropertyOptional } from '@nestjs/swagger';
 import { CreateUserDto } from './create-user.dto';
 
 import { Transform, Type } from 'class-transformer';
-import { IsEmail, IsOptional, MinLength } from 'class-validator';
+import {
+  IsEmail,
+  IsOptional,
+  IsUrl,
+  MaxLength,
+  MinLength,
+} from 'class-validator';
 import { FileDto } from '../../files/dto/file.dto';
 import { RoleDto } from '../../roles/dto/role.dto';
 import { StatusDto } from '../../statuses/dto/status.dto';
@@ -61,4 +67,21 @@ export class UpdateUserDto extends PartialType(CreateUserDto) {
   @ApiPropertyOptional({ example: 'male', type: String })
   @IsOptional()
   gender?: string | null;
+
+  @ApiPropertyOptional({
+    example: 'https://lh3.googleusercontent.com/a/xyz=s96-c',
+    type: String,
+    nullable: true,
+  })
+  @IsOptional()
+  @IsUrl(
+    {
+      protocols: ['https', 'http'],
+      require_protocol: true,
+      require_tld: false,
+    },
+    { message: 'invalidAvatarUrl' },
+  )
+  @MaxLength(2048)
+  avatarUrl?: string | null;
 }
