@@ -45,14 +45,6 @@ services:
       start_period: 25s
       retries: 10
 
-  maildev:
-    image: maildev/maildev:2.1.0
-    container_name: giftmatch-maildev
-    restart: unless-stopped
-    ports:
-      - '${MAIL_CLIENT_PORT:-1080}:1080'
-      - '${MAIL_PORT:-1025}:1025'
-
   # Giao diện Web xem toàn bộ 5 Database cho cả nhóm (Truy cập: http://<IP>:8085)
   adminer:
     image: adminer:latest
