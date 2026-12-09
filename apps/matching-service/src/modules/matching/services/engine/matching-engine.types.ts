@@ -5,6 +5,7 @@ export interface CandidateProduct {
   price: number;
   originalPrice?: number | null;
   thumbnailUrl?: string;
+  images?: string[];
   affiliateUrl?: string;
   customMeaningText?: string;
   tagSlugs: string[];
@@ -61,6 +62,7 @@ export interface ScoredRecommendation {
   reviewCount?: number;
   primaryCategory?: string;
   thumbnailUrl: string | null;
+  images?: string[];
   affiliateUrl: string | null;
   matchScore: number;
   tierMatched: number;
@@ -82,6 +84,7 @@ export interface InternalScoredCandidate {
   reviewCount?: number;
   primaryCategory?: string;
   thumbnailUrl: string | null;
+  images?: string[];
   affiliateUrl: string | null;
   rawScore: number;
   matchScore: number;

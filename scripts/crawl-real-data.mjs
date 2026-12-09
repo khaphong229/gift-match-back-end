@@ -511,7 +511,7 @@ const BRAND_WEBSITES = [
     code: 'MAROU',
     brandName: 'Maison Marou',
     domain: 'maisonmarou.com',
-    url: 'https://maisonmarou.com/products.json?limit=60',
+    url: 'https://maisonmarou.com/vi/collections/all/products.json?limit=60',
     format: 'shopify',
     limit: 40,
     locations: ['tp-hcm', 'ha-noi', 'da-nang', 'hoi-an', 'can-tho', 'da-lat'],
@@ -807,7 +807,16 @@ function stripHtml(value) {
     .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/gi, '&')
     .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
+    .replace(/&#39;|&#039;|&apos;/gi, "'")
+    .replace(/&#8211;|&ndash;/gi, '–')
+    .replace(/&#8212;|&mdash;/gi, '—')
+    .replace(/&#8216;|&#8217;/gi, "'")
+    .replace(/&#8220;|&#8221;/gi, '"')
+    .replace(/&#038;/gi, '&')
+    .replace(/&#(\d+);/g, (_, code) => {
+      const n = Number(code);
+      return Number.isFinite(n) && n >= 32 && n <= 65535 ? String.fromCharCode(n) : ' ';
+    })
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
     .replace(/\s+/g, ' ')
@@ -1039,7 +1048,11 @@ async function crawlLazadaProducts() {
   for (const cfg of LAZADA_GIFT_QUERIES) {
     const url = `https://www.lazada.vn/catalog/?ajax=true&q=${encodeURIComponent(cfg.query)}`;
     try {
-      const res = await fetchWithTimeout(url, {}, 12000);
+      const res = await fetchWithTimeout(
+        url,
+        { headers: { Cookie: 'hng=VN|vi|VND|704;' } },
+        12000,
+      );
       if (!res.ok || isAntiBotGated(res.status, res.text)) {
         gatedStatus = `HTTP ${res.status} (ANTI_BOT_GATED sau ${queriesSucceeded} truy vấn)`;
         console.warn(`[LAZADA] [SKIPPED - ANTI-BOT/CAPTCHA GATED] ${gatedStatus} — dừng ngay lập tức.`);
@@ -1146,6 +1159,16 @@ async function crawlLazadaProducts() {
           800,
         );
 
+        const thumbGallery = [
+          thumbnailUrl,
+          ...(Array.isArray(item?.thumbs)
+            ? item.thumbs.map((t) => normalizeImageUrl(t?.image ?? t?.src ?? t))
+            : []),
+        ]
+          .filter((u) => u.startsWith('https://'))
+          .map((u) => truncate(u, 500));
+        const uniqueImages = Array.from(new Set(thumbGallery)).slice(0, 8);
+
         productsBySku.set(sku, {
           sku,
           externalItemId: id.slice(0, 100),
@@ -1154,8 +1177,8 @@ async function crawlLazadaProducts() {
           description,
           price,
           originalPrice: rawOrig >= price ? rawOrig : price,
-          thumbnailUrl: truncate(thumbnailUrl, 500),
-          images: [truncate(thumbnailUrl, 500)],
+          thumbnailUrl: uniqueImages[0] ?? truncate(thumbnailUrl, 500),
+          images: uniqueImages.length > 0 ? uniqueImages : [truncate(thumbnailUrl, 500)],
           affiliateUrl,
           merchantSource: 'LAZADA',
           customMeaningText: truncate(cfg.quote, 300),
@@ -1198,10 +1221,13 @@ function parseBrandStoreItem(store, rawItem) {
       Number(rawItem?.prices?.regular_price ?? rawItem?.prices?.price ?? 0) /
         divisor,
     );
-    const images = (Array.isArray(rawItem?.images) ? rawItem.images : [])
+    const imgCandidates = (Array.isArray(rawItem?.images) ? rawItem.images : [])
       .map((img) => normalizeImageUrl(img?.src ?? img?.thumbnail))
-      .filter((u) => u.startsWith('https://'))
-      .slice(0, 4);
+      .filter((u) => u.startsWith('https://'));
+    for (const htmlImg of extractProductHtmlImages(rawItem?.description)) {
+      imgCandidates.push(htmlImg);
+    }
+    const images = Array.from(new Set(imgCandidates)).slice(0, 8);
     const affiliateUrl = String(rawItem?.permalink ?? '').trim();
     const rawDesc = stripHtml(
       rawItem?.short_description || rawItem?.description || name,
@@ -1260,13 +1286,25 @@ function parseBrandStoreItem(store, rawItem) {
       else if (img?.src) imgCandidates.push(img.src);
     }
   }
+  for (const variant of variants) {
+    if (typeof variant?.featured_image === 'string') {
+      imgCandidates.push(variant.featured_image);
+    } else if (variant?.featured_image?.src) {
+      imgCandidates.push(variant.featured_image.src);
+    }
+    if (typeof variant?.image === 'string') imgCandidates.push(variant.image);
+    else if (variant?.image?.src) imgCandidates.push(variant.image.src);
+  }
+  for (const htmlImg of extractProductHtmlImages(rawItem?.body_html || rawItem?.content)) {
+    imgCandidates.push(htmlImg);
+  }
   const images = Array.from(
     new Set(
       imgCandidates
         .map((u) => normalizeImageUrl(u))
         .filter((u) => u.startsWith('https://')),
     ),
-  ).slice(0, 4);
+  ).slice(0, 8);
 
   let affiliateUrl = '';
   if (typeof rawItem?.url === 'string' && rawItem.url.trim()) {
@@ -1564,10 +1602,11 @@ async function crawlTikTokShopProducts() {
           const images = (Array.isArray(item?.images) ? item.images : [thumb])
             .map((u) => normalizeImageUrl(u))
             .filter((u) => u.startsWith('https://'))
-            .slice(0, 4);
-          const link = String(
-            item?.affiliateUrl ?? `https://shop.tiktok.com/view/product/${id}`,
+            .slice(0, 8);
+          const rawLink = String(
+            item?.affiliateUrl ?? `https://shop.tiktok.com/view/product/${id}?region=VN&locale=vi-VN`,
           ).trim();
+          const link = normalizeTikTokProductUrl(rawLink, id);
           if (
             !id ||
             name.length < 4 ||
@@ -2799,7 +2838,796 @@ function computeStats(products) {
   return { byMerchant, priceBuckets, locationCounts };
 }
 
+const VN_DIACRITIC_RE = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
+
+const ALLOWED_HTML_IMAGE_HOST_RE =
+  /(?:cdn\.shopify\.com|hstatic\.net|dktcdn\.net|traviet\.com|legendary\.com\.vn)/i;
+
+function extractProductHtmlImages(html) {
+  if (!html || typeof html !== 'string') return [];
+  const matches = html.matchAll(/<img[^>]+src=["']([^"']+)["']/gi);
+  const found = [];
+  for (const m of matches) {
+    const url = normalizeImageUrl(m[1]);
+    if (!url.startsWith('https://')) continue;
+    if (!ALLOWED_HTML_IMAGE_HOST_RE.test(url)) continue;
+    if (/\.(svg|gif|ico)(\?|$)/i.test(url)) continue;
+    if (/(logo|icon|avatar|badge|payment|shipping|size-chart|sizechart|pixel|cursor)/i.test(url)) {
+      continue;
+    }
+    if (/\.(jpg|jpeg|png|webp)(\?|$)/i.test(url)) {
+      found.push(url);
+    }
+  }
+  return found;
+}
+
+function normalizeTikTokProductUrl(rawUrl, fallbackId = '') {
+  const trimmed = String(rawUrl ?? '').trim();
+  const match = /^https?:\/\/(?:www\.|shop\.)?tiktok\.com\/view\/product\/(\d{10,25})\/?(\?.*)?$/i.exec(trimmed);
+  const productId = match?.[1] || (/^\d{10,25}$/.test(String(fallbackId)) ? String(fallbackId) : '');
+  if (match && productId) {
+    try {
+      const parsed = new URL(trimmed);
+      parsed.protocol = 'https:';
+      parsed.hostname = 'shop.tiktok.com';
+      parsed.pathname = `/view/product/${productId}`;
+      if (!parsed.searchParams.get('region')) parsed.searchParams.set('region', 'VN');
+      if (!parsed.searchParams.get('locale')) parsed.searchParams.set('locale', 'vi-VN');
+      return parsed.toString();
+    } catch {
+      return `https://shop.tiktok.com/view/product/${productId}?region=VN&locale=vi-VN`;
+    }
+  }
+  return trimmed;
+}
+
+const EXACT_WEBSITE_VN_TITLES = {
+  'TCH-8870876971228': 'Bộ Cờ Domino Bọc Da Thủ Công The Craft House',
+  'TCH-15457701167324': 'Bộ Mạt Chược Du Lịch Nhỏ Gọn The Craft House',
+  'TCH-15457692778716': 'Bộ Mạt Chược Vali Cao Cấp The Craft House',
+  'TCH-8870880084188': 'Bộ Mạt Chược Cao Cấp The Craft House',
+  'TCH-9581777027292': 'Bộ Mạt Chược Quân Đen Cao Cấp The Craft House',
+  'TCH-9581776699612': 'Bộ Cờ Vua & Cờ Đam Phong Cách Đông Dương The Craft House',
+  'TCH-9581776666844': 'Bộ Cờ Vua Gỗ Tối Giản The Craft House',
+  'TCH-9423349055708': 'Bộ Boardgame Cờ Tỷ Phú Hà Nội Hanoiopoly The Craft House',
+  'TCH-9423262417116': 'Bộ Boardgame Cờ Tỷ Phú Sài Gòn Saigonopoly The Craft House',
+  'CARPEDIEM-1': 'Bộ Quà Tặng Nến Thơm Carpe Diem Aura Phiên Bản Trung Thu',
+};
+
+const EN_PHRASE_TO_VN = [
+  [/\bchristmas edition creation bundle\b/gi, 'Bộ Quà Sáng Tạo Phiên Bản Giáng Sinh'],
+  [/\bchristmas edition\b/gi, 'Phiên Bản Giáng Sinh'],
+  [/\bbirthday cake masterclass\b/gi, 'Hộp Quà Trải Nghiệm Bánh Sinh Nhật Socola'],
+  [/\bchocolate snack bars gift box\b/gi, 'Hộp Quà Thanh Socola'],
+  [/\bchocolate mini bars gift box\b/gi, 'Hộp Quà Thanh Socola Mini'],
+  [/\bchocolate bars gift box\b/gi, 'Hộp Quà Thanh Socola'],
+  [/\bchocolate bars\b/gi, 'Thanh Socola'],
+  [/\bbar box of\b/gi, 'Hộp Thanh Socola'],
+  [/\bmarou bar\b/gi, 'Socola Marou'],
+  [/\bthe faiseurs collection\b/gi, 'Bộ Sưu Tập Thủ Công Faiseurs'],
+  [/\bcoffee wrapped milk chocolate\b/gi, 'Socola Sữa Bọc Cà Phê'],
+  [/\bchocolate matcha wrapped with almonds\b/gi, 'Socola Matcha Bọc Hạnh Nhân'],
+  [/\bdragees chocolate cinnamon almond\b/gi, 'Socola Hạnh Nhân Quế Dragees'],
+  [/\b5 pieces gift box\b/gi, 'Hộp Quà Socola Tươi 5 Viên'],
+  [/\bvalentine set\b/gi, 'Bộ Quà Tặng Valentine'],
+  [/\bround mom and square baby\b/gi, 'Mẹ Tròn Con Vuông'],
+  [/\b4-piece set for newborns\b/gi, 'Bộ 4 Món Cho Trẻ Sơ Sinh'],
+  [/\bmeaningful gift for mother and baby\b/gi, 'Quà Tặng Ý Nghĩa Cho Mẹ Và Bé'],
+  [/\bmeaningful gift\b/gi, 'Quà Tặng Ý Nghĩa'],
+  [/\bstater kit\b|\bstarter kit\b/gi, 'Bộ Khởi Đầu'],
+  [/\bbaby bottle gift set\b/gi, 'Hộp Quà Bình Sữa Sơ Sinh'],
+  [/\bnewborn gift set\b/gi, 'Set Quà Tặng Sơ Sinh'],
+  [/\bplush pendant gift\b/gi, 'Móc Khóa Thú Bông Quà Tặng'],
+  [/\bplush pendant\b/gi, 'Móc Khóa Thú Bông'],
+  [/\bplush keychain\b/gi, 'Móc Khóa Gấu Bông'],
+  [/\bplush doll\b/gi, 'Thú Nhồi Bông Dễ Thương'],
+  [/\bplush toy\b/gi, 'Thú Nhồi Bông'],
+  [/\bblind box\b/gi, 'Hộp Mù Bất Ngờ'],
+  [/\bgift box set of\b/gi, 'Hộp Quà Set'],
+  [/\bgift box set\b/gi, 'Bộ Hộp Quà Tặng'],
+  [/\bgift box\b/gi, 'Hộp Quà Tặng'],
+  [/\bgift set\b/gi, 'Bộ Quà Tặng'],
+  [/\bgifts for women\b|\bgift for women\b/gi, 'Quà Tặng Cho Nữ'],
+  [/\bgifts for men\b|\bgift for men\b/gi, 'Quà Tặng Cho Nam'],
+  [/\bgifts for girls\b|\bgift for girls\b/gi, 'Quà Tặng Bé Gái & Bạn Nữ'],
+  [/\bgifts for kids\b|\bgift for kids\b|\bfor children\b/gi, 'Quà Tặng Cho Bé'],
+  [/\bfor friends, relatives, lovers\b/gi, 'Tặng Bạn Bè, Người Thân, Người Yêu'],
+  [/\bfor classmates and teachers\b/gi, 'Tặng Bạn Học Và Thầy Cô'],
+  [/\bfor art enthusiasts reading students\b/gi, 'Cho Người Yêu Sách & Học Sinh'],
+  [/\bfor women and girls\b/gi, 'Cho Phái Đẹp Và Bé Gái'],
+  [/\bfor lovely and adorable girls\b/gi, 'Cho Bạn Nữ Dễ Thương'],
+  [/\bfor men teacher graduation birthday\b/gi, 'Tặng Nam, Thầy Cô, Tốt Nghiệp, Sinh Nhật'],
+  [/\bfor birthdays\b|\bbirthday gifts?\b/gi, 'Quà Sinh Nhật'],
+  [/\bchristmas socks\b/gi, 'Tất Vớ Giáng Sinh Noel'],
+  [/\bbaby socks\b/gi, 'Tất Vớ Sơ Sinh Cho Bé'],
+  [/\bpairs of\b/gi, 'Đôi'],
+  [/\bwith cute card\b/gi, 'Kèm Thiệp Xinh Xắn'],
+  [/\bwith many lovely patterns\b/gi, 'Nhiều Họa Tiết Dễ Thương'],
+  [/\bhigh quality korean-style\b/gi, 'Phong Cách Hàn Quốc Cao Cấp'],
+  [/\b2-piece set\b/gi, 'Set 2 Món'],
+  [/\b(\d+)-?piece set\b|\b(\d+)\s*pieces?\b|\b(\d+)\s*pcs\b/gi, '$1$2$3 Món'],
+  [/\b2-12 months\b/gi, '2-12 Tháng'],
+  [/\bmetal hollow-out tassel bookmark\b/gi, 'Kẹp Sách Kim Loại Chạm Khắc Tua Rua'],
+  [/\bmetal tassel bookmark\b/gi, 'Kẹp Sách Kim Loại Tua Rua'],
+  [/\bmetal painting frame bookmarks?\b/gi, 'Kẹp Sách Khung Tranh Kim Loại'],
+  [/\bmetal bookmark\b/gi, 'Kẹp Sách Kim Loại'],
+  [/\bjellyfish bookmark\b/gi, 'Kẹp Sách Hình Sứa Nghệ Thuật'],
+  [/\bbookmarks?\b/gi, 'Kẹp Sách Bookmark'],
+  [/\bchinese style\b/gi, 'Phong Cách Cổ Điển Á Đông'],
+  [/\bgood luck koi\b/gi, 'Cá Chép Koi May Mắn'],
+  [/\bsummer cicada gold plated\b/gi, 'Ve Sầu Mùa Hè Mạ Vàng'],
+  [/\boil painting creative student memorial\b/gi, 'Tranh Sơn Dầu Sáng Tạo Lưu Niệm Học Sinh'],
+  [/\binspirational student graduation gift\b/gi, 'Quà Tặng Tốt Nghiệp Truyền Cảm Hứng'],
+  [/\bcreative stationery business supplies\b/gi, 'Văn Phòng Phẩm Sáng Tạo'],
+  [/\bdiy page clips?\b|\bbook clip\b/gi, 'Kẹp Trang Sách Tinh Tế'],
+  [/\bprincess hair accessories\b/gi, 'Phụ Kiện Tóc Công Chúa'],
+  [/\bprincess hair clip set\b/gi, 'Set Kẹp Tóc Công Chúa'],
+  [/\bhair accessories set\b|\bhair accessory box\b/gi, 'Hộp Quà Phụ Kiện Kẹp Tóc'],
+  [/\bhair accessories\b/gi, 'Phụ Kiện Tóc'],
+  [/\bhair clips?\b/gi, 'Kẹp Tóc'],
+  [/\bhair ties?\b/gi, 'Dây Buộc Tóc'],
+  [/\bincluding bows, bunny ears, crowns, and pretty flowers\b/gi, 'Gồm Nơ, Tai Thỏ, Vương Miện Và Hoa Xinh'],
+  [/\bclassic series\b/gi, 'Phiên Bản Kinh Điển'],
+  [/\bscented candles?\b/gi, 'Nến Thơm Tinh Dầu'],
+  [/\bessential oil diffuser\b/gi, 'Tinh Dầu Khuếch Tán Thơm Phòng'],
+  [/\bessential oil\b/gi, 'Tinh Dầu Thiên Nhiên'],
+  [/\bmusic box\b/gi, 'Hộp Nhạc Thủ Công'],
+  [/\bbuilding blocks?\b/gi, 'Đồ Chơi Lắp Ráp Mô Hình'],
+  [/\bboard game\b/gi, 'Trò Chơi Boardgame'],
+  [/\bchess set\b/gi, 'Bộ Cờ Vua'],
+  [/\bleather wallet\b/gi, 'Ví Da Cao Cấp'],
+  [/\bleather belt\b/gi, 'Thắt Lưng Da Cao Cấp'],
+  [/\bleather bag\b/gi, 'Túi Da Cao Cấp'],
+  [/\bcard holder\b|\bcardholder\b/gi, 'Ví Đựng Thẻ Da'],
+  [/\bsilk scarf\b/gi, 'Khăn Lụa Tơ Tằm'],
+  [/\bfountain pen\b/gi, 'Bút Máy Ký Tên Cao Cấp'],
+  [/\bsignature pen\b|\bmetal pen\b/gi, 'Bút Ký Kim Loại Cao Cấp'],
+  [/\bvacuum flask\b|\binsulated bottle\b|\bthermos\b/gi, 'Bình Giữ Nhiệt Cao Cấp'],
+  [/\bceramic mug\b|\bcoffee mug\b/gi, 'Cốc Sứ Cao Cấp'],
+  [/\btea set\b/gi, 'Bộ Ấm Chén Trà'],
+  [/\bherbal tea\b/gi, 'Trà Thảo Mộc'],
+  [/\bnight light\b|\btable lamp\b/gi, 'Đèn Ngủ Trang Trí'],
+  [/\bwireless earbuds\b|\bbluetooth earphones?\b|\bheadphones?\b/gi, 'Tai Nghe Bluetooth Không Dây'],
+  [/\bbluetooth speaker\b/gi, 'Loa Bluetooth Không Dây'],
+  [/\bpower bank\b/gi, 'Pin Sạc Dự Phòng'],
+  [/\bmechanical keyboard\b/gi, 'Bàn Phím Cơ'],
+  [/\bwireless mouse\b/gi, 'Chuột Không Dây'],
+  [/\btravel size\b/gi, 'Bản Mini Du Lịch'],
+  [/\bbody lotion\b/gi, 'Sữa Dưỡng Thể'],
+  [/\bbody balm\b/gi, 'Kem Dưỡng Thể'],
+  [/\bshower gel\b/gi, 'Sữa Tắm Hương Nước Hoa'],
+  [/\bholiday bag\b/gi, 'Túi Quà Lễ Hội'],
+  [/\bjar (\d+g)\b/gi, 'Hũ $1'],
+  [/\bset of (\d+)\b/gi, 'Bộ $1'],
+  [/\bclassic\b/gi, 'Cổ Điển'],
+  [/\bvintage\b/gi, 'Cổ Điển Vintage'],
+  [/\bartistic\b/gi, 'Nghệ Thuật'],
+  [/\bstylish elegant\b|\belegant\b/gi, 'Thanh Lịch'],
+  [/\bversatile\b|\bvibrant\b/gi, 'Tinh Tế'],
+  [/\bcute\b|\badorable\b/gi, 'Dễ Thương'],
+  [/\bchristmas\b/gi, 'Giáng Sinh'],
+  [/\bbirthday\b/gi, 'Sinh Nhật'],
+  [/\bgraduation\b/gi, 'Tốt Nghiệp'],
+  [/\bvalentine(?:'s)?\b/gi, 'Valentine'],
+  [/\bnew year\b/gi, 'Năm Mới'],
+  [/\bholiday\b/gi, 'Lễ Hội'],
+  [/\bcollection\b/gi, 'Bộ Sưu Tập'],
+  [/\bedition\b/gi, 'Phiên Bản'],
+  [/\bversion\b/gi, 'Phiên Bản'],
+  [/\bnecklace\b/gi, 'Dây Chuyền'],
+  [/\bbracelet\b/gi, 'Vòng Tay'],
+  [/\bearrings?\b/gi, 'Bông Tai'],
+  [/\bpendant\b/gi, 'Mặt Dây Chuyền'],
+  [/\bring\b/gi, 'Nhẫn'],
+  [/\bwatch\b/gi, 'Đồng Hồ'],
+  [/\bsunglasses\b/gi, 'Kính Mát'],
+  [/\bkeychain\b/gi, 'Móc Khóa'],
+  [/\bnotebook\b/gi, 'Sổ Tay'],
+  [/\bplanner\b/gi, 'Sổ Kế Hoạch'],
+  [/\bbackpack\b/gi, 'Ba Lô'],
+  [/\bhandbag\b/gi, 'Túi Xách'],
+  [/\bwallet\b/gi, 'Ví Da'],
+  [/\bsocks\b/gi, 'Tất Vớ'],
+  [/\bchocolate\b/gi, 'Socola'],
+  [/\bperfume\b/gi, 'Nước Hoa'],
+  [/\bcandle\b/gi, 'Nến Thơm'],
+  [/\bsilver\b/gi, 'Bạc'],
+  [/\bgold\b/gi, 'Vàng'],
+  [/\bfor women\b/gi, 'Cho Nữ'],
+  [/\bfor men\b/gi, 'Cho Nam'],
+  [/\bfor girls?\b/gi, 'Cho Bé Gái'],
+  [/\bfor boys?\b/gi, 'Cho Bé Trai'],
+  [/\bfor baby\b/gi, 'Cho Bé'],
+  [/\bwith\b/gi, 'Kèm'],
+  [/\band\b/gi, 'Và'],
+  [/\bgifts?\b/gi, 'Quà Tặng'],
+  [/\bbox\b/gi, 'Hộp Quà'],
+];
+
+function localizeProductTitleToVietnamese({ sku, name, description }) {
+  const cleanedRaw = stripHtml(name);
+  if (EXACT_WEBSITE_VN_TITLES[sku]) {
+    return EXACT_WEBSITE_VN_TITLES[sku];
+  }
+  if (/^CARPEDIEM-/i.test(sku) && /AURA GIFT SET/i.test(cleanedRaw)) {
+    return 'Bộ Quà Tặng Nến Thơm Carpe Diem Aura Phiên Bản Trung Thu';
+  }
+
+  const hasVn = VN_DIACRITIC_RE.test(cleanedRaw);
+
+  // 1. NamPerfume: chuẩn hóa tên nước hoa quốc tế bằng tiền tố tiếng Việt rõ ràng
+  if (/^NAMPERFUME-/i.test(sku)) {
+    if (!hasVn || /^Gift set/i.test(cleanedRaw)) {
+      let body = cleanedRaw
+        .replace(/^Gift\s*set\s+/i, '')
+        .replace(/\b(\d+)\s*pcs\b/gi, '$1 Món')
+        .replace(/\bBody Lotion\b/gi, 'Sữa Dưỡng Thể')
+        .replace(/\bBody Balm\b/gi, 'Kem Dưỡng Thể')
+        .replace(/\bShower Gel\b/gi, 'Sữa Tắm')
+        .replace(/\bTravel Size\b/gi, 'Bản Mini Du Lịch')
+        .replace(/\bFor Men\b/gi, 'Nam')
+        .replace(/\bFor Women\b/gi, 'Nữ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const isSet = /\bgift\s*set\b|\bset\b|\b\d+\s*món\b/i.test(`${cleanedRaw} ${body}`);
+      const isMale = /\b(homme|pour homme|men|nam|myslf|sauvage|bleu)\b/i.test(body);
+      const isFemale = /\b(femme|pour femme|women|nữ|mon paris|libre|miss|lady|her)\b/i.test(body);
+      if (isSet) {
+        return truncate(`Bộ Quà Tặng Nước Hoa Chính Hãng ${body}`, 200);
+      }
+      const genderLabel = isMale ? 'Nam ' : isFemale ? 'Nữ ' : '';
+      return truncate(`Nước Hoa ${genderLabel}Chính Hãng ${body}`, 200);
+    }
+    return cleanedRaw;
+  }
+
+  // 2. Helios Silver: dùng tên tiếng Việt rõ loại trang sức + tên mẫu Helios
+  if (/^HELIOS-/i.test(sku) && !hasVn) {
+    const descLower = String(description ?? '').toLowerCase();
+    let kind = 'Trang Sức Bạc Thủ Công';
+    if (/\bpendant\b/i.test(cleanedRaw) || /mặt dây chuyền/.test(descLower)) {
+      kind = 'Mặt Dây Chuyền Bạc Thủ Công';
+    } else if (/\bchain\b|\bnecklace\b/i.test(cleanedRaw) || /dây chuyền/.test(descLower)) {
+      kind = 'Dây Chuyền Bạc Thủ Công';
+    } else if (/\bbracelet\b|\bcuff\b/i.test(cleanedRaw) || /vòng tay|lắc tay/.test(descLower)) {
+      kind = 'Vòng Tay Bạc Thủ Công';
+    } else if (/\bearring\b|\bstud\b/i.test(cleanedRaw) || /khuyên tai|bông tai/.test(descLower)) {
+      kind = 'Khuyên Tai Bạc Thủ Công';
+    } else if (/\bring\b/i.test(cleanedRaw) || /nhẫn bạc|nhẫn nam/.test(descLower)) {
+      kind = 'Nhẫn Bạc Thủ Công';
+    }
+    const coreModel = cleanedRaw
+      .replace(/\bHelios\s+(?:Black\s+)?Silver\b/gi, '')
+      .replace(/\b(Silver|Black Silver|Pendant|Chain|Necklace|Leather Bracelet|Bracelet|Ring|Earring)\b/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return truncate(`${kind} Helios ${coreModel || cleanedRaw}`, 200);
+  }
+
+  // 3. KaT Jewelry: ánh xạ mã tiền tố E/R/N/B/A/TR/C sang loại trang sức bạc 925 tiếng Việt
+  if (/^KAT-/i.test(sku) && !hasVn) {
+    let kind = 'Trang Sức Bạc 925 KaT Jewelry';
+    let rest = cleanedRaw;
+    if (/^(?:E\s+|EARRING)/i.test(cleanedRaw)) {
+      kind = 'Bông Tai Bạc 925 KaT Jewelry';
+      rest = cleanedRaw.replace(/^(?:E\s+|EARRINGS?\s+)/i, '');
+    } else if (/^(?:R\s+|TR\s+|RING\s+)/i.test(cleanedRaw)) {
+      kind = 'Nhẫn Bạc 925 KaT Jewelry';
+      rest = cleanedRaw.replace(/^(?:R\s+|TR\s+|RING\s+)/i, '');
+    } else if (/^(?:N\s+|NECKLACE\s+)/i.test(cleanedRaw)) {
+      kind = 'Dây Chuyền Bạc 925 KaT Jewelry';
+      rest = cleanedRaw.replace(/^(?:N\s+|NECKLACE\s+)/i, '');
+    } else if (/^(?:B\s+|BRACELET\s+)/i.test(cleanedRaw)) {
+      kind = 'Lắc Tay Bạc 925 KaT Jewelry';
+      rest = cleanedRaw.replace(/^(?:B\s+|BRACELET\s+)/i, '');
+    } else if (/^(?:A\s+|ANKLET\s+)/i.test(cleanedRaw)) {
+      kind = 'Lắc Chân Bạc 925 KaT Jewelry';
+      rest = cleanedRaw.replace(/^(?:A\s+|ANKLET\s+)/i, '');
+    } else if (/^(?:C\s+|CHARM\s+)/i.test(cleanedRaw)) {
+      kind = 'Charm Bạc 925 KaT Jewelry';
+      rest = cleanedRaw.replace(/^(?:C\s+|CHARM\s+)/i, '');
+    }
+    const prettyModel = rest
+      .toLowerCase()
+      .replace(/\b([a-z])/g, (m) => m.toUpperCase())
+      .replace(/\bGem\b/g, 'Đính Đá')
+      .replace(/\bHeart\b/g, 'Trái Tim')
+      .replace(/\bFlower\b/g, 'Hoa')
+      .replace(/\bButterfly\b/g, 'Cánh Bướm')
+      .replace(/\bStar\b/g, 'Ngôi Sao')
+      .replace(/\bMoon\b/g, 'Mặt Trăng')
+      .replace(/\bCrown\b/g, 'Vương Miện')
+      .replace(/\bPearl\b/g, 'Ngọc Trai')
+      .replace(/\bAnd\b/g, 'Và')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return truncate(`${kind} ${prettyModel}`, 200);
+  }
+
+  // 4. Crabit / Nhã Nam / Skinfood / Legendary
+  if (/^CRABIT-/i.test(sku) && !hasVn) {
+    if (/popsocket/i.test(cleanedRaw)) return `Giá Đỡ Điện Thoại Popsocket Acrylic Crabit ${cleanedRaw.replace(/popsocket\s*acrylic/i, '').trim()}`;
+    if (/tag vali/i.test(cleanedRaw)) return `Thẻ Tên Vali Acrylic Crabit ${cleanedRaw.replace(/tag\s*vali\s*acrylic/i, '').trim()}`;
+    if (/carabiner/i.test(cleanedRaw)) return `Móc Khóa Carabiner Acrylic Crabit ${cleanedRaw.replace(/carabiner\s*acrylic/i, '').trim()}`;
+    if (/sicker|sticker/i.test(cleanedRaw)) return `Bộ 10 Hình Dán Sticker Mini Crabit ${cleanedRaw.replace(/set\s*10\s*s[t]?icker\s*mini/i, '').trim()}`;
+    return `Phụ Kiện Sổ Tay Crabit ${cleanedRaw}`;
+  }
+  if (/^NHANAM-/i.test(sku) && !hasVn) {
+    return `Sách Văn Học Nhã Nam – ${cleanedRaw}`;
+  }
+  if (/^SKINFOOD-/i.test(sku) && !hasVn) {
+    return `Túi Quà Tặng Mỹ Phẩm ${cleanedRaw.replace(/^\[Gift\]\s*/i, '').replace(/Holiday Bag/i, 'Phiên Bản Lễ Hội').trim()}`;
+  }
+
+  // 5. Nếu đã có dấu tiếng Việt và không phải câu tiếng Anh dài thì giữ nguyên (chỉ làm sạch HTML entity)
+  const enStopCount = (cleanedRaw.match(/\b(gift|box|set|for|with|and|the|of|christmas|birthday|girls|women|men|bookmark|hair|socks|plush|pendant|accessories|chocolate|bars|edition|collection)\b/gi) || []).length;
+  if (hasVn && enStopCount < 4) {
+    return cleanedRaw;
+  }
+
+  // 6. Dịch cụm từ tiếng Anh sang tiếng Việt an toàn (không dùng \b ASCII trên chuỗi tiếng Việt có dấu)
+  let localized = cleanedRaw;
+  for (const [pattern, replacement] of EN_PHRASE_TO_VN) {
+    localized = localized.replace(pattern, replacement);
+  }
+  localized = localized
+    .replace(/\s*[,–—-]\s*[,–—-]\s*/g, ' – ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Đảm bảo luôn có ngữ cảnh tiếng Việt rõ ràng nếu tên sản phẩm vẫn là danh từ riêng không dấu
+  if (!VN_DIACRITIC_RE.test(localized)) {
+    if (/^LEGEND-/i.test(sku) || /^MAROU-/i.test(sku)) {
+      localized = `Hộp Quà Socola Thủ Công ${localized}`;
+    } else if (/\b(tea|tra|matcha)\b/i.test(localized)) {
+      localized = `Hộp Quà Trà Thảo Mộc ${localized}`;
+    } else if (/\b(coffee|ca phe)\b/i.test(localized)) {
+      localized = `Hộp Quà Cà Phê Đặc Sản ${localized}`;
+    } else if (/\b(candle|diffuser)\b/i.test(localized)) {
+      localized = `Nến Thơm Quà Tặng ${localized}`;
+    } else if (/\b(lego|toy|kuromi|labubu|cinnamoroll|sanrio|babythree|toptoy|52toys)\b/i.test(localized)) {
+      localized = `Đồ Chơi Quà Tặng ${localized}`;
+    } else {
+      localized = `Quà Tặng Cao Cấp ${localized}`;
+    }
+  }
+
+  return truncate(localized, 200);
+}
+
+function parseLazadaPdpModuleData(html) {
+  const modMatch = html.match(/var __moduleData__\s*=\s*(\{[\s\S]*?\});\s*var __googleBot__/);
+  if (!modMatch) return { title: '', images: [] };
+  try {
+    const mod = JSON.parse(modMatch[1]);
+    const fields = mod?.data?.root?.fields ?? {};
+    const title = truncate(stripHtml(fields?.product?.title ?? ''), 200);
+    const imgSet = new Set();
+    const galleries = fields?.skuGalleries ?? {};
+    // Ưu tiên gallery chính key "0", sau đó bổ sung các gallery biến thể khác
+    const galleryKeys = ['0', ...Object.keys(galleries).filter((k) => k !== '0')];
+    for (const key of galleryKeys) {
+      const list = galleries[key];
+      if (!Array.isArray(list)) continue;
+      for (const entry of list) {
+        if (entry?.type && entry.type !== 'img') continue;
+        const rawSrc = entry?.src || entry?.poster || '';
+        const norm = normalizeImageUrl(rawSrc).replace(/_\d+x\d+q\d+[^?#]*$/i, '');
+        if (norm.startsWith('https://') && /\.(jpg|jpeg|png|webp)(\?|$)/i.test(norm)) {
+          imgSet.add(truncate(norm, 500));
+        }
+        if (imgSet.size >= 8) break;
+      }
+      if (imgSet.size >= 8) break;
+    }
+    return { title, images: Array.from(imgSet) };
+  } catch {
+    return { title: '', images: [] };
+  }
+}
+
+async function enrichLazadaProductsFromPdp(lazadaItems) {
+  let enrichedTitles = 0;
+  let enrichedGalleries = 0;
+  let gatedStopped = false;
+  let processed = 0;
+  const concurrency = 5;
+  let cursor = 0;
+
+  async function worker() {
+    while (cursor < lazadaItems.length && !gatedStopped) {
+      const idx = cursor;
+      cursor += 1;
+      const item = lazadaItems[idx];
+      const itemId = String(item.externalItemId || item.sku.replace(/^LAZADA-/, '')).trim();
+      if (!/^\d+$/.test(itemId)) continue;
+
+      try {
+        const url = `https://www.lazada.vn/products/pdp-i${itemId}.html`;
+        const res = await fetchWithTimeout(
+          url,
+          { headers: { Cookie: 'hng=VN|vi|VND|704;' } },
+          10000,
+        );
+        if (!res.ok || isAntiBotGated(res.status, res.text)) {
+          gatedStopped = true;
+          console.warn(
+            `[LAZADA_PDP] Dừng ngay tại SP #${processed + 1}/${lazadaItems.length} do HTTP ${res.status} / anti-bot (không bypass).`,
+          );
+          break;
+        }
+        const parsed = parseLazadaPdpModuleData(res.text);
+        if (parsed.title && parsed.title.length >= 6) {
+          const oldHasVn = VN_DIACRITIC_RE.test(item.name);
+          const newHasVn = VN_DIACRITIC_RE.test(parsed.title);
+          if (newHasVn && (!oldHasVn || parsed.title !== item.name)) {
+            item.name = parsed.title;
+            enrichedTitles += 1;
+          }
+        }
+        if (parsed.images.length > 1) {
+          const merged = Array.from(new Set([...parsed.images, ...(item.images ?? [])])).slice(0, 8);
+          item.images = merged;
+          item.thumbnailUrl = merged[0];
+          enrichedGalleries += 1;
+        }
+        processed += 1;
+        if (processed % 100 === 0) {
+          console.log(
+            `    -> [LAZADA_PDP] Đã xử lý ${processed}/${lazadaItems.length} SP (${enrichedTitles} tên VN, ${enrichedGalleries} bộ ảnh nhiều hình)...`,
+          );
+        }
+      } catch {
+        // Bỏ qua lỗi mạng đơn lẻ, giữ nguyên ảnh/tên hiện có
+      }
+      await new Promise((r) => setTimeout(r, 180));
+    }
+  }
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  return { processed, enrichedTitles, enrichedGalleries, gatedStopped };
+}
+
+async function translateEnglishTitleOnline(text) {
+  const cleaned = stripHtml(text);
+  if (!cleaned) return '';
+  try {
+    const url =
+      'https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=vi&dt=t&q=' +
+      encodeURIComponent(cleaned);
+    const res = await fetchWithTimeout(url, {}, 8000);
+    if (!res.ok) return '';
+    const json = JSON.parse(res.text);
+    const translated = Array.isArray(json?.[0])
+      ? json[0].map((seg) => (Array.isArray(seg) ? String(seg[0] ?? '') : '')).join('')
+      : '';
+    return truncate(translated.replace(/\s+/g, ' ').trim(), 200);
+  } catch {
+    return '';
+  }
+}
+
+async function batchTranslateEnglishTitles(products) {
+  const toTranslate = [];
+  for (const item of products) {
+    const raw = stripHtml(item.name);
+    // Bỏ qua các brand đã có quy tắc chuẩn tiếng Việt giữ nguyên tên dòng quốc tế
+    if (/^(TCH|NAMPERFUME|HELIOS|KAT|CRABIT|NHANAM|SKINFOOD|CARPEDIEM)-/i.test(item.sku)) {
+      continue;
+    }
+    const hasVn = VN_DIACRITIC_RE.test(raw);
+    const enStopCount = (
+      raw.match(
+        /(?<![a-zA-ZÀ-ỹ])(for|with|and|from|made|comes|suitable|gift|box|set|christmas|birthday|girls|women|men|bookmark|hair|socks|plush|pendant|accessories|chocolate|bars|edition|collection|ceramic|porcelain|succulents|stainless|bottle|watch|watches|scarf|honey|cashew|bouquet|pot|pots|notebook|diary|lamp|candle|diffuser)(?![a-zA-ZÀ-ỹ])/gi,
+      ) || []
+    ).length;
+    if (!hasVn || enStopCount >= 3) {
+      toTranslate.push(item);
+    }
+  }
+  if (toTranslate.length === 0) return 0;
+
+  let translatedCount = 0;
+  let cursor = 0;
+  const concurrency = 5;
+  async function worker() {
+    while (cursor < toTranslate.length) {
+      const idx = cursor;
+      cursor += 1;
+      const item = toTranslate[idx];
+      const vi = await translateEnglishTitleOnline(item.name);
+      if (vi && vi.length >= 6 && VN_DIACRITIC_RE.test(vi)) {
+        item.name = vi;
+        translatedCount += 1;
+      }
+      await new Promise((r) => setTimeout(r, 90));
+    }
+  }
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  return translatedCount;
+}
+
+async function runEnrichQuality() {
+  console.log(`==> [--enrich-quality] Đang nạp ${MULTIPLATFORM_SQL_PATH} để chuẩn hóa tên tiếng Việt, nhiều ảnh sản phẩm và link TikTok VN...`);
+  const products = loadProductsFromMultiplatformSql(MULTIPLATFORM_SQL_PATH);
+  const bySku = new Map(products.map((p) => [p.sku, p]));
+
+  // 1. Đồng bộ link TikTok Shop VN (?region=VN&locale=vi-VN) + gallery từ tiktok-tap-seed.json nếu có
+  let tiktokUrlFixed = 0;
+  let tiktokMultiImg = 0;
+  const tapImagesById = new Map();
+  if (existsSync(TIKTOK_TAP_SEED_PATH)) {
+    try {
+      const tapRaw = JSON.parse(readFileSync(TIKTOK_TAP_SEED_PATH, 'utf8'));
+      if (Array.isArray(tapRaw)) {
+        for (const t of tapRaw) {
+          if (t?.id && Array.isArray(t.images) && t.images.length > 1) {
+            tapImagesById.set(String(t.id), t.images.slice(0, 8));
+          }
+        }
+      }
+    } catch {}
+  }
+  for (const p of products) {
+    if (p.merchantSource === 'TIKTOK') {
+      const normalizedUrl = normalizeTikTokProductUrl(p.affiliateUrl, p.externalItemId);
+      if (normalizedUrl !== p.affiliateUrl) {
+        p.affiliateUrl = normalizedUrl;
+        tiktokUrlFixed += 1;
+      }
+      const extraImgs = tapImagesById.get(String(p.externalItemId));
+      if (extraImgs && extraImgs.length > 1) {
+        p.images = Array.from(new Set([...extraImgs, ...p.images])).slice(0, 8);
+        p.thumbnailUrl = p.images[0];
+        tiktokMultiImg += 1;
+      }
+    }
+  }
+  console.log(`    -> [TIKTOK] Đã chuẩn hóa ${tiktokUrlFixed} link (?region=VN&locale=vi-VN), ${tiktokMultiImg} SP có nhiều ảnh.`);
+
+  // 2. Làm giàu ảnh (tối đa 8 ảnh) + tên tiếng Việt chính thức từ 20 Website thương hiệu (gồm Maison Marou /vi/)
+  console.log(`==> [2/4] Đang làm giàu bộ ảnh (tối đa 8 ảnh) & tiêu đề tiếng Việt từ ${BRAND_WEBSITES.length} Website thương hiệu...`);
+  let websiteTitlesUpdated = 0;
+  let websiteGalleriesUpgraded = 0;
+  for (const store of BRAND_WEBSITES) {
+    try {
+      const res = await fetchWithTimeout(store.url, {}, 12000);
+      if (!res.ok || isAntiBotGated(res.status, res.text)) continue;
+      const payload = JSON.parse(res.text);
+      const rawItems =
+        store.format === 'woocommerce'
+          ? Array.isArray(payload) ? payload : []
+          : Array.isArray(payload?.products) ? payload.products : [];
+      for (const rawItem of rawItems) {
+        const parsed = parseBrandStoreItem(store, rawItem);
+        if (!parsed || !parsed.id) continue;
+        const sku = `${store.code}-${parsed.id}`.slice(0, 64);
+        const existing = bySku.get(sku);
+        if (!existing) continue;
+        if (parsed.name && VN_DIACRITIC_RE.test(parsed.name) && !VN_DIACRITIC_RE.test(existing.name)) {
+          existing.name = parsed.name;
+          websiteTitlesUpdated += 1;
+        }
+        if (parsed.images.length > existing.images.length) {
+          const merged = Array.from(new Set([...parsed.images, ...existing.images])).slice(0, 8);
+          existing.images = merged.map((u) => truncate(u, 500));
+          existing.thumbnailUrl = existing.images[0];
+          websiteGalleriesUpgraded += 1;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    } catch {
+      // Giữ nguyên dữ liệu hiện có nếu cửa hàng tạm lỗi mạng
+    }
+  }
+  console.log(`    -> [WEBSITE] Cập nhật ${websiteTitlesUpdated} tiêu đề tiếng Việt chính thức, mở rộng bộ ảnh cho ${websiteGalleriesUpgraded} SP.`);
+
+  // 3. Làm giàu tiêu đề tiếng Việt chính thức + bộ ảnh 5-8 hình từ Lazada VN PDP (Cookie hng=VN|vi|VND|704;)
+  const lazadaItems = products.filter((p) => p.merchantSource === 'LAZADA');
+  console.log(`==> [3/4] Đang làm giàu tiêu đề tiếng Việt & bộ ảnh nhiều hình cho ${lazadaItems.length} SP Lazada VN...`);
+  const lazadaReport = await enrichLazadaProductsFromPdp(lazadaItems);
+  console.log(`    -> [LAZADA_PDP] Hoàn tất: ${JSON.stringify(lazadaReport)}`);
+
+  // 4. Dịch tiếng Việt tự nhiên cho các tiêu đề còn tiếng Anh & chuẩn hóa lại Tag/Ý nghĩa CSV v3 (giữ nguyên slug ổn định!)
+  console.log('==> [4/4] Dịch tiếng Việt tự nhiên 100% tiêu đề tiếng Anh & chuẩn hóa lại Tag/Ý nghĩa CSV v3...');
+  const onlineTranslatedCount = await batchTranslateEnglishTitles(products);
+  console.log(`    -> Đã dịch mượt ${onlineTranslatedCount} tiêu đề tiếng Anh sang tiếng Việt tự nhiên.`);
+  let localizedCount = onlineTranslatedCount;
+  const finalProducts = products.map((item) => {
+    const cleanImages = (item.images ?? []).filter((u) => !/custom-cursor\.com/i.test(u));
+    const safeImages = cleanImages.length > 0 ? cleanImages : [item.thumbnailUrl];
+    const nextName = localizeProductTitleToVietnamese({
+      sku: item.sku,
+      name: item.name,
+      description: item.description,
+    });
+    if (nextName !== item.name) {
+      localizedCount += 1;
+    }
+    const classified = classifyGiftTaxonomyV3({
+      sku: item.sku,
+      name: nextName,
+      description: item.description,
+      price: item.price,
+      affiliateUrl: item.affiliateUrl,
+      existingTags: Array.from(item.tags ?? []),
+    });
+    return {
+      ...item,
+      name: nextName,
+      thumbnailUrl: safeImages[0],
+      images: safeImages,
+      tags: classified.tags,
+      meanings: classified.meanings,
+      customMeaningText: classified.customMeaningText,
+    };
+  });
+
+  writeFileSync(MULTIPLATFORM_SQL_PATH, buildMultiplatformSql(finalProducts), 'utf8');
+
+  // Thống kê tổng hợp sau khi làm giàu
+  const imgSummary = {};
+  let remainingNoVn = 0;
+  const imgHosts = new Set();
+  for (const p of finalProducts) {
+    if (!imgSummary[p.merchantSource]) {
+      imgSummary[p.merchantSource] = { total: 0, multiImg: 0, only1: 0, avgImgs: 0, _sum: 0 };
+    }
+    const s = imgSummary[p.merchantSource];
+    s.total += 1;
+    s._sum += p.images.length;
+    if (p.images.length > 1) s.multiImg += 1;
+    else s.only1 += 1;
+    if (!VN_DIACRITIC_RE.test(p.name)) remainingNoVn += 1;
+    for (const u of p.images) {
+      try {
+        imgHosts.add(new URL(u).hostname);
+      } catch {}
+    }
+  }
+  for (const s of Object.values(imgSummary)) {
+    s.avgImgs = Number((s._sum / Math.max(1, s.total)).toFixed(2));
+    delete s._sum;
+  }
+
+  console.log('\n=== TỔNG KẾT LÀM GIÀU CHẤT LƯỢNG DỮ LIỆU (2.040 SP) ===');
+  console.log(
+    JSON.stringify(
+      {
+        totalProducts: finalProducts.length,
+        localizedTitlesCount: localizedCount,
+        remainingNoVietnameseDiacritics: remainingNoVn,
+        tiktokUrlsNormalized: tiktokUrlFixed,
+        lazadaPdpReport: lazadaReport,
+        websiteTitlesUpdated,
+        websiteGalleriesUpgraded,
+        imageSummaryByMerchant: imgSummary,
+        uniqueImageHosts: Array.from(imgHosts).sort(),
+      },
+      null,
+      2,
+    ),
+  );
+}
+
 async function main() {
+  if (process.argv.includes('--sync-tiktok-seed')) {
+    console.log(`==> [--sync-tiktok-seed] Đồng bộ bộ ảnh nhiều hình & link TikTok VN từ ${TIKTOK_TAP_SEED_PATH} vào ${MULTIPLATFORM_SQL_PATH}...`);
+    const products = loadProductsFromMultiplatformSql(MULTIPLATFORM_SQL_PATH);
+    const tapRaw = JSON.parse(readFileSync(TIKTOK_TAP_SEED_PATH, 'utf8'));
+    const tapById = new Map();
+    if (Array.isArray(tapRaw)) {
+      for (const t of tapRaw) {
+        if (t?.id) {
+          tapById.set(String(t.id), t);
+        }
+      }
+    }
+
+    let totalTikTok = 0;
+    let multiImgTikTok = 0;
+    let sumTikTokImgs = 0;
+    const uniqueHosts = new Set();
+
+    for (const p of products) {
+      if (p.merchantSource === 'TIKTOK') {
+        totalTikTok += 1;
+        const tapItem = tapById.get(String(p.externalItemId));
+        p.affiliateUrl = normalizeTikTokProductUrl(
+          tapItem?.affiliateUrl ?? p.affiliateUrl,
+          p.externalItemId,
+        );
+        if (tapItem && Array.isArray(tapItem.images) && tapItem.images.length > 0) {
+          const merged = Array.from(
+            new Set(
+              [...tapItem.images, ...(p.images ?? [])]
+                .map((u) => normalizeImageUrl(u))
+                .filter((u) => u.startsWith('https://'))
+                .map((u) => truncate(u, 500)),
+            ),
+          ).slice(0, 8);
+          if (merged.length > 0) {
+            p.images = merged;
+            p.thumbnailUrl = merged[0];
+          }
+        }
+        sumTikTokImgs += p.images.length;
+        if (p.images.length > 1) multiImgTikTok += 1;
+      }
+      for (const u of p.images) {
+        try {
+          uniqueHosts.add(new URL(u).hostname);
+        } catch {}
+      }
+    }
+
+    writeFileSync(MULTIPLATFORM_SQL_PATH, buildMultiplatformSql(products), 'utf8');
+    console.log(
+      JSON.stringify(
+        {
+          totalProducts: products.length,
+          totalTikTok,
+          multiImgTikTok,
+          only1TikTok: totalTikTok - multiImgTikTok,
+          avgTikTokImgs: Number((sumTikTokImgs / Math.max(1, totalTikTok)).toFixed(2)),
+          uniqueImageHosts: Array.from(uniqueHosts).sort(),
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+
+  if (process.argv.includes('--translate-only')) {
+    console.log(`==> [--translate-only] Đang làm sạch ảnh & dịch mượt 100% tiêu đề tiếng Anh trong ${MULTIPLATFORM_SQL_PATH}...`);
+    const products = loadProductsFromMultiplatformSql(MULTIPLATFORM_SQL_PATH);
+    const translated = await batchTranslateEnglishTitles(products);
+    const finalProducts = products.map((item) => {
+      const cleanImages = (item.images ?? []).filter((u) => !/custom-cursor\.com/i.test(u));
+      const safeImages = cleanImages.length > 0 ? cleanImages : [item.thumbnailUrl];
+      const nextName = localizeProductTitleToVietnamese({
+        sku: item.sku,
+        name: item.name,
+        description: item.description,
+      });
+      const classified = classifyGiftTaxonomyV3({
+        sku: item.sku,
+        name: nextName,
+        description: item.description,
+        price: item.price,
+        affiliateUrl: item.affiliateUrl,
+        existingTags: Array.from(item.tags ?? []),
+      });
+      return {
+        ...item,
+        name: nextName,
+        thumbnailUrl: safeImages[0],
+        images: safeImages,
+        tags: classified.tags,
+        meanings: classified.meanings,
+        customMeaningText: classified.customMeaningText,
+      };
+    });
+    writeFileSync(MULTIPLATFORM_SQL_PATH, buildMultiplatformSql(finalProducts), 'utf8');
+    const hosts = new Set();
+    let noVn = 0;
+    for (const p of finalProducts) {
+      if (!VN_DIACRITIC_RE.test(p.name)) noVn += 1;
+      for (const u of p.images) {
+        try { hosts.add(new URL(u).hostname); } catch {}
+      }
+    }
+    console.log(JSON.stringify({ total: finalProducts.length, onlineTranslated: translated, remainingNoVn: noVn, hosts: [...hosts].sort() }, null, 2));
+    return;
+  }
+
+  if (process.argv.includes('--enrich-quality')) {
+    await runEnrichQuality();
+    return;
+  }
+
   if (process.argv.includes('--retag-only')) {
     console.log(`==> [--retag-only] Đang đọc ${MULTIPLATFORM_SQL_PATH} và chuẩn hóa Tag/Ý nghĩa theo chuẩn CSV v3...`);
     const existingProducts = loadProductsFromMultiplatformSql(MULTIPLATFORM_SQL_PATH);
@@ -2896,9 +3724,14 @@ async function main() {
       candidate = `${candidate.slice(0, 200)}-${dedupedCrawled.length}`;
     }
     seenSlugs.add(candidate);
-    const classified = classifyGiftTaxonomyV3({
+    const localizedName = localizeProductTitleToVietnamese({
       sku: item.sku,
       name: item.name,
+      description: item.description,
+    });
+    const classified = classifyGiftTaxonomyV3({
+      sku: item.sku,
+      name: localizedName,
       description: item.description,
       price: item.price,
       affiliateUrl: item.affiliateUrl,
@@ -2906,6 +3739,7 @@ async function main() {
     });
     dedupedCrawled.push({
       ...item,
+      name: localizedName,
       slug: candidate,
       tags: classified.tags,
       meanings: classified.meanings,

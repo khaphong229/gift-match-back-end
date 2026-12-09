@@ -547,6 +547,12 @@ export function scoreCandidateProduct(
     reviewCount: product.reviewCount ?? 0,
     primaryCategory,
     thumbnailUrl: product.thumbnailUrl ?? null,
+    images:
+      Array.isArray(product.images) && product.images.length > 0
+        ? product.images
+        : product.thumbnailUrl
+          ? [product.thumbnailUrl]
+          : [],
     affiliateUrl: product.affiliateUrl ?? null,
     rawScore: score,
     matchScore: finalScore,
