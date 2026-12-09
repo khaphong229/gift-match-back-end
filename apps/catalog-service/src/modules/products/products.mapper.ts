@@ -9,6 +9,19 @@ import {
 } from '../taxonomy/dto/taxonomy.dto';
 import { CatalogProductItem } from './dto/products.dto';
 
+const TAG_CATEGORY_SORT_PRIORITY: Record<string, number> = {
+  INTEREST: 0,
+  OCCASION: 1,
+  RELATIONSHIP: 2,
+  AGE_GROUP: 3,
+  LOCATION: 4,
+};
+
+function getTagCategorySortRank(category?: string | null): number {
+  if (!category) return 5;
+  return TAG_CATEGORY_SORT_PRIORITY[category.toUpperCase()] ?? 5;
+}
+
 export function toCatalogProductItem(
   entity: ProductEntity,
   includeInactive = false,
@@ -24,7 +37,11 @@ export function toCatalogProductItem(
       slug: tag.slug,
       category: tag.category,
       isActive: tag.isActive,
-    }));
+    }))
+    .sort(
+      (a, b) =>
+        getTagCategorySortRank(a.category) - getTagCategorySortRank(b.category),
+    );
 
   const activeMeanings: CatalogMeaningSummary[] = (entity.productMeanings ?? [])
     .map((pm) => pm.meaning)

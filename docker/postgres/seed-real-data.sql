@@ -43,8 +43,87 @@ INSERT INTO tag (name, slug, category, is_active) VALUES
   ('Quốc tế Phụ nữ 8/3', '8-3', 'OCCASION', TRUE),
   ('Phụ nữ Việt Nam 20/10', '20-10', 'OCCASION', TRUE),
   ('Kỷ niệm', 'ky-niem', 'OCCASION', TRUE),
-  ('Tân gia', 'tan-gia', 'OCCASION', TRUE)
-ON CONFLICT (slug) DO NOTHING;
+  ('Tân gia', 'tan-gia', 'OCCASION', TRUE),
+  ('Lễ tốt nghiệp', 'tot-nghiep', 'OCCASION', TRUE),
+  ('Mừng đám cưới', 'dam-cuoi', 'OCCASION', TRUE),
+  ('Tết Trung thu', 'trung-thu', 'OCCASION', TRUE),
+  ('Thăm hỏi sức khỏe', 'tham-om', 'OCCASION', TRUE),
+  ('Mừng thăng chức', 'thang-chuc', 'OCCASION', TRUE),
+  ('Dưới 18 tuổi', 'under_18', 'AGE_GROUP', TRUE),
+  ('18-25 tuổi', '18_25', 'AGE_GROUP', TRUE),
+  ('26-35 tuổi', '26_35', 'AGE_GROUP', TRUE),
+  ('36-45 tuổi', '36_45', 'AGE_GROUP', TRUE),
+  ('46-60 tuổi', '46_60', 'AGE_GROUP', TRUE),
+  ('Trên 60 tuổi', 'over_60', 'AGE_GROUP', TRUE),
+  ('Sách & Văn phòng phẩm', 'sach-van-phong-pham', 'INTEREST', TRUE),
+  ('Công nghệ & Phụ kiện số', 'cong-nghe', 'INTEREST', TRUE),
+  ('Nước hoa chính hãng', 'nuoc-hoa', 'INTEREST', TRUE),
+  ('Socola & Bánh ngọt', 'socola-banh-ngot', 'INTEREST', TRUE),
+  ('Giỏ quà & Trái cây', 'gio-qua-trai-cay', 'INTEREST', TRUE),
+  ('Đặc sản vùng miền', 'dac-san-vung-mien', 'INTEREST', TRUE),
+  ('Đồ chơi & Boardgame', 'do-choi-boardgame', 'INTEREST', TRUE),
+  ('Đồng hồ & Mắt kính', 'dong-ho', 'INTEREST', TRUE),
+  ('Thể thao & Du lịch', 'the-thao-du-lich', 'INTEREST', TRUE),
+  ('Cây cảnh & Decor', 'cay-canh-decor', 'INTEREST', TRUE),
+  ('Hà Nội', 'ha-noi', 'LOCATION', TRUE),
+  ('TP. Hồ Chí Minh', 'tp-hcm', 'LOCATION', TRUE),
+  ('Đà Nẵng', 'da-nang', 'LOCATION', TRUE),
+  ('Đà Lạt · Lâm Đồng', 'da-lat', 'LOCATION', TRUE),
+  ('Cố đô Huế', 'hue', 'LOCATION', TRUE),
+  ('Hội An · Quảng Nam', 'hoi-an', 'LOCATION', TRUE),
+  ('Hải Phòng · Quảng Ninh', 'hai-phong', 'LOCATION', TRUE),
+  ('Cần Thơ · Miền Tây', 'can-tho', 'LOCATION', TRUE),
+  ('Nha Trang · Khánh Hòa', 'nha-trang', 'LOCATION', TRUE),
+  ('Tây Bắc · Hà Giang', 'tay-bac', 'LOCATION', TRUE),
+  ('Tây Nguyên · Đắk Lắk', 'tay-nguyen', 'LOCATION', TRUE),
+  ('Phú Quốc · Kiên Giang', 'phu-quoc', 'LOCATION', TRUE)
+ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name, category = EXCLUDED.category, is_active = TRUE;
+
+-- Tự động làm giàu tag Khu vực (LOCATION) & Ngành hàng mở rộng cho các sản phẩm có sẵn (kể cả 450 SP Shopee)
+WITH keyword_tag_rules(pattern, tag_slug) AS (
+  VALUES
+    ('%hà nội%', 'ha-noi'),
+    ('%bát tràng%', 'ha-noi'),
+    ('%đà lạt%', 'da-lat'),
+    ('%bảo lộc%', 'da-lat'),
+    ('%đà nẵng%', 'da-nang'),
+    ('%huế%', 'hue'),
+    ('%hội an%', 'hoi-an'),
+    ('%hải phòng%', 'hai-phong'),
+    ('%cần thơ%', 'can-tho'),
+    ('%bến tre%', 'can-tho'),
+    ('%sóc trăng%', 'can-tho'),
+    ('%miền tây%', 'can-tho'),
+    ('%nha trang%', 'nha-trang'),
+    ('%khánh hòa%', 'nha-trang'),
+    ('%tây bắc%', 'tay-bac'),
+    ('%hà giang%', 'tay-bac'),
+    ('%thái nguyên%', 'tay-bac'),
+    ('%tây nguyên%', 'tay-nguyen'),
+    ('%đắk lắk%', 'tay-nguyen'),
+    ('%buôn ma thuột%', 'tay-nguyen'),
+    ('%phú quốc%', 'phu-quoc'),
+    ('%tai nghe%', 'cong-nghe'),
+    ('%loa bluetooth%', 'cong-nghe'),
+    ('%bàn phím%', 'cong-nghe'),
+    ('%sạc dự phòng%', 'cong-nghe'),
+    ('%socola%', 'socola-banh-ngot'),
+    ('%chocolate%', 'socola-banh-ngot'),
+    ('%nước hoa%', 'nuoc-hoa'),
+    ('%đồng hồ%', 'dong-ho'),
+    ('%sổ tay%', 'sach-van-phong-pham'),
+    ('%lego%', 'do-choi-boardgame'),
+    ('%gấu bông%', 'do-choi-boardgame'),
+    ('%mô hình%', 'do-choi-boardgame')
+)
+INSERT INTO product_tag (product_id, tag_id)
+SELECT p.id, t.id
+FROM product p
+JOIN keyword_tag_rules r
+  ON LOWER(COALESCE(p.name, '') || ' ' || COALESCE(p.description, '')) LIKE r.pattern
+JOIN tag t ON t.slug = r.tag_slug
+WHERE p.status = 'ACTIVE' AND p.deleted_at IS NULL
+ON CONFLICT DO NOTHING;
 
 -- Liên kết chéo Tag tiếng Việt <-> tiếng Anh để SVC-3 Matching và bộ lọc Web khớp 100% sản phẩm thật
 WITH tag_pairs(src_slug, dst_slug) AS (
@@ -85,7 +164,7 @@ JOIN (
   FROM (
     SELECT p.id,
            ROW_NUMBER() OVER (PARTITION BY p.merchant_source ORDER BY p.rating DESC, p.review_count DESC, p.id DESC) AS bucket_rank,
-           CASE p.merchant_source WHEN 'LAZADA' THEN 1 WHEN 'SHOPEE' THEN 2 WHEN 'TIKI' THEN 3 ELSE 4 END AS merchant_order
+           CASE p.merchant_source WHEN 'TIKTOK' THEN 1 WHEN 'WEBSITE' THEN 2 WHEN 'LAZADA' THEN 3 WHEN 'SHOPEE' THEN 4 WHEN 'TIKI' THEN 5 ELSE 6 END AS merchant_order
     FROM product p
     JOIN product_meaning pm ON pm.product_id = p.id
     JOIN gift_meaning gm ON gm.id = pm.meaning_id AND gm.slug = 'biet-on'
@@ -152,7 +231,7 @@ JOIN (
   FROM (
     SELECT p.id,
            ROW_NUMBER() OVER (PARTITION BY p.merchant_source ORDER BY p.click_count DESC, p.review_count DESC, p.rating DESC) AS bucket_rank,
-           CASE p.merchant_source WHEN 'LAZADA' THEN 1 WHEN 'SHOPEE' THEN 2 WHEN 'TIKI' THEN 3 ELSE 4 END AS merchant_order
+           CASE p.merchant_source WHEN 'TIKTOK' THEN 1 WHEN 'WEBSITE' THEN 2 WHEN 'LAZADA' THEN 3 WHEN 'SHOPEE' THEN 4 WHEN 'TIKI' THEN 5 ELSE 6 END AS merchant_order
     FROM product p
     WHERE p.status = 'ACTIVE' AND p.deleted_at IS NULL
   ) per_merchant
@@ -228,7 +307,7 @@ COMMIT;
 BEGIN;
 
 -- BEGIN_VIETQR_BANKS
--- 77 ngân hàng Việt Nam thật từ https://api.vietqr.io/v2/banks (2026-12-07T14:17:09.060Z)
+-- 77 ngân hàng Việt Nam thật từ https://api.vietqr.io/v2/banks (2026-12-09T09:49:29.664Z)
 DO $$
 BEGIN
   IF to_regclass('public.supported_bank') IS NOT NULL THEN

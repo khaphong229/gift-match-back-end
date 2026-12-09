@@ -21,6 +21,7 @@
     "db:crawl": "node scripts/crawl-real-data.mjs",
     "db:sync-env": "node scripts/db-manager.mjs sync-env",
     "db:bootstrap": "node scripts/db-manager.mjs bootstrap",
+    "db:seed-catalog": "node scripts/db-manager.mjs seed-catalog",
     "db:verify": "node scripts/db-manager.mjs verify",
     "db:backup": "node scripts/db-manager.mjs backup",
     "db:restore": "node scripts/db-manager.mjs restore",

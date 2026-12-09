@@ -6,7 +6,8 @@
  *
  * Lệnh hỗ trợ:
  *   npm run db:sync-env                       # Tự động đồng bộ DATABASE_USERNAME, DATABASE_PASSWORD, AUTH_JWT_SECRET từ VPS về .env local
- *   npm run db:bootstrap                      # Tạo 5 DB, chạy DDL + Migrations + 630 sản phẩm thật + 77 ngân hàng VietQR + đối soát
+ *   npm run db:bootstrap                      # Tạo 5 DB, chạy DDL + Migrations + toàn bộ sản phẩm thật + 77 ngân hàng VietQR + đối soát
+ *   npm run db:seed-catalog                   # Nạp bổ sung an toàn (idempotent) sản phẩm đã crawl & tag mới vào riêng catalog_db
  *   npm run db:verify                         # Kiểm tra sức khỏe & thống kê bản ghi thật trên toàn bộ 5 DB
  *   npm run db:backup [-- --out path.json]    # Xuất toàn bộ 5 DB ra 1 file snapshot dự phòng (lưu Server / USB)
  *   npm run db:restore [-- --in path.json]    # Khôi phục trọn vẹn cả 5 DB từ file snapshot trong vài giây
@@ -207,6 +208,71 @@ async function commandBootstrap() {
 
   console.log('\n==> [5/5] Xác minh dữ liệu sau khi bootstrap...');
   await commandVerify();
+}
+
+async function commandSeedCatalog() {
+  const cfg = getConnectionConfig('catalog_db');
+  console.log(`Kết nối tới catalog_db: ${cfg.user}@${cfg.host}:${cfg.port}\n`);
+
+  console.log('==> [1/3] Nạp danh mục sản phẩm đa sàn & Website thương hiệu (seed-crawled-multiplatform.sql)...');
+  await executeMultiDbSqlFile('docker/postgres/seed-crawled-multiplatform.sql');
+
+  console.log('\n==> [2/3] Đối soát tag, khu vực và Discovery Feed trên riêng catalog_db (seed-real-data.sql)...');
+  const realDataPath = resolve(BACKEND_ROOT, 'docker/postgres/seed-real-data.sql');
+  if (existsSync(realDataPath)) {
+    const sections = splitSqlByConnect(realDataPath).filter((s) => s.db === 'catalog_db');
+    for (const section of sections) {
+      await withDbClient('catalog_db', async (client) => {
+        await client.query(section.sql);
+      });
+    }
+  }
+
+  console.log('\n==> [3/3] Thống kê độ đa dạng catalog_db sau khi nạp:');
+  await withDbClient('catalog_db', async (c) => {
+    const byMerchant = await c.query(
+      "SELECT merchant_source, COUNT(*)::int AS cnt FROM product WHERE deleted_at IS NULL AND status = 'ACTIVE' GROUP BY merchant_source ORDER BY cnt DESC",
+    );
+    const byPriceTier = await c.query(`
+      SELECT tier, COUNT(*)::int AS cnt FROM (
+        SELECT CASE
+          WHEN price < 50000 THEN '1_under_50k'
+          WHEN price <= 100000 THEN '2_50k_100k'
+          WHEN price <= 300000 THEN '3_100k_300k'
+          WHEN price <= 700000 THEN '4_300k_700k'
+          WHEN price <= 1500000 THEN '5_700k_1.5M'
+          WHEN price <= 5000000 THEN '6_1.5M_5M'
+          ELSE '7_over_5M'
+        END AS tier
+        FROM product
+        WHERE deleted_at IS NULL AND status = 'ACTIVE'
+      ) t GROUP BY tier ORDER BY tier
+    `);
+    const byLocation = await c.query(`
+      SELECT t.slug, t.name, COUNT(DISTINCT pt.product_id)::int AS cnt
+      FROM tag t
+      LEFT JOIN product_tag pt ON pt.tag_id = t.id
+      LEFT JOIN product p ON p.id = pt.product_id AND p.deleted_at IS NULL AND p.status = 'ACTIVE'
+      WHERE t.category = 'LOCATION' AND t.is_active = true
+      GROUP BY t.slug, t.name
+      ORDER BY cnt DESC, t.slug ASC
+    `);
+    const totalRes = await c.query(
+      "SELECT COUNT(*)::int AS cnt FROM product WHERE deleted_at IS NULL AND status = 'ACTIVE'",
+    );
+    console.log(
+      JSON.stringify(
+        {
+          totalActiveProducts: totalRes.rows[0].cnt,
+          byMerchant: Object.fromEntries(byMerchant.rows.map((r) => [r.merchant_source, r.cnt])),
+          byPriceTier: Object.fromEntries(byPriceTier.rows.map((r) => [r.tier, r.cnt])),
+          byLocation: Object.fromEntries(byLocation.rows.map((r) => [r.slug, r.cnt])),
+        },
+        null,
+        2,
+      ),
+    );
+  });
 }
 
 async function queryCountIfRelationExists(client, relationName, whereSql = '') {
@@ -776,6 +842,8 @@ async function main() {
     await commandSyncEnv(dryRun);
   } else if (subcommand === 'bootstrap') {
     await commandBootstrap();
+  } else if (subcommand === 'seed-catalog') {
+    await commandSeedCatalog();
   } else if (subcommand === 'verify') {
     await commandVerify();
   } else if (subcommand === 'backup') {
@@ -784,15 +852,42 @@ async function main() {
     await commandRestore(customIn);
   } else {
     console.error(
-      `Lệnh không hợp lệ: "${subcommand}". Dùng: sync-env | bootstrap | verify | backup | restore`,
+      `Lệnh không hợp lệ: "${subcommand}". Dùng: sync-env | bootstrap | seed-catalog | verify | backup | restore`,
     );
     process.exit(1);
   }
 }
 
+function formatDbErrorMessage(err) {
+  if (err && typeof err === 'object' && Array.isArray(err.errors) && err.errors.length > 0) {
+    const inner = err.errors
+      .map((e) => (e instanceof Error ? e.message || e.code : String(e)))
+      .filter(Boolean)
+      .join('; ');
+    return inner || err.code || 'ECONNREFUSED';
+  }
+  if (err instanceof Error) {
+    return err.message || err.code || err.name;
+  }
+  return String(err);
+}
+
 main().catch((err) => {
-  const msg = err instanceof Error ? err.message : String(err);
+  const msg = formatDbErrorMessage(err);
   console.error('\n[LỖI DB MANAGER]:', msg);
+  if (/ECONNREFUSED|connect/i.test(msg)) {
+    const activeHost = process.env.DATABASE_HOST ?? 'localhost';
+    const activePort = process.env.DATABASE_PORT ?? '5432';
+    console.error(
+      `\nKhông kết nối được PostgreSQL tại ${activeHost}:${activePort}.`,
+    );
+    console.error(
+      '  - Nếu nạp lên VPS Production: mở SSH Tunnel ở Terminal 1 (`npm run tunnel:db`), sau đó chạy lại lệnh ở Terminal 2.',
+    );
+    console.error(
+      '  - Nếu chạy local Docker: khởi động Postgres bằng `docker compose up -d postgres`.',
+    );
+  }
   if (
     (err && typeof err === 'object' && 'code' in err && err.code === '28P01') ||
     msg.includes('password authentication failed')

@@ -7,7 +7,7 @@ const LAZADA_LEGACY_PRODUCT_URL_PATTERN =
   /^https?:\/\/(?:www\.)?lazada\.vn\/products\/pdp-i(\d+)\.html(\?.*)?$/i;
 
 const MARKETPLACE_HTTP_IMAGE_HOST_PATTERN =
-  /^http:\/\/((?:[^/]+\.)?(?:susercontent\.com|slatic\.net|lazcdn\.com|lazada\.com\.my|tikicdn\.com|shopee\.vn|lazada\.vn)\/.+)$/i;
+  /^http:\/\/((?:[^/]+\.)?(?:susercontent\.com|slatic\.net|lazcdn\.com|lazada\.com\.my|tikicdn\.com|shopee\.vn|lazada\.vn|hstatic\.net|dktcdn\.net|shopify\.com)\/.+)$/i;
 
 export const RELATIONSHIP_SLUG_ALIAS_GROUPS: ReadonlyArray<readonly string[]> =
   [

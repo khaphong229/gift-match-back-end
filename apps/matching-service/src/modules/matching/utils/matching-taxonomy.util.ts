@@ -23,24 +23,33 @@ const RECIPIENT_TO_CATALOG_INTEREST_MAP: Record<string, string[]> = {
   tra: ['tra-thao-moc'],
   'tra-thao-moc': ['tra-thao-moc'],
   'gom-su': ['thu-cong', 'do-gia-dung'],
-  'lam-dep': ['my-pham'],
+  'lam-dep': ['my-pham', 'nuoc-hoa'],
   'my-pham': ['my-pham'],
-  sach: ['do-cong-so', 'thu-cong'],
+  'nuoc-hoa': ['nuoc-hoa', 'my-pham'],
+  sach: ['sach-van-phong-pham', 'do-cong-so', 'thu-cong'],
+  'sach-van-phong-pham': ['sach-van-phong-pham', 'do-cong-so'],
   'nau-an': ['do-gia-dung', 'do-an-vat'],
-  'ca-phe': ['tra-thao-moc', 'do-an-vat'],
-  'cay-canh': ['cham-soc-suc-khoe', 'thu-cong'],
-  'cong-nghe': ['do-cong-so', 'phu-kien'],
-  'the-thao': ['cham-soc-suc-khoe', 'thoi-trang'],
-  'du-lich': ['phu-kien', 'do-da'],
-  'am-nhac': ['nen-thom', 'phu-kien'],
+  'ca-phe': ['dac-san-vung-mien', 'tra-thao-moc', 'do-an-vat'],
+  'cay-canh': ['cay-canh-decor', 'cham-soc-suc-khoe', 'thu-cong'],
+  'cay-canh-decor': ['cay-canh-decor', 'thu-cong'],
+  'cong-nghe': ['cong-nghe', 'do-cong-so', 'phu-kien'],
+  'the-thao': ['the-thao-du-lich', 'cham-soc-suc-khoe', 'thoi-trang'],
+  'du-lich': ['the-thao-du-lich', 'phu-kien', 'do-da'],
+  'the-thao-du-lich': ['the-thao-du-lich', 'phu-kien'],
+  'am-nhac': ['nen-thom', 'phu-kien', 'cong-nghe'],
   'thoi-trang': ['thoi-trang', 'phu-kien'],
   'nen-thom': ['nen-thom'],
   'trang-suc': ['trang-suc'],
+  'dong-ho': ['dong-ho', 'phu-kien'],
   'phu-kien': ['phu-kien'],
   'do-da': ['do-da'],
   'do-cong-so': ['do-cong-so'],
   'do-gia-dung': ['do-gia-dung'],
-  'do-an-vat': ['do-an-vat'],
+  'do-an-vat': ['do-an-vat', 'socola-banh-ngot'],
+  'socola-banh-ngot': ['socola-banh-ngot', 'do-an-vat'],
+  'gio-qua-trai-cay': ['gio-qua-trai-cay', 'cham-soc-suc-khoe'],
+  'dac-san-vung-mien': ['dac-san-vung-mien', 'do-an-vat'],
+  'do-choi-boardgame': ['do-choi-boardgame'],
   'cham-soc-suc-khoe': ['cham-soc-suc-khoe'],
   'me-va-be': ['me-va-be'],
   'thu-cong': ['thu-cong'],
@@ -422,4 +431,118 @@ export function computeVietnameseSemanticSimilarity(
   if (overlap === 0) return 0;
   const norm = overlap / Math.sqrt(queryGrams.size * productGrams.size);
   return Math.min(1, Number(norm.toFixed(3)));
+}
+
+export const CORE_CATALOG_INTEREST_SLUGS = new Set<string>([
+  'cham-soc-suc-khoe',
+  'do-an-vat',
+  'do-cong-so',
+  'do-da',
+  'do-gia-dung',
+  'me-va-be',
+  'my-pham',
+  'nen-thom',
+  'phu-kien',
+  'thoi-trang',
+  'thu-cong',
+  'tra-thao-moc',
+  'trang-suc',
+  'khan-lua',
+  'but-ky',
+]);
+
+export const EXTENDED_CATALOG_INTEREST_SLUGS = new Set<string>([
+  'sach-van-phong-pham',
+  'cong-nghe',
+  'nuoc-hoa',
+  'socola-banh-ngot',
+  'gio-qua-trai-cay',
+  'dac-san-vung-mien',
+  'do-choi-boardgame',
+  'dong-ho',
+  'the-thao-du-lich',
+  'cay-canh-decor',
+]);
+
+export const ALL_CATALOG_INTEREST_SLUGS = new Set<string>([
+  ...CORE_CATALOG_INTEREST_SLUGS,
+  ...EXTENDED_CATALOG_INTEREST_SLUGS,
+]);
+
+export const NON_CATEGORY_METADATA_TAG_SLUGS = new Set<string>([
+  // Occasions (legacy + extended)
+  'tet',
+  'sinh-nhat',
+  '20-10',
+  '8-3',
+  '20-11',
+  'giang-sinh',
+  'tan-gia',
+  'ky-niem',
+  'ky-hop-dong',
+  'valentine',
+  'tot-nghiep',
+  'dam-cuoi',
+  'trung-thu',
+  'tham-om',
+  'thang-chuc',
+  // Relationships (VN + EN aliases)
+  'me',
+  'bo',
+  'nguoi-yeu',
+  'ban-be',
+  'dong-nghiep',
+  'sep',
+  'doi-tac',
+  'tre-em',
+  'thay-co',
+  'mother',
+  'father',
+  'partner',
+  'friend',
+  'boss',
+  'colleague',
+  'teacher',
+  // Age groups
+  'under_18',
+  '18_25',
+  '26_35',
+  '26_40',
+  '36_45',
+  '41_60',
+  '46_60',
+  'over_60',
+  // Locations (12 khu vực Việt Nam)
+  'ha-noi',
+  'tp-hcm',
+  'da-nang',
+  'da-lat',
+  'hue',
+  'hoi-an',
+  'hai-phong',
+  'can-tho',
+  'nha-trang',
+  'tay-bac',
+  'tay-nguyen',
+  'phu-quoc',
+]);
+
+/**
+ * Xác định danh mục quà tặng chính (primaryCategory) từ danh sách tagSlugs,
+ * luôn ưu tiên INTEREST slug chuẩn và loại bỏ toàn bộ tag LOCATION / AGE_GROUP / RELATIONSHIP / OCCASION.
+ */
+export function resolvePrimaryCategorySlug(tagSlugs: string[]): string {
+  const normalized = tagSlugs
+    .map((slug) => slug.trim().toLowerCase())
+    .filter(Boolean);
+  const directInterest = normalized.find((slug) =>
+    ALL_CATALOG_INTEREST_SLUGS.has(slug),
+  );
+  if (directInterest) {
+    return directInterest;
+  }
+  const nonMetadata = normalized.find(
+    (slug) => !NON_CATEGORY_METADATA_TAG_SLUGS.has(slug),
+  );
+  return nonMetadata ?? 'general';
 }

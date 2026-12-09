@@ -118,14 +118,19 @@ jobs:
                 psql -v ON_ERROR_STOP=1 -U "$DB_USER" -d postgres < docker/postgres/init-multi-db.sql
             fi
 
-            # Tự động nạp đủ 450 SP Shopee + 180 SP Lazada nếu catalog_db chưa đủ 600 SP thật
-            REAL_PRODUCT_COUNT=$(docker exec -e PGPASSWORD="$DB_PASS" giftmatch-postgres \
-              psql -tAq -U "$DB_USER" -d catalog_db -c "SELECT COUNT(*) FROM product WHERE deleted_at IS NULL AND status = 'ACTIVE' AND sku NOT LIKE 'GM-%';" 2>/dev/null || echo "0")
-            if [ "${REAL_PRODUCT_COUNT:-0}" -lt 600 ]; then
-              echo "==> catalog_db mới có ${REAL_PRODUCT_COUNT:-0} SP thật -> nạp 450 SP Shopee + 180 SP Lazada..."
-              [ -f docker/postgres/seed-catalog-450.sql ] && docker exec -i -e PGPASSWORD="$DB_PASS" giftmatch-postgres \
+            # Nạp 450 SP Shopee gốc nếu chưa có đủ
+            SHOPEE_PRODUCT_COUNT=$(docker exec -e PGPASSWORD="$DB_PASS" giftmatch-postgres \
+              psql -tAq -U "$DB_USER" -d catalog_db -c "SELECT COUNT(*) FROM product WHERE deleted_at IS NULL AND status = 'ACTIVE' AND merchant_source = 'SHOPEE' AND sku NOT LIKE 'GM-%';" 2>/dev/null || echo "0")
+            if [ "${SHOPEE_PRODUCT_COUNT:-0}" -lt 400 ] && [ -f docker/postgres/seed-catalog-450.sql ]; then
+              echo "==> catalog_db mới có ${SHOPEE_PRODUCT_COUNT:-0} SP Shopee -> nạp 450 SP Shopee..."
+              docker exec -i -e PGPASSWORD="$DB_PASS" giftmatch-postgres \
                 psql -v ON_ERROR_STOP=1 -U "$DB_USER" -d postgres < docker/postgres/seed-catalog-450.sql
-              [ -f docker/postgres/seed-crawled-multiplatform.sql ] && docker exec -i -e PGPASSWORD="$DB_PASS" giftmatch-postgres \
+            fi
+
+            # Đồng bộ idempotent toàn bộ sản phẩm đa sàn & website thương hiệu đã crawl (giữ nguyên click_count & trạng thái HIDDEN/deleted_at)
+            if [ -f docker/postgres/seed-crawled-multiplatform.sql ]; then
+              echo "==> Đồng bộ danh mục sản phẩm đa sàn & website thương hiệu (seed-crawled-multiplatform.sql)..."
+              docker exec -i -e PGPASSWORD="$DB_PASS" giftmatch-postgres \
                 psql -v ON_ERROR_STOP=1 -U "$DB_USER" -d postgres < docker/postgres/seed-crawled-multiplatform.sql
             fi
 

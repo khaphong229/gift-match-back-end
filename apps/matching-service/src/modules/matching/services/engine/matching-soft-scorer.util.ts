@@ -1,4 +1,7 @@
-import { computeVietnameseSemanticSimilarity } from '../../utils/matching-taxonomy.util';
+import {
+  computeVietnameseSemanticSimilarity,
+  resolvePrimaryCategorySlug,
+} from '../../utils/matching-taxonomy.util';
 import {
   CandidateProduct,
   EngineScoringContext,
@@ -54,26 +57,51 @@ export function scoreCandidateProduct(
     ''
   ).toLowerCase();
   if (['formal', 'trang-trong', 'trang trọng'].includes(toneSlug)) {
-    // formal: boost do-cong-so, thu-cong, tra-thao-moc; block do-an-vat
+    // formal: boost do-cong-so, thu-cong, tra-thao-moc + nhóm trang trọng mở rộng; block do-an-vat
     if (
-      pTags.some((t) => ['do-cong-so', 'thu-cong', 'tra-thao-moc'].includes(t))
+      pTags.some((t) =>
+        [
+          'do-cong-so',
+          'thu-cong',
+          'tra-thao-moc',
+          'sach-van-phong-pham',
+          'gio-qua-trai-cay',
+          'dac-san-vung-mien',
+          'dong-ho',
+        ].includes(t),
+      )
     ) {
       score += 0.5;
       breakdown.toneBoost = (breakdown.toneBoost ?? 0) + 0.5;
       reasons.push('Phù hợp phong cách trang trọng');
     }
   } else if (['romantic', 'lang-man', 'lãng mạn'].includes(toneSlug)) {
-    // romantic: boost nen-thom, trang-suc, my-pham
-    if (pTags.some((t) => ['nen-thom', 'trang-suc', 'my-pham'].includes(t))) {
+    // romantic: boost nen-thom, trang-suc, my-pham, nuoc-hoa, socola-banh-ngot
+    if (
+      pTags.some((t) =>
+        [
+          'nen-thom',
+          'trang-suc',
+          'my-pham',
+          'nuoc-hoa',
+          'socola-banh-ngot',
+        ].includes(t),
+      )
+    ) {
       score += 1.0;
       breakdown.toneBoost = (breakdown.toneBoost ?? 0) + 1.0;
       reasons.push('Lãng mạn, ngọt ngào — rất phù hợp cho người yêu');
     }
   } else if (['healing', 'chua-lanh', 'chữa lành'].includes(toneSlug)) {
-    // healing: boost nen-thom, tra-thao-moc, cham-soc-suc-khoe
+    // healing: boost nen-thom, tra-thao-moc, cham-soc-suc-khoe, cay-canh-decor
     if (
       pTags.some((t) =>
-        ['nen-thom', 'tra-thao-moc', 'cham-soc-suc-khoe'].includes(t),
+        [
+          'nen-thom',
+          'tra-thao-moc',
+          'cham-soc-suc-khoe',
+          'cay-canh-decor',
+        ].includes(t),
       )
     ) {
       score += 0.8;
@@ -81,9 +109,19 @@ export function scoreCandidateProduct(
       reasons.push('Nhẹ nhàng, chữa lành — món quà an ủi đúng lúc');
     }
   } else if (['celebratory', 'chuc-mung', 'chúc mừng'].includes(toneSlug)) {
-    // celebratory: boost thu-cong, do-gia-dung, do-cong-so
+    // celebratory: boost thu-cong, do-gia-dung, do-cong-so + nhóm chúc mừng mở rộng
     if (
-      pTags.some((t) => ['thu-cong', 'do-gia-dung', 'do-cong-so'].includes(t))
+      pTags.some((t) =>
+        [
+          'thu-cong',
+          'do-gia-dung',
+          'do-cong-so',
+          'gio-qua-trai-cay',
+          'cay-canh-decor',
+          'cong-nghe',
+          'socola-banh-ngot',
+        ].includes(t),
+      )
     ) {
       score += 0.5;
       breakdown.toneBoost = (breakdown.toneBoost ?? 0) + 0.5;
@@ -100,6 +138,10 @@ export function scoreCandidateProduct(
       'thu-cong',
       'do-gia-dung',
       'do-an-vat',
+      'sach-van-phong-pham',
+      'cay-canh-decor',
+      'socola-banh-ngot',
+      'do-choi-boardgame',
     ];
     if (
       pTags.some((t) => safeTags.includes(t)) ||
@@ -151,7 +193,9 @@ export function scoreCandidateProduct(
   }
   if (
     primaryOccasionSlug === 'tham-om' &&
-    pTags.some((t) => ['cham-soc-suc-khoe', 'tra-thao-moc'].includes(t))
+    pTags.some((t) =>
+      ['cham-soc-suc-khoe', 'tra-thao-moc', 'gio-qua-trai-cay'].includes(t),
+    )
   ) {
     score += 0.9;
     breakdown.occasionCare = 0.9;
@@ -161,6 +205,7 @@ export function scoreCandidateProduct(
   if (isTeacher || isRetirement) {
     if (
       pTags.includes('20-11') ||
+      pTags.includes('thay-co') ||
       /thầy cô|tri ân|nhà giáo|lưu niệm/iu.test(pNameLower)
     ) {
       score += 3.0;
@@ -179,11 +224,11 @@ export function scoreCandidateProduct(
     colleague: ['dong-nghiep', 'do-cong-so'],
     boss: ['sep', 'do-cong-so'],
     partner: ['doi-tac', 'do-cong-so', 'thu-cong'],
-    child: ['me-va-be', 'do-an-vat'],
+    child: ['me-va-be', 'tre-em', 'do-choi-boardgame', 'do-an-vat'],
   };
   const expectedRelTags =
     relSlugMap[relLower] ??
-    (isTeacher ? ['20-11', 'sep', 'doi-tac', 'me', 'bo'] : []);
+    (isTeacher ? ['thay-co', '20-11', 'sep', 'doi-tac', 'me', 'bo'] : []);
   const matchedRelTag = expectedRelTags.some((rt) => pTags.includes(rt));
   if (matchedRelTag) {
     score += 1.2;
@@ -251,7 +296,16 @@ export function scoreCandidateProduct(
     let ageDelta = 0;
     if (resolvedAgeGroup === 'under_18') {
       if (
-        pTags.some((t) => ['me-va-be', 'do-an-vat', 'phu-kien'].includes(t))
+        pTags.some((t) =>
+          [
+            'me-va-be',
+            'do-an-vat',
+            'phu-kien',
+            'do-choi-boardgame',
+            'sach-van-phong-pham',
+            'socola-banh-ngot',
+          ].includes(t),
+        )
       ) {
         ageDelta += 0.9;
       } else if (
@@ -269,6 +323,12 @@ export function scoreCandidateProduct(
             'phu-kien',
             'trang-suc',
             'do-an-vat',
+            'cong-nghe',
+            'nuoc-hoa',
+            'do-choi-boardgame',
+            'socola-banh-ngot',
+            'cay-canh-decor',
+            'sach-van-phong-pham',
           ].includes(t),
         )
       ) {
@@ -291,6 +351,12 @@ export function scoreCandidateProduct(
             'trang-suc',
             'do-gia-dung',
             'tra-thao-moc',
+            'cong-nghe',
+            'dong-ho',
+            'nuoc-hoa',
+            'cay-canh-decor',
+            'the-thao-du-lich',
+            'sach-van-phong-pham',
           ].includes(t),
         )
       ) {
@@ -305,6 +371,8 @@ export function scoreCandidateProduct(
             'khan-lua',
             'thu-cong',
             'do-gia-dung',
+            'gio-qua-trai-cay',
+            'dac-san-vung-mien',
           ].includes(t),
         )
       ) {
@@ -331,9 +399,17 @@ export function scoreCandidateProduct(
   if (effectiveCloseness === 'formal' || isFormalAdult) {
     if (
       pTags.some((t) =>
-        ['tra-thao-moc', 'do-cong-so', 'but-ky', 'thu-cong', 'do-da'].includes(
-          t,
-        ),
+        [
+          'tra-thao-moc',
+          'do-cong-so',
+          'but-ky',
+          'thu-cong',
+          'do-da',
+          'gio-qua-trai-cay',
+          'dac-san-vung-mien',
+          'sach-van-phong-pham',
+          'dong-ho',
+        ].includes(t),
       )
     ) {
       styleClosenessScore += 0.4;
@@ -345,20 +421,44 @@ export function scoreCandidateProduct(
   if (
     effectiveGiftStyle === 'practical' &&
     pTags.some((t) =>
-      ['do-gia-dung', 'do-cong-so', 'do-da', 'phu-kien'].includes(t),
+      [
+        'do-gia-dung',
+        'do-cong-so',
+        'do-da',
+        'phu-kien',
+        'cong-nghe',
+        'dong-ho',
+        'the-thao-du-lich',
+        'sach-van-phong-pham',
+      ].includes(t),
     )
   ) {
     styleClosenessScore += 0.6;
   } else if (
     effectiveGiftStyle === 'sentimental' &&
-    (pTags.some((t) => ['thu-cong', 'trang-suc', 'nen-thom'].includes(t)) ||
+    (pTags.some((t) =>
+      [
+        'thu-cong',
+        'trang-suc',
+        'nen-thom',
+        'cay-canh-decor',
+        'socola-banh-ngot',
+      ].includes(t),
+    ) ||
       Boolean(product.customMeaningText))
   ) {
     styleClosenessScore += 0.6;
   } else if (
     effectiveGiftStyle === 'self_care' &&
     pTags.some((t) =>
-      ['cham-soc-suc-khoe', 'nen-thom', 'tra-thao-moc', 'my-pham'].includes(t),
+      [
+        'cham-soc-suc-khoe',
+        'nen-thom',
+        'tra-thao-moc',
+        'my-pham',
+        'nuoc-hoa',
+        'gio-qua-trai-cay',
+      ].includes(t),
     )
   ) {
     styleClosenessScore += 0.6;
@@ -436,31 +536,7 @@ export function scoreCandidateProduct(
 
   const finalScore = Number(Math.min(10.0, Math.max(1.0, score)).toFixed(1));
 
-  const primaryCategory =
-    pTags.find(
-      (t) =>
-        ![
-          'tet',
-          'sinh-nhat',
-          '20-10',
-          '8-3',
-          '20-11',
-          'giang-sinh',
-          'tan-gia',
-          'ky-niem',
-          'ky-hop-dong',
-          'me',
-          'bo',
-          'nguoi-yeu',
-          'ban-be',
-          'dong-nghiep',
-          'sep',
-          'doi-tac',
-          'tre-em',
-        ].includes(t),
-    ) ??
-    pTags[0] ??
-    'general';
+  const primaryCategory = resolvePrimaryCategorySlug(pTags);
 
   return {
     productId: product.id,

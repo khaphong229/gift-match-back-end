@@ -430,4 +430,128 @@ describe('MatchingEngineService (2-Tier Scoring & Fallback)', () => {
     expect(teacherGift?.scoreBreakdown.teacherBonus).toBeUndefined();
     expect(results[0].productId).toBe(401);
   });
+
+  it('should resolve primaryCategory from INTEREST slug even when location, age, relationship, or extended occasion tags appear first', () => {
+    const recipient: RecipientProfileData = {
+      id: 31,
+      name: 'Minh Anh',
+      relationship: 'lover',
+      interestSlugs: ['nuoc-hoa', 'cong-nghe'],
+      avoidSlugs: [],
+    };
+
+    const candidates: CandidateProduct[] = [
+      {
+        id: 501,
+        name: 'Nước hoa chính hãng mùi hương dịu nhẹ',
+        price: 850000,
+        tagSlugs: [
+          'tp-hcm',
+          'ha-noi',
+          '18_25',
+          'valentine',
+          'thay-co',
+          'my-pham',
+          'nuoc-hoa',
+          'nguoi-yeu',
+        ],
+        meaningSlugs: ['yeu-thuong'],
+        rating: 4.9,
+      },
+      {
+        id: 502,
+        name: 'Tai nghe Bluetooth không dây cao cấp',
+        price: 780000,
+        tagSlugs: [
+          'da-nang',
+          '26_35',
+          'tot-nghiep',
+          'phu-kien',
+          'cong-nghe',
+          'ban-be',
+        ],
+        meaningSlugs: ['chuc-mung'],
+        rating: 4.8,
+      },
+    ];
+
+    const results = service.scoreAndRank(candidates, recipient, {
+      occasionSlug: 'valentine',
+      relationship: 'lover',
+      meaningSlugs: ['yeu-thuong'],
+      tone: 'romantic',
+      ageGroup: '18_25',
+      giftStyle: 'self_care',
+      budgetMin: 400000,
+      budgetMax: 1200000,
+    });
+
+    const perfume = results.find((r) => r.productId === 501);
+    const gadget = results.find((r) => r.productId === 502);
+
+    expect(perfume?.primaryCategory).toBe('my-pham');
+    expect(perfume?.tierMatched).toBe(1);
+    expect(perfume?.scoreBreakdown.toneBoost).toBeGreaterThan(0);
+    expect(perfume?.scoreBreakdown.styleCloseness).toBeGreaterThan(0);
+
+    expect(gadget?.primaryCategory).toBe('phu-kien');
+    expect(gadget?.tierMatched).toBe(1);
+    expect(gadget?.scoreBreakdown.ageAffinity).toBeGreaterThan(0);
+  });
+
+  it('should reward extended INTEREST categories across formal, child, and senior age-affinity rules', () => {
+    const seniorRecipient: RecipientProfileData = {
+      id: 32,
+      name: 'Bố',
+      relationship: 'father',
+      gender: 'male',
+      interestSlugs: ['gio-qua-trai-cay', 'dac-san-vung-mien'],
+      avoidSlugs: [],
+    };
+
+    const candidates: CandidateProduct[] = [
+      {
+        id: 601,
+        name: 'Giỏ quà trái cây nhập khẩu cao cấp Klever Fruits',
+        price: 1250000,
+        tagSlugs: [
+          'cham-soc-suc-khoe',
+          'gio-qua-trai-cay',
+          'bo',
+          'tet',
+          '46_60',
+          'ha-noi',
+        ],
+        meaningSlugs: ['suc-khoe', 'biet-on'],
+        rating: 4.9,
+      },
+      {
+        id: 602,
+        name: 'Boardgame xếp hình giải trí nhóm bạn',
+        price: 320000,
+        tagSlugs: ['phu-kien', 'do-choi-boardgame', 'ban-be', 'sinh-nhat'],
+        meaningSlugs: ['chuc-mung'],
+        rating: 4.7,
+      },
+    ];
+
+    const results = service.scoreAndRank(candidates, seniorRecipient, {
+      occasionSlug: 'tet',
+      relationship: 'father',
+      meaningSlugs: ['suc-khoe'],
+      tone: 'formal',
+      ageGroup: 'over_60',
+      giftStyle: 'self_care',
+      budgetMin: 500000,
+      budgetMax: 1500000,
+    });
+
+    const basket = results.find((r) => r.productId === 601);
+    expect(basket).toBeDefined();
+    expect(basket?.primaryCategory).toBe('cham-soc-suc-khoe');
+    expect(basket?.tierMatched).toBe(1);
+    expect(basket?.scoreBreakdown.toneBoost).toBeGreaterThan(0);
+    expect(basket?.scoreBreakdown.ageAffinity).toBeGreaterThan(0);
+    expect(basket?.scoreBreakdown.styleCloseness).toBeGreaterThan(0);
+  });
 });

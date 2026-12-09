@@ -151,6 +151,7 @@ export class ProductsService {
     applyTagGroupFilter(query.ageGroup, 'ageGroupTagSlugs', false);
     applyTagGroupFilter(query.occasion, 'occasionTagSlugs', false);
     applyTagGroupFilter(query.productType, 'productTypeTagSlugs', false);
+    applyTagGroupFilter(query.location, 'locationTagSlugs', false);
 
     const meaningSlugs = parseCsvFilterParam(query.meaning);
     if (meaningSlugs.length > 0) {
@@ -198,6 +199,20 @@ export class ProductsService {
                   AND (
                     gm_q.name ILIKE :searchPattern ESCAPE '\\'
                     OR gm_q.slug ILIKE :searchPattern ESCAPE '\\'
+                  )
+              )`,
+              { searchPattern },
+            )
+            .orWhere(
+              `EXISTS (
+                SELECT 1
+                FROM product_tag pt_q
+                INNER JOIN tag t_q ON t_q.id = pt_q.tag_id
+                WHERE pt_q.product_id = product.id
+                  AND t_q.is_active = true
+                  AND (
+                    t_q.name ILIKE :searchPattern ESCAPE '\\'
+                    OR t_q.slug ILIKE :searchPattern ESCAPE '\\'
                   )
               )`,
               { searchPattern },
