@@ -50,7 +50,6 @@ gift-match-back-end/
 | **API Gateway** | `8080` | [http://localhost:8080/docs](http://localhost:8080/docs) | Swagger OpenAPI tổng hợp (`GET /health`) |
 | **Quản trị Database (Adminer Dark)** | `8085` | [http://localhost:8085](http://localhost:8085) | Xem toàn bộ 5 Database (User: `postgres` / Pass: `secret`) |
 | **Quản trị RabbitMQ** | `15672` | [http://localhost:15672](http://localhost:15672) | User: `guest` / Pass: `guest` |
-| **Hộp thư thử nghiệm (MailDev)** | `1080` | [http://localhost:1080](http://localhost:1080) | Xem email gửi ra từ hệ thống |
 | **User Service (SVC-1)** | `3001` | [http://localhost:3001/docs](http://localhost:3001/docs) | **Tú** phụ trách (`user_db` — **11 bảng** — `M01, M02, M08`) |
 | **Catalog Service (SVC-2)** | `3002` | [http://localhost:3002/docs](http://localhost:3002/docs) | **Phong** phụ trách (`catalog_db` — **8 bảng** — `M03, M07`) |
 | **Matching Service (SVC-3)** | `3003` | [http://localhost:3003/docs](http://localhost:3003/docs) | **Minh** phụ trách (`matching_db` — **3 bảng** — `M04`) |
@@ -92,8 +91,8 @@ docker compose up --build
 # 1. Cài đặt thư viện Node.js (chỉ cần chạy 1 lần đầu)
 npm install
 
-# 2. Bật riêng PostgreSQL, Adminer, RabbitMQ và Maildev dưới nền bằng Docker
-docker compose up -d postgres adminer rabbitmq maildev
+# 2. Bật riêng PostgreSQL, Adminer, RabbitMQ dưới nền bằng Docker
+docker compose up -d postgres adminer rabbitmq
 
 # 3. Khởi tạo toàn bộ 34 bảng + dữ liệu mẫu cho cả 5 Databases (user_db, catalog_db, matching_db, reminder_db, billing_db)
 npm run db:init:docker
