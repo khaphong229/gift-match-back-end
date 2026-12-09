@@ -136,7 +136,7 @@ export class UsersService {
     return this.usersRepository.save(entity);
   }
 
-  findManyWithPagination({
+  async findManyWithPagination({
     filterOptions,
     sortOptions,
     paginationOptions,
@@ -144,7 +144,7 @@ export class UsersService {
     filterOptions?: FilterUserDto | null;
     sortOptions?: SortUserDto[] | null;
     paginationOptions: IPaginationOptions;
-  }): Promise<UserEntity[]> {
+  }): Promise<{ data: UserEntity[]; totalItems: number }> {
     const where: FindOptionsWhere<UserEntity> = {};
     if (filterOptions?.roles?.length) {
       where.role = filterOptions.roles.map((role) => ({
@@ -152,7 +152,7 @@ export class UsersService {
       }));
     }
 
-    return this.usersRepository.find({
+    const [data, totalItems] = await this.usersRepository.findAndCount({
       skip: (paginationOptions.page - 1) * paginationOptions.limit,
       take: paginationOptions.limit,
       where,
@@ -164,6 +164,8 @@ export class UsersService {
         {},
       ),
     });
+
+    return { data, totalItems };
   }
 
   /**

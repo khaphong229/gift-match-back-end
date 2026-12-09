@@ -382,7 +382,7 @@ describe('Reward Video Model, Admin CRUD & Video Reward Settings (P23)', () => {
     expect(sessionRows[0].reward_snapshot).toEqual(originalSnapshot);
   });
 
-  it('should enforce fail-closed policy when enabling video rewards in production without explicit approval', async () => {
+  it('should allow admin to enable and disable video rewards directly in production without policy env approval', async () => {
     const prodCtx = await createBillingTestApp({
       imports: [WalletModule],
       dataSource: createInMemoryWalletDataSource(),
@@ -391,7 +391,7 @@ describe('Reward Video Model, Admin CRUD & Video Reward Settings (P23)', () => {
 
     try {
       const adminAuth = bearer(ADMIN_1);
-      const blockedRes = await request(prodCtx.app.getHttpServer())
+      const enabledRes = await request(prodCtx.app.getHttpServer())
         .put('/api/v1/admin/video-reward-settings')
         .set('Authorization', adminAuth)
         .send({
@@ -401,11 +401,29 @@ describe('Reward Video Model, Admin CRUD & Video Reward Settings (P23)', () => {
           minWatchSeconds: 15,
           maxCoinPerDay: 50,
           repeatRewardAllowed: false,
-        });
-      expect(blockedRes.status).toBe(403);
-      expect(blockedRes.body.errorCode).toBe(
-        'VIDEO_REWARD_PRODUCTION_POLICY_NOT_APPROVED',
-      );
+        })
+        .expect(200);
+      expect(enabledRes.body.activeSettings).toMatchObject({
+        enabled: true,
+        version: 2,
+      });
+
+      const disabledRes = await request(prodCtx.app.getHttpServer())
+        .put('/api/v1/admin/video-reward-settings')
+        .set('Authorization', adminAuth)
+        .send({
+          expectedVersion: 2,
+          enabled: false,
+          coinPerView: 10,
+          minWatchSeconds: 15,
+          maxCoinPerDay: 50,
+          repeatRewardAllowed: false,
+        })
+        .expect(200);
+      expect(disabledRes.body.activeSettings).toMatchObject({
+        enabled: false,
+        version: 3,
+      });
     } finally {
       await prodCtx.app.close();
     }

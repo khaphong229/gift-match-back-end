@@ -67,10 +67,10 @@ export class AdminCheckinSettingsSectionDto {
   baseCoins!: number;
 
   @ApiProperty({
-    example: 10,
+    example: 7,
     minimum: 2,
     maximum: 365,
-    description: 'Số ngày liên tiếp mỗi bậc tăng thưởng (mặc định 10 ngày)',
+    description: 'Số ngày liên tiếp mỗi bậc tăng thưởng (mặc định 7 ngày)',
   })
   tierDays!: number;
 
@@ -84,7 +84,7 @@ export class AdminCheckinSettingsSectionDto {
   tierStepCoins!: number;
 
   @ApiProperty({
-    example: 10,
+    example: 7,
     minimum: 2,
     maximum: 365,
     description:
@@ -220,7 +220,7 @@ export class PutAdminCoinSettingsDto {
   @Allow()
   checkinBaseCoins?: unknown;
 
-  @ApiPropertyOptional({ example: 10 })
+  @ApiPropertyOptional({ example: 7 })
   @IsOptional()
   @Allow()
   checkinTierDays?: unknown;
@@ -230,7 +230,7 @@ export class PutAdminCoinSettingsDto {
   @Allow()
   checkinTierStepCoins?: unknown;
 
-  @ApiPropertyOptional({ example: 10 })
+  @ApiPropertyOptional({ example: 7 })
   @IsOptional()
   @Allow()
   checkinMilestoneStreakDays?: unknown;
@@ -723,7 +723,7 @@ export class PutAdminWithdrawalSettingsDto {
     example: false,
     default: false,
     description:
-      'Chính sách rút tiền mặt từ Coin (fail-closed mặc định FALSE; trên production yêu cầu BILLING_WITHDRAWAL_POLICY_APPROVED=true)',
+      'Chính sách rút tiền mặt từ Coin (Admin bật/tắt trực tiếp trên trang quản trị)',
   })
   @IsOptional()
   @Allow()
