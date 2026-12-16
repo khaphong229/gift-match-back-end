@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   All,
   BadRequestException,
@@ -140,6 +141,49 @@ function isProtectedCatalogMutation(method: string, fullPath: string): boolean {
     return false;
   }
   return true;
+}
+
+function isPublicGatewayRoute(method: string, fullPath: string): boolean {
+  if (fullPath === '/api/v1/auth' || fullPath.startsWith('/api/v1/auth/')) {
+    return fullPath !== '/api/v1/auth/me' && fullPath !== '/api/v1/auth/logout';
+  }
+
+  if (
+    fullPath === '/api/v1/payments/webhook' ||
+    fullPath.startsWith('/api/v1/payments/webhook/') ||
+    fullPath.startsWith('/api/v1/payments/payos/') ||
+    fullPath.startsWith('/api/v1/payments/tingee/') ||
+    fullPath.startsWith('/api/v1/wallet/tingee/')
+  ) {
+    return true;
+  }
+
+  if (method === 'POST' && PUBLIC_AFFILIATE_CLICK_PATTERN.test(fullPath)) {
+    return true;
+  }
+
+  if (method !== 'GET' && method !== 'HEAD') {
+    return false;
+  }
+
+  return (
+    fullPath.startsWith('/api/v1/files/') ||
+    fullPath === '/api/v1/products' ||
+    fullPath.startsWith('/api/v1/products/') ||
+    fullPath === '/api/v1/discovery' ||
+    fullPath.startsWith('/api/v1/discovery/') ||
+    fullPath.startsWith('/api/v1/wishlists/public/') ||
+    fullPath === '/api/v1/subscriptions/plans' ||
+    fullPath === '/api/v1/videos/feed' ||
+    fullPath.startsWith('/api/v1/videos/media/') ||
+    fullPath === '/api/v1/vouchers' ||
+    /^\/api\/v1\/vouchers\/(?!me$)[^/]+$/.test(fullPath) ||
+    fullPath === '/api/v1/wallet/lucky-spin/config' ||
+    fullPath === '/api/v1/wallet/lucky-spin/rewards' ||
+    fullPath === '/api/v1/wallet/bank-accounts/supported-banks' ||
+    fullPath === '/api/v1/notifications/holidays' ||
+    fullPath === '/api/v1/notifications/push/public-key'
+  );
 }
 
 function resolveClientHeader(
@@ -490,6 +534,12 @@ export class GatewayController {
       'Reverse Proxy chuyển tiếp mọi request /api/v1/* tới đúng Microservice đích',
   })
   async proxyRequest(@Req() req: GatewayRequest, @Res() res: Response) {
+    const requestId =
+      resolveClientHeader(req.headers['x-request-id']) ?? randomUUID();
+    if (typeof res.setHeader === 'function') {
+      res.setHeader('x-request-id', requestId);
+    }
+
     this.enforceRateLimitPolicy(req.ip ?? 'unknown');
 
     const { fullPath, search } = parseCanonicalGatewayUrl(req.originalUrl);
@@ -534,7 +584,8 @@ export class GatewayController {
     const enforceJwt =
       Boolean(matched?.requiresJwt) ||
       requiresAdmin ||
-      process.env.GATEWAY_ENFORCE_JWT === 'true';
+      (process.env.GATEWAY_ENFORCE_JWT === 'true' &&
+        !isPublicGatewayRoute(method, fullPath));
 
     // Luôn dựng mới forwardHeaders từ whitelist, loại bỏ mọi header danh tính giả mạo từ client
     const forwardHeaders: Record<string, string> = {};
@@ -553,6 +604,7 @@ export class GatewayController {
         forwardHeaders[headerName] = value;
       }
     }
+    forwardHeaders['x-request-id'] = requestId;
 
     const isWebhookRoute =
       fullPath === '/api/v1/payments/webhook' ||

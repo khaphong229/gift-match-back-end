@@ -1,159 +1,148 @@
 {
-  "openapi": "3.0.3",
-  "info": {
-    "title": "SVC-3: Gift Matching Service OpenAPI (M04 & Saga Orchestrator)",
-    "description": "Gợi ý quà tặng thông minh 2 tầng và điều phối luồng nghiệp vụ nhiều bước Saga (SVC-3 -> SVC-5 -> SVC-1 -> SVC-2) kèm cơ chế hoàn tác Coin tự động. Phụ trách: Đỗ Văn Minh — Database riêng: matching_db (3 bảng).",
-    "version": "1.0.0",
-    "contact": {
-      "name": "Nhóm GiftMatch — INT1448-20261-01 (PTIT)"
-    }
-  },
-  "servers": [
-    {
-      "url": "http://localhost:3003",
-      "description": "Local matching-service (Direct)"
-    },
-    {
-      "url": "http://localhost:8080",
-      "description": "Via API Gateway (:8080)"
-    }
-  ],
-  "tags": [
-    {
-      "name": "Gift Matching & Saga (M04)",
-      "description": "Gợi ý quà tặng thông minh 2 tầng và điều phối luồng nghiệp vụ nhiều bước Saga (SVC-3 -> SVC-5 -> SVC-1 -> SVC-2) kèm cơ chế hoàn tác Coin tự động. Phụ trách: Đỗ Văn Minh — Database riêng: matching_db (3 bảng)."
-    }
-  ],
+  "openapi": "3.0.0",
   "paths": {
     "/health": {
       "get": {
-        "tags": [
-          "Health"
-        ],
-        "summary": "Kiểm tra trạng thái sức khỏe của SVC-3 (matching-service) và kết nối matching_db",
+        "operationId": "MatchingHealthController_health",
+        "parameters": [],
         "responses": {
           "200": {
-            "description": "Service UP"
+            "description": ""
           }
-        }
+        },
+        "summary": "Healthcheck chuẩn cho SVC-3 (Matching Service) kèm trạng thái Circuit Breaker",
+        "tags": [
+          "MatchingHealth",
+          "Health"
+        ]
       }
     },
-    "/api/v1/matching/sessions": {
+    "/api/v1/matching/ai/parse-intent": {
       "post": {
-        "tags": [
-          "Gift Matching & Saga (M04)"
+        "operationId": "MatchingController_parseAiIntent_v1",
+        "parameters": [
+          {
+            "name": "x-user-id",
+            "required": true,
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
         ],
-        "summary": "M04: Tạo phiên gợi ý quà 2 tầng (Luồng Saga 4 bước: SVC-3 -> SVC-5 trừ 10 Coin -> SVC-1 lấy người nhận -> SVC-2 lấy sản phẩm; hoàn tác +10 Coin nếu SVC-2 lỗi)",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "required": [
-                  "userId",
-                  "recipientId",
-                  "relationship",
-                  "budgetMin",
-                  "budgetMax"
-                ],
-                "properties": {
-                  "userId": {
-                    "type": "integer",
-                    "example": 1
-                  },
-                  "recipientId": {
-                    "type": "integer",
-                    "example": 1
-                  },
-                  "relationship": {
-                    "type": "string",
-                    "example": "MOTHER"
-                  },
-                  "occasionSlug": {
-                    "type": "string",
-                    "example": "sinh-nhat"
-                  },
-                  "meaningSlugs": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    },
-                    "example": [
-                      "suc-khoe",
-                      "biet-on"
-                    ]
-                  },
-                  "budgetMin": {
-                    "type": "number",
-                    "example": 200000
-                  },
-                  "budgetMax": {
-                    "type": "number",
-                    "example": 1200000
-                  },
-                  "useCoinBoost": {
-                    "type": "boolean",
-                    "example": true
-                  },
-                  "simulateCatalogFailure": {
-                    "type": "boolean",
-                    "example": false
-                  },
-                  "simulateCatalogDelayMs": {
-                    "type": "number",
-                    "example": 0
-                  }
-                }
+                "$ref": "#/components/schemas/ParseAiIntentDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "GiGi AI: Bóc tách tiêu chí tìm quà từ ngôn ngữ tự nhiên, nhận diện & tự động tạo hồ sơ người nhận nếu mới",
+        "tags": [
+          "Gift Matching & Saga (M04)"
+        ]
+      }
+    },
+    "/api/v1/matching/sessions": {
+      "post": {
+        "operationId": "MatchingController_createMatchingSession_v1",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateMatchingSessionDto"
               }
             }
           }
         },
         "responses": {
           "201": {
-            "description": "Phiên gợi ý hoàn tất (COMPLETED) kèm danh sách sản phẩm đã chấm điểm 2 tầng và telemetry"
-          },
-          "400": {
-            "description": "INVALID_BUDGET_RANGE (budgetMax < 50.000đ hoặc budgetMin > budgetMax)"
-          },
-          "503": {
-            "description": "MATCHING_SAGA_FAILED_AND_COMPENSATED (Đã hoàn tác trả lại 10 Coin tại SVC-5)"
+            "description": ""
           }
-        }
-      },
-      "get": {
+        },
+        "summary": "M04: Tạo phiên gợi ý quà 2 tầng (Luồng nhiều bước Saga: SVC-3 -> SVC-5 -> SVC-1 -> SVC-2, có hoàn tác khi lỗi)",
         "tags": [
           "Gift Matching & Saga (M04)"
-        ],
-        "summary": "M04: Xem lịch sử các phiên gợi ý quà của người dùng",
+        ]
+      },
+      "get": {
+        "operationId": "MatchingController_listSessions_v1",
         "parameters": [
           {
             "name": "userId",
+            "required": true,
             "in": "query",
             "schema": {
-              "type": "integer",
-              "example": 1
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "required": false,
+            "in": "query",
+            "description": "Lọc theo trạng thái phiên gợi ý",
+            "schema": {
+              "example": "COMPLETED",
+              "type": "string",
+              "enum": [
+                "PENDING",
+                "COMPLETED",
+                "FAILED_COMPENSATED"
+              ]
+            }
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "description": "Trang truy vấn",
+            "schema": {
+              "default": 1,
+              "example": 1,
+              "type": "number"
+            }
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "description": "Số bản ghi trên 1 trang",
+            "schema": {
+              "default": 20,
+              "example": 20,
+              "type": "number"
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "Danh sách phiên gợi ý"
+            "description": ""
           }
-        }
+        },
+        "summary": "M04: Xem lịch sử các phiên gợi ý quà của người dùng",
+        "tags": [
+          "Gift Matching & Saga (M04)"
+        ]
       }
     },
     "/api/v1/matching/sessions/{id}": {
       "get": {
-        "tags": [
-          "Gift Matching & Saga (M04)"
-        ],
-        "summary": "M04: Xem chi tiết kết quả 1 phiên gợi ý quà",
+        "operationId": "MatchingController_getSession_v1",
         "parameters": [
           {
             "name": "id",
-            "in": "path",
             "required": true,
+            "in": "path",
             "schema": {
               "type": "string"
             }
@@ -161,23 +150,21 @@
         ],
         "responses": {
           "200": {
-            "description": "Chi tiết phiên gợi ý"
-          },
-          "404": {
-            "description": "MATCHING_SESSION_NOT_FOUND"
+            "description": ""
           }
-        }
+        },
+        "summary": "M04: Xem chi tiết kết quả 1 phiên gợi ý quà",
+        "tags": [
+          "Gift Matching & Saga (M04)"
+        ]
       },
       "delete": {
-        "tags": [
-          "Gift Matching & Saga (M04)"
-        ],
-        "summary": "M04: Xóa phiên gợi ý quà",
+        "operationId": "MatchingController_deleteSession_v1",
         "parameters": [
           {
             "name": "id",
-            "in": "path",
             "required": true,
+            "in": "path",
             "schema": {
               "type": "string"
             }
@@ -185,47 +172,579 @@
         ],
         "responses": {
           "200": {
-            "description": "Đã xóa phiên gợi ý"
-          },
-          "404": {
-            "description": "MATCHING_SESSION_NOT_FOUND"
+            "description": ""
           }
-        }
+        },
+        "summary": "M04: Xóa phiên gợi ý quà",
+        "tags": [
+          "Gift Matching & Saga (M04)"
+        ]
+      }
+    },
+    "/api/v1/matching/sessions/{id}/recommendations": {
+      "get": {
+        "operationId": "MatchingController_filterRecommendations_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "minPrice",
+            "required": false,
+            "in": "query",
+            "description": "Lọc giá tối thiểu (VND)",
+            "schema": {
+              "example": 300000,
+              "type": "number"
+            }
+          },
+          {
+            "name": "maxPrice",
+            "required": false,
+            "in": "query",
+            "description": "Lọc giá tối đa (VND)",
+            "schema": {
+              "example": 1000000,
+              "type": "number"
+            }
+          },
+          {
+            "name": "tier",
+            "required": false,
+            "in": "query",
+            "description": "Lọc theo tầng khớp (1: Khớp sở thích, 2: Khớp ngữ cảnh/ngân sách)",
+            "schema": {
+              "example": 1,
+              "type": "number"
+            }
+          },
+          {
+            "name": "sortBy",
+            "required": false,
+            "in": "query",
+            "description": "Tiêu chí sắp xếp: theo điểm phù hợp (mặc định) hoặc theo giá",
+            "schema": {
+              "default": "SCORE_DESC",
+              "example": "SCORE_DESC",
+              "type": "string",
+              "enum": [
+                "SCORE_DESC",
+                "PRICE_ASC",
+                "PRICE_DESC"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "M04: Lọc và sắp xếp lại kết quả gợi ý theo giá và mức độ phù hợp",
+        "tags": [
+          "Gift Matching & Saga (M04)"
+        ]
       }
     },
     "/api/v1/matching/saved-products": {
       "post": {
-        "tags": [
-          "Gift Matching & Saga (M04)"
-        ],
-        "summary": "M04: Lưu món quà được gợi ý vào lịch sử đề xuất của người nhận",
+        "operationId": "MatchingController_saveRecommendation_v1",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveRecommendationDto"
+              }
+            }
+          }
+        },
         "responses": {
           "201": {
-            "description": "Lưu thành công"
+            "description": ""
           }
-        }
+        },
+        "summary": "M04/M02: Lưu món quà được gợi ý vào hồ sơ người nhận",
+        "tags": [
+          "Gift Matching & Saga (M04)"
+        ]
+      }
+    },
+    "/api/v1/matching/admin/stats": {
+      "get": {
+        "operationId": "MatchingAdminController_getStats_v1",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "ADM05: Thống kê số lượng phiên gợi ý, tỷ lệ thành công và xu hướng",
+        "tags": [
+          "Gift Matching Admin (ADM05)"
+        ]
+      }
+    },
+    "/api/v1/matching/admin/rules": {
+      "get": {
+        "operationId": "MatchingAdminController_getRules_v1",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "ADM05: Quản trị viên xem cấu hình trọng số thuật toán matching",
+        "tags": [
+          "Gift Matching Admin (ADM05)"
+        ]
+      }
+    },
+    "/api/v1/matching/admin/rules/{id}": {
+      "patch": {
+        "operationId": "MatchingAdminController_updateRule_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMatchingRuleDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "ADM05: Quản trị viên cập nhật trọng số tính điểm matching",
+        "tags": [
+          "Gift Matching Admin (ADM05)"
+        ]
+      }
+    },
+    "/api/v1/matching/admin/sessions": {
+      "get": {
+        "operationId": "MatchingAdminController_listAdminSessions_v1",
+        "parameters": [
+          {
+            "name": "userId",
+            "required": false,
+            "in": "query",
+            "description": "Lọc theo ID người dùng",
+            "schema": {
+              "example": 1,
+              "type": "number"
+            }
+          },
+          {
+            "name": "status",
+            "required": false,
+            "in": "query",
+            "description": "Lọc theo trạng thái phiên",
+            "schema": {
+              "example": "COMPLETED",
+              "type": "string",
+              "enum": [
+                "PENDING",
+                "COMPLETED",
+                "FAILED_COMPENSATED"
+              ]
+            }
+          },
+          {
+            "name": "fromDate",
+            "required": false,
+            "in": "query",
+            "description": "Từ ngày (YYYY-MM-DD)",
+            "schema": {
+              "example": "2026-11-01",
+              "type": "string"
+            }
+          },
+          {
+            "name": "toDate",
+            "required": false,
+            "in": "query",
+            "description": "Đến ngày (YYYY-MM-DD)",
+            "schema": {
+              "example": "2026-11-30",
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": 1,
+              "example": 1,
+              "type": "number"
+            }
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": 20,
+              "example": 20,
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "ADM05: Quản trị viên xem danh sách các phiên gợi ý (hỗ trợ lọc và phân trang)",
+        "tags": [
+          "Gift Matching Admin (ADM05)"
+        ]
+      }
+    },
+    "/api/v1/matching/admin/sessions/{id}": {
+      "delete": {
+        "operationId": "MatchingAdminController_deleteAdminSession_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "ADM05: Quản trị viên xóa phiên gợi ý quà",
+        "tags": [
+          "Gift Matching Admin (ADM05)"
+        ]
+      }
+    },
+    "/api/v1/matching/admin/reconcile-compensations": {
+      "post": {
+        "operationId": "MatchingAdminController_reconcileCompensations_v1",
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "summary": "ADM05: Kích hoạt đối soát hoàn Coin cho các phiên Saga đang ở trạng thái PENDING_COMPENSATION",
+        "tags": [
+          "Gift Matching Admin (ADM05)"
+        ]
       }
     }
   },
+  "info": {
+    "title": "GiftMatch — SVC-3: Gift Matching Service API",
+    "description": "AI Intent Parse, Luồng Saga 4 services + Compensation hoàn 10 Coin, Matching Engine + MMR + GiGi AI Re-rank, và Background Compensation Reconciliation Worker (DB: matching_db).",
+    "version": "1.1.0",
+    "contact": {}
+  },
+  "tags": [],
+  "servers": [
+    {
+      "url": "http://localhost:3003"
+    }
+  ],
   "components": {
     "securitySchemes": {
-      "bearerAuth": {
-        "type": "http",
+      "bearer": {
         "scheme": "bearer",
-        "bearerFormat": "JWT"
+        "bearerFormat": "JWT",
+        "type": "http",
+        "description": "Nhập JWT Access Token"
       }
     },
     "schemas": {
-      "BusinessErrorResponse": {
+      "ParseAiIntentDto": {
         "type": "object",
         "properties": {
-          "errorCode": {
-            "type": "string",
-            "example": "FORBIDDEN_FREE_PLAN_LIMIT"
-          },
           "message": {
             "type": "string",
-            "example": "Mô tả chi tiết lỗi nghiệp vụ tiếng Việt"
+            "example": "Tìm quà sinh nhật cho mẹ, thích trà thảo mộc tầm 500k",
+            "description": "Nội dung tin nhắn người dùng nhập vào GiGi AI chat"
+          },
+          "userId": {
+            "type": "number",
+            "example": 1,
+            "description": "ID người dùng (fallback khi gọi trực tiếp không qua API Gateway JWT; ưu tiên header x-user-id)"
+          },
+          "autoCreateRecipient": {
+            "type": "boolean",
+            "example": true,
+            "description": "Tự động đối chiếu hồ sơ CRM và tạo hồ sơ mới nếu phát hiện người nhận mới (mặc định: true khi có userId)"
+          },
+          "history": {
+            "description": "Lịch sử các tin nhắn gần nhất để GiGi tư vấn nối tiếp ngữ cảnh",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "currentCriteria": {
+            "type": "object",
+            "description": "Tiêu chí hồ sơ đang tìm quà hiện tại trên giao diện"
+          },
+          "currentStep": {
+            "type": "string",
+            "description": "Bước hiện tại trong luồng tư vấn"
+          }
+        },
+        "required": [
+          "message"
+        ]
+      },
+      "CreateMatchingSessionDto": {
+        "type": "object",
+        "properties": {
+          "userId": {
+            "type": "number",
+            "example": 1,
+            "description": "ID người dùng tạo phiên gợi ý"
+          },
+          "recipientId": {
+            "type": "number",
+            "example": 1,
+            "description": "ID hồ sơ người nhận quà trong CRM"
+          },
+          "recipientName": {
+            "type": "string",
+            "example": "Người yêu",
+            "description": "Tên người nhận quà"
+          },
+          "relationship": {
+            "type": "string",
+            "example": "MOTHER",
+            "description": "Mối quan hệ với người nhận"
+          },
+          "occasionSlug": {
+            "type": "string",
+            "example": "sinh-nhat",
+            "description": "Slug dịp tặng quà"
+          },
+          "meaningSlugs": {
+            "example": [
+              "suc-khoe",
+              "biet-on"
+            ],
+            "description": "Danh sách slug thông điệp ý nghĩa muốn truyền tải",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "interestSlugs": {
+            "example": [
+              "cham-soc-suc-khoe",
+              "tra-thao-moc"
+            ],
+            "description": "Danh sách slug sở thích/thói quen của người nhận",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "budgetMin": {
+            "type": "number",
+            "example": 200000,
+            "description": "Ngân sách tối thiểu (VND)"
+          },
+          "budgetMax": {
+            "type": "number",
+            "example": 1200000,
+            "description": "Ngân sách tối đa (VND, tối thiểu 50.000đ)"
+          },
+          "useCoinBoost": {
+            "type": "boolean",
+            "example": true,
+            "description": "Bật luồng nhiều bước (Saga): Trừ 10 Coin tại SVC-5 trước khi gọi SVC-1 và SVC-2; tự động hoàn Coin nếu SVC-2 lỗi"
+          },
+          "simulateCatalogFailure": {
+            "type": "boolean",
+            "example": false,
+            "description": "Cờ kiểm thử lỗi (Chaos Testing): giả lập SVC-2 bị sập để kiểm chứng Saga hoàn tác Coin tự động"
+          },
+          "simulateCatalogDelayMs": {
+            "type": "number",
+            "example": 0,
+            "description": "Cờ kiểm thử lỗi (Chaos Testing): giả lập SVC-2 phản hồi chậm (ms) để kiểm chứng Timeout & Retry"
+          },
+          "tone": {
+            "type": "string",
+            "example": "formal",
+            "description": "Tone cảm xúc: romantic | formal | casual | nurturing | celebratory | healing"
+          },
+          "gender": {
+            "type": "string",
+            "example": "FEMALE",
+            "description": "Giới tính người nhận (FEMALE | MALE | UNKNOWN)"
+          },
+          "relationshipStage": {
+            "type": "string",
+            "example": "NEW_DATING",
+            "description": "Giai đoạn mối quan hệ (NEW_DATING | DATING | COMMITTED | MARRIED)"
+          },
+          "autoCreateRecipient": {
+            "type": "boolean",
+            "example": false,
+            "description": "Nếu chưa truyền recipientId, cho phép tự đối chiếu CRM / tạo hồ sơ người nhận mới tại SVC-1"
+          },
+          "avoidSlugs": {
+            "example": [
+              "nuoc-hoa",
+              "do-ngot"
+            ],
+            "description": "Danh sách slug cần tránh (dị ứng / kiêng kỵ)",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "avoidNotes": {
+            "type": "string",
+            "example": "Dị ứng mùi nồng, không thích đồ ngọt",
+            "description": "Ghi chú điều cần tránh của người nhận"
+          },
+          "notes": {
+            "type": "string",
+            "example": "Thích màu xanh ngọc, hay uống trà buổi chiều",
+            "description": "Ghi chú tự do trong hồ sơ người nhận"
+          },
+          "ageGroup": {
+            "type": "string",
+            "example": "26_40",
+            "description": "Nhóm tuổi (under_18 | 18_25 | 26_40 | 41_60 | over_60)"
+          },
+          "estimatedAge": {
+            "type": "number",
+            "example": 28,
+            "description": "Độ tuổi ước lượng của người nhận"
+          },
+          "closeness": {
+            "type": "string",
+            "example": "close",
+            "description": "Mức độ thân thiết (formal | casual | close)"
+          },
+          "giftStyle": {
+            "type": "string",
+            "example": "practical",
+            "description": "Phong cách quà (practical | sentimental | self_care | luxury)"
+          },
+          "conversationSummary": {
+            "type": "string",
+            "example": "Tìm quà sinh nhật nhẹ nhàng, ưu tiên thiết thực dùng hằng ngày",
+            "description": "Tóm tắt ngữ cảnh cuộc trò chuyện tư vấn từ GiGi AI"
+          },
+          "daysUntilEvent": {
+            "type": "number",
+            "example": 2,
+            "description": "Số ngày còn lại đến sự kiện tặng quà"
+          }
+        },
+        "required": [
+          "userId",
+          "relationship",
+          "budgetMin",
+          "budgetMax"
+        ]
+      },
+      "SaveRecommendationDto": {
+        "type": "object",
+        "properties": {
+          "userId": {
+            "type": "number",
+            "example": 1,
+            "description": "ID người dùng thực hiện lưu"
+          },
+          "recipientId": {
+            "type": "number",
+            "example": 1,
+            "description": "ID người nhận quà"
+          },
+          "productId": {
+            "type": "number",
+            "example": 101,
+            "description": "ID sản phẩm được gợi ý"
+          },
+          "sessionId": {
+            "type": "string",
+            "example": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+            "description": "UUID phiên gợi ý nguồn gốc"
+          },
+          "recommendationId": {
+            "type": "number",
+            "example": 1,
+            "description": "ID bản ghi matching_recommendation tương ứng (để đánh dấu đã lưu)"
+          },
+          "productName": {
+            "type": "string",
+            "example": "Bộ quà Trà Thảo Mộc Đông Trùng Hạ Thảo Thượng Hạng",
+            "description": "Tên sản phẩm lưu vết"
+          },
+          "price": {
+            "type": "number",
+            "example": 650000,
+            "description": "Giá bán tại thời điểm lưu"
+          },
+          "matchScore": {
+            "type": "number",
+            "example": 8.8,
+            "description": "Điểm phù hợp đã được chấm"
+          }
+        },
+        "required": [
+          "userId",
+          "recipientId",
+          "productId",
+          "productName",
+          "price"
+        ]
+      },
+      "UpdateMatchingRuleDto": {
+        "type": "object",
+        "properties": {
+          "scoreDelta": {
+            "type": "number",
+            "example": 1.5,
+            "description": "Điểm cộng/trừ hoặc hệ số Lambda (0.1 - 1.0 cho MMR)"
+          },
+          "maxCap": {
+            "type": "object",
+            "example": 3,
+            "nullable": true,
+            "description": "Giới hạn trần của quy tắc (null nếu không giới hạn)"
+          },
+          "isActive": {
+            "type": "boolean",
+            "example": true,
+            "description": "Trạng thái bật/tắt quy tắc"
           }
         }
       }

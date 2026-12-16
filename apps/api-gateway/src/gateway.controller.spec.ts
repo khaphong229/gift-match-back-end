@@ -28,6 +28,7 @@ import {
   createBillingTestApp,
   createInMemoryWalletDataSource,
   DEFAULT_SIM_PLANS,
+  TEST_JWT_SECRET,
   TEST_PAYOS_API_KEY,
   TEST_PAYOS_CHECKSUM_KEY,
   TEST_PAYOS_CLIENT_ID,
@@ -339,6 +340,7 @@ describe('GatewayController (ADM01 Admin Guard, Routing & Headers)', () => {
             'user-agent': 'GiftMatchAdminWeb/1.0',
             'x-forwarded-for': '203.0.113.10',
             'idempotency-key': 'idem-123',
+            'x-request-id': expect.any(String) as string,
             'x-user-id': '1',
             'x-user-role': JSON.stringify(roleVariant),
           },
@@ -417,6 +419,7 @@ describe('GatewayController (ADM01 Admin Guard, Routing & Headers)', () => {
     );
     expect(spy.mock.calls[0][0].headers).toEqual({
       'x-forwarded-for': '198.51.100.5',
+      'x-request-id': expect.any(String) as string,
       authorization: `Bearer ${refreshJwt}`,
     });
 
@@ -447,6 +450,7 @@ describe('GatewayController (ADM01 Admin Guard, Routing & Headers)', () => {
     expect(spy.mock.calls[1][0].body).toBeUndefined();
     expect(spy.mock.calls[1][0].headers).toEqual({
       'x-forwarded-for': '198.51.100.6',
+      'x-request-id': expect.any(String) as string,
       'webhook-type': 'payment-notify',
       'x-signature': 'hmac-sha512-sig',
       'x-request-timestamp': '1794840000',
@@ -519,6 +523,7 @@ describe('GatewayController (ADM01 Admin Guard, Routing & Headers)', () => {
     expect(spy.mock.calls[1][0].headers).toEqual({
       'user-agent': 'GiftMatchBrowser/1.0',
       'x-forwarded-for': '198.51.100.22',
+      'x-request-id': expect.any(String) as string,
     });
 
     const noContentRes = createMockResponse();
@@ -937,7 +942,9 @@ describe('API Gateway -> Billing Service payOS Webhook Routing & Verification', 
       },
     });
 
-    await billingApp.listen(0, '127.0.0.1');
+    if (!billingApp.getHttpServer().listening) {
+      await billingApp.listen(0, '127.0.0.1');
+    }
     const billingAddr = billingApp.getHttpServer().address() as AddressInfo;
     process.env.BILLING_SERVICE_URL = `http://127.0.0.1:${billingAddr.port}`;
 
@@ -1134,5 +1141,67 @@ describe('API Gateway -> Billing Service payOS Webhook Routing & Verification', 
         process.env.AUTH_JWT_SECRET = previousSecret;
       }
     }
+  });
+
+  it('should enforce JWT on protected user routes when GATEWAY_ENFORCE_JWT=true while keeping public auth and catalog GET routes accessible', async () => {
+    const gatewayServer = gatewayApp.getHttpServer() as Parameters<
+      typeof request
+    >[0];
+    const previousEnforceJwt = process.env.GATEWAY_ENFORCE_JWT;
+    const previousSecret = process.env.AUTH_JWT_SECRET;
+    process.env.GATEWAY_ENFORCE_JWT = 'true';
+    process.env.AUTH_JWT_SECRET = TEST_JWT_SECRET;
+
+    try {
+      const blockedWallet = await request(gatewayServer).get('/api/v1/wallet');
+      expect(blockedWallet.status).toBe(401);
+      expect(blockedWallet.body.errorCode).toBe('GATEWAY_MISSING_JWT');
+
+      const blockedAuthMe = await request(gatewayServer).get('/api/v1/auth/me');
+      expect(blockedAuthMe.status).toBe(401);
+      expect(blockedAuthMe.body.errorCode).toBe('GATEWAY_MISSING_JWT');
+
+      const publicPlans = await request(gatewayServer).get(
+        '/api/v1/subscriptions/plans',
+      );
+      expect(publicPlans.status).toBe(200);
+
+      const authedWallet = await request(gatewayServer)
+        .get('/api/v1/wallet')
+        .set('Authorization', bearer(USER_7));
+      expect(authedWallet.status).toBe(200);
+      expect(authedWallet.body).toMatchObject({ userId: USER_7.id });
+    } finally {
+      if (previousEnforceJwt === undefined) {
+        delete process.env.GATEWAY_ENFORCE_JWT;
+      } else {
+        process.env.GATEWAY_ENFORCE_JWT = previousEnforceJwt;
+      }
+      if (previousSecret === undefined) {
+        delete process.env.AUTH_JWT_SECRET;
+      } else {
+        process.env.AUTH_JWT_SECRET = previousSecret;
+      }
+    }
+  });
+
+  it('should generate and propagate x-request-id when absent and preserve incoming x-request-id', async () => {
+    const gatewayServer = gatewayApp.getHttpServer() as Parameters<
+      typeof request
+    >[0];
+
+    const autoRes = await request(gatewayServer).get(
+      '/api/v1/subscriptions/plans',
+    );
+    expect(autoRes.status).toBe(200);
+    expect(typeof autoRes.headers['x-request-id']).toBe('string');
+    expect(autoRes.headers['x-request-id'].length).toBeGreaterThan(10);
+
+    const customId = 'trace-giftmatch-2026-001';
+    const preservedRes = await request(gatewayServer)
+      .get('/api/v1/subscriptions/plans')
+      .set('x-request-id', customId);
+    expect(preservedRes.status).toBe(200);
+    expect(preservedRes.headers['x-request-id']).toBe(customId);
   });
 });

@@ -1,4 +1,5 @@
 import {
+  GatewayTimeoutException,
   Injectable,
   Logger,
   Optional,
@@ -56,32 +57,54 @@ export class MatchingSagaOrchestrator {
     let walletDeducted = false;
     let walletTxRef: string | undefined;
     const idempotencyKey = `saga-match-${sessionId}`;
+    const billingInternalHeaders: Record<string, string> = {
+      'x-internal-service-name': 'matching-service',
+      ...(appConfig.billingInternalServiceToken
+        ? { 'x-internal-service-token': appConfig.billingInternalServiceToken }
+        : {}),
+    };
 
     // Bước 1 của Saga: Trừ 10 Coin tại SVC-5 nếu bật useCoinBoost
     if (dto.useCoinBoost) {
       this.logger.log(
         `[Saga Step 1] Deducting 10 coins for user ${dto.userId}`,
       );
-      const deductRes = await this.resilientHttp.request<{
-        ledgerId: number;
-        balanceAfter: number;
-      }>({
-        serviceName: 'billing-service',
-        url: `${billingUrl}/api/v1/wallet/deduct`,
-        method: 'POST',
-        body: {
-          userId: dto.userId,
-          amount: 10,
-          reasonCode: 'MATCHING_DEDUCT',
-          refId: sessionId,
-          idempotencyKey,
-        },
-        timeoutMs: appConfig.httpTimeoutMs,
-        maxRetries: 1,
-      });
+      try {
+        const deductRes = await this.resilientHttp.request<{
+          ledgerId: number;
+          balanceAfter: number;
+        }>({
+          serviceName: 'billing-service',
+          url: `${billingUrl}/api/v1/wallet/deduct`,
+          method: 'POST',
+          headers: billingInternalHeaders,
+          body: {
+            userId: dto.userId,
+            amount: 10,
+            reasonCode: 'MATCHING_DEDUCT',
+            refId: sessionId,
+            idempotencyKey,
+          },
+          timeoutMs: appConfig.httpTimeoutMs,
+          maxRetries: 1,
+        });
 
-      walletDeducted = true;
-      walletTxRef = String(deductRes.data.ledgerId);
+        walletDeducted = true;
+        walletTxRef = String(deductRes.data.ledgerId);
+      } catch (deductError: unknown) {
+        if (deductError instanceof GatewayTimeoutException) {
+          throw new ServiceUnavailableException({
+            errorCode: 'MATCHING_SAGA_DEDUCT_TIMEOUT_PENDING',
+            message:
+              'Yêu cầu trừ Coin hết thời gian chờ nên chưa xác định kết quả. Phiên được giữ ở trạng thái PENDING để đối soát an toàn.',
+            sessionId,
+            sessionStatus: 'PENDING',
+            compensationStatus: 'PENDING_RECONCILIATION',
+            downstreamError: deductError.getResponse(),
+          });
+        }
+        throw deductError;
+      }
     }
 
     try {
@@ -339,7 +362,7 @@ export class MatchingSagaOrchestrator {
           simulateDelayMs: dto.simulateCatalogDelayMs,
           simulateFail: dto.simulateCatalogFailure,
         },
-        timeoutMs: Math.max(appConfig.httpTimeoutMs, 5000),
+        timeoutMs: appConfig.httpTimeoutMs,
         maxRetries: Math.min(appConfig.httpMaxRetries, 1),
       });
 
@@ -423,6 +446,7 @@ export class MatchingSagaOrchestrator {
             serviceName: 'billing-service',
             url: `${billingUrl}/api/v1/wallet/refund`,
             method: 'POST',
+            headers: billingInternalHeaders,
             body: {
               userId: dto.userId,
               amount: 10,
@@ -450,13 +474,20 @@ export class MatchingSagaOrchestrator {
 
       const errorReason =
         error instanceof Error ? error.message : 'DOWNSTREAM_FAILURE';
+      const isPendingCompensation =
+        compensationStatus === 'PENDING_COMPENSATION_RETRY';
 
       throw new ServiceUnavailableException({
-        errorCode: 'MATCHING_SAGA_FAILED_AND_COMPENSATED',
-        message:
-          'Không thể hoàn tất phiên gợi ý do service phụ thuộc gặp sự cố. Hệ thống đã tự động hoàn tác (Saga Compensation).',
+        errorCode: isPendingCompensation
+          ? 'MATCHING_SAGA_PENDING_COMPENSATION'
+          : 'MATCHING_SAGA_FAILED_AND_COMPENSATED',
+        message: isPendingCompensation
+          ? 'Không thể hoàn tất phiên gợi ý và lệnh hoàn Coin đang chờ thử lại (PENDING_COMPENSATION).'
+          : 'Không thể hoàn tất phiên gợi ý do service phụ thuộc gặp sự cố. Hệ thống đã tự động hoàn tác (Saga Compensation).',
         sessionId,
-        sessionStatus: 'FAILED_COMPENSATED',
+        sessionStatus: isPendingCompensation
+          ? 'PENDING_COMPENSATION'
+          : 'FAILED_COMPENSATED',
         compensationStatus,
         downstreamError:
           error instanceof ServiceUnavailableException

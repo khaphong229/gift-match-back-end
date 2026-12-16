@@ -1,269 +1,1333 @@
 {
-  "openapi": "3.0.3",
-  "info": {
-    "title": "SVC-4: Reminder & Notification Service OpenAPI (M06)",
-    "description": "Quản lý Lịch sự kiện Âm/Dương lịch, Nhắc hẹn trước 7/3/1 ngày và Thông báo kèm gợi ý quà (có Graceful Degradation khi SVC-2 tắt). Phụ trách: Hoàng Thị Hòa — Database riêng: reminder_db (3 bảng).",
-    "version": "1.0.0",
-    "contact": {
-      "name": "Nhóm GiftMatch — INT1448-20261-01 (PTIT)"
-    }
-  },
-  "servers": [
-    {
-      "url": "http://localhost:3004",
-      "description": "Local reminder-service (Direct)"
-    },
-    {
-      "url": "http://localhost:8080",
-      "description": "Via API Gateway (:8080)"
-    }
-  ],
-  "tags": [
-    {
-      "name": "Events & Reminders (M06)",
-      "description": "Quản lý Lịch sự kiện Âm/Dương lịch, Nhắc hẹn trước 7/3/1 ngày và Thông báo kèm gợi ý quà (có Graceful Degradation khi SVC-2 tắt). Phụ trách: Hoàng Thị Hòa — Database riêng: reminder_db (3 bảng)."
-    }
-  ],
+  "openapi": "3.0.0",
   "paths": {
     "/health": {
       "get": {
-        "tags": [
-          "Health"
-        ],
-        "summary": "Kiểm tra trạng thái sức khỏe của SVC-4 (reminder-service) và kết nối reminder_db",
+        "operationId": "ReminderHealthController_health",
+        "parameters": [],
         "responses": {
           "200": {
-            "description": "Service UP"
+            "description": ""
           }
-        }
+        },
+        "summary": "Healthcheck chuẩn cho SVC-4 (Reminder & Notification Service)",
+        "tags": [
+          "ReminderHealth",
+          "Health"
+        ]
       }
     },
-    "/api/v1/events/upcoming": {
-      "get": {
-        "tags": [
-          "Events & Reminders (M06)"
-        ],
-        "summary": "M06: Danh sách sự kiện sắp tới của người dùng (Dương lịch & Âm lịch)",
+    "/api/v1/internal/notifications": {
+      "post": {
+        "operationId": "ReminderInternalController_receiveInternalNotification_v1",
         "parameters": [
           {
-            "name": "userId",
-            "in": "query",
+            "name": "x-internal-service-name",
+            "required": true,
+            "in": "header",
             "schema": {
-              "type": "integer",
-              "example": 1
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-internal-service-token",
+            "required": true,
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-idempotency-key",
+            "required": true,
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-request-id",
+            "required": true,
+            "in": "header",
+            "schema": {
+              "type": "string"
             }
           }
         ],
-        "responses": {
-          "200": {
-            "description": "Danh sách sự kiện sắp tới"
-          }
-        }
-      }
-    },
-    "/api/v1/events": {
-      "post": {
-        "tags": [
-          "Events & Reminders (M06)"
-        ],
-        "summary": "M06: Tạo sự kiện nhắc quà (Quy tắc 4xx: Kiểm tra ngày Âm lịch <= 30 và tháng 2 Dương lịch <= 29 -> 400 INVALID_CALENDAR_DATE)",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "required": [
-                  "userId",
-                  "recipientId",
-                  "title",
-                  "eventType",
-                  "calendarType",
-                  "eventDay",
-                  "eventMonth"
-                ],
-                "properties": {
-                  "userId": {
-                    "type": "integer",
-                    "example": 1
-                  },
-                  "recipientId": {
-                    "type": "integer",
-                    "example": 1
-                  },
-                  "title": {
-                    "type": "string",
-                    "example": "Sinh nhật Mẹ"
-                  },
-                  "eventType": {
-                    "type": "string",
-                    "example": "BIRTHDAY"
-                  },
-                  "calendarType": {
-                    "type": "string",
-                    "enum": [
-                      "SOLAR",
-                      "LUNAR"
-                    ],
-                    "example": "LUNAR"
-                  },
-                  "eventDay": {
-                    "type": "integer",
-                    "example": 15
-                  },
-                  "eventMonth": {
-                    "type": "integer",
-                    "example": 8
-                  },
-                  "remindDaysBefore": {
-                    "type": "array",
-                    "items": {
-                      "type": "integer"
-                    },
-                    "example": [
-                      7,
-                      3,
-                      1
-                    ]
-                  },
-                  "repeatYearly": {
-                    "type": "boolean",
-                    "example": true
-                  }
-                }
+                "$ref": "#/components/schemas/InternalBillingNotificationDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "API nội bộ cho SVC-5 (Billing): tiếp nhận thông báo gói thành viên / giao dịch khi fallback HTTP hoặc gửi trực tiếp",
+        "tags": [
+          "Internal Notifications"
+        ]
+      }
+    },
+    "/api/v1/events": {
+      "get": {
+        "operationId": "ReminderController_listEvents_v1",
+        "parameters": [
+          {
+            "name": "userId",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "month",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "recipientId",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "M06: Danh sách tất cả sự kiện của người dùng (có thể lọc theo tháng/recipient)",
+        "tags": [
+          "Events & Reminders (M06)"
+        ]
+      },
+      "post": {
+        "operationId": "ReminderController_createEvent_v1",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateEventDto"
               }
             }
           }
         },
         "responses": {
           "201": {
-            "description": "Tạo sự kiện thành công kèm snapshot tên người nhận từ SVC-1"
-          },
-          "400": {
-            "description": "INVALID_CALENDAR_DATE (Ngày Âm lịch > 30 hoặc ngày 30/02 Dương lịch)"
+            "description": ""
           }
-        }
+        },
+        "summary": "M06: Tạo sự kiện mới (Kiểm tra ngày Âm/Dương lịch + Gọi SVC-1 kiểm tra hồ sơ người nhận hợp lệ)",
+        "tags": [
+          "Events & Reminders (M06)"
+        ]
+      }
+    },
+    "/api/v1/events/upcoming": {
+      "get": {
+        "operationId": "ReminderController_listUpcomingEvents_v1",
+        "parameters": [
+          {
+            "name": "userId",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "M06: Danh sách sự kiện sắp tới của người dùng (tính đếm ngược ngày, sắp xếp tăng dần)",
+        "tags": [
+          "Events & Reminders (M06)"
+        ]
       }
     },
     "/api/v1/events/{id}": {
-      "patch": {
-        "tags": [
-          "Events & Reminders (M06)"
-        ],
-        "summary": "M06: Cập nhật cấu hình lịch nhắc trước 7, 3, 1 ngày",
+      "get": {
+        "operationId": "ReminderController_getEventById_v1",
         "parameters": [
           {
             "name": "id",
-            "in": "path",
             "required": true,
+            "in": "path",
             "schema": {
-              "type": "integer"
+              "type": "string"
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "Cập nhật thành công"
-          },
-          "404": {
-            "description": "EVENT_NOT_FOUND"
+            "description": ""
           }
-        }
+        },
+        "summary": "M06: Xem chi tiết một sự kiện",
+        "tags": [
+          "Events & Reminders (M06)"
+        ]
+      },
+      "patch": {
+        "operationId": "ReminderController_updateEvent_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateEventDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "M06: Cập nhật sự kiện (sửa ngày, mốc nhắc, bật/tắt nhắc)",
+        "tags": [
+          "Events & Reminders (M06)"
+        ]
       },
       "delete": {
-        "tags": [
-          "Events & Reminders (M06)"
-        ],
-        "summary": "M06: Xóa sự kiện nhắc quà",
+        "operationId": "ReminderController_deleteEvent_v1",
         "parameters": [
           {
             "name": "id",
-            "in": "path",
             "required": true,
+            "in": "path",
             "schema": {
-              "type": "integer"
+              "type": "string"
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "Đã xóa"
-          },
-          "404": {
-            "description": "EVENT_NOT_FOUND"
+            "description": ""
           }
-        }
+        },
+        "summary": "M06: Xóa sự kiện nhắc quà",
+        "tags": [
+          "Events & Reminders (M06)"
+        ]
       }
     },
     "/api/v1/events/{id}/trigger-reminder": {
       "post": {
-        "tags": [
-          "Events & Reminders (M06)"
-        ],
-        "summary": "M06: Gửi thông báo nhắc quà kèm 3 gợi ý quà từ SVC-2 (Tự động chuyển sang SENT_WITH_FALLBACK nếu SVC-2 tắt/timeout)",
+        "operationId": "ReminderController_triggerReminder_v1",
         "parameters": [
           {
             "name": "id",
-            "in": "path",
             "required": true,
+            "in": "path",
             "schema": {
-              "type": "integer",
-              "example": 1
+              "type": "string"
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "Trả về bản ghi thông báo với sendStatus = SENT hoặc SENT_WITH_FALLBACK"
+            "description": ""
           }
-        }
+        },
+        "summary": "M06: Gửi thông báo nhắc quà kèm 3–5 gợi ý quà từ SVC-2 (Có Fallback Graceful Degradation nếu SVC-2 tắt)",
+        "tags": [
+          "Events & Reminders (M06)"
+        ]
       }
     },
     "/api/v1/notifications": {
       "get": {
-        "tags": [
-          "Events & Reminders (M06)"
-        ],
-        "summary": "M06: Trung tâm thông báo & lịch sử nhắc hẹn",
+        "operationId": "ReminderController_listNotifications_v1",
         "parameters": [
           {
             "name": "userId",
+            "required": false,
             "in": "query",
+            "description": "ID người dùng cần lấy danh sách thông báo",
             "schema": {
-              "type": "integer",
-              "example": 1
+              "example": 1,
+              "type": "number"
+            }
+          },
+          {
+            "name": "category",
+            "required": false,
+            "in": "query",
+            "description": "Lọc theo danh mục thông báo",
+            "schema": {
+              "default": "ALL",
+              "type": "string",
+              "enum": [
+                "ALL",
+                "REMINDER",
+                "COIN",
+                "SYSTEM"
+              ]
+            }
+          },
+          {
+            "name": "isRead",
+            "required": false,
+            "in": "query",
+            "description": "Lọc theo trạng thái đã đọc hay chưa (true/false)",
+            "schema": {
+              "example": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "description": "Số trang (bắt đầu từ 1)",
+            "schema": {
+              "default": 1,
+              "type": "number"
+            }
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "description": "Số lượng mục trên mỗi trang (tối đa 50)",
+            "schema": {
+              "default": 20,
+              "type": "number"
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "Danh sách lịch sử thông báo"
+            "description": ""
           }
-        }
+        },
+        "summary": "M06: Danh sách thông báo theo bộ lọc danh mục (Tất cả, Nhắc quà, Coin, Hệ thống) và trạng thái đọc",
+        "tags": [
+          "Events & Reminders (M06)"
+        ]
+      }
+    },
+    "/api/v1/notifications/{id}/read": {
+      "patch": {
+        "operationId": "ReminderController_markNotificationAsRead_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "userId",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "M06: Đánh dấu một thông báo là đã đọc",
+        "tags": [
+          "Events & Reminders (M06)"
+        ]
+      }
+    },
+    "/api/v1/notifications/read-all": {
+      "patch": {
+        "operationId": "ReminderController_markAllNotificationsAsRead_v1",
+        "parameters": [
+          {
+            "name": "userId",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "M06: Đánh dấu toàn bộ thông báo của người dùng là đã đọc",
+        "tags": [
+          "Events & Reminders (M06)"
+        ]
+      }
+    },
+    "/api/v1/notifications/{id}": {
+      "delete": {
+        "operationId": "ReminderController_deleteNotification_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "userId",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "M06: Xóa một thông báo (Chặn xóa thông báo hệ thống / bảo mật bắt buộc)",
+        "tags": [
+          "Events & Reminders (M06)"
+        ]
+      }
+    },
+    "/api/v1/notifications/settings": {
+      "get": {
+        "operationId": "ReminderController_getNotificationSettings_v1",
+        "parameters": [
+          {
+            "name": "userId",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "M06: Lấy cấu hình bật/tắt nhận thông báo của người dùng (Bắt buộc vs Tùy chọn)",
+        "tags": [
+          "Events & Reminders (M06)"
+        ]
+      },
+      "put": {
+        "operationId": "ReminderController_updateNotificationSettings_v1",
+        "parameters": [
+          {
+            "name": "userId",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateNotificationSettingDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "M06: Cập nhật cấu hình thông báo tùy chọn (Từ chối nếu cố tắt thông báo bắt buộc)",
+        "tags": [
+          "Events & Reminders (M06)"
+        ]
+      }
+    },
+    "/api/v1/notifications/holidays": {
+      "get": {
+        "operationId": "ReminderController_listNationalHolidays_v1",
+        "parameters": [
+          {
+            "name": "userId",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "M06: Lịch nhắc ngày lễ & sự kiện đặc biệt cả nước hằng năm (20/11, 20/10, 8/3, Tết...) theo cấu hình của người dùng",
+        "tags": [
+          "Events & Reminders (M06)"
+        ]
+      }
+    },
+    "/api/v1/notifications/holidays/{key}/trigger": {
+      "post": {
+        "operationId": "ReminderController_triggerHolidayReminder_v1",
+        "parameters": [
+          {
+            "name": "key",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "userId",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "M06: Gửi ngay nhắc một ngày lễ cả nước kèm gợi ý quà đúng dịp (dùng để kiểm thử, có Fallback nếu SVC-2 tắt)",
+        "tags": [
+          "Events & Reminders (M06)"
+        ]
+      }
+    },
+    "/api/v1/notifications/push/subscriptions": {
+      "get": {
+        "operationId": "ReminderController_getPushSubscriptions_v1",
+        "parameters": [
+          {
+            "name": "userId",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "M06: Lấy danh sách các đăng ký Web Push đang hoạt động của người dùng",
+        "tags": [
+          "Events & Reminders (M06)"
+        ]
+      }
+    },
+    "/api/v1/notifications/push/public-key": {
+      "get": {
+        "operationId": "ReminderController_getVapidPublicKey_v1",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "M06: Lấy VAPID Public Key để Frontend đăng ký Web Push",
+        "tags": [
+          "Events & Reminders (M06)"
+        ]
+      }
+    },
+    "/api/v1/notifications/push/subscribe": {
+      "post": {
+        "operationId": "ReminderController_subscribePush_v1",
+        "parameters": [
+          {
+            "name": "userId",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "email",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubscribePushDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "summary": "M06: Lưu Web Push Subscription của trình duyệt người dùng",
+        "tags": [
+          "Events & Reminders (M06)"
+        ]
+      }
+    },
+    "/api/v1/notifications/push/unsubscribe": {
+      "post": {
+        "operationId": "ReminderController_unsubscribePush_v1",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnsubscribePushDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "M06: Hủy đăng ký Web Push của thiết bị",
+        "tags": [
+          "Events & Reminders (M06)"
+        ]
+      }
+    },
+    "/api/v1/admin/notification-logs": {
+      "get": {
+        "operationId": "ReminderController_listAdminNotificationLogs_v1",
+        "parameters": [
+          {
+            "name": "scope",
+            "required": false,
+            "in": "query",
+            "description": "Phạm vi log: EVENT = nhắc sự kiện cá nhân (mặc định), BROADCAST = gửi hàng loạt (điểm danh, ngày lễ), ALL = tất cả",
+            "schema": {
+              "default": "EVENT",
+              "type": "string",
+              "enum": [
+                "EVENT",
+                "BROADCAST",
+                "ALL"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "M06 (Admin): Lấy danh sách nhật ký thông báo đa kênh, lọc theo kênh, trạng thái và tìm kiếm email/tiêu đề",
+        "tags": [
+          "Events & Reminders (M06)"
+        ]
+      }
+    },
+    "/api/v1/admin/notification-logs/{id}": {
+      "delete": {
+        "operationId": "ReminderController_deleteAdminNotificationLog_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "M06 (Admin): Xóa một bản ghi nhật ký thông báo (log PENDING của sự kiện sẽ được lên lịch lại tự động)",
+        "tags": [
+          "Events & Reminders (M06)"
+        ]
+      }
+    },
+    "/api/v1/admin/broadcasts": {
+      "get": {
+        "operationId": "ReminderController_listBroadcastRuns_v1",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "M06 (Admin): Tổng quan các đợt gửi hàng loạt (Điểm danh hằng ngày, Ngày lễ cả nước) — mỗi đợt 1 dòng thống kê, không liệt kê từng người dùng",
+        "tags": [
+          "Events & Reminders (M06)"
+        ]
+      },
+      "post": {
+        "operationId": "ReminderController_createAdminBroadcast_v1",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAdminBroadcastDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "M06 (Admin): Tạo thông báo hàng loạt (tiêu đề, mô tả, ngày & giờ nhắc) — đến giờ gửi cho toàn bộ người dùng qua In-App, Email, Web Push",
+        "tags": [
+          "Events & Reminders (M06)"
+        ]
+      }
+    },
+    "/api/v1/admin/broadcasts/{runId}/recipients": {
+      "get": {
+        "operationId": "ReminderController_listBroadcastRecipients_v1",
+        "parameters": [
+          {
+            "name": "runId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "channel",
+            "required": false,
+            "in": "query",
+            "description": "Lọc theo kênh (chỉ các dòng có gửi qua kênh này)",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "ALL",
+                "IN_APP",
+                "EMAIL",
+                "WEB_PUSH"
+              ]
+            }
+          },
+          {
+            "name": "status",
+            "required": false,
+            "in": "query",
+            "description": "FAILED = có ít nhất 1 kênh lỗi, NOT_SENT = chưa được nhắc, FALLBACK = gửi dự phòng, SENT = tất cả kênh thành công",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "ALL",
+                "SENT",
+                "SENT_WITH_FALLBACK",
+                "FAILED",
+                "NOT_SENT"
+              ]
+            }
+          },
+          {
+            "name": "search",
+            "required": false,
+            "in": "query",
+            "description": "Tìm theo email hoặc userId",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "daysBefore",
+            "required": false,
+            "in": "query",
+            "description": "Lọc theo mốc nhắc (số ngày trước lễ)",
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "M06 (Admin): Danh sách người nhận của 1 đợt gửi hàng loạt — mỗi dòng 1 người dùng / 1 ngày nhắc, gộp trạng thái 3 kênh, có phân trang & lọc lỗi",
+        "tags": [
+          "Events & Reminders (M06)"
+        ]
+      }
+    },
+    "/api/v1/admin/broadcasts/{runId}": {
+      "delete": {
+        "operationId": "ReminderController_deleteBroadcastRun_v1",
+        "parameters": [
+          {
+            "name": "runId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "M06 (Admin): Xóa toàn bộ nhật ký của 1 đợt gửi hàng loạt (không gửi lại các mốc đã qua)",
+        "tags": [
+          "Events & Reminders (M06)"
+        ]
+      }
+    },
+    "/api/v1/admin/events/{id}/send-history": {
+      "get": {
+        "operationId": "ReminderController_getEventSendHistory_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "M06 (Admin): Nhật ký từng lần gửi (mốc nhắc, kênh, trạng thái, thời điểm gửi) của một sự kiện",
+        "tags": [
+          "Events & Reminders (M06)"
+        ]
+      }
+    },
+    "/api/v1/admin/notification-logs/{id}/resend": {
+      "post": {
+        "operationId": "ReminderController_resendNotification_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResendNotificationDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "M06 (Admin): Gửi lại thông báo bị lỗi (Re-send Failed Notification) tới email của người dùng",
+        "tags": [
+          "Events & Reminders (M06)"
+        ]
+      }
+    },
+    "/api/v1/admin/notification-logs/test-dispatch": {
+      "post": {
+        "operationId": "ReminderController_testDispatchNotification_v1",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestDispatchNotificationDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "summary": "M06 (Admin): Gửi thông báo thử nghiệm (Test Dispatch) tới email hoặc Web Push",
+        "tags": [
+          "Events & Reminders (M06)"
+        ]
+      }
+    },
+    "/api/v1/admin/notification-logs/trigger-cron": {
+      "post": {
+        "operationId": "ReminderController_triggerCronScan_v1",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "M06: Kích hoạt quét lịch định kỳ nhắc quà 7/3/1 ngày (Cron Job Scheduler)",
+        "tags": [
+          "Events & Reminders (M06)"
+        ]
       }
     }
   },
+  "info": {
+    "title": "GiftMatch — SVC-4: Reminder & Notification Service API",
+    "description": "Sự kiện Dương/Âm lịch, Nhắc lịch kèm gợi ý quà + Graceful Degradation SENT_WITH_FALLBACK, Web Push, Admin Broadcast và RabbitMQ Idempotent Consumer (DB: reminder_db).",
+    "version": "1.1.0",
+    "contact": {}
+  },
+  "tags": [],
+  "servers": [
+    {
+      "url": "http://localhost:3004"
+    }
+  ],
   "components": {
     "securitySchemes": {
-      "bearerAuth": {
-        "type": "http",
+      "bearer": {
         "scheme": "bearer",
-        "bearerFormat": "JWT"
+        "bearerFormat": "JWT",
+        "type": "http",
+        "description": "Nhập JWT Access Token"
       }
     },
     "schemas": {
-      "BusinessErrorResponse": {
+      "InternalBillingNotificationDto": {
+        "type": "object",
+        "properties": {}
+      },
+      "CreateEventDto": {
         "type": "object",
         "properties": {
-          "errorCode": {
-            "type": "string",
-            "example": "FORBIDDEN_FREE_PLAN_LIMIT"
+          "userId": {
+            "type": "number",
+            "example": 1,
+            "description": "ID người dùng sở hữu sự kiện"
           },
-          "message": {
+          "userEmail": {
             "type": "string",
-            "example": "Mô tả chi tiết lỗi nghiệp vụ tiếng Việt"
+            "example": "tranghz2003@gmail.com",
+            "description": "Email người dùng nhận thông báo"
+          },
+          "recipientId": {
+            "type": "number",
+            "example": 1,
+            "description": "ID người nhận quà (thuộc SVC-1 user-service, hoặc 0 nếu người nhận mới)"
+          },
+          "recipientNameSnapshot": {
+            "type": "string",
+            "example": "Chị Lan",
+            "description": "Tên người nhận quà (snapshot)"
+          },
+          "recipientRelationship": {
+            "type": "string",
+            "example": "Gia đình",
+            "description": "Mối quan hệ với người nhận (Gia đình, Bạn bè, Người yêu, Đồng nghiệp...)"
+          },
+          "title": {
+            "type": "string",
+            "example": "Sinh nhật Chị Lan",
+            "description": "Tên sự kiện"
+          },
+          "eventType": {
+            "type": "string",
+            "example": "BIRTHDAY",
+            "description": "Loại sự kiện: BIRTHDAY | ANNIVERSARY | WORK_ANNIVERSARY | HOLIDAY | OTHER"
+          },
+          "calendarType": {
+            "type": "string",
+            "example": "LUNAR",
+            "description": "Loại lịch: SOLAR (Dương lịch) | LUNAR (Âm lịch)",
+            "enum": [
+              "SOLAR",
+              "LUNAR"
+            ]
+          },
+          "eventDay": {
+            "type": "number",
+            "example": 15,
+            "description": "Ngày trong tháng (1 - 31)"
+          },
+          "eventMonth": {
+            "type": "number",
+            "example": 8,
+            "description": "Tháng trong năm (1 - 12)"
+          },
+          "eventYear": {
+            "type": "number",
+            "example": 1985,
+            "description": "Năm sinh / năm bắt đầu kỷ niệm (tuỳ chọn)"
+          },
+          "isLeapLunarMonth": {
+            "type": "boolean",
+            "example": false,
+            "description": "Có phải tháng Âm lịch nhuận không"
+          },
+          "repeatYearly": {
+            "type": "boolean",
+            "example": true,
+            "description": "Sự kiện có lặp lại hàng năm không (mặc định: true)"
+          },
+          "remindDaysBefore": {
+            "example": [
+              7,
+              3,
+              1
+            ],
+            "description": "Các mốc ngày nhắc trước (vd: 7, 3, 1 ngày)",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "remindTime": {
+            "type": "string",
+            "example": "08:00",
+            "description": "Giờ gửi nhắc hẹn (hh:mm, mặc định 08:00)"
+          },
+          "notifyChannels": {
+            "example": [
+              "WEB_PUSH",
+              "EMAIL"
+            ],
+            "description": "Kênh nhận thông báo nhắc quà",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "notes": {
+            "type": "string",
+            "example": "Chị thích trà thảo mộc, tránh nước hoa mùi gắt",
+            "description": "Ghi chú thêm cho sự kiện"
+          }
+        },
+        "required": [
+          "userId",
+          "title",
+          "eventType",
+          "calendarType",
+          "eventDay",
+          "eventMonth"
+        ]
+      },
+      "UpdateEventDto": {
+        "type": "object",
+        "properties": {
+          "userId": {
+            "type": "number",
+            "example": 1,
+            "description": "ID người dùng sở hữu sự kiện"
+          },
+          "userEmail": {
+            "type": "string",
+            "example": "tranghz2003@gmail.com",
+            "description": "Email người dùng nhận thông báo"
+          },
+          "recipientId": {
+            "type": "number",
+            "example": 1,
+            "description": "ID người nhận quà (thuộc SVC-1 user-service, hoặc 0 nếu người nhận mới)"
+          },
+          "recipientNameSnapshot": {
+            "type": "string",
+            "example": "Chị Lan",
+            "description": "Tên người nhận quà (snapshot)"
+          },
+          "recipientRelationship": {
+            "type": "string",
+            "example": "Gia đình",
+            "description": "Mối quan hệ với người nhận (Gia đình, Bạn bè, Người yêu, Đồng nghiệp...)"
+          },
+          "title": {
+            "type": "string",
+            "example": "Sinh nhật Chị Lan",
+            "description": "Tên sự kiện"
+          },
+          "eventType": {
+            "type": "string",
+            "example": "BIRTHDAY",
+            "description": "Loại sự kiện: BIRTHDAY | ANNIVERSARY | WORK_ANNIVERSARY | HOLIDAY | OTHER"
+          },
+          "calendarType": {
+            "type": "string",
+            "example": "LUNAR",
+            "description": "Loại lịch: SOLAR (Dương lịch) | LUNAR (Âm lịch)",
+            "enum": [
+              "SOLAR",
+              "LUNAR"
+            ]
+          },
+          "eventDay": {
+            "type": "number",
+            "example": 15,
+            "description": "Ngày trong tháng (1 - 31)"
+          },
+          "eventMonth": {
+            "type": "number",
+            "example": 8,
+            "description": "Tháng trong năm (1 - 12)"
+          },
+          "eventYear": {
+            "type": "number",
+            "example": 1985,
+            "description": "Năm sinh / năm bắt đầu kỷ niệm (tuỳ chọn)"
+          },
+          "isLeapLunarMonth": {
+            "type": "boolean",
+            "example": false,
+            "description": "Có phải tháng Âm lịch nhuận không"
+          },
+          "repeatYearly": {
+            "type": "boolean",
+            "example": true,
+            "description": "Sự kiện có lặp lại hàng năm không (mặc định: true)"
+          },
+          "remindDaysBefore": {
+            "example": [
+              7,
+              3,
+              1
+            ],
+            "description": "Các mốc ngày nhắc trước (vd: 7, 3, 1 ngày)",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "remindTime": {
+            "type": "string",
+            "example": "08:00",
+            "description": "Giờ gửi nhắc hẹn (hh:mm, mặc định 08:00)"
+          },
+          "notifyChannels": {
+            "example": [
+              "WEB_PUSH",
+              "EMAIL"
+            ],
+            "description": "Kênh nhận thông báo nhắc quà",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "notes": {
+            "type": "string",
+            "example": "Chị thích trà thảo mộc, tránh nước hoa mùi gắt",
+            "description": "Ghi chú thêm cho sự kiện"
+          },
+          "isActive": {
+            "type": "boolean",
+            "example": true,
+            "description": "Trạng thái hoạt động của sự kiện / lịch nhắc"
           }
         }
+      },
+      "UpdateNotificationSettingDto": {
+        "type": "object",
+        "properties": {
+          "accountSecurity": {
+            "type": "boolean",
+            "description": "Bật/tắt thông báo bảo mật (Bắt buộc, không thể tắt)",
+            "default": true
+          },
+          "criticalTransactions": {
+            "type": "boolean",
+            "description": "Bật/tắt thông báo giao dịch trọng yếu (Bắt buộc, không thể tắt)",
+            "default": true
+          },
+          "remindEvent7Days": {
+            "type": "boolean",
+            "description": "Nhắc sự kiện trước 7 ngày",
+            "default": true
+          },
+          "remindEvent3Days": {
+            "type": "boolean",
+            "description": "Nhắc sự kiện trước 3 ngày",
+            "default": true
+          },
+          "remindEvent1Day": {
+            "type": "boolean",
+            "description": "Nhắc sự kiện trước 1 ngày",
+            "default": true
+          },
+          "remindEventSameDay": {
+            "type": "boolean",
+            "description": "Nhắc sự kiện đúng ngày",
+            "default": true
+          },
+          "giftRecommendations": {
+            "type": "boolean",
+            "description": "Gợi ý quà tặng thông minh",
+            "default": true
+          },
+          "priceDropAlerts": {
+            "type": "boolean",
+            "description": "Thông báo giảm giá quà đã lưu",
+            "default": true
+          },
+          "promotionsAndVouchers": {
+            "type": "boolean",
+            "description": "Thông báo khuyến mãi và mã giảm giá",
+            "default": false
+          },
+          "dailyCheckinReminder": {
+            "type": "boolean",
+            "description": "Nhắc điểm danh nhận Gift Coin hàng ngày",
+            "default": true
+          },
+          "dailyCheckinRemindTime": {
+            "type": "string",
+            "description": "Giờ nhắc điểm danh nhận Xu GiGi hằng ngày, định dạng HH:mm giờ Việt Nam (mặc định 21:00)",
+            "default": "21:00",
+            "example": "21:00"
+          },
+          "luckySpinReminder": {
+            "type": "boolean",
+            "description": "Nhắc quà quay may mắn Lucky Spin",
+            "default": true
+          },
+          "remindSpecialHolidays": {
+            "type": "boolean",
+            "description": "Bật/tắt thông báo sự kiện đặc biệt & ngày lễ cả nước (như 20/11, 20/10, 8/3, Tết...)",
+            "default": true
+          },
+          "specialHolidayRemindTime": {
+            "type": "string",
+            "description": "Khung giờ nhắc riêng cho sự kiện đặc biệt cả nước, định dạng HH:mm giờ Việt Nam (mặc định 08:00)",
+            "default": "08:00",
+            "example": "08:00"
+          },
+          "specialHolidayDaysBefore": {
+            "type": "number",
+            "description": "Số ngày nhắc trước riêng cho sự kiện đặc biệt cả nước, 0 = đúng ngày (mặc định trước 3 ngày)",
+            "default": 3,
+            "example": 3,
+            "minimum": 0,
+            "maximum": 30
+          },
+          "channelWebPush": {
+            "type": "boolean",
+            "description": "Kênh thông báo Web Push",
+            "default": true
+          },
+          "channelEmail": {
+            "type": "boolean",
+            "description": "Kênh thông báo Email",
+            "default": true
+          },
+          "channelInApp": {
+            "type": "boolean",
+            "description": "Kênh thông báo In-app",
+            "default": true
+          }
+        }
+      },
+      "SubscribePushDto": {
+        "type": "object",
+        "properties": {}
+      },
+      "UnsubscribePushDto": {
+        "type": "object",
+        "properties": {}
+      },
+      "CreateAdminBroadcastDto": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "example": "Ưu đãi Giáng sinh"
+          },
+          "body": {
+            "type": "string",
+            "example": "Nội dung mô tả gửi tới mọi người dùng"
+          },
+          "date": {
+            "type": "string",
+            "example": "2026-12-24",
+            "description": "Ngày nhắc (giờ VN)"
+          },
+          "remindTime": {
+            "type": "string",
+            "example": "09:00",
+            "description": "Giờ nhắc HH:mm (giờ VN)"
+          }
+        },
+        "required": [
+          "title",
+          "body",
+          "date",
+          "remindTime"
+        ]
+      },
+      "ResendNotificationDto": {
+        "type": "object",
+        "properties": {}
+      },
+      "TestDispatchNotificationDto": {
+        "type": "object",
+        "properties": {}
       }
     }
   }

@@ -15,6 +15,10 @@ export function buildAppConfig(
     userServiceUrl: env.USER_SERVICE_URL ?? 'http://localhost:3001',
     catalogServiceUrl: env.CATALOG_SERVICE_URL ?? 'http://localhost:3002',
     billingServiceUrl: env.BILLING_SERVICE_URL ?? 'http://localhost:3005',
+    billingInternalServiceToken:
+      env.BILLING_INTERNAL_SERVICE_TOKEN?.trim() ||
+      env.INTERNAL_SERVICE_TOKEN?.trim() ||
+      undefined,
     httpTimeoutMs: env.HTTP_TIMEOUT_MS
       ? parseInt(env.HTTP_TIMEOUT_MS, 10)
       : 2000,

@@ -1,4 +1,8 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { Repository } from 'typeorm';
 import { MatchingRecommendationEntity } from '../entities/matching-recommendation.entity';
 import { MatchingRuleConfigEntity } from '../entities/matching-rule-config.entity';
@@ -135,6 +139,68 @@ describe('MatchingService (M04 Domain Logic)', () => {
 
     expect(mockSession.status).toBe('FAILED_COMPENSATED');
     expect(mockSession.errorReason).toBe('SVC-2 Outage');
+  });
+
+  it('should store PENDING_COMPENSATION when saga compensation fails', async () => {
+    const mockSession = new MatchingSessionEntity();
+    mockSession.id = 'sess-pending-comp';
+    mockSession.status = 'PENDING';
+
+    sessionRepo.create.mockReturnValue(mockSession);
+    sessionRepo.save.mockResolvedValue(mockSession);
+    ruleRepo.find.mockResolvedValue([]);
+
+    sagaOrchestrator.execute.mockRejectedValue(
+      new ServiceUnavailableException({
+        errorCode: 'MATCHING_SAGA_PENDING_COMPENSATION',
+        sessionStatus: 'PENDING_COMPENSATION',
+        compensationStatus: 'PENDING_COMPENSATION_RETRY',
+      }),
+    );
+
+    await expect(
+      service.createSession({
+        userId: 1,
+        recipientId: 1,
+        relationship: 'MOTHER',
+        budgetMin: 200000,
+        budgetMax: 1000000,
+        useCoinBoost: true,
+      }),
+    ).rejects.toThrow(ServiceUnavailableException);
+
+    expect(mockSession.status).toBe('PENDING_COMPENSATION');
+  });
+
+  it('should preserve PENDING status when step-1 coin deduction times out ambiguously', async () => {
+    const mockSession = new MatchingSessionEntity();
+    mockSession.id = 'sess-pending-deduct';
+    mockSession.status = 'PENDING';
+
+    sessionRepo.create.mockReturnValue(mockSession);
+    sessionRepo.save.mockResolvedValue(mockSession);
+    ruleRepo.find.mockResolvedValue([]);
+
+    sagaOrchestrator.execute.mockRejectedValue(
+      new ServiceUnavailableException({
+        errorCode: 'MATCHING_SAGA_DEDUCT_TIMEOUT_PENDING',
+        sessionStatus: 'PENDING',
+        compensationStatus: 'PENDING_RECONCILIATION',
+      }),
+    );
+
+    await expect(
+      service.createSession({
+        userId: 1,
+        recipientId: 1,
+        relationship: 'MOTHER',
+        budgetMin: 200000,
+        budgetMax: 1000000,
+        useCoinBoost: true,
+      }),
+    ).rejects.toThrow(ServiceUnavailableException);
+
+    expect(mockSession.status).toBe('PENDING');
   });
 
   it('should throw NotFoundException when getting non-existent session', async () => {

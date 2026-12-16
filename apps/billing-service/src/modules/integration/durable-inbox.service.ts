@@ -1,7 +1,13 @@
 import { createHash } from 'node:crypto';
-import { ConflictException, HttpException, Injectable } from '@nestjs/common';
+import {
+  ConflictException,
+  HttpException,
+  Injectable,
+  Optional,
+} from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
+import { RabbitMqClientService } from '@app/common';
 import { redactAdminSensitiveData } from '../../common/utils/admin-redaction.util';
 import { getCurrentAuditRequestId } from '../../common/utils/audit-request-context.util';
 import { BillingStructuredLogger } from '../../common/utils/structured-logger.util';
@@ -94,6 +100,7 @@ export class DurableInboxService {
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly integrationRepo: BillingIntegrationRepository,
     private readonly monitoring: BillingMonitoringService,
+    @Optional() private readonly rabbitMq?: RabbitMqClientService,
   ) {}
 
   async processInboundEvent<T>(
@@ -506,8 +513,10 @@ export class DurableInboxService {
 
     return {
       sourceOfTruth: 'billing_db.billing_failed_event_queue',
-      queueTransport: 'PERSISTENT_FAILED_EVENT_TABLE',
-      rabbitMqBrokerConsumerActive: false,
+      queueTransport: this.rabbitMq?.isConnected()
+        ? 'RABBITMQ_DLX_AND_PERSISTENT_TABLE'
+        : 'PERSISTENT_FAILED_EVENT_TABLE',
+      rabbitMqBrokerConsumerActive: this.rabbitMq?.isConnected() ?? false,
       items: rows.map((row) => ({
         id: row.id,
         queueChannel: row.queue_channel,

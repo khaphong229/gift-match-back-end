@@ -1,8 +1,8 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
-import { ResilientHttpService } from '@app/common';
+import { RabbitMqClientService, ResilientHttpService } from '@app/common';
 import { BillingConfig } from '../../config/billing-config.type';
 import { BillingIntegrationRepository } from './billing-integration.repository';
 import {
@@ -39,6 +39,7 @@ export class BillingMonitoringService {
     private readonly integrationRepo: BillingIntegrationRepository,
     private readonly resilientHttp: ResilientHttpService,
     private readonly configService: ConfigService<BillingConfig, true>,
+    @Optional() private readonly rabbitMq?: RabbitMqClientService,
   ) {}
 
   increment(counter: BillingCounterKey, delta = 1): void {
@@ -177,8 +178,10 @@ export class BillingMonitoringService {
       databaseLatencyMs,
       shuttingDown: this.shuttingDown,
       inFlightJobsCount: this.inFlightJobsCount,
-      failedEventTransport: 'PERSISTENT_FAILED_EVENT_TABLE',
-      rabbitMqBrokerConsumerActive: false,
+      failedEventTransport: this.rabbitMq?.isConnected()
+        ? 'RABBITMQ_DLX_AND_PERSISTENT_TABLE'
+        : 'PERSISTENT_FAILED_EVENT_TABLE',
+      rabbitMqBrokerConsumerActive: this.rabbitMq?.isConnected() ?? false,
       svc4NotificationContractEnabled: this.isSvc4NotificationContractEnabled(),
       pendingOrRetryableOutboxCount,
       quarantinedFailedEventsCount,

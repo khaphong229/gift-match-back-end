@@ -3,6 +3,7 @@ import {
   Get,
   HttpStatus,
   Logger,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -15,7 +16,12 @@ import {
 } from '@nestjs/swagger';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
-import { CircuitBreakerStatus, ResilientHttpService } from '@app/common';
+import {
+  CircuitBreakerStatus,
+  RabbitMqClientService,
+  RabbitMqHealthStatus,
+  ResilientHttpService,
+} from '@app/common';
 import { BillingConfig } from './config/billing-config.type';
 
 export type DatabaseHealthErrorCode =
@@ -89,6 +95,11 @@ export class BillingHealthResponseDto {
   @ApiProperty({ type: [CircuitBreakerHealthDto] })
   circuitBreakers: CircuitBreakerStatus[];
 
+  @ApiPropertyOptional({
+    description: 'Trạng thái kết nối RabbitMQ Topic Exchange + DLX',
+  })
+  rabbitMq?: RabbitMqHealthStatus;
+
   @ApiProperty({
     example: '2026-11-08T02:00:00.000Z',
     description: 'UTC ISO-8601',
@@ -124,6 +135,7 @@ export class BillingHealthController {
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly resilientHttp: ResilientHttpService,
     private readonly configService: ConfigService<BillingConfig, true>,
+    @Optional() private readonly rabbitMq?: RabbitMqClientService,
   ) {}
 
   @Get('health')
@@ -152,6 +164,7 @@ export class BillingHealthController {
       database: database.name,
       checks: { database },
       circuitBreakers,
+      ...(this.rabbitMq ? { rabbitMq: this.rabbitMq.getStatus() } : {}),
       timestamp: new Date().toISOString(),
     };
 

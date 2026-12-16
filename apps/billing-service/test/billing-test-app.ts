@@ -12588,6 +12588,11 @@ export async function createBillingTestApp(options: {
   }
   await app.init();
   enableExpressRawBodyCapture(app.getHttpAdapter());
+  await app.listen(0, '127.0.0.1');
+  const httpServer = app.getHttpServer() as { unref?: () => void };
+  if (typeof httpServer.unref === 'function') {
+    httpServer.unref();
+  }
   return {
     app,
     http: app.get(ResilientHttpService),

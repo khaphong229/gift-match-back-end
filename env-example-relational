@@ -42,6 +42,7 @@ MAIL_DEFAULT_NAME=GiftMatch
 MAIL_CLIENT_PORT=1080
 
 AUTH_JWT_SECRET=secret
+GATEWAY_ENFORCE_JWT=true
 AUTH_JWT_TOKEN_EXPIRES_IN=1h
 AUTH_REFRESH_SECRET=secret_for_refresh
 AUTH_REFRESH_TOKEN_EXPIRES_IN=30d
@@ -66,7 +67,9 @@ BILLING_EXPIRY_DOWNGRADE_POLL_INTERVAL_MS=300000
 
 BILLING_BANK_ACCOUNT_ENCRYPTION_KEY=
 BILLING_VOUCHER_ENCRYPTION_KEY=
-BILLING_INTERNAL_SERVICE_TOKENS=
+BILLING_INTERNAL_SERVICE_TOKENS=user-service:giftmatch-local-user-service-internal-token-32chars,matching-service:giftmatch-local-matching-service-internal-token-32chars
+USER_BILLING_INTERNAL_SERVICE_TOKEN=giftmatch-local-user-service-internal-token-32chars
+MATCHING_BILLING_INTERNAL_SERVICE_TOKEN=giftmatch-local-matching-service-internal-token-32chars
 BILLING_OUTBOUND_SERVICE_TOKEN=
 BILLING_REFERRAL_ELIGIBLE_STAGE=REGISTERED
 # Token service-to-service mà reminder-service gửi khi gọi user-service / billing-service

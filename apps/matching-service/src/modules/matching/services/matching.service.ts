@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  HttpException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -141,8 +142,23 @@ export class MatchingService {
       savedSession.recommendations = enrichedRecommendations;
       return savedSession;
     } catch (error: unknown) {
-      // Khi Saga thất bại, cập nhật trạng thái FAILED_COMPENSATED
-      savedSession.status = 'FAILED_COMPENSATED';
+      const responsePayload =
+        error instanceof HttpException ? error.getResponse() : null;
+      const reportedStatus =
+        typeof responsePayload === 'object' &&
+        responsePayload !== null &&
+        'sessionStatus' in responsePayload
+          ? (responsePayload as { sessionStatus?: unknown }).sessionStatus
+          : undefined;
+
+      if (reportedStatus === 'PENDING_COMPENSATION') {
+        savedSession.status = 'PENDING_COMPENSATION';
+      } else if (reportedStatus === 'PENDING') {
+        savedSession.status = 'PENDING';
+      } else {
+        savedSession.status = 'FAILED_COMPENSATED';
+      }
+
       savedSession.errorReason =
         error instanceof Error ? error.message : 'DOWNSTREAM_FAILURE';
       await this.sessionRepo.save(savedSession);

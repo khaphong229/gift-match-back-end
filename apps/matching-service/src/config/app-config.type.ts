@@ -6,6 +6,7 @@ export interface AppConfig {
   userServiceUrl: string;
   catalogServiceUrl: string;
   billingServiceUrl: string;
+  billingInternalServiceToken?: string;
   httpTimeoutMs: number;
   httpMaxRetries: number;
   geminiApiKey?: string;

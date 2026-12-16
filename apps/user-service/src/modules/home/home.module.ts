@@ -1,10 +1,11 @@
 import { Module } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+import { CrmModule } from '../crm/crm.module';
 import { HomeService } from './home.service';
 import { HomeController } from './home.controller';
-import { ConfigModule } from '@nestjs/config';
 
 @Module({
-  imports: [ConfigModule],
+  imports: [ConfigModule, CrmModule],
   controllers: [HomeController],
   providers: [HomeService],
 })

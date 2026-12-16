@@ -79,8 +79,8 @@ services:
       DATABASE_NAME: user_db
       CATALOG_SERVICE_URL: http://catalog-service:3002
       BILLING_SERVICE_URL: http://billing-service:3005
-      BILLING_INTERNAL_SERVICE_TOKEN: ${BILLING_INTERNAL_SERVICE_TOKEN:-}
-      BILLING_INTERNAL_SERVICE_TOKENS: ${BILLING_INTERNAL_SERVICE_TOKENS:-user-service:giftmatch-local-user-service-internal-token-32chars}
+      BILLING_INTERNAL_SERVICE_TOKEN: ${USER_BILLING_INTERNAL_SERVICE_TOKEN:-giftmatch-local-user-service-internal-token-32chars}
+      BILLING_INTERNAL_SERVICE_TOKENS: ${BILLING_INTERNAL_SERVICE_TOKENS:-user-service:giftmatch-local-user-service-internal-token-32chars,matching-service:giftmatch-local-matching-service-internal-token-32chars}
       RABBITMQ_URL: amqp://rabbitmq:5672
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
       FRONTEND_DOMAIN: ${FRONTEND_DOMAIN:-http://localhost:3000}
@@ -101,6 +101,8 @@ services:
       - giftmatch-user-files:/usr/src/app/files
     depends_on:
       postgres:
+        condition: service_healthy
+      rabbitmq:
         condition: service_healthy
 
   # 2. SVC-2: Catalog & Discovery Service (Phụ trách: Phong — DB riêng: catalog_db)
@@ -146,6 +148,7 @@ services:
       USER_SERVICE_URL: http://user-service:3001
       CATALOG_SERVICE_URL: http://catalog-service:3002
       BILLING_SERVICE_URL: http://billing-service:3005
+      BILLING_INTERNAL_SERVICE_TOKEN: ${MATCHING_BILLING_INTERNAL_SERVICE_TOKEN:-giftmatch-local-matching-service-internal-token-32chars}
       HTTP_TIMEOUT_MS: 2000
       HTTP_MAX_RETRIES: 2
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
@@ -179,6 +182,7 @@ services:
       CATALOG_SERVICE_URL: http://catalog-service:3002
       MATCHING_SERVICE_URL: http://matching-service:3003
       BILLING_SERVICE_URL: http://billing-service:3005
+      RABBITMQ_URL: amqp://rabbitmq:5672
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
       HTTP_TIMEOUT_MS: 2000
       HTTP_MAX_RETRIES: 2
@@ -192,8 +196,14 @@ services:
       VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
       VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@giftmatch.vn}
     depends_on:
-      - user-service
-      - catalog-service
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      user-service:
+        condition: service_started
+      catalog-service:
+        condition: service_started
 
   # 5. SVC-5: Billing & Coin Service (Phụ trách: Phúc — DB riêng: billing_db)
   billing-service:
@@ -214,10 +224,12 @@ services:
       DATABASE_USERNAME: ${DATABASE_USERNAME:-postgres}
       DATABASE_PASSWORD: ${DATABASE_PASSWORD:-secret}
       USER_SERVICE_URL: http://user-service:3001
+      REMINDER_SERVICE_URL: http://reminder-service:3004
+      BILLING_SVC4_NOTIFICATION_CONTRACT_ENABLED: ${BILLING_SVC4_NOTIFICATION_CONTRACT_ENABLED:-true}
       FRONTEND_DOMAIN: ${FRONTEND_DOMAIN:-http://localhost:3000}
       BILLING_RETURN_URL_ALLOWED_HOSTS: ${BILLING_RETURN_URL_ALLOWED_HOSTS:-}
       AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-secret}
-      BILLING_INTERNAL_SERVICE_TOKENS: ${BILLING_INTERNAL_SERVICE_TOKENS:-user-service:giftmatch-local-user-service-internal-token-32chars}
+      BILLING_INTERNAL_SERVICE_TOKENS: ${BILLING_INTERNAL_SERVICE_TOKENS:-user-service:giftmatch-local-user-service-internal-token-32chars,matching-service:giftmatch-local-matching-service-internal-token-32chars}
       BILLING_REFERRAL_ELIGIBLE_STAGE: ${BILLING_REFERRAL_ELIGIBLE_STAGE:-REGISTERED}
       RABBITMQ_URL: amqp://rabbitmq:5672
       BILLING_RENEWAL_REMINDER_DAYS_BEFORE: ${BILLING_RENEWAL_REMINDER_DAYS_BEFORE:-3}
@@ -280,6 +292,7 @@ services:
       REMINDER_SERVICE_URL: http://reminder-service:3004
       BILLING_SERVICE_URL: http://billing-service:3005
       AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-secret}
+      GATEWAY_ENFORCE_JWT: ${GATEWAY_ENFORCE_JWT:-true}
       HTTP_TIMEOUT_MS: ${HTTP_TIMEOUT_MS:-10000}
       HTTP_AUTH_TIMEOUT_MS: ${HTTP_AUTH_TIMEOUT_MS:-15000}
       HTTP_REMINDER_TIMEOUT_MS: ${HTTP_REMINDER_TIMEOUT_MS:-15000}

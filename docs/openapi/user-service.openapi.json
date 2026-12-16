@@ -1,292 +1,1223 @@
 {
-  "openapi": "3.0.3",
-  "info": {
-    "title": "SVC-1: User & CRM Service OpenAPI (M01, M02, M08)",
-    "description": "Quản lý Xác thực JWT/OAuth (M01), Hồ sơ người nhận quà Gift CRM (M02) và Danh sách yêu thích Wishlist (M08). Phụ trách: Dương Văn Tú — Database riêng: user_db (12 bảng).",
-    "version": "1.0.0",
-    "contact": {
-      "name": "Nhóm GiftMatch — INT1448-20261-01 (PTIT)"
-    }
-  },
-  "servers": [
-    {
-      "url": "http://localhost:3001",
-      "description": "Local user-service (Direct)"
-    },
-    {
-      "url": "http://localhost:8080",
-      "description": "Via API Gateway (:8080)"
-    }
-  ],
-  "tags": [
-    {
-      "name": "Recipients & Wishlists (M02 & M08)",
-      "description": "Quản lý Xác thực JWT/OAuth (M01), Hồ sơ người nhận quà Gift CRM (M02) và Danh sách yêu thích Wishlist (M08). Phụ trách: Dương Văn Tú — Database riêng: user_db (12 bảng)."
-    }
-  ],
+  "openapi": "3.0.0",
   "paths": {
-    "/health": {
+    "/": {
       "get": {
-        "tags": [
-          "Health"
-        ],
-        "summary": "Kiểm tra trạng thái sức khỏe của SVC-1 (user-service) và kết nối user_db",
+        "operationId": "HomeController_appInfo",
+        "parameters": [],
         "responses": {
           "200": {
-            "description": "Service UP"
+            "description": ""
           }
-        }
+        },
+        "summary": "Kiểm tra trạng thái dịch vụ & thông tin ứng dụng",
+        "tags": [
+          "Home & Health"
+        ]
+      }
+    },
+    "/health": {
+      "get": {
+        "operationId": "HomeController_healthCheck",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "Healthcheck chuẩn cho SVC-1 (User & CRM Service)",
+        "tags": [
+          "Home & Health"
+        ]
       }
     },
     "/api/v1/auth/email/login": {
       "post": {
-        "tags": [
-          "Auth (M01)"
-        ],
-        "summary": "M01: Đăng nhập bằng Email & Mật khẩu, cấp JWT Access Token và Refresh Token",
+        "operationId": "AuthController_login_v1",
+        "parameters": [],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "properties": {
-                  "email": {
-                    "type": "string"
-                  },
-                  "password": {
-                    "type": "string"
-                  }
-                }
+                "$ref": "#/components/schemas/AuthEmailLoginDto"
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Trả về token, refreshToken, tokenExpires và thông tin user"
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponseDto"
+                }
+              }
+            }
           },
-          "422": {
-            "description": "Sai email hoặc mật khẩu"
+          "403": {
+            "description": "EMAIL_NOT_VERIFIED: tài khoản chưa xác thực OTP (kèm details.email để chuyển sang màn OTP), hoặc ACCOUNT_INACTIVE: tài khoản bị vô hiệu hóa"
           }
-        }
+        },
+        "summary": "Đăng nhập bằng Email & Mật khẩu (M01)",
+        "tags": [
+          "Auth"
+        ]
       }
     },
     "/api/v1/auth/email/register": {
       "post": {
-        "tags": [
-          "Auth (M01)"
-        ],
-        "summary": "M01: Đăng ký tài khoản mới bằng Email",
-        "responses": {
-          "201": {
-            "description": "Đăng ký thành công"
-          },
-          "409": {
-            "description": "Email đã tồn tại"
-          }
-        }
-      }
-    },
-    "/api/v1/recipients": {
-      "get": {
-        "tags": [
-          "Recipients & Wishlists (M02 & M08)"
-        ],
-        "summary": "M02: Danh sách hồ sơ người nhận quà của người dùng",
-        "parameters": [
-          {
-            "name": "userId",
-            "in": "query",
-            "schema": {
-              "type": "integer",
-              "example": 1
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Danh sách hồ sơ người nhận"
-          }
-        }
-      },
-      "post": {
-        "tags": [
-          "Recipients & Wishlists (M02 & M08)"
-        ],
-        "summary": "M02: Tạo hồ sơ người nhận quà (Quy tắc 4xx: Giới hạn 3 hồ sơ với gói FREE -> 403 FORBIDDEN_FREE_PLAN_LIMIT; tự động thưởng +50 Coin qua SVC-5 nếu hoàn thiện >= 80%)",
+        "operationId": "AuthController_register_v1",
+        "parameters": [],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "required": [
-                  "userId",
-                  "name",
-                  "relationship"
-                ],
-                "properties": {
-                  "userId": {
-                    "type": "integer",
-                    "example": 1
-                  },
-                  "name": {
-                    "type": "string",
-                    "example": "Bố"
-                  },
-                  "relationship": {
-                    "type": "string",
-                    "example": "FATHER"
-                  },
-                  "gender": {
-                    "type": "string",
-                    "example": "MALE"
-                  },
-                  "ageGroup": {
-                    "type": "string",
-                    "example": "46_60"
-                  },
-                  "interestSlugs": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    },
-                    "example": [
-                      "tra-thao-moc",
-                      "do-cong-so"
-                    ]
-                  },
-                  "avoidSlugs": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    },
-                    "example": [
-                      "do-ngot"
-                    ]
-                  },
-                  "budgetMin": {
-                    "type": "number",
-                    "example": 300000
-                  },
-                  "budgetMax": {
-                    "type": "number",
-                    "example": 1500000
-                  }
+                "$ref": "#/components/schemas/AuthRegisterLoginDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Đăng ký thành công, đã gửi mã OTP kích hoạt qua email"
+          }
+        },
+        "summary": "Đăng ký tài khoản mới bằng email & mật khẩu",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/email/verify-otp": {
+      "post": {
+        "operationId": "AuthController_verifyOtp_v1",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthVerifyOtpDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "422": {
+            "description": "INVALID_OTP (kèm details.remainingAttempts) hoặc OTP hết hạn"
+          },
+          "429": {
+            "description": "OTP_TOO_MANY_ATTEMPTS: sai OTP quá 5 lần, kèm details.retryAfterSeconds"
+          }
+        },
+        "summary": "Xác thực mã OTP 6 số để kích hoạt tài khoản (sai quá 5 lần bị khóa 15 phút)",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/email/resend-otp": {
+      "post": {
+        "operationId": "AuthController_resendOtp_v1",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthResendOtpDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "429": {
+            "description": "OTP_RESEND_TOO_MANY_REQUESTS: gửi lại quá nhanh hoặc quá 5 lần/15 phút, kèm details.retryAfterSeconds"
+          }
+        },
+        "summary": "Gửi lại mã OTP mới qua Email (cách nhau tối thiểu 60 giây, tối đa 5 lần/15 phút)",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/email/confirm/new": {
+      "post": {
+        "operationId": "AuthController_confirmNewEmail_v1",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthConfirmEmailDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": ""
+          }
+        },
+        "summary": "Xác nhận đổi sang địa chỉ email mới",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/forgot/password": {
+      "post": {
+        "operationId": "AuthController_forgotPassword_v1",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthForgotPasswordDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Đã gửi liên kết khôi phục mật khẩu qua email"
+          },
+          "422": {
+            "description": "Email không tồn tại, hoặc SOCIAL_ACCOUNT_NO_PASSWORD: tài khoản đăng nhập bằng Google không có mật khẩu để đặt lại"
+          },
+          "429": {
+            "description": "PASSWORD_RESET_TOO_MANY_REQUESTS: gửi lại trong vòng 60 giây hoặc quá 5 lần/15 phút, kèm details.retryAfterSeconds"
+          }
+        },
+        "summary": "Yêu cầu gửi liên kết đặt lại mật khẩu qua Email (M01)",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/reset/password": {
+      "post": {
+        "operationId": "AuthController_resetPassword_v1",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthResetPasswordDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Đặt lại mật khẩu thành công"
+          },
+          "422": {
+            "description": "Liên kết không hợp lệ/hết hạn, hoặc SOCIAL_ACCOUNT_NO_PASSWORD với tài khoản Google"
+          }
+        },
+        "summary": "Đặt lại mật khẩu mới bằng mã hash khôi phục",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/refresh": {
+      "post": {
+        "operationId": "AuthController_refresh_v1",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefreshResponseDto"
                 }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Làm mới Access Token bằng Refresh Token",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/logout": {
+      "post": {
+        "operationId": "AuthController_logout_v1",
+        "parameters": [],
+        "responses": {
+          "204": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Đăng xuất phiên làm việc hiện tại",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/me": {
+      "get": {
+        "operationId": "AuthController_me_v1",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserEntity"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Lấy thông tin tài khoản hiện tại đang đăng nhập",
+        "tags": [
+          "Auth"
+        ]
+      },
+      "patch": {
+        "operationId": "AuthController_update_v1",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthUpdateDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserEntity"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Cập nhật hồ sơ cá nhân hoặc đổi mật khẩu",
+        "tags": [
+          "Auth"
+        ]
+      },
+      "delete": {
+        "operationId": "AuthController_delete_v1",
+        "parameters": [],
+        "responses": {
+          "204": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Xóa mềm (Soft Delete) tài khoản cá nhân",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/google/login": {
+      "post": {
+        "operationId": "AuthGoogleController_login_v1",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthGoogleLoginDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponseDto"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Đăng nhập / Đăng ký bằng Google OAuth 2.0 (hỗ trợ Authorization Code Popup và Google ID Token) (M01)",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/users": {
+      "post": {
+        "operationId": "UsersController_create_v1",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateUserDto"
               }
             }
           }
         },
         "responses": {
           "201": {
-            "description": "Tạo hồ sơ người nhận thành công kèm trạng thái thưởng Coin"
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserEntity"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Tạo người dùng mới (Dành cho Admin)",
+        "tags": [
+          "Users"
+        ]
+      },
+      "get": {
+        "operationId": "UsersController_findAll_v1",
+        "parameters": [
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "filters",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sort",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InfinityPaginationUserEntityResponseDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Danh sách người dùng có phân trang & lọc (Dành cho Admin)",
+        "tags": [
+          "Users"
+        ]
+      }
+    },
+    "/api/v1/users/{id}": {
+      "get": {
+        "operationId": "UsersController_findOne_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserEntity"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Xem chi tiết người dùng theo ID (Dành cho Admin)",
+        "tags": [
+          "Users"
+        ]
+      },
+      "patch": {
+        "operationId": "UsersController_update_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateUserDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserEntity"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Cập nhật thông tin người dùng theo ID (Dành cho Admin)",
+        "tags": [
+          "Users"
+        ]
+      },
+      "delete": {
+        "operationId": "UsersController_remove_v1",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Xóa vĩnh viễn người dùng theo ID (Dành cho Admin)",
+        "tags": [
+          "Users"
+        ]
+      }
+    },
+    "/api/v1/internal/users/notification-targets": {
+      "get": {
+        "operationId": "InternalUsersController_findNotificationTargets_v1",
+        "parameters": [
+          {
+            "name": "page",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "default": 1,
+              "example": 1,
+              "type": "number"
+            }
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "maximum": 1000,
+              "default": 500,
+              "example": 500,
+              "type": "number"
+            }
+          },
+          {
+            "name": "x-internal-service-name",
+            "required": true,
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-internal-service-token",
+            "required": true,
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "API nội bộ cho SVC-4 (Reminder): danh sách id + email người dùng theo trang để gửi thông báo hàng loạt (nhắc điểm danh, ngày lễ cả nước)",
+        "tags": [
+          "Users (Internal)"
+        ]
+      }
+    },
+    "/api/v1/recipients": {
+      "get": {
+        "operationId": "RecipientsController_listRecipients_v1",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RecipientResponseDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Thiếu hoặc sai Bearer JWT"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "M02: Danh sách hồ sơ người nhận quà của người dùng đang đăng nhập",
+        "tags": [
+          "Recipients (M02)"
+        ]
+      },
+      "post": {
+        "operationId": "RecipientsController_createRecipient_v1",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRecipientDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateRecipientResponseDto"
+                }
+              }
+            }
           },
           "400": {
-            "description": "INVALID_BUDGET_RANGE (budgetMin > budgetMax)"
+            "description": "INVALID_BUDGET_RANGE hoặc CONFLICTING_RECIPIENT_TAGS"
+          },
+          "401": {
+            "description": "Thiếu hoặc sai Bearer JWT"
           },
           "403": {
-            "description": "FORBIDDEN_FREE_PLAN_LIMIT (Tài khoản gói FREE tạo quá 3 người nhận)"
+            "description": "FORBIDDEN_FREE_PLAN_LIMIT"
+          },
+          "404": {
+            "description": "USER_NOT_FOUND"
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "M02: Tạo hồ sơ người nhận quà (Quy tắc nghiệp vụ 4xx: giới hạn số hồ sơ theo max_recipients_quota của gói FREE / PLUS / PRO)",
+        "tags": [
+          "Recipients (M02)"
+        ]
       }
     },
     "/api/v1/recipients/{id}": {
       "get": {
-        "tags": [
-          "Recipients & Wishlists (M02 & M08)"
-        ],
-        "summary": "M02: Xem chi tiết hồ sơ người nhận (phục vụ cả SVC-3 và SVC-4)",
+        "operationId": "RecipientsController_getRecipient_v1",
         "parameters": [
           {
             "name": "id",
-            "in": "path",
             "required": true,
+            "in": "path",
             "schema": {
-              "type": "integer"
+              "type": "string"
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "Chi tiết người nhận"
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecipientResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_RECIPIENT_ID"
+          },
+          "401": {
+            "description": "Thiếu hoặc sai Bearer JWT"
           },
           "404": {
             "description": "RECIPIENT_NOT_FOUND"
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "M02: Xem chi tiết một hồ sơ người nhận thuộc người dùng đang đăng nhập",
+        "tags": [
+          "Recipients (M02)"
+        ]
       },
       "put": {
-        "tags": [
-          "Recipients & Wishlists (M02 & M08)"
-        ],
-        "summary": "M02: Cập nhật hồ sơ người nhận quà",
+        "operationId": "RecipientsController_updateRecipient_v1",
         "parameters": [
           {
             "name": "id",
-            "in": "path",
             "required": true,
+            "in": "path",
             "schema": {
-              "type": "integer"
+              "type": "string"
             }
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateRecipientDto"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
-            "description": "Đã cập nhật"
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecipientResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_RECIPIENT_ID, INVALID_BUDGET_RANGE hoặc CONFLICTING_RECIPIENT_TAGS"
+          },
+          "401": {
+            "description": "Thiếu hoặc sai Bearer JWT"
           },
           "404": {
             "description": "RECIPIENT_NOT_FOUND"
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "M02: Cập nhật hồ sơ người nhận quà (cập nhật một phần, tự tính lại độ hoàn thiện)",
+        "tags": [
+          "Recipients (M02)"
+        ]
       },
       "delete": {
-        "tags": [
-          "Recipients & Wishlists (M02 & M08)"
-        ],
-        "summary": "M02: Xóa hồ sơ người nhận quà",
+        "operationId": "RecipientsController_deleteRecipient_v1",
         "parameters": [
           {
             "name": "id",
-            "in": "path",
             "required": true,
+            "in": "path",
             "schema": {
-              "type": "integer"
+              "type": "string"
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "Đã xóa"
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteRecipientResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_RECIPIENT_ID"
+          },
+          "401": {
+            "description": "Thiếu hoặc sai Bearer JWT"
           },
           "404": {
             "description": "RECIPIENT_NOT_FOUND"
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "M02: Xóa mềm hồ sơ người nhận quà",
+        "tags": [
+          "Recipients (M02)"
+        ]
       }
     },
-    "/api/v1/internal/users/{userId}/subscription-tier": {
-      "patch": {
-        "tags": [
-          "Internal Sync"
-        ],
-        "summary": "API nội bộ để SVC-5 (Billing Service) nâng hạn mức hồ sơ người nhận từ 3 lên 50/100 khi thanh toán gói VIP thành công",
+    "/api/v1/recipients/gifts/saved-status": {
+      "get": {
+        "operationId": "RecipientGiftsController_getSavedStatus_v1",
         "parameters": [
           {
-            "name": "userId",
-            "in": "path",
+            "name": "productId",
             "required": true,
+            "in": "query",
             "schema": {
-              "type": "integer"
+              "example": 101,
+              "type": "number"
             }
           }
         ],
         "responses": {
           "200": {
-            "description": "Đã nâng cấp hạn mức người nhận"
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecipientGiftSavedStatusResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Thiếu hoặc sai Bearer JWT"
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Sản phẩm đang được lưu cho người nhận nào và đã từng tặng ai (dùng cho nút \"Lưu để tặng…\")",
+        "tags": [
+          "Recipient gifts (M02)"
+        ]
+      }
+    },
+    "/api/v1/recipients/{recipientId}/gifts": {
+      "get": {
+        "operationId": "RecipientGiftsController_listGifts_v1",
+        "parameters": [
+          {
+            "name": "recipientId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "SAVED",
+                "GIFTED"
+              ]
+            }
+          },
+          {
+            "name": "year",
+            "required": false,
+            "in": "query",
+            "description": "Năm tặng (lọc món đã tặng)",
+            "schema": {
+              "example": 2025,
+              "type": "number"
+            }
+          },
+          {
+            "name": "occasion",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "example": "Sinh nhật",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RecipientGiftResponseDto"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_RECIPIENT_ID"
+          },
+          "401": {
+            "description": "Thiếu hoặc sai Bearer JWT"
+          },
+          "404": {
+            "description": "RECIPIENT_NOT_FOUND"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Danh sách quà đã lưu và đã tặng của một người nhận (lọc theo trạng thái, năm tặng, dịp)",
+        "tags": [
+          "Recipient gifts (M02)"
+        ]
+      }
+    },
+    "/api/v1/recipients/{recipientId}/gifts/saved": {
+      "post": {
+        "operationId": "RecipientGiftsController_saveGift_v1",
+        "parameters": [
+          {
+            "name": "recipientId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveRecipientGiftDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecipientGiftResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_RECIPIENT_ID"
+          },
+          "401": {
+            "description": "Thiếu hoặc sai Bearer JWT"
+          },
+          "404": {
+            "description": "RECIPIENT_NOT_FOUND hoặc PRODUCT_NOT_FOUND"
+          },
+          "409": {
+            "description": "RECIPIENT_GIFT_ALREADY_SAVED"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Lưu sản phẩm để tặng người nhận (chụp lại tên/ảnh/giá từ catalog; mỗi sản phẩm chỉ lưu 1 lần mỗi người)",
+        "tags": [
+          "Recipient gifts (M02)"
+        ]
+      }
+    },
+    "/api/v1/recipients/{recipientId}/gifts/{giftId}/mark-gifted": {
+      "patch": {
+        "operationId": "RecipientGiftsController_markGifted_v1",
+        "parameters": [
+          {
+            "name": "recipientId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "giftId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarkRecipientGiftGiftedDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecipientGiftResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_RECIPIENT_ID, INVALID_RECIPIENT_GIFT_ID hoặc INVALID_GIFTED_DATE"
+          },
+          "401": {
+            "description": "Thiếu hoặc sai Bearer JWT"
+          },
+          "404": {
+            "description": "RECIPIENT_NOT_FOUND hoặc RECIPIENT_GIFT_NOT_FOUND"
+          },
+          "409": {
+            "description": "RECIPIENT_GIFT_ALREADY_GIFTED"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Chuyển món đã lưu sang đã tặng (một chiều); ngày tặng không được ở tương lai",
+        "tags": [
+          "Recipient gifts (M02)"
+        ]
+      }
+    },
+    "/api/v1/recipients/{recipientId}/gifts/{giftId}": {
+      "patch": {
+        "operationId": "RecipientGiftsController_updateGift_v1",
+        "parameters": [
+          {
+            "name": "recipientId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "giftId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateRecipientGiftDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecipientGiftResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_RECIPIENT_ID, INVALID_RECIPIENT_GIFT_ID, INVALID_GIFTED_DATE hoặc RECIPIENT_GIFT_NOT_GIFTED"
+          },
+          "401": {
+            "description": "Thiếu hoặc sai Bearer JWT"
+          },
+          "404": {
+            "description": "RECIPIENT_NOT_FOUND hoặc RECIPIENT_GIFT_NOT_FOUND"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Sửa giá, dịp, ghi chú (chuỗi rỗng để xóa); ngày tặng chỉ sửa được với món đã tặng",
+        "tags": [
+          "Recipient gifts (M02)"
+        ]
+      },
+      "delete": {
+        "operationId": "RecipientGiftsController_removeGift_v1",
+        "parameters": [
+          {
+            "name": "recipientId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "giftId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteRecipientGiftResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_RECIPIENT_ID hoặc INVALID_RECIPIENT_GIFT_ID"
+          },
+          "401": {
+            "description": "Thiếu hoặc sai Bearer JWT"
+          },
+          "404": {
+            "description": "RECIPIENT_NOT_FOUND hoặc RECIPIENT_GIFT_NOT_FOUND"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Bỏ lưu món đã lưu, hoặc xóa món khỏi lịch sử đã tặng khi đánh dấu nhầm",
+        "tags": [
+          "Recipient gifts (M02)"
+        ]
       }
     },
     "/api/v1/wishlists/me": {
@@ -615,164 +1546,1509 @@
           "Wishlists (M08)"
         ]
       }
+    },
+    "/api/v1/internal/users/{userId}/referral-status": {
+      "get": {
+        "operationId": "CrmController_getInternalUserReferralStatus_v1",
+        "parameters": [
+          {
+            "name": "userId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "API nội bộ để SVC-5 (Billing Service) xác minh tài khoản người dùng đã kích hoạt hợp lệ cho luồng thưởng giới thiệu",
+        "tags": [
+          "Internal Sync"
+        ]
+      }
+    },
+    "/api/v1/internal/users/{userId}/subscription-tier": {
+      "patch": {
+        "operationId": "CrmController_syncSubscriptionTier_v1",
+        "parameters": [
+          {
+            "name": "userId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "API nội bộ để SVC-5 (Billing Service) đồng bộ hạn mức hồ sơ khi thanh toán gói VIP hoặc cập nhật gói FREE mặc định",
+        "tags": [
+          "Internal Sync"
+        ]
+      }
+    },
+    "/api/v1/internal/users/{userId}/subscription-renewal-reminder": {
+      "post": {
+        "operationId": "CrmController_sendSubscriptionRenewalReminder_v1",
+        "parameters": [
+          {
+            "name": "userId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "API nội bộ để SVC-5 (Billing Service) gửi email nhắc gia hạn gói thành viên trước 3 ngày hết hạn",
+        "tags": [
+          "Internal Sync"
+        ]
+      }
+    },
+    "/api/v1/files/upload": {
+      "post": {
+        "operationId": "FilesController_uploadFile_v1",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileResponseDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Tải lên file hình ảnh (Avatar, sản phẩm, thiệp)",
+        "tags": [
+          "Files"
+        ]
+      }
     }
   },
+  "info": {
+    "title": "GiftMatch — SVC-1: User & CRM Service API",
+    "description": "Auth/OTP/Google OAuth, Hồ sơ người nhận (FREE tối đa 3 người nhận), Wishlist & Public Share, RabbitMQ Idempotent Consumer đồng bộ subscription_tier (DB: user_db).",
+    "version": "1.1.0",
+    "contact": {}
+  },
+  "tags": [],
+  "servers": [
+    {
+      "url": "http://localhost:3001"
+    }
+  ],
   "components": {
     "securitySchemes": {
-      "bearerAuth": {
-        "type": "http",
+      "bearer": {
         "scheme": "bearer",
-        "bearerFormat": "JWT"
+        "bearerFormat": "JWT",
+        "type": "http",
+        "description": "Nhập JWT Access Token"
       }
     },
     "schemas": {
-      "BusinessErrorResponse": {
+      "AuthEmailLoginDto": {
         "type": "object",
         "properties": {
-          "errorCode": {
+          "email": {
             "type": "string",
-            "example": "FORBIDDEN_FREE_PLAN_LIMIT"
+            "example": "test1@example.com"
           },
-          "message": {
+          "password": {
+            "type": "string"
+          },
+          "referralCode": {
             "type": "string",
-            "example": "Mô tả chi tiết lỗi nghiệp vụ tiếng Việt"
-          }
-        }
-      },
-      "AddWishlistItemDto": {
-        "type": "object",
-        "properties": {
-          "productId": {
-            "type": "number",
-            "minimum": 1,
-            "maximum": 2147483647,
-            "example": 101,
-            "description": "ID sản phẩm bên catalog-service"
+            "example": "GM0000045D7E5E",
+            "description": "Mã giới thiệu từ bạn bè hoặc từ đường link ?ref= (tùy chọn)"
           }
         },
         "required": [
-          "productId"
+          "email",
+          "password"
         ]
       },
-      "DeleteWishlistItemResponseDto": {
+      "FileEntity": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "example": "cbcfa8b8-3a25-4adb-a9c6-e325f0d0f3ae"
+          },
+          "path": {
+            "type": "string",
+            "example": "http://localhost:3000/api/v1/files/example.jpg"
+          }
+        },
+        "required": [
+          "id",
+          "path"
+        ]
+      },
+      "RoleEntity": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "number",
+            "example": 1
+          },
+          "name": {
+            "type": "string",
+            "example": "Admin"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ]
+      },
+      "StatusEntity": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "number",
+            "example": 1
+          },
+          "name": {
+            "type": "string",
+            "example": "Active"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ]
+      },
+      "UserEntity": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "number"
+          },
+          "email": {
+            "type": "string",
+            "example": "tuduong@example.com"
+          },
+          "provider": {
+            "type": "string",
+            "example": "email"
+          },
+          "socialId": {
+            "type": "string",
+            "example": "1234567890"
+          },
+          "firstName": {
+            "type": "string",
+            "example": "John"
+          },
+          "lastName": {
+            "type": "string",
+            "example": "Doe"
+          },
+          "fullName": {
+            "type": "string",
+            "example": "John Doe",
+            "nullable": true
+          },
+          "photo": {
+            "$ref": "#/components/schemas/FileEntity"
+          },
+          "avatarUrl": {
+            "type": "string",
+            "example": "https://lh3.googleusercontent.com/a/xyz=s96-c",
+            "nullable": true
+          },
+          "role": {
+            "$ref": "#/components/schemas/RoleEntity"
+          },
+          "status": {
+            "$ref": "#/components/schemas/StatusEntity"
+          },
+          "phone": {
+            "type": "string",
+            "example": "0901234567"
+          },
+          "birthDate": {
+            "type": "string",
+            "example": "1995-10-25"
+          },
+          "gender": {
+            "type": "string",
+            "example": "male"
+          },
+          "isOnboarded": {
+            "type": "boolean",
+            "example": false
+          },
+          "subscriptionTier": {
+            "type": "string",
+            "example": "FREE"
+          },
+          "maxRecipientsQuota": {
+            "type": "number",
+            "example": 3
+          },
+          "referredByCode": {
+            "type": "string",
+            "example": "GM0000045D7E5E",
+            "nullable": true
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updatedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "deletedAt": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "email",
+          "provider",
+          "socialId",
+          "firstName",
+          "lastName",
+          "fullName",
+          "photo",
+          "avatarUrl",
+          "role",
+          "status",
+          "phone",
+          "birthDate",
+          "gender",
+          "isOnboarded",
+          "subscriptionTier",
+          "maxRecipientsQuota",
+          "referredByCode",
+          "createdAt",
+          "updatedAt",
+          "deletedAt"
+        ]
+      },
+      "LoginResponseDto": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string"
+          },
+          "refreshToken": {
+            "type": "string"
+          },
+          "tokenExpires": {
+            "type": "number"
+          },
+          "user": {
+            "$ref": "#/components/schemas/UserEntity"
+          }
+        },
+        "required": [
+          "token",
+          "refreshToken",
+          "tokenExpires",
+          "user"
+        ]
+      },
+      "AuthRegisterLoginDto": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string",
+            "example": "test1@example.com"
+          },
+          "password": {
+            "type": "string",
+            "example": "Password123"
+          },
+          "fullName": {
+            "type": "string",
+            "example": "Dương Văn Tú"
+          },
+          "referralCode": {
+            "type": "string",
+            "example": "GM0000045D7E5E",
+            "description": "Mã giới thiệu từ bạn bè hoặc từ đường link ?ref="
+          }
+        },
+        "required": [
+          "email",
+          "password",
+          "fullName"
+        ]
+      },
+      "AuthVerifyOtpDto": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string",
+            "example": "tuduong@example.com"
+          },
+          "otp": {
+            "type": "string",
+            "example": "123456",
+            "description": "Mã OTP gồm 6 chữ số"
+          }
+        },
+        "required": [
+          "email",
+          "otp"
+        ]
+      },
+      "AuthResendOtpDto": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string",
+            "example": "tuduong@example.com"
+          }
+        },
+        "required": [
+          "email"
+        ]
+      },
+      "AuthConfirmEmailDto": {
+        "type": "object",
+        "properties": {
+          "hash": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "hash"
+        ]
+      },
+      "AuthForgotPasswordDto": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string",
+            "example": "test1@example.com"
+          }
+        },
+        "required": [
+          "email"
+        ]
+      },
+      "AuthResetPasswordDto": {
+        "type": "object",
+        "properties": {
+          "password": {
+            "type": "string",
+            "example": "newPassword123"
+          },
+          "hash": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "password",
+          "hash"
+        ]
+      },
+      "RefreshResponseDto": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string"
+          },
+          "refreshToken": {
+            "type": "string"
+          },
+          "tokenExpires": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "token",
+          "refreshToken",
+          "tokenExpires"
+        ]
+      },
+      "FileDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "AuthUpdateDto": {
+        "type": "object",
+        "properties": {
+          "photo": {
+            "$ref": "#/components/schemas/FileDto"
+          },
+          "firstName": {
+            "type": "string",
+            "example": "John"
+          },
+          "lastName": {
+            "type": "string",
+            "example": "Doe"
+          },
+          "fullName": {
+            "type": "string",
+            "example": "John Doe"
+          },
+          "avatarUrl": {
+            "type": "string",
+            "example": "https://lh3.googleusercontent.com/a/xyz=s96-c",
+            "nullable": true
+          },
+          "isOnboarded": {
+            "type": "boolean",
+            "example": true
+          },
+          "phone": {
+            "type": "string",
+            "example": "0901234567",
+            "nullable": true
+          },
+          "birthDate": {
+            "type": "string",
+            "example": "1995-10-25",
+            "nullable": true
+          },
+          "gender": {
+            "type": "string",
+            "example": "male",
+            "enum": [
+              "male",
+              "female",
+              "other"
+            ],
+            "nullable": true
+          },
+          "email": {
+            "type": "string",
+            "example": "new.email@example.com"
+          },
+          "password": {
+            "type": "string"
+          },
+          "oldPassword": {
+            "type": "string"
+          }
+        }
+      },
+      "AuthGoogleLoginDto": {
+        "type": "object",
+        "properties": {
+          "idToken": {
+            "type": "string",
+            "example": "eyJhbGciOiJSUzI1NiIsImtpZCI6...",
+            "description": "Google ID Token nhận từ Google Identity Services / One Tap / Mobile SDK"
+          },
+          "code": {
+            "type": "string",
+            "example": "4/0AcvDMr...",
+            "description": "Authorization Code nhận từ Google OAuth 2.0 Popup / Redirect flow"
+          },
+          "redirectUri": {
+            "type": "string",
+            "example": "postmessage",
+            "description": "Redirect URI dùng khi đổi authorization code (mặc định 'postmessage' cho Google OAuth Popup)"
+          },
+          "codeVerifier": {
+            "type": "string",
+            "example": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+            "description": "PKCE code_verifier (nếu Frontend dùng OAuth 2.0 Authorization Code + PKCE)"
+          },
+          "referralCode": {
+            "type": "string",
+            "example": "GM0000045D7E5E",
+            "description": "Mã giới thiệu từ bạn bè hoặc đường link ?ref= (chỉ áp dụng khi tạo tài khoản mới)"
+          }
+        }
+      },
+      "RoleDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "StatusDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "CreateUserDto": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string",
+            "example": "test1@example.com"
+          },
+          "password": {
+            "type": "string",
+            "example": "Password123"
+          },
+          "firstName": {
+            "type": "string",
+            "example": "John"
+          },
+          "lastName": {
+            "type": "string",
+            "example": "Doe"
+          },
+          "fullName": {
+            "type": "string",
+            "example": "John Doe"
+          },
+          "photo": {
+            "$ref": "#/components/schemas/FileDto"
+          },
+          "role": {
+            "$ref": "#/components/schemas/RoleDto"
+          },
+          "status": {
+            "$ref": "#/components/schemas/StatusDto"
+          },
+          "phone": {
+            "type": "string",
+            "example": "0901234567"
+          },
+          "birthDate": {
+            "type": "string",
+            "example": "1995-10-25"
+          },
+          "gender": {
+            "type": "string",
+            "example": "male"
+          },
+          "avatarUrl": {
+            "type": "string",
+            "example": "https://lh3.googleusercontent.com/a/xyz=s96-c",
+            "nullable": true
+          }
+        },
+        "required": [
+          "email",
+          "password"
+        ]
+      },
+      "PaginationMetaDto": {
+        "type": "object",
+        "properties": {
+          "currentPage": {
+            "type": "number",
+            "example": 1
+          },
+          "limit": {
+            "type": "number",
+            "example": 10
+          },
+          "totalItems": {
+            "type": "number",
+            "example": 100
+          },
+          "totalPages": {
+            "type": "number",
+            "example": 10
+          }
+        },
+        "required": [
+          "currentPage",
+          "limit",
+          "totalItems",
+          "totalPages"
+        ]
+      },
+      "InfinityPaginationUserEntityResponseDto": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UserEntity"
+            }
+          },
+          "hasNextPage": {
+            "type": "boolean",
+            "example": true
+          },
+          "pagination": {
+            "$ref": "#/components/schemas/PaginationMetaDto"
+          }
+        },
+        "required": [
+          "data",
+          "hasNextPage"
+        ]
+      },
+      "UpdateUserDto": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string",
+            "example": "test1@example.com"
+          },
+          "password": {
+            "type": "string",
+            "example": "Password123"
+          },
+          "firstName": {
+            "type": "string",
+            "example": "John"
+          },
+          "lastName": {
+            "type": "string",
+            "example": "Doe"
+          },
+          "fullName": {
+            "type": "string",
+            "example": "John Doe"
+          },
+          "photo": {
+            "$ref": "#/components/schemas/FileDto"
+          },
+          "role": {
+            "$ref": "#/components/schemas/RoleDto"
+          },
+          "status": {
+            "$ref": "#/components/schemas/StatusDto"
+          },
+          "phone": {
+            "type": "string",
+            "example": "0901234567"
+          },
+          "birthDate": {
+            "type": "string",
+            "example": "1995-10-25"
+          },
+          "gender": {
+            "type": "string",
+            "example": "male"
+          },
+          "avatarUrl": {
+            "type": "string",
+            "example": "https://lh3.googleusercontent.com/a/xyz=s96-c",
+            "nullable": true
+          }
+        }
+      },
+      "RecipientResponseDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "number",
+            "example": 1
+          },
+          "userId": {
+            "type": "number",
+            "example": 1
+          },
+          "name": {
+            "type": "string",
+            "example": "Mẹ"
+          },
+          "relationship": {
+            "type": "string",
+            "example": "MOTHER"
+          },
+          "gender": {
+            "type": "string",
+            "example": "FEMALE",
+            "nullable": true
+          },
+          "birthday": {
+            "type": "string",
+            "example": "1972-10-15",
+            "nullable": true
+          },
+          "isLunarBirthDate": {
+            "type": "boolean",
+            "example": true
+          },
+          "ageGroup": {
+            "type": "string",
+            "example": "46_60",
+            "nullable": true
+          },
+          "interestSlugs": {
+            "example": [
+              "cham-soc-suc-khoe",
+              "tra-thao-moc"
+            ],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "avoidSlugs": {
+            "example": [
+              "nuoc-hoa-nong"
+            ],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "favoriteBrands": {
+            "example": [
+              "Bảo Lộc Silk"
+            ],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sizes": {
+            "type": "object",
+            "example": {
+              "shirt": "L",
+              "shoe": "37"
+            },
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "budgetMin": {
+            "type": "number",
+            "example": 300000,
+            "nullable": true
+          },
+          "budgetMax": {
+            "type": "number",
+            "example": 1500000,
+            "nullable": true
+          },
+          "notes": {
+            "type": "string",
+            "example": "Thích trà",
+            "nullable": true
+          },
+          "avoidNotes": {
+            "type": "string",
+            "example": "Tránh nước hoa mùi nồng",
+            "nullable": true
+          },
+          "completenessScore": {
+            "type": "number",
+            "example": 85
+          },
+          "isCompletionRewarded": {
+            "type": "boolean",
+            "example": true
+          },
+          "giftedProductIds": {
+            "example": [
+              101
+            ],
+            "description": "productId đã tặng (các dòng GIFTED trong recipient_gift)",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "createdAt": {
+            "type": "string",
+            "example": "2026-12-05T08:00:00.000Z"
+          },
+          "updatedAt": {
+            "type": "string",
+            "example": "2026-12-05T08:00:00.000Z"
+          }
+        },
+        "required": [
+          "id",
+          "userId",
+          "name",
+          "relationship",
+          "gender",
+          "birthday",
+          "isLunarBirthDate",
+          "ageGroup",
+          "interestSlugs",
+          "avoidSlugs",
+          "favoriteBrands",
+          "sizes",
+          "budgetMin",
+          "budgetMax",
+          "notes",
+          "avoidNotes",
+          "completenessScore",
+          "isCompletionRewarded",
+          "giftedProductIds",
+          "createdAt",
+          "updatedAt"
+        ]
+      },
+      "CreateRecipientDto": {
+        "type": "object",
+        "properties": {
+          "gender": {
+            "type": "object",
+            "example": "FEMALE",
+            "nullable": true
+          },
+          "birthday": {
+            "type": "object",
+            "example": "1972-10-15",
+            "nullable": true,
+            "description": "Ngày sinh định dạng YYYY-MM-DD"
+          },
+          "isLunarBirthDate": {
+            "type": "object",
+            "example": true,
+            "description": "Ngày sinh tính theo âm lịch"
+          },
+          "ageGroup": {
+            "type": "object",
+            "example": "46_60",
+            "nullable": true,
+            "description": "Nhóm tuổi, ví dụ 18_25, 26_35, 36_45, 46_60"
+          },
+          "interestSlugs": {
+            "example": [
+              "tra-thao-moc",
+              "cham-soc-suc-khoe"
+            ],
+            "description": "Slug tag sở thích (tham chiếu logic sang catalog_db.tag)",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "avoidSlugs": {
+            "example": [
+              "nuoc-hoa-nong"
+            ],
+            "description": "Slug tag cần tránh khi chọn quà",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "favoriteBrands": {
+            "example": [
+              "Bảo Lộc Silk",
+              "L'angfarm"
+            ],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sizes": {
+            "type": "object",
+            "example": {
+              "shirt": "L",
+              "shoe": "37"
+            },
+            "description": "Kích cỡ (áo, giày, nhẫn...) dạng key → value",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "budgetMin": {
+            "type": "object",
+            "example": 300000,
+            "nullable": true
+          },
+          "budgetMax": {
+            "type": "object",
+            "example": 1500000,
+            "nullable": true
+          },
+          "notes": {
+            "type": "object",
+            "example": "Thích đồ công nghệ",
+            "nullable": true,
+            "description": "Ghi chú cá nhân (lưu vào personal_notes)"
+          },
+          "avoidNotes": {
+            "type": "object",
+            "example": "Tránh nước hoa mùi nồng",
+            "nullable": true
+          },
+          "name": {
+            "type": "string",
+            "example": "Mẹ"
+          },
+          "relationship": {
+            "type": "string",
+            "example": "MOTHER"
+          }
+        },
+        "required": [
+          "name",
+          "relationship"
+        ]
+      },
+      "CreateRecipientResponseDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "number",
+            "example": 1
+          },
+          "userId": {
+            "type": "number",
+            "example": 1
+          },
+          "name": {
+            "type": "string",
+            "example": "Mẹ"
+          },
+          "relationship": {
+            "type": "string",
+            "example": "MOTHER"
+          },
+          "gender": {
+            "type": "string",
+            "example": "FEMALE",
+            "nullable": true
+          },
+          "birthday": {
+            "type": "string",
+            "example": "1972-10-15",
+            "nullable": true
+          },
+          "isLunarBirthDate": {
+            "type": "boolean",
+            "example": true
+          },
+          "ageGroup": {
+            "type": "string",
+            "example": "46_60",
+            "nullable": true
+          },
+          "interestSlugs": {
+            "example": [
+              "cham-soc-suc-khoe",
+              "tra-thao-moc"
+            ],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "avoidSlugs": {
+            "example": [
+              "nuoc-hoa-nong"
+            ],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "favoriteBrands": {
+            "example": [
+              "Bảo Lộc Silk"
+            ],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sizes": {
+            "type": "object",
+            "example": {
+              "shirt": "L",
+              "shoe": "37"
+            },
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "budgetMin": {
+            "type": "number",
+            "example": 300000,
+            "nullable": true
+          },
+          "budgetMax": {
+            "type": "number",
+            "example": 1500000,
+            "nullable": true
+          },
+          "notes": {
+            "type": "string",
+            "example": "Thích trà",
+            "nullable": true
+          },
+          "avoidNotes": {
+            "type": "string",
+            "example": "Tránh nước hoa mùi nồng",
+            "nullable": true
+          },
+          "completenessScore": {
+            "type": "number",
+            "example": 85
+          },
+          "isCompletionRewarded": {
+            "type": "boolean",
+            "example": true
+          },
+          "giftedProductIds": {
+            "example": [
+              101
+            ],
+            "description": "productId đã tặng (các dòng GIFTED trong recipient_gift)",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "createdAt": {
+            "type": "string",
+            "example": "2026-12-05T08:00:00.000Z"
+          },
+          "updatedAt": {
+            "type": "string",
+            "example": "2026-12-05T08:00:00.000Z"
+          },
+          "rewardSyncStatus": {
+            "type": "string",
+            "enum": [
+              "NOT_ELIGIBLE",
+              "ALREADY_REWARDED",
+              "REWARDED_50_COINS",
+              "PENDING_ASYNC_SYNC"
+            ],
+            "example": "REWARDED_50_COINS"
+          }
+        },
+        "required": [
+          "id",
+          "userId",
+          "name",
+          "relationship",
+          "gender",
+          "birthday",
+          "isLunarBirthDate",
+          "ageGroup",
+          "interestSlugs",
+          "avoidSlugs",
+          "favoriteBrands",
+          "sizes",
+          "budgetMin",
+          "budgetMax",
+          "notes",
+          "avoidNotes",
+          "completenessScore",
+          "isCompletionRewarded",
+          "giftedProductIds",
+          "createdAt",
+          "updatedAt",
+          "rewardSyncStatus"
+        ]
+      },
+      "UpdateRecipientDto": {
+        "type": "object",
+        "properties": {
+          "gender": {
+            "type": "object",
+            "example": "FEMALE",
+            "nullable": true
+          },
+          "birthday": {
+            "type": "object",
+            "example": "1972-10-15",
+            "nullable": true,
+            "description": "Ngày sinh định dạng YYYY-MM-DD"
+          },
+          "isLunarBirthDate": {
+            "type": "object",
+            "example": true,
+            "description": "Ngày sinh tính theo âm lịch"
+          },
+          "ageGroup": {
+            "type": "object",
+            "example": "46_60",
+            "nullable": true,
+            "description": "Nhóm tuổi, ví dụ 18_25, 26_35, 36_45, 46_60"
+          },
+          "interestSlugs": {
+            "example": [
+              "tra-thao-moc",
+              "cham-soc-suc-khoe"
+            ],
+            "description": "Slug tag sở thích (tham chiếu logic sang catalog_db.tag)",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "avoidSlugs": {
+            "example": [
+              "nuoc-hoa-nong"
+            ],
+            "description": "Slug tag cần tránh khi chọn quà",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "favoriteBrands": {
+            "example": [
+              "Bảo Lộc Silk",
+              "L'angfarm"
+            ],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sizes": {
+            "type": "object",
+            "example": {
+              "shirt": "L",
+              "shoe": "37"
+            },
+            "description": "Kích cỡ (áo, giày, nhẫn...) dạng key → value",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "budgetMin": {
+            "type": "object",
+            "example": 300000,
+            "nullable": true
+          },
+          "budgetMax": {
+            "type": "object",
+            "example": 1500000,
+            "nullable": true
+          },
+          "notes": {
+            "type": "object",
+            "example": "Thích đồ công nghệ",
+            "nullable": true,
+            "description": "Ghi chú cá nhân (lưu vào personal_notes)"
+          },
+          "avoidNotes": {
+            "type": "object",
+            "example": "Tránh nước hoa mùi nồng",
+            "nullable": true
+          },
+          "name": {
+            "type": "string",
+            "example": "Mẹ yêu"
+          },
+          "relationship": {
+            "type": "string",
+            "example": "MOTHER"
+          }
+        }
+      },
+      "DeleteRecipientResponseDto": {
         "type": "object",
         "properties": {
           "deleted": {
             "type": "boolean",
             "example": true
           },
-          "productId": {
+          "id": {
             "type": "number",
-            "example": 101
+            "example": 3
           }
         },
         "required": [
           "deleted",
-          "productId"
+          "id"
         ]
       },
-      "EnableWishlistShareDto": {
+      "RecipientGiftSavedStatusResponseDto": {
         "type": "object",
         "properties": {
-          "publicTitle": {
-            "type": "string",
-            "maxLength": 150,
-            "example": "Sinh nhật của Tú",
-            "description": "Tiêu đề hiển thị cho khách khi mở link chia sẻ"
-          }
-        }
-      },
-      "MyWishlistResponseDto": {
-        "type": "object",
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/WishlistItemResponseDto"
-            }
+          "productId": {
+            "type": "number",
+            "example": 101
           },
-          "share": {
-            "$ref": "#/components/schemas/WishlistShareStatusDto"
+          "savedGiftIdByRecipient": {
+            "type": "object",
+            "example": {
+              "1": 12
+            },
+            "description": "recipientId → id dòng SAVED đang lưu sản phẩm này"
+          },
+          "lastGiftedDateByRecipient": {
+            "type": "object",
+            "example": {
+              "2": "2025-12-25"
+            },
+            "description": "recipientId → ngày gần nhất đã tặng sản phẩm này"
           }
         },
         "required": [
-          "items",
-          "share"
+          "productId",
+          "savedGiftIdByRecipient",
+          "lastGiftedDateByRecipient"
         ]
       },
-      "PublicWishlistItemDto": {
+      "RecipientGiftResponseDto": {
         "type": "object",
         "properties": {
+          "id": {
+            "type": "number",
+            "example": 12
+          },
+          "recipientId": {
+            "type": "number",
+            "example": 1
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "SAVED",
+              "GIFTED"
+            ],
+            "example": "SAVED"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "CATALOG",
+              "MATCHING"
+            ],
+            "example": "CATALOG"
+          },
           "productId": {
             "type": "number",
             "example": 101
           },
           "productName": {
             "type": "string",
-            "example": "Tai nghe Sony WH-CH520"
+            "example": "Bộ quà Trà Thảo Mộc"
           },
           "thumbnailUrl": {
             "type": "string",
-            "nullable": true,
-            "example": "https://cf.shopee.vn/file/abc.jpg"
+            "nullable": true
           },
           "affiliateUrl": {
             "type": "string",
-            "nullable": true,
-            "example": "https://s.shopee.vn/abc"
+            "nullable": true
           },
           "merchantSource": {
             "type": "string",
             "nullable": true,
             "example": "SHOPEE"
           },
-          "currentPrice": {
+          "price": {
             "type": "number",
-            "example": 1090000
+            "example": 650000,
+            "description": "Giá lúc lưu hoặc giá thực trả"
           },
-          "priceSource": {
+          "occasion": {
             "type": "string",
-            "example": "LIVE_CATALOG",
-            "enum": [
-              "LIVE_CATALOG",
-              "SNAPSHOT_FALLBACK"
-            ]
+            "nullable": true,
+            "example": "Sinh nhật"
+          },
+          "matchingSessionId": {
+            "type": "string",
+            "nullable": true
+          },
+          "matchScore": {
+            "type": "number",
+            "nullable": true,
+            "example": 9.6
+          },
+          "matchReasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "giftedDate": {
+            "type": "string",
+            "nullable": true,
+            "example": "2026-12-08"
+          },
+          "notes": {
+            "type": "string",
+            "nullable": true
+          },
+          "createdAt": {
+            "type": "string",
+            "example": "2026-12-08T08:00:00.000Z"
+          },
+          "updatedAt": {
+            "type": "string",
+            "example": "2026-12-08T08:00:00.000Z"
           }
         },
         "required": [
+          "id",
+          "recipientId",
+          "status",
+          "source",
           "productId",
           "productName",
           "thumbnailUrl",
           "affiliateUrl",
           "merchantSource",
-          "currentPrice",
-          "priceSource"
+          "price",
+          "occasion",
+          "matchingSessionId",
+          "matchScore",
+          "matchReasons",
+          "giftedDate",
+          "notes",
+          "createdAt",
+          "updatedAt"
         ]
       },
-      "PublicWishlistResponseDto": {
+      "SaveRecipientGiftDto": {
         "type": "object",
         "properties": {
-          "ownerName": {
-            "type": "string",
-            "example": "Dương Văn Tú",
-            "description": "Tên hiển thị của chủ wishlist"
+          "productId": {
+            "type": "number",
+            "example": 101,
+            "description": "ID sản phẩm bên catalog-service"
           },
-          "publicTitle": {
+          "occasion": {
             "type": "string",
-            "nullable": true,
-            "example": "Sinh nhật của Tú"
+            "example": "Sinh nhật"
           },
-          "items": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "CATALOG",
+              "MATCHING"
+            ],
+            "default": "CATALOG"
+          },
+          "matchingSessionId": {
+            "type": "string",
+            "description": "Phiên gợi ý quà (khi lưu từ matching)"
+          },
+          "matchScore": {
+            "type": "number",
+            "example": 9.6
+          },
+          "matchReasons": {
+            "example": [
+              "Hợp sở thích trà"
+            ],
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/PublicWishlistItemDto"
+              "type": "string"
             }
           }
         },
         "required": [
-          "ownerName",
-          "publicTitle",
-          "items"
+          "productId"
+        ]
+      },
+      "MarkRecipientGiftGiftedDto": {
+        "type": "object",
+        "properties": {
+          "giftedDate": {
+            "type": "string",
+            "example": "2026-12-08",
+            "description": "Ngày tặng (YYYY-MM-DD)"
+          },
+          "price": {
+            "type": "number",
+            "example": 650000,
+            "description": "Giá thực trả; bỏ trống thì giữ giá lúc lưu"
+          },
+          "occasion": {
+            "type": "string",
+            "example": "Sinh nhật"
+          },
+          "notes": {
+            "type": "string",
+            "example": "Mẹ rất thích"
+          }
+        },
+        "required": [
+          "giftedDate"
+        ]
+      },
+      "UpdateRecipientGiftDto": {
+        "type": "object",
+        "properties": {
+          "giftedDate": {
+            "type": "string",
+            "example": "2026-12-08"
+          },
+          "price": {
+            "type": "number",
+            "example": 650000
+          },
+          "occasion": {
+            "type": "string",
+            "example": "Sinh nhật"
+          },
+          "notes": {
+            "type": "string",
+            "example": "Mẹ rất thích"
+          }
+        }
+      },
+      "DeleteRecipientGiftResponseDto": {
+        "type": "object",
+        "properties": {
+          "deleted": {
+            "type": "boolean",
+            "example": true
+          },
+          "id": {
+            "type": "number",
+            "example": 12
+          }
+        },
+        "required": [
+          "deleted",
+          "id"
         ]
       },
       "WishlistItemResponseDto": {
@@ -792,18 +3068,18 @@
           },
           "thumbnailUrl": {
             "type": "string",
-            "nullable": true,
-            "example": "https://cf.shopee.vn/file/abc.jpg"
+            "example": "https://cf.shopee.vn/file/abc.jpg",
+            "nullable": true
           },
           "affiliateUrl": {
             "type": "string",
-            "nullable": true,
-            "example": "https://s.shopee.vn/abc"
+            "example": "https://s.shopee.vn/abc",
+            "nullable": true
           },
           "merchantSource": {
             "type": "string",
-            "nullable": true,
-            "example": "SHOPEE"
+            "example": "SHOPEE",
+            "nullable": true
           },
           "savedPrice": {
             "type": "number",
@@ -856,20 +3132,20 @@
           },
           "shareToken": {
             "type": "string",
-            "nullable": true,
             "example": "q7Xn0cV2...",
+            "nullable": true,
             "description": "Chỉ có khi đang bật chia sẻ"
           },
           "shareUrl": {
             "type": "string",
-            "nullable": true,
             "example": "https://giftmatch.vn/w/q7Xn0cV2...",
+            "nullable": true,
             "description": "Link công khai, chỉ có khi đang bật chia sẻ"
           },
           "publicTitle": {
             "type": "string",
-            "nullable": true,
-            "example": "Sinh nhật của Tú"
+            "example": "Sinh nhật của Tú",
+            "nullable": true
           },
           "viewCount": {
             "type": "number",
@@ -882,6 +3158,150 @@
           "shareUrl",
           "publicTitle",
           "viewCount"
+        ]
+      },
+      "MyWishlistResponseDto": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WishlistItemResponseDto"
+            }
+          },
+          "share": {
+            "$ref": "#/components/schemas/WishlistShareStatusDto"
+          }
+        },
+        "required": [
+          "items",
+          "share"
+        ]
+      },
+      "AddWishlistItemDto": {
+        "type": "object",
+        "properties": {
+          "productId": {
+            "type": "number",
+            "example": 101,
+            "description": "ID sản phẩm bên catalog-service"
+          }
+        },
+        "required": [
+          "productId"
+        ]
+      },
+      "DeleteWishlistItemResponseDto": {
+        "type": "object",
+        "properties": {
+          "deleted": {
+            "type": "boolean",
+            "example": true
+          },
+          "productId": {
+            "type": "number",
+            "example": 101
+          }
+        },
+        "required": [
+          "deleted",
+          "productId"
+        ]
+      },
+      "EnableWishlistShareDto": {
+        "type": "object",
+        "properties": {
+          "publicTitle": {
+            "type": "string",
+            "example": "Sinh nhật của Tú",
+            "description": "Tiêu đề hiển thị cho khách khi mở link chia sẻ"
+          }
+        }
+      },
+      "PublicWishlistItemDto": {
+        "type": "object",
+        "properties": {
+          "productId": {
+            "type": "number",
+            "example": 101
+          },
+          "productName": {
+            "type": "string",
+            "example": "Tai nghe Sony WH-CH520"
+          },
+          "thumbnailUrl": {
+            "type": "string",
+            "example": "https://cf.shopee.vn/file/abc.jpg",
+            "nullable": true
+          },
+          "affiliateUrl": {
+            "type": "string",
+            "example": "https://s.shopee.vn/abc",
+            "nullable": true
+          },
+          "merchantSource": {
+            "type": "string",
+            "example": "SHOPEE",
+            "nullable": true
+          },
+          "currentPrice": {
+            "type": "number",
+            "example": 1090000
+          },
+          "priceSource": {
+            "type": "string",
+            "example": "LIVE_CATALOG",
+            "enum": [
+              "LIVE_CATALOG",
+              "SNAPSHOT_FALLBACK"
+            ]
+          }
+        },
+        "required": [
+          "productId",
+          "productName",
+          "thumbnailUrl",
+          "affiliateUrl",
+          "merchantSource",
+          "currentPrice",
+          "priceSource"
+        ]
+      },
+      "PublicWishlistResponseDto": {
+        "type": "object",
+        "properties": {
+          "ownerName": {
+            "type": "string",
+            "example": "Dương Văn Tú",
+            "description": "Tên hiển thị của chủ wishlist"
+          },
+          "publicTitle": {
+            "type": "string",
+            "example": "Sinh nhật của Tú",
+            "nullable": true
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicWishlistItemDto"
+            }
+          }
+        },
+        "required": [
+          "ownerName",
+          "publicTitle",
+          "items"
+        ]
+      },
+      "FileResponseDto": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "$ref": "#/components/schemas/FileEntity"
+          }
+        },
+        "required": [
+          "file"
         ]
       }
     }
