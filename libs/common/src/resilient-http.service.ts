@@ -1,4 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import { getRequestId, REQUEST_ID_HEADER } from './logging/request-context';
 import {
   GatewayTimeoutException,
   HttpException,
@@ -158,6 +159,16 @@ export class ResilientHttpService {
         const mergedHeaders: Record<string, string> = hasExplicitContentType
           ? { ...headers }
           : { 'content-type': 'application/json', ...headers };
+        // Chuyển tiếp mã theo dõi request sang service đích (log tập trung lần theo được cả chuỗi)
+        const requestId = getRequestId();
+        if (
+          requestId &&
+          !Object.keys(mergedHeaders).some(
+            (k) => k.toLowerCase() === REQUEST_ID_HEADER,
+          )
+        ) {
+          mergedHeaders[REQUEST_ID_HEADER] = requestId;
+        }
 
         const response = await fetch(url, {
           method,

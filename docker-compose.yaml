@@ -76,6 +76,8 @@ services:
       - .env
     environment:
       SERVICE_ENTRY: user-service
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
       USER_SERVICE_PORT: 3001
       APP_PORT: 3001
       DATABASE_HOST: postgres
@@ -84,6 +86,7 @@ services:
       DATABASE_PASSWORD: ${DATABASE_PASSWORD:-secret}
       DATABASE_NAME: user_db
       CATALOG_SERVICE_URL: http://catalog-service:3002
+      REMINDER_SERVICE_URL: http://reminder-service:3004
       BILLING_SERVICE_URL: http://billing-service:3005
       BILLING_INTERNAL_SERVICE_TOKEN: ${BILLING_INTERNAL_SERVICE_TOKEN:-}
       BILLING_INTERNAL_SERVICE_TOKENS: ${BILLING_INTERNAL_SERVICE_TOKENS:-user-service:giftmatch-local-user-service-internal-token-32chars}
@@ -117,6 +120,8 @@ services:
       - .env
     environment:
       SERVICE_ENTRY: catalog-service
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
       CATALOG_SERVICE_PORT: 3002
       CATALOG_DATABASE_NAME: catalog_db
       CATALOG_DATABASE_MIGRATIONS_RUN: ${CATALOG_DATABASE_MIGRATIONS_RUN:-true}
@@ -140,6 +145,8 @@ services:
       - .env
     environment:
       SERVICE_ENTRY: matching-service
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
       MATCHING_SERVICE_PORT: 3003
       MATCHING_DATABASE_NAME: matching_db
       DATABASE_HOST: postgres
@@ -169,8 +176,12 @@ services:
       - .env
     environment:
       SERVICE_ENTRY: reminder-service
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
       REMINDER_SERVICE_PORT: 3004
       REMINDER_DATABASE_NAME: reminder_db
+      REMINDER_STORAGE: ${REMINDER_STORAGE:-postgres}
+      REMINDER_SEED_DEMO_DATA: ${REMINDER_SEED_DEMO_DATA:-true}
       DATABASE_HOST: postgres
       DATABASE_PORT: 5432
       DATABASE_USERNAME: ${DATABASE_USERNAME:-postgres}
@@ -192,8 +203,12 @@ services:
       VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
       VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@giftmatch.vn}
     depends_on:
-      - user-service
-      - catalog-service
+      postgres:
+        condition: service_healthy
+      user-service:
+        condition: service_started
+      catalog-service:
+        condition: service_started
 
   # 5. SVC-5: Billing & Coin Service (Phụ trách: Phúc — DB riêng: billing_db)
   billing-service:
@@ -206,6 +221,8 @@ services:
       - .env
     environment:
       SERVICE_ENTRY: billing-service
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
       BILLING_SERVICE_PORT: 3005
       BILLING_DATABASE_NAME: billing_db
       BILLING_DATABASE_MIGRATIONS_RUN: ${BILLING_DATABASE_MIGRATIONS_RUN:-true}
@@ -262,6 +279,8 @@ services:
       - .env
     environment:
       SERVICE_ENTRY: api-gateway
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
       GATEWAY_PORT: 8080
       APP_CORS_ORIGINS: ${APP_CORS_ORIGINS:-*}
       USER_SERVICE_URL: http://user-service:3001
@@ -280,6 +299,47 @@ services:
       - matching-service
       - reminder-service
       - billing-service
+
+  # ---------------------------------------------------------------------------
+  # LOG TẬP TRUNG (tùy chọn): docker compose --profile logging up -d
+  # Promtail đọc stdout (JSON) của mọi container giftmatch-* → Loki → Grafana (http://localhost:3300)
+  # Lọc theo service / requestId: {service="ReminderService-SVC4"} |= "req-..."
+  # ---------------------------------------------------------------------------
+  loki:
+    image: grafana/loki:3.4.2
+    container_name: giftmatch-loki
+    profiles: ['logging']
+    restart: unless-stopped
+    command: -config.file=/etc/loki/local-config.yaml
+    ports:
+      - '${LOKI_PORT:-3100}:3100'
+
+  promtail:
+    image: grafana/promtail:3.4.2
+    container_name: giftmatch-promtail
+    profiles: ['logging']
+    restart: unless-stopped
+    command: -config.file=/etc/promtail/config.yml
+    volumes:
+      - ./docker/logging/promtail-config.yml:/etc/promtail/config.yml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on:
+      - loki
+
+  grafana:
+    image: grafana/grafana:11.5.2
+    container_name: giftmatch-grafana
+    profiles: ['logging']
+    restart: unless-stopped
+    ports:
+      - '${GRAFANA_PORT:-3300}:3000'
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: 'true'
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+    volumes:
+      - ./docker/logging/grafana-datasources.yml:/etc/grafana/provisioning/datasources/datasources.yml:ro
+    depends_on:
+      - loki
 
 volumes:
   giftmatch-postgres-data:

@@ -11,7 +11,7 @@ paths:
    - `apps/user-service` -> chỉ thao tác trên `user_db` (12 bảng: `user`, `session`, `role`, `status`, `file`, `auth_rate_limit`, `recipient`, `recipient_tag`, `recipient_gift_history`, `recipient_saved_product`, `wishlist_item`, `wishlist_share`).
    - `apps/catalog-service` -> chỉ thao tác trên `catalog_db` (8 bảng: `product`, `tag`, `gift_meaning`, `product_tag`, `product_meaning`, `affiliate_click`, `discovery_collection`, `discovery_collection_item`).
    - `apps/matching-service` -> chỉ thao tác trên `matching_db` (3 bảng: `matching_rule_config`, `matching_session`, `matching_recommendation`).
-   - `apps/reminder-service` -> chỉ thao tác trên `reminder_db` (`recipient_event`, `push_subscription`, `notification_log`).
+   - `apps/reminder-service` -> chỉ thao tác trên `reminder_db` (6 bảng: `recipient_event`, `notification_log`, `push_subscription`, `user_notification_setting`, `admin_broadcast`, `notification_delivery_key`).
    - `apps/billing-service` -> chỉ thao tác trên `billing_db` (`subscription_plan`, `user_subscription`, `payment_transaction`, `user_wallet`, `coin_ledger`, `daily_checkin`, `product_view_session`, `lucky_spin_reward`, `lucky_spin_log`).
 2. **Cấm tuyệt đối Khóa ngoại hoặc JOIN chéo Database**:
    - **MUST NOT** khai báo `@ManyToOne`, `@OneToMany`, `@ManyToMany` hoặc viết SQL `JOIN` từ bảng của service này sang bảng thuộc service khác.

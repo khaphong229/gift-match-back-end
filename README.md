@@ -95,7 +95,7 @@ npm install
 # 2. Bật riêng PostgreSQL, Adminer, RabbitMQ và Maildev dưới nền bằng Docker
 docker compose up -d postgres adminer rabbitmq maildev
 
-# 3. Khởi tạo toàn bộ 35 bảng + dữ liệu mẫu cho cả 5 Databases (user_db, catalog_db, matching_db, reminder_db, billing_db)
+# 3. Khởi tạo toàn bộ 38 bảng + dữ liệu mẫu cho cả 5 Databases (user_db, catalog_db, matching_db, reminder_db, billing_db)
 npm run db:init:docker
 
 # 4. Ai phụ trách service nào thì mở terminal chạy service đó:
@@ -111,8 +111,8 @@ npm run start:billing:dev    # Phúc chạy SVC-5 (Port 3005)
 
 ## 4. 🗄️ Hướng dẫn truy cập xem 5 Cơ sở dữ liệu (Adminer Web UI)
 
-Dự án áp dụng mô hình **Database-per-Service** gồm **5 Database riêng biệt (tổng cộng 35 bảng = 31 bảng thực thể + 4 bảng nối N-N kèm dữ liệu mẫu)**:
-1. Khởi động hạ tầng và nạp cấu trúc 35 bảng (nếu máy bạn đã chạy container postgres từ trước):
+Dự án áp dụng mô hình **Database-per-Service** gồm **5 Database riêng biệt (tổng cộng 38 bảng = 34 bảng thực thể + 4 bảng nối N-N kèm dữ liệu mẫu)**:
+1. Khởi động hạ tầng và nạp cấu trúc 38 bảng (nếu máy bạn đã chạy container postgres từ trước):
    ```bash
    docker compose up -d postgres adminer
    npm run db:init:docker
@@ -128,7 +128,7 @@ Dự án áp dụng mô hình **Database-per-Service** gồm **5 Database riêng
    - `user_db` (**12 bảng** — Tú): `role`, `status`, `file`, `user`, `session`, `auth_rate_limit`, `recipient`, `recipient_tag`, `recipient_gift_history`, `recipient_saved_product`, `wishlist_item`, `wishlist_share`.
    - `catalog_db` (**8 bảng** — Phong): `tag`, `gift_meaning`, `product`, `product_tag`, `product_meaning`, `affiliate_click`, `discovery_collection`, `discovery_collection_item`.
    - `matching_db` (**3 bảng** — Minh): `matching_rule_config`, `matching_session`, `matching_recommendation`.
-   - `reminder_db` (**3 bảng** — Hòa): `recipient_event`, `push_subscription`, `notification_log`.
+   - `reminder_db` (**6 bảng** — Hòa): `recipient_event`, `notification_log`, `push_subscription`, `user_notification_setting`, `admin_broadcast`, `notification_delivery_key`.
    - `billing_db` (**9 bảng** — Phúc): `subscription_plan`, `user_subscription`, `payment_transaction`, `user_wallet`, `coin_ledger`, `daily_checkin`, `product_view_session`, `lucky_spin_reward`, `lucky_spin_log`.
 
 ---
