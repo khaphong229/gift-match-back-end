@@ -22,7 +22,7 @@ import {
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import * as webpush from 'web-push';
 import * as nodemailer from 'nodemailer';
-import { ResilientHttpService } from '@app/common';
+import { RabbitMqClientService, ResilientHttpService } from '@app/common';
 import { CreateEventDto } from './dto/create-event.dto';
 import { UpdateEventDto } from './dto/update-event.dto';
 import {
@@ -318,6 +318,8 @@ export interface PushSubscriptionRecord {
 
 @Controller()
 export class ReminderHealthController {
+  constructor(@Optional() private readonly rabbitMq?: RabbitMqClientService) {}
+
   @Get('health')
   @ApiTags('Health')
   @ApiOperation({
@@ -329,6 +331,7 @@ export class ReminderHealthController {
       service: 'reminder-service (SVC-4)',
       owner: 'Hòa',
       database: process.env.REMINDER_DATABASE_NAME ?? 'reminder_db',
+      ...(this.rabbitMq ? { rabbitMq: this.rabbitMq.getStatus() } : {}),
       timestamp: new Date().toISOString(),
     };
   }

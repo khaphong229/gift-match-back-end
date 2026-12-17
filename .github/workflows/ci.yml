@@ -1,0 +1,39 @@
+name: Backend CI (Lint, Build & Test)
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+      - microservice
+  pull_request:
+    branches:
+      - main
+      - dev
+      - microservice
+
+jobs:
+  verify:
+    name: Lint, Build & Unit/Contract Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install Dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Run ESLint
+        run: npm run lint
+
+      - name: Build All 6 Backend Apps
+        run: npm run build
+
+      - name: Run Jest Test Suite
+        run: npx jest --maxWorkers=2

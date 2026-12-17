@@ -61,7 +61,11 @@ export interface MatchingSessionRecord {
   occasionSlug: string;
   budgetMin: number;
   budgetMax: number;
-  status: 'PENDING' | 'COMPLETED' | 'FAILED_COMPENSATED';
+  status:
+    | 'PENDING'
+    | 'COMPLETED'
+    | 'FAILED_COMPENSATED'
+    | 'PENDING_COMPENSATION';
   walletTxRef?: string;
   errorReason?: string;
   recommendations: MatchingRecommendationItem[];
@@ -250,10 +254,13 @@ export class MatchingController {
 
     let walletDeducted = false;
     const idempotencyKey = `saga-match-${sessionId}`;
+    const billingInternalToken =
+      process.env.BILLING_INTERNAL_SERVICE_TOKEN?.trim() ||
+      process.env.INTERNAL_SERVICE_TOKEN?.trim();
     const internalHeaders: Record<string, string> = {
       'x-internal-service-name': 'matching-service',
-      ...(process.env.INTERNAL_SERVICE_TOKEN
-        ? { 'x-internal-service-token': process.env.INTERNAL_SERVICE_TOKEN }
+      ...(billingInternalToken
+        ? { 'x-internal-service-token': billingInternalToken }
         : {}),
     };
 
@@ -394,7 +401,7 @@ export class MatchingController {
           simulateDelayMs: dto.simulateCatalogDelayMs,
           simulateFail: dto.simulateCatalogFailure,
         },
-        timeoutMs: 5000,
+        timeoutMs: Number(process.env.HTTP_TIMEOUT_MS ?? 2000),
         maxRetries: 1,
       });
 
@@ -458,14 +465,21 @@ export class MatchingController {
         }
       }
 
-      session.status = 'FAILED_COMPENSATED';
+      const isPendingCompensation =
+        compensationStatus === 'PENDING_COMPENSATION_RETRY';
+      session.status = isPendingCompensation
+        ? 'PENDING_COMPENSATION'
+        : 'FAILED_COMPENSATED';
       session.errorReason =
         error instanceof Error ? error.message : 'DOWNSTREAM_FAILURE';
 
       throw new ServiceUnavailableException({
-        errorCode: 'MATCHING_SAGA_FAILED_AND_COMPENSATED',
-        message:
-          'Không thể hoàn tất phiên gợi ý do service phụ thuộc gặp sự cố. Hệ thống đã tự động hoàn tác (Saga Compensation).',
+        errorCode: isPendingCompensation
+          ? 'MATCHING_SAGA_PENDING_COMPENSATION'
+          : 'MATCHING_SAGA_FAILED_AND_COMPENSATED',
+        message: isPendingCompensation
+          ? 'Không thể hoàn tất phiên gợi ý và lệnh hoàn Coin đang chờ thử lại (PENDING_COMPENSATION).'
+          : 'Không thể hoàn tất phiên gợi ý do service phụ thuộc gặp sự cố. Hệ thống đã tự động hoàn tác (Saga Compensation).',
         sessionId: session.id,
         sessionStatus: session.status,
         compensationStatus,

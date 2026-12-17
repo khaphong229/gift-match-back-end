@@ -11,6 +11,7 @@ import { ChatRecipientResolverService } from './services/chat-recipient-resolver
 import { GigiAiService } from './services/gigi-ai.service';
 import { GigiRerankerService } from './services/gigi-reranker.service';
 import { MatchingAdminService } from './services/matching-admin.service';
+import { MatchingCompensationWorker } from './services/matching-compensation.worker';
 import { MatchingEngineService } from './services/matching-engine.service';
 import { MatchingSagaOrchestrator } from './services/matching-saga.orchestrator';
 import { MatchingService } from './services/matching.service';
@@ -28,6 +29,7 @@ import { MatchingService } from './services/matching.service';
   providers: [
     MatchingService,
     MatchingAdminService,
+    MatchingCompensationWorker,
     MatchingSagaOrchestrator,
     MatchingEngineService,
     GigiAiService,
@@ -38,6 +40,7 @@ import { MatchingService } from './services/matching.service';
   exports: [
     MatchingService,
     MatchingAdminService,
+    MatchingCompensationWorker,
     MatchingSagaOrchestrator,
     MatchingEngineService,
     GigiAiService,

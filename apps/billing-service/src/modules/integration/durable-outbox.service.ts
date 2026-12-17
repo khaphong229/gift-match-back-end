@@ -1,7 +1,12 @@
-import { HttpException, Injectable } from '@nestjs/common';
+import { HttpException, Injectable, Optional } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
-import { getServiceUrl, ResilientHttpService } from '@app/common';
+import {
+  getServiceUrl,
+  RABBITMQ_ROUTING_KEYS,
+  RabbitMqClientService,
+  ResilientHttpService,
+} from '@app/common';
 import { getCurrentAuditRequestId } from '../../common/utils/audit-request-context.util';
 import { BillingStructuredLogger } from '../../common/utils/structured-logger.util';
 import {
@@ -62,6 +67,7 @@ export class DurableOutboxService {
     private readonly integrationRepo: BillingIntegrationRepository,
     private readonly resilientHttp: ResilientHttpService,
     private readonly monitoring: BillingMonitoringService,
+    @Optional() private readonly rabbitMq?: RabbitMqClientService,
   ) {}
 
   async enqueueSvc1TierSyncInTransaction(
@@ -303,7 +309,15 @@ export class DurableOutboxService {
     }
 
     try {
-      await this.performDownstreamHttpCall(event, dedupeKey, requestId);
+      const publishedViaBroker = await this.tryPublishViaRabbitMq(
+        event,
+        dedupeKey,
+        requestId,
+        now,
+      );
+      if (!publishedViaBroker) {
+        await this.performDownstreamHttpCall(event, dedupeKey, requestId);
+      }
 
       await this.dataSource.transaction(async (manager) => {
         await this.integrationRepo.markOutboxPublished(manager, {
@@ -568,6 +582,43 @@ export class DurableOutboxService {
         errorMessage,
       };
     }
+  }
+
+  private async tryPublishViaRabbitMq(
+    event: DurableOutboxRow,
+    dedupeKey: string,
+    requestId: string | null,
+    now: Date,
+  ): Promise<boolean> {
+    if (!this.rabbitMq?.isConnected()) {
+      return false;
+    }
+
+    let routingKey: string | null = null;
+    if (
+      event.event_type === 'SVC1_SUBSCRIPTION_TIER_SYNC' ||
+      event.destination === 'user-service'
+    ) {
+      routingKey = RABBITMQ_ROUTING_KEYS.SUBSCRIPTION_TIER_SYNC;
+    } else if (
+      event.event_type === 'SVC4_BILLING_NOTIFICATION' ||
+      event.destination === 'reminder-service'
+    ) {
+      routingKey = RABBITMQ_ROUTING_KEYS.BILLING_NOTIFICATION;
+    }
+
+    if (!routingKey) {
+      return false;
+    }
+
+    return this.rabbitMq.publish(routingKey, {
+      eventId: String(event.id),
+      eventType: event.event_type,
+      dedupeKey,
+      correlationId: requestId,
+      occurredAt: now.toISOString(),
+      payload: event.payload,
+    });
   }
 
   private async performDownstreamHttpCall(

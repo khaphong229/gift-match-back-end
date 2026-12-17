@@ -377,6 +377,7 @@ export class ReminderPersistenceService implements OnModuleDestroy {
         AND to_regclass('public.push_subscription') IS NOT NULL
         AND to_regclass('public.notification_log') IS NOT NULL
         AND to_regclass('public.user_notification_setting') IS NOT NULL
+        AND to_regclass('public.reminder_processed_event') IS NOT NULL
         AND EXISTS (
           SELECT 1 FROM information_schema.columns
           WHERE table_schema = 'public'
@@ -481,6 +482,12 @@ export class ReminderPersistenceService implements OnModuleDestroy {
         channel_in_app BOOLEAN NOT NULL DEFAULT true,
         created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+
+      CREATE TABLE IF NOT EXISTS reminder_processed_event (
+        event_key VARCHAR(255) PRIMARY KEY,
+        event_type VARCHAR(100) NOT NULL,
+        processed_at TIMESTAMPTZ NOT NULL DEFAULT now()
       );
     `);
   }
@@ -794,5 +801,75 @@ export class ReminderPersistenceService implements OnModuleDestroy {
         `Lỗi lưu user_notification_setting user #${userId}: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
+  }
+
+  private readonly inMemoryProcessedEvents = new Set<string>();
+  private inMemoryNotificationSeq = 10000;
+
+  async claimProcessedEvent(
+    eventKey: string,
+    eventType: string,
+  ): Promise<boolean> {
+    if (!this.ready) {
+      if (this.inMemoryProcessedEvents.has(eventKey)) {
+        return false;
+      }
+      this.inMemoryProcessedEvents.add(eventKey);
+      return true;
+    }
+
+    const rows: unknown = await this.dataSource.query(
+      `
+      INSERT INTO reminder_processed_event (event_key, event_type)
+      VALUES ($1, $2)
+      ON CONFLICT (event_key) DO NOTHING
+      RETURNING event_key
+      `,
+      [eventKey, eventType],
+    );
+    return Array.isArray(rows) && rows.length > 0;
+  }
+
+  async releaseProcessedEvent(eventKey: string): Promise<void> {
+    if (!this.ready) {
+      this.inMemoryProcessedEvents.delete(eventKey);
+      return;
+    }
+    try {
+      await this.dataSource.query(
+        'DELETE FROM reminder_processed_event WHERE event_key = $1',
+        [eventKey],
+      );
+    } catch {
+      // Best-effort cleanup
+    }
+  }
+
+  async allocateNotificationLogId(): Promise<number> {
+    if (!this.ready) {
+      this.inMemoryNotificationSeq += 1;
+      return this.inMemoryNotificationSeq;
+    }
+    try {
+      const rows: unknown = await this.dataSource.query(
+        'SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM notification_log',
+      );
+      if (
+        Array.isArray(rows) &&
+        rows.length > 0 &&
+        typeof rows[0] === 'object' &&
+        rows[0] !== null &&
+        'next_id' in rows[0]
+      ) {
+        const parsed = Number((rows[0] as { next_id: unknown }).next_id);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          return parsed;
+        }
+      }
+    } catch {
+      // Fallback to sequence counter
+    }
+    this.inMemoryNotificationSeq += 1;
+    return this.inMemoryNotificationSeq;
   }
 }

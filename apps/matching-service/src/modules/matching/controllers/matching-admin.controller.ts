@@ -3,19 +3,26 @@ import {
   Controller,
   Delete,
   Get,
+  Optional,
   Param,
   Patch,
+  Post,
   Query,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { AdminMatchingQueryDto } from '../dto/admin-matching-query.dto';
 import { UpdateMatchingRuleDto } from '../dto/update-matching-rule.dto';
 import { MatchingAdminService } from '../services/matching-admin.service';
+import { MatchingCompensationWorker } from '../services/matching-compensation.worker';
 
 @ApiTags('Gift Matching Admin (ADM05)')
 @Controller({ path: 'matching/admin', version: '1' })
 export class MatchingAdminController {
-  constructor(private readonly matchingAdminService: MatchingAdminService) {}
+  constructor(
+    private readonly matchingAdminService: MatchingAdminService,
+    @Optional()
+    private readonly compensationWorker?: MatchingCompensationWorker,
+  ) {}
 
   @Get('stats')
   @ApiOperation({
@@ -60,5 +67,17 @@ export class MatchingAdminController {
   })
   async deleteAdminSession(@Param('id') id: string) {
     return this.matchingAdminService.deleteAdminSession(id);
+  }
+
+  @Post('reconcile-compensations')
+  @ApiOperation({
+    summary:
+      'ADM05: Kích hoạt đối soát hoàn Coin cho các phiên Saga đang ở trạng thái PENDING_COMPENSATION',
+  })
+  async reconcileCompensations() {
+    if (!this.compensationWorker) {
+      return { scanned: 0, refunded: 0, stillPending: 0, items: [] };
+    }
+    return this.compensationWorker.reconcilePendingCompensations();
   }
 }

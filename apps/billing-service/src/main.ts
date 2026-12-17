@@ -16,7 +16,7 @@ void bootstrapMicroservice(BillingModule, {
   serviceName: 'BillingService-SVC5',
   title: 'GiftMatch — SVC-5: Billing & Gift Coin Service API',
   description:
-    'Microservice M09 (Gói dịch vụ Subscription, Thanh toán tự động payOS Dynamic VietQR / Payment Gateway theo Tháng Lịch, Báo cáo & Đối soát) & M10 (Ví Gift Coin, Điểm danh Streak, Vòng quay may mắn, Xem sản phẩm, Video thưởng, Giới thiệu bạn bè, Quy đổi/Rút tiền Chi hộ tự động payOS Payout & VietQR thủ công, Đổi Voucher & Saga nội bộ) — Phụ trách: Phúc (DB: billing_db)',
+    'Microservice M09 (Gói dịch vụ Subscription, Thanh toán tự động PayOS + VietQR, Báo cáo & Đối soát, Durable Outbox -> RabbitMQ) & M10 (Ví Gift Coin, Điểm danh Streak, Vòng quay may mắn, Xem sản phẩm, Video thưởng Admin-only upload, Giới thiệu bạn bè, Quy đổi/Rút tiền PayOS Payout & VietQR thủ công, Đổi Voucher & Saga nội bộ) — Phụ trách: Phúc (DB: billing_db)',
   defaultPort: 3005,
   portEnvKey: 'BILLING_SERVICE_PORT',
   tags: [
