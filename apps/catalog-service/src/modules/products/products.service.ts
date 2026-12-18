@@ -16,8 +16,13 @@ import {
   parseCsvFilterParam,
 } from '../../common/utils/catalog-text.util';
 import {
+  expandCatalogTagSlugs,
+  normalizeCatalogAffiliateUrl,
+} from '../../common/utils/catalog-url.util';
+import {
   assertHttpsUrl,
   assertPublicHttpsFeedUrl,
+  CATALOG_ADMIN_MAX_LIST_LIMIT,
   CATALOG_MAX_LIST_LIMIT,
   CATALOG_MAX_PRICE_VND,
   getPgConstraintCode,
@@ -70,6 +75,17 @@ interface ProductWriteRepositories {
 
 @Injectable()
 export class ProductsService {
+  private candidateProductsCache: {
+    items: CatalogProductItem[];
+    expiresAt: number;
+  } | null = null;
+  private candidateProductsInFlight: Promise<CatalogProductItem[]> | null =
+    null;
+  private readonly candidateCacheTtlMs = Math.max(
+    0,
+    Number(process.env.CATALOG_CANDIDATES_CACHE_TTL_MS ?? 60_000),
+  );
+
   constructor(
     @InjectRepository(ProductEntity)
     private readonly productRepo: Repository<ProductEntity>,
@@ -119,20 +135,35 @@ export class ProductsService {
       qb.andWhere('UPPER(product.merchant_source) = :merchant', { merchant });
     }
 
-    const tagSlugs = parseCsvFilterParam(query.tag);
-    if (tagSlugs.length > 0) {
+    const applyTagGroupFilter = (
+      rawFilter: string | undefined,
+      paramName: string,
+      expandAliases = false,
+    ): void => {
+      const parsed = parseCsvFilterParam(rawFilter);
+      if (parsed.length === 0) {
+        return;
+      }
+      const slugs = expandAliases ? expandCatalogTagSlugs(parsed) : parsed;
       qb.andWhere(
         `EXISTS (
           SELECT 1
-          FROM product_tag pt_filter
-          INNER JOIN tag t_filter ON t_filter.id = pt_filter.tag_id
-          WHERE pt_filter.product_id = product.id
-            AND t_filter.is_active = true
-            AND t_filter.slug IN (:...tagSlugs)
+          FROM product_tag pt_${paramName}
+          INNER JOIN tag t_${paramName} ON t_${paramName}.id = pt_${paramName}.tag_id
+          WHERE pt_${paramName}.product_id = product.id
+            AND t_${paramName}.is_active = true
+            AND t_${paramName}.slug IN (:...${paramName})
         )`,
-        { tagSlugs },
+        { [paramName]: slugs },
       );
-    }
+    };
+
+    applyTagGroupFilter(query.tag, 'tagSlugs', true);
+    applyTagGroupFilter(query.recipient, 'recipientTagSlugs', true);
+    applyTagGroupFilter(query.ageGroup, 'ageGroupTagSlugs', false);
+    applyTagGroupFilter(query.occasion, 'occasionTagSlugs', false);
+    applyTagGroupFilter(query.productType, 'productTypeTagSlugs', false);
+    applyTagGroupFilter(query.location, 'locationTagSlugs', false);
 
     const meaningSlugs = parseCsvFilterParam(query.meaning);
     if (meaningSlugs.length > 0) {
@@ -180,6 +211,20 @@ export class ProductsService {
                   AND (
                     gm_q.name ILIKE :searchPattern ESCAPE '\\'
                     OR gm_q.slug ILIKE :searchPattern ESCAPE '\\'
+                  )
+              )`,
+              { searchPattern },
+            )
+            .orWhere(
+              `EXISTS (
+                SELECT 1
+                FROM product_tag pt_q
+                INNER JOIN tag t_q ON t_q.id = pt_q.tag_id
+                WHERE pt_q.product_id = product.id
+                  AND t_q.is_active = true
+                  AND (
+                    t_q.name ILIKE :searchPattern ESCAPE '\\'
+                    OR t_q.slug ILIKE :searchPattern ESCAPE '\\'
                   )
               )`,
               { searchPattern },
@@ -363,7 +408,10 @@ export class ProductsService {
         productId: product.id,
         sku: product.sku,
         clickCount: nextClickCount,
-        redirectUrl: product.affiliateUrl,
+        redirectUrl: normalizeCatalogAffiliateUrl(
+          product.affiliateUrl,
+          product.name,
+        ),
         sourceScreen,
         clickedAt:
           savedClick?.clickedAt instanceof Date
@@ -551,6 +599,7 @@ export class ProductsService {
         return created;
       });
 
+      this.invalidateCandidateCache();
       return this.getAdminProductById(saved.id);
     } catch (error) {
       if (getPgConstraintCode(error) === '23505') {
@@ -600,6 +649,11 @@ export class ProductsService {
       qb.andWhere('product.status = :status', { status: query.status });
     }
 
+    const merchant = query.merchantSource?.trim().toUpperCase();
+    if (merchant) {
+      qb.andWhere('UPPER(product.merchant_source) = :merchant', { merchant });
+    }
+
     const keyword = query.q?.trim();
     if (keyword) {
       const searchPattern = `%${escapeLikePattern(keyword)}%`;
@@ -617,11 +671,19 @@ export class ProductsService {
     }
 
     qb.orderBy('product.id', 'DESC');
+    const requestedOffset = Number(query.offset);
+    if (
+      Number.isInteger(requestedOffset) &&
+      requestedOffset > 0 &&
+      typeof qb.skip === 'function'
+    ) {
+      qb.skip(requestedOffset);
+    }
     const requestedLimit = Number(query.limit);
     const effectiveLimit =
       Number.isInteger(requestedLimit) && requestedLimit >= 1
-        ? Math.min(requestedLimit, CATALOG_MAX_LIST_LIMIT)
-        : CATALOG_MAX_LIST_LIMIT;
+        ? Math.min(requestedLimit, CATALOG_ADMIN_MAX_LIST_LIMIT)
+        : CATALOG_ADMIN_MAX_LIST_LIMIT;
     if (typeof qb.take === 'function') {
       qb.take(effectiveLimit);
     }
@@ -755,6 +817,7 @@ export class ProductsService {
       throw error;
     }
 
+    this.invalidateCandidateCache();
     return this.getAdminProductById(id);
   }
 
@@ -778,6 +841,7 @@ export class ProductsService {
     }
 
     await this.productRepo.update({ id }, { status });
+    this.invalidateCandidateCache();
     return this.getAdminProductById(id);
   }
 
@@ -806,6 +870,7 @@ export class ProductsService {
       await repos.products.update({ id }, { status: 'HIDDEN' });
       await repos.products.softDelete({ id });
     });
+    this.invalidateCandidateCache();
 
     return {
       deleted: true,
@@ -1109,6 +1174,7 @@ export class ProductsService {
         order: { id: 'ASC' },
       });
 
+      this.invalidateCandidateCache();
       return {
         valid: true,
         dryRun: false,
@@ -1127,6 +1193,67 @@ export class ProductsService {
     }
   }
 
+  private invalidateCandidateCache(): void {
+    this.candidateProductsCache = null;
+  }
+
+  private async loadActiveCandidateProducts(): Promise<CatalogProductItem[]> {
+    const qb = this.productRepo
+      .createQueryBuilder('product')
+      .where('product.status = :status', { status: 'ACTIVE' })
+      .orderBy('product.clickCount', 'DESC')
+      .addOrderBy('product.rating', 'DESC')
+      .addOrderBy('product.id', 'ASC');
+
+    const entities = await qb.getMany();
+    if (entities.length > 0) {
+      const tagQb = this.productTagRepo.createQueryBuilder('pt');
+      const meaningQb = this.productMeaningRepo.createQueryBuilder('pm');
+      if (tagQb && meaningQb) {
+        const productIds = entities.map((entity) => entity.id);
+        const [tagRows, meaningRows] = await Promise.all([
+          tagQb
+            .innerJoinAndSelect('pt.tag', 'tag')
+            .where('pt.productId IN (:...productIds)', { productIds })
+            .andWhere('tag.isActive = :isActive', { isActive: true })
+            .getMany(),
+          meaningQb
+            .innerJoinAndSelect('pm.meaning', 'meaning')
+            .where('pm.productId IN (:...productIds)', { productIds })
+            .andWhere('meaning.isActive = :isActive', { isActive: true })
+            .getMany(),
+        ]);
+
+        const tagsByProductId = new Map<number, ProductTagEntity[]>();
+        for (const row of tagRows) {
+          const list = tagsByProductId.get(row.productId);
+          if (list) {
+            list.push(row);
+          } else {
+            tagsByProductId.set(row.productId, [row]);
+          }
+        }
+
+        const meaningsByProductId = new Map<number, ProductMeaningEntity[]>();
+        for (const row of meaningRows) {
+          const list = meaningsByProductId.get(row.productId);
+          if (list) {
+            list.push(row);
+          } else {
+            meaningsByProductId.set(row.productId, [row]);
+          }
+        }
+
+        for (const entity of entities) {
+          entity.productTags = tagsByProductId.get(entity.id) ?? [];
+          entity.productMeanings = meaningsByProductId.get(entity.id) ?? [];
+        }
+      }
+    }
+
+    return entities.map((entity) => toCatalogProductItem(entity));
+  }
+
   async getCandidateProducts(input?: CandidateProductsDto) {
     const body = input ?? {};
     const delayMs = Number(body.simulateDelayMs);
@@ -1141,21 +1268,63 @@ export class ProductsService {
       });
     }
 
-    const active = await this.fetchActiveProducts(
-      {
-        maxPrice: body.budgetMax,
-        sort: 'popular',
-      },
-      false,
-    );
+    let active: CatalogProductItem[];
+    if (
+      this.candidateCacheTtlMs > 0 &&
+      this.candidateProductsCache &&
+      this.candidateProductsCache.expiresAt > Date.now()
+    ) {
+      active = this.candidateProductsCache.items;
+    } else {
+      this.candidateProductsInFlight ??= this.loadActiveCandidateProducts();
+      try {
+        active = await this.candidateProductsInFlight;
+        if (this.candidateCacheTtlMs > 0) {
+          this.candidateProductsCache = {
+            items: active,
+            expiresAt: Date.now() + this.candidateCacheTtlMs,
+          };
+        }
+      } finally {
+        this.candidateProductsInFlight = null;
+      }
+    }
+
+    const maxPrice =
+      body.budgetMax !== undefined && !Number.isNaN(Number(body.budgetMax))
+        ? Number(body.budgetMax)
+        : undefined;
     const avoid = new Set(
       (body.avoidSlugs ?? [])
         .map((s) => s.trim().toLowerCase())
         .filter(Boolean),
     );
-    const candidates = active.filter(
-      (p) => !p.tagSlugs.some((t) => avoid.has(t)),
-    );
+    const normalizeText = (value: string): string =>
+      value
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[đĐ]/g, 'd')
+        .toLowerCase()
+        .replace(/\s+/g, ' ')
+        .trim();
+    const avoidKeywords = (body.avoidKeywords ?? [])
+      .map((kw) => normalizeText(kw))
+      .filter((kw) => kw.length >= 2);
+    const candidates = active.filter((p) => {
+      if (maxPrice !== undefined && p.price > maxPrice) {
+        return false;
+      }
+      if (p.tagSlugs.some((t) => avoid.has(t))) {
+        return false;
+      }
+      if (avoidKeywords.length > 0) {
+        const searchable = normalizeText(`${p.name} ${p.description ?? ''}`);
+        if (avoidKeywords.some((kw) => searchable.includes(kw))) {
+          return false;
+        }
+      }
+      return true;
+    });
 
     return {
       totalCandidates: candidates.length,
@@ -1359,6 +1528,7 @@ export class ProductsService {
       order: { id: 'ASC' },
     });
 
+    this.invalidateCandidateCache();
     return {
       valid: true,
       dryRun: false,

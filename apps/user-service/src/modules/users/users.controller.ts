@@ -80,17 +80,18 @@ export class UsersController {
       limit = 50;
     }
 
-    return infinityPagination(
-      await this.usersService.findManyWithPagination({
+    const { data, totalItems } = await this.usersService.findManyWithPagination(
+      {
         filterOptions: query?.filters,
         sortOptions: query?.sort,
         paginationOptions: {
           page,
           limit,
         },
-      }),
-      { page, limit },
+      },
     );
+
+    return infinityPagination(data, { page, limit }, totalItems);
   }
 
   @ApiOperation({ summary: 'Xem chi tiết người dùng theo ID (Dành cho Admin)' })
@@ -136,7 +137,9 @@ export class UsersController {
     return this.usersService.update(id, updateProfileDto);
   }
 
-  @ApiOperation({ summary: 'Xóa mềm người dùng theo ID (Dành cho Admin)' })
+  @ApiOperation({
+    summary: 'Xóa vĩnh viễn người dùng theo ID (Dành cho Admin)',
+  })
   @Delete(':id')
   @ApiParam({
     name: 'id',
@@ -145,6 +148,6 @@ export class UsersController {
   })
   @HttpCode(HttpStatus.NO_CONTENT)
   remove(@Param('id') id: UserEntity['id']): Promise<void> {
-    return this.usersService.remove(id);
+    return this.usersService.hardRemove(id);
   }
 }

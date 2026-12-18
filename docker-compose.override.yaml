@@ -1,50 +1,50 @@
 # =============================================================================
-# DOCKER COMPOSE OVERRIDE — CHẠY LOCAL DEV TỪ MÃ NGUỒN
+# DOCKER COMPOSE OVERRIDE — CHẠY LOCAL DEV TỪ MÃ NGUỒN (PER-SERVICE DOCKERFILE)
 # Docker Compose tự động gộp file này cùng docker-compose.yaml khi chạy ở máy local:
 #   docker compose up --build
 # File này KHÔNG được copy lên server production (deploy.yml chỉ copy docker-compose.yaml),
-# nên vừa chạy local build từ code, vừa không ảnh hưởng deploy GHCR trên main.
+# nên vừa chạy local build từ Dockerfile riêng từng service, vừa không ảnh hưởng deploy GHCR.
 # =============================================================================
 
 services:
   user-service:
-    image: giftmatch-backend:local
+    image: giftmatch-user-service:local
     pull_policy: build
     build:
       context: .
-      dockerfile: Dockerfile
+      dockerfile: apps/user-service/Dockerfile
 
   catalog-service:
-    image: giftmatch-backend:local
+    image: giftmatch-catalog-service:local
     pull_policy: build
     build:
       context: .
-      dockerfile: Dockerfile
+      dockerfile: apps/catalog-service/Dockerfile
 
   matching-service:
-    image: giftmatch-backend:local
+    image: giftmatch-matching-service:local
     pull_policy: build
     build:
       context: .
-      dockerfile: Dockerfile
+      dockerfile: apps/matching-service/Dockerfile
 
   reminder-service:
-    image: giftmatch-backend:local
+    image: giftmatch-reminder-service:local
     pull_policy: build
     build:
       context: .
-      dockerfile: Dockerfile
+      dockerfile: apps/reminder-service/Dockerfile
 
   billing-service:
-    image: giftmatch-backend:local
+    image: giftmatch-billing-service:local
     pull_policy: build
     build:
       context: .
-      dockerfile: Dockerfile
+      dockerfile: apps/billing-service/Dockerfile
 
   api-gateway:
-    image: giftmatch-backend:local
+    image: giftmatch-api-gateway:local
     pull_policy: build
     build:
       context: .
-      dockerfile: Dockerfile
+      dockerfile: apps/api-gateway/Dockerfile

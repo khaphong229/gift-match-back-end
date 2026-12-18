@@ -5,7 +5,7 @@ Kế thừa quy tắc gốc tại [`../../CLAUDE.md`](../../CLAUDE.md) và hư�
 ## Vai trò & Phạm vi dữ liệu
 - **Phụ trách**: **Tú** (`M01 Auth & Tài khoản` + `M02 Hồ sơ người nhận quà` + `M08 Wishlist & Chia sẻ`).
 - **Cổng mặc định**: `3001` (`USER_SERVICE_PORT`) — **Database riêng**: `user_db`.
-- **Các bảng thuộc quyền sở hữu của `user_db` (12 bảng)**: `user`, `session`, `role`, `status`, `file`, `auth_rate_limit`, `recipient`, `recipient_tag`, `recipient_gift_history`, `recipient_saved_product`, `wishlist_item`, `wishlist_share`.
+- **Các bảng thuộc quyền sở hữu của `user_db` (11 bảng)**: `user`, `session`, `role`, `status`, `file`, `auth_rate_limit`, `recipient`, `recipient_tag`, `recipient_gift`, `wishlist_item`, `wishlist_share`.
 - **File chính**:
   - `src/modules/auth/*`, `src/modules/users/*`: Đăng ký, đăng nhập Email/Google OAuth, JWT & Refresh Token.
   - `src/modules/recipients/*`: API hồ sơ người nhận (`/api/v1/recipients`).

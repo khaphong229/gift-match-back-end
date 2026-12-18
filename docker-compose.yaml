@@ -17,8 +17,10 @@ services:
       POSTGRES_DB: ${DATABASE_NAME:-user_db}
     volumes:
       - giftmatch-postgres-data:/var/lib/postgresql/data
-      - ./docker/postgres/init-multi-db.sql:/docker-entrypoint-initdb.d/init-multi-db.sql:ro
-      - ./docker/postgres/seed-catalog-450.sql:/docker-entrypoint-initdb.d/seed-catalog-450.sql:ro
+      - ./docker/postgres/init-multi-db.sql:/docker-entrypoint-initdb.d/01-init-multi-db.sql:ro
+      - ./docker/postgres/seed-catalog-450.sql:/docker-entrypoint-initdb.d/02-seed-catalog-450.sql:ro
+      - ./docker/postgres/seed-crawled-multiplatform.sql:/docker-entrypoint-initdb.d/03-seed-crawled-multiplatform.sql:ro
+      - ./docker/postgres/seed-real-data.sql:/docker-entrypoint-initdb.d/04-seed-real-data.sql:ro
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U ${DATABASE_USERNAME:-postgres}']
       interval: 5s
@@ -42,14 +44,6 @@ services:
       timeout: 5s
       start_period: 25s
       retries: 10
-
-  maildev:
-    image: maildev/maildev:2.1.0
-    container_name: giftmatch-maildev
-    restart: unless-stopped
-    ports:
-      - '${MAIL_CLIENT_PORT:-1080}:1080'
-      - '${MAIL_PORT:-1025}:1025'
 
   # Giao diện Web xem toàn bộ 5 Database cho cả nhóm (Truy cập: http://<IP>:8085)
   adminer:
@@ -88,8 +82,8 @@ services:
       CATALOG_SERVICE_URL: http://catalog-service:3002
       REMINDER_SERVICE_URL: http://reminder-service:3004
       BILLING_SERVICE_URL: http://billing-service:3005
-      BILLING_INTERNAL_SERVICE_TOKEN: ${BILLING_INTERNAL_SERVICE_TOKEN:-}
-      BILLING_INTERNAL_SERVICE_TOKENS: ${BILLING_INTERNAL_SERVICE_TOKENS:-user-service:giftmatch-local-user-service-internal-token-32chars}
+      BILLING_INTERNAL_SERVICE_TOKEN: ${USER_BILLING_INTERNAL_SERVICE_TOKEN:-giftmatch-local-user-service-internal-token-32chars}
+      BILLING_INTERNAL_SERVICE_TOKENS: ${BILLING_INTERNAL_SERVICE_TOKENS:-user-service:giftmatch-local-user-service-internal-token-32chars,matching-service:giftmatch-local-matching-service-internal-token-32chars}
       RABBITMQ_URL: amqp://rabbitmq:5672
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
       FRONTEND_DOMAIN: ${FRONTEND_DOMAIN:-http://localhost:3000}
@@ -105,8 +99,13 @@ services:
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       GOOGLE_ALLOWED_REDIRECT_URIS: ${GOOGLE_ALLOWED_REDIRECT_URIS:-}
+    volumes:
+      # Giữ ảnh upload qua các lần deploy/tạo lại container.
+      - giftmatch-user-files:/usr/src/app/files
     depends_on:
       postgres:
+        condition: service_healthy
+      rabbitmq:
         condition: service_healthy
 
   # 2. SVC-2: Catalog & Discovery Service (Phụ trách: Phong — DB riêng: catalog_db)
@@ -156,10 +155,14 @@ services:
       USER_SERVICE_URL: http://user-service:3001
       CATALOG_SERVICE_URL: http://catalog-service:3002
       BILLING_SERVICE_URL: http://billing-service:3005
+      BILLING_INTERNAL_SERVICE_TOKEN: ${MATCHING_BILLING_INTERNAL_SERVICE_TOKEN:-giftmatch-local-matching-service-internal-token-32chars}
       HTTP_TIMEOUT_MS: 2000
       HTTP_MAX_RETRIES: 2
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3-flash-preview}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-flash-lite-latest}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-qwen/qwen3.8-27b}
+      AI_PRIMARY_PROVIDER: ${AI_PRIMARY_PROVIDER:-groq}
     depends_on:
       - user-service
       - catalog-service
@@ -190,6 +193,7 @@ services:
       CATALOG_SERVICE_URL: http://catalog-service:3002
       MATCHING_SERVICE_URL: http://matching-service:3003
       BILLING_SERVICE_URL: http://billing-service:3005
+      RABBITMQ_URL: amqp://rabbitmq:5672
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
       HTTP_TIMEOUT_MS: 2000
       HTTP_MAX_RETRIES: 2
@@ -204,6 +208,8 @@ services:
       VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@giftmatch.vn}
     depends_on:
       postgres:
+        condition: service_healthy
+      rabbitmq:
         condition: service_healthy
       user-service:
         condition: service_started
@@ -231,9 +237,12 @@ services:
       DATABASE_USERNAME: ${DATABASE_USERNAME:-postgres}
       DATABASE_PASSWORD: ${DATABASE_PASSWORD:-secret}
       USER_SERVICE_URL: http://user-service:3001
+      REMINDER_SERVICE_URL: http://reminder-service:3004
+      BILLING_SVC4_NOTIFICATION_CONTRACT_ENABLED: ${BILLING_SVC4_NOTIFICATION_CONTRACT_ENABLED:-true}
       FRONTEND_DOMAIN: ${FRONTEND_DOMAIN:-http://localhost:3000}
+      BILLING_RETURN_URL_ALLOWED_HOSTS: ${BILLING_RETURN_URL_ALLOWED_HOSTS:-}
       AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-secret}
-      BILLING_INTERNAL_SERVICE_TOKENS: ${BILLING_INTERNAL_SERVICE_TOKENS:-user-service:giftmatch-local-user-service-internal-token-32chars}
+      BILLING_INTERNAL_SERVICE_TOKENS: ${BILLING_INTERNAL_SERVICE_TOKENS:-user-service:giftmatch-local-user-service-internal-token-32chars,matching-service:giftmatch-local-matching-service-internal-token-32chars}
       BILLING_REFERRAL_ELIGIBLE_STAGE: ${BILLING_REFERRAL_ELIGIBLE_STAGE:-REGISTERED}
       RABBITMQ_URL: amqp://rabbitmq:5672
       BILLING_RENEWAL_REMINDER_DAYS_BEFORE: ${BILLING_RENEWAL_REMINDER_DAYS_BEFORE:-3}
@@ -244,6 +253,11 @@ services:
       PAYOS_CLIENT_ID: ${PAYOS_CLIENT_ID:-}
       PAYOS_API_KEY: ${PAYOS_API_KEY:-}
       PAYOS_CHECKSUM_KEY: ${PAYOS_CHECKSUM_KEY:-}
+      PAYOS_VIETQR_FALLBACK_ENABLED: ${PAYOS_VIETQR_FALLBACK_ENABLED:-true}
+      VIETQR_RECEIVER_BANK_BIN: ${VIETQR_RECEIVER_BANK_BIN:-970422}
+      VIETQR_RECEIVER_ACCOUNT_NUMBER: ${VIETQR_RECEIVER_ACCOUNT_NUMBER:-0000123456789}
+      VIETQR_RECEIVER_ACCOUNT_NAME: ${VIETQR_RECEIVER_ACCOUNT_NAME:-GIFTMATCH PAYOS UAT}
+      VIETQR_RECEIVER_BANK_NAME: ${VIETQR_RECEIVER_BANK_NAME:-MB}
       PAYOS_TRANSFER_CONTENT_PREFIX: ${PAYOS_TRANSFER_CONTENT_PREFIX:-GM}
       PAYOS_RETURN_URL: ${PAYOS_RETURN_URL:-http://localhost:3000/thanh-toan/ket-qua}
       PAYOS_CANCEL_URL: ${PAYOS_CANCEL_URL:-http://localhost:3000/thanh-toan}
@@ -255,7 +269,11 @@ services:
       PAYOS_PAYOUT_CATEGORY: ${PAYOS_PAYOUT_CATEGORY:-withdrawal}
       VIETQR_CLIENT_ID: ${VIETQR_CLIENT_ID:-}
       VIETQR_API_KEY: ${VIETQR_API_KEY:-}
+      VIETQR_LOOKUP_CLIENT_ID: ${VIETQR_LOOKUP_CLIENT_ID:-}
+      VIETQR_LOOKUP_API_KEY: ${VIETQR_LOOKUP_API_KEY:-}
+      VIETQR_SANDBOX_LOOKUP_ENABLED: ${VIETQR_SANDBOX_LOOKUP_ENABLED:-false}
       VIETQR_LOOKUP_TIMEOUT_MS: ${VIETQR_LOOKUP_TIMEOUT_MS:-10000}
+      BILLING_PRODUCT_VIEW_REWARD_ENABLED: ${BILLING_PRODUCT_VIEW_REWARD_ENABLED:-true}
       CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-}
       CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY:-}
       CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET:-}
@@ -289,9 +307,12 @@ services:
       REMINDER_SERVICE_URL: http://reminder-service:3004
       BILLING_SERVICE_URL: http://billing-service:3005
       AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-secret}
+      GATEWAY_ENFORCE_JWT: ${GATEWAY_ENFORCE_JWT:-true}
       HTTP_TIMEOUT_MS: ${HTTP_TIMEOUT_MS:-10000}
       HTTP_AUTH_TIMEOUT_MS: ${HTTP_AUTH_TIMEOUT_MS:-15000}
       HTTP_REMINDER_TIMEOUT_MS: ${HTTP_REMINDER_TIMEOUT_MS:-15000}
+      HTTP_MATCHING_TIMEOUT_MS: ${HTTP_MATCHING_TIMEOUT_MS:-15000}
+      HTTP_EXTERNAL_PROVIDER_TIMEOUT_MS: ${HTTP_EXTERNAL_PROVIDER_TIMEOUT_MS:-15000}
       HTTP_MAX_RETRIES: 2
     depends_on:
       - user-service
@@ -343,3 +364,4 @@ services:
 
 volumes:
   giftmatch-postgres-data:
+  giftmatch-user-files:

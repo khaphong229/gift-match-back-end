@@ -332,9 +332,15 @@ export class BillingIntegrationRepository {
        WITH due AS (
          SELECT id
            FROM outbox_event
-          WHERE status IN ('PENDING', 'FAILED')
-            AND COALESCE(next_retry_at, available_at) <= $1
-            AND (locked_until IS NULL OR locked_until <= $1)
+          WHERE (
+                  status IN ('PENDING', 'FAILED')
+                  AND COALESCE(next_retry_at, available_at) <= $1
+                  AND (locked_until IS NULL OR locked_until <= $1)
+                )
+             OR (
+                  status = 'PROCESSING'
+                  AND (locked_until IS NULL OR locked_until <= $1)
+                )
           ORDER BY COALESCE(next_retry_at, available_at) ASC, created_at ASC
           LIMIT $2
           FOR UPDATE SKIP LOCKED

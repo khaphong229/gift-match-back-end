@@ -21,6 +21,7 @@ Kế thừa quy tắc gốc tại [`../../CLAUDE.md`](../../CLAUDE.md) và hư�
 | `modules/admin` | Nhật ký gửi, gửi lại/gửi thử, broadcast hàng loạt |
 | `modules/checkin`, `scheduler` | Nhắc điểm danh, bộ quét nền 15s |
 | `modules/integrations`, `delivery` | Gọi SVC-1/2/3/5 qua `ResilientHttpService`; gửi Email / Web Push |
+| `modules/billing-notifications` | Nhận thông báo từ SVC-5 qua RabbitMQ (`reminder.billing_notify.q`, DLQ) hoặc `POST /api/v1/internal/notifications`; chống trùng bằng `notification_delivery_key` |
 | `modules/health` | `GET /health` (trạng thái DB, lần ghi gần nhất, circuit breaker) |
 | `testing/` | Harness dựng service trong RAM cho unit test (không build vào dist) |
 

@@ -13,13 +13,16 @@ export type WebhookVerifyFailure =
   | 'WEBHOOK_SIGNATURE_MISSING'
   | 'WEBHOOK_SIGNATURE_INVALID'
   | 'WEBHOOK_PROVIDER_NOT_CONFIGURED'
-  | 'WEBHOOK_PAYLOAD_INVALID';
+  | 'WEBHOOK_PAYLOAD_INVALID'
+  | 'WEBHOOK_TIMESTAMP_EXPIRED'
+  | 'WEBHOOK_TIMESTAMP_FUTURE_SKEW';
 
 export type WebhookVerifyResult =
   | {
       ok: true;
       eventId: string | null;
       providerTimestamp: Date;
+      hasExplicitTimestamp: boolean;
       rawBodyText?: string;
       payloadHash?: string;
       parsedBody?: Record<string, unknown>;
@@ -153,6 +156,7 @@ export function verifyPayosPaymentWebhook(
     ok: true,
     eventId,
     providerTimestamp,
+    hasExplicitTimestamp: parsedDate !== null,
     rawBodyText: effectiveRawBody,
     payloadHash: sha256Hex(effectiveRawBody),
     parsedBody: payload,
@@ -230,15 +234,18 @@ export function verifyPayosPayoutWebhook(
     readOptionalString(payload, 'id', 'referenceId', 'reference') ??
     null;
 
-  const parsedDate =
+  const explicitParsedDate =
     parseVietnamDateTime(nestedData?.transactionDatetime) ??
     parseVietnamDateTime(nestedData?.transactionDateTime) ??
-    new Date();
+    parseVietnamDateTime(payload.transactionDatetime) ??
+    parseVietnamDateTime(payload.transactionDateTime);
+  const parsedDate = explicitParsedDate ?? new Date();
 
   return {
     ok: true,
     eventId,
     providerTimestamp: parsedDate,
+    hasExplicitTimestamp: explicitParsedDate !== null,
     rawBodyText: effectiveRawBody,
     payloadHash: sha256Hex(effectiveRawBody),
     parsedBody: payload,

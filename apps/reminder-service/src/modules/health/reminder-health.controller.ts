@@ -1,7 +1,7 @@
 import { Controller, Get } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
-import { ResilientHttpService } from '@app/common';
+import { RabbitMqClientService, ResilientHttpService } from '@app/common';
 import type { ReminderConfig } from '../../config/reminder-config.type';
 import { ReminderStore } from '../../core/reminder-store.service';
 import { ReminderPersistence } from '../../database/reminder-persistence';
@@ -14,6 +14,7 @@ export class ReminderHealthController {
     private readonly store: ReminderStore,
     private readonly persistence: ReminderPersistence,
     private readonly resilientHttp: ResilientHttpService,
+    private readonly rabbitMq: RabbitMqClientService,
   ) {}
 
   @Get('health')
@@ -41,6 +42,7 @@ export class ReminderHealthController {
       },
       store: this.store.stats(),
       circuitBreakers: this.resilientHttp.getAllCircuitStatuses(),
+      rabbitMq: this.rabbitMq.getStatus(),
       timestamp: new Date().toISOString(),
     };
   }

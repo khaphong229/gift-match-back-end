@@ -106,6 +106,7 @@ const EXPECTED_ROUTES = [
   'GET /api/v1/wallet/withdrawals',
   'GET /api/v1/wallet/withdrawals/:id',
   'GET /api/v1/admin/withdrawals',
+  'GET /api/v1/admin/withdrawals/bills/:assetName',
   'POST /api/v1/admin/withdrawals/auto-reject-expired',
   'GET /api/v1/admin/withdrawals/:id',
   'GET /api/v1/admin/withdrawals/:id/manual-transfer-info',

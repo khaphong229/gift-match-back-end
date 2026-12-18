@@ -4,6 +4,7 @@ import {
   ArrayMaxSize,
   IsArray,
   IsBoolean,
+  IsIn,
   IsInt,
   IsNotEmpty,
   IsOptional,
@@ -207,6 +208,21 @@ export interface DiscoveryHomeResponse {
   collections: DiscoveryCollectionSummary[];
 }
 
+export const AFFILIATE_STATS_PERIOD_VALUES = ['7d', '30d', 'month'] as const;
+
+export type AffiliateStatsPeriod =
+  (typeof AFFILIATE_STATS_PERIOD_VALUES)[number];
+
+export class AffiliateStatsQueryDto {
+  @ApiPropertyOptional({
+    enum: AFFILIATE_STATS_PERIOD_VALUES,
+    default: '7d',
+  })
+  @IsOptional()
+  @IsIn(AFFILIATE_STATS_PERIOD_VALUES)
+  period?: AffiliateStatsPeriod;
+}
+
 export interface AffiliateMerchantStat {
   merchantSource: string;
   productCount: number;
@@ -218,12 +234,28 @@ export interface AffiliateSourceScreenStat {
   totalClicks: number;
 }
 
+export interface AffiliateDailyClickStat {
+  date: string;
+  totalClicks: number;
+}
+
+export interface AffiliateProductTrackingStat {
+  productId: number;
+  trackedClicks: number;
+  matchingClicks: number;
+}
+
 export interface AffiliateStatsResponse {
   totalProducts: number;
   activeProducts: number;
   totalClicks: number;
   clicksLast7Days: number;
+  period?: AffiliateStatsPeriod;
+  periodClicks?: number;
+  trackedClicksTotal?: number;
   byMerchant: AffiliateMerchantStat[];
   bySourceScreen: AffiliateSourceScreenStat[];
+  dailyClicks?: AffiliateDailyClickStat[];
+  topProductTracking?: AffiliateProductTrackingStat[];
   topTrendingProducts: CatalogProductItem[];
 }

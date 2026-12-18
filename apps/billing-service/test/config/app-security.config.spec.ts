@@ -100,4 +100,20 @@ describe('buildSecurityConfig', () => {
       }),
     ).toThrow(BillingConfigValidationError);
   });
+
+  it('should strip localhost from BILLING_RETURN_URL_ALLOWED_HOSTS in production without crashing and derive from FRONTEND_DOMAIN when empty', () => {
+    const strippedConfig = buildSecurityConfig({
+      NODE_ENV: 'production',
+      AUTH_JWT_SECRET: strongSecret,
+      BILLING_RETURN_URL_ALLOWED_HOSTS: 'localhost:3000,app.giftmatch.vn',
+    });
+    expect(strippedConfig.returnUrlAllowedHosts).toEqual(['app.giftmatch.vn']);
+
+    const derivedConfig = buildSecurityConfig({
+      NODE_ENV: 'production',
+      AUTH_JWT_SECRET: strongSecret,
+      FRONTEND_DOMAIN: 'https://giftmatch.io.vn',
+    });
+    expect(derivedConfig.returnUrlAllowedHosts).toEqual(['giftmatch.io.vn']);
+  });
 });

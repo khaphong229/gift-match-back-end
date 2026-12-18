@@ -1010,7 +1010,7 @@ describe('AdminCoinGovernance (Prompt 35 — Admin Coin Settings, Conversion Rul
       'WITHDRAWABLE_SOURCES_REQUIRED',
     );
 
-    // Production fail-closed gates
+    // Production: Admin can toggle referral, paid spin, and withdrawal policy directly without env approval flags
     const prodCtx = await createBillingTestApp({
       imports: [WalletModule],
       dataSource: createInMemoryWalletDataSource(),
@@ -1025,23 +1025,23 @@ describe('AdminCoinGovernance (Prompt 35 — Admin Coin Settings, Conversion Rul
         .send({
           expectedVersion: 1,
           referral: { enabled: true },
-        });
-      expect(prodReferralRes.status).toBe(403);
-      expect(prodReferralRes.body.errorCode).toBe(
-        'REFERRAL_PRODUCTION_POLICY_NOT_APPROVED',
-      );
+        })
+        .expect(200);
+      expect(prodReferralRes.body.activeSettings.referral.enabled).toBe(true);
+      expect(prodReferralRes.body.activeSettings.version).toBe(2);
 
       const prodPaidSpinRes = await request(prodServer)
         .put('/api/v1/admin/coin-settings')
         .set(adminHeaders)
         .send({
-          expectedVersion: 1,
+          expectedVersion: 2,
           luckySpin: { paidSpinEnabled: true },
-        });
-      expect(prodPaidSpinRes.status).toBe(403);
-      expect(prodPaidSpinRes.body.errorCode).toBe(
-        'PAID_SPIN_PRODUCTION_POLICY_NOT_APPROVED',
-      );
+        })
+        .expect(200);
+      expect(
+        prodPaidSpinRes.body.activeSettings.luckySpin.paidSpinEnabled,
+      ).toBe(true);
+      expect(prodPaidSpinRes.body.activeSettings.version).toBe(3);
 
       const prodWithdrawalRes = await request(prodServer)
         .put('/api/v1/admin/withdrawal-settings')
@@ -1054,11 +1054,12 @@ describe('AdminCoinGovernance (Prompt 35 — Admin Coin Settings, Conversion Rul
           autoRejectEnabled: false,
           withdrawablePolicyEnabled: true,
           allowedWithdrawableSources: ['REFERRAL_REWARD_REFERRER'],
-        });
-      expect(prodWithdrawalRes.status).toBe(403);
-      expect(prodWithdrawalRes.body.errorCode).toBe(
-        'WITHDRAWAL_PRODUCTION_POLICY_NOT_APPROVED',
-      );
+        })
+        .expect(200);
+      expect(
+        prodWithdrawalRes.body.activeSettings.withdrawablePolicyEnabled,
+      ).toBe(true);
+      expect(prodWithdrawalRes.body.activeSettings.version).toBe(2);
     } finally {
       await prodCtx.app.close();
     }

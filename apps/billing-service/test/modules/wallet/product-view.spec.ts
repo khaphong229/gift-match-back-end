@@ -408,4 +408,43 @@ describe('WalletController — Product View Start & Complete Reward', () => {
 
     requestSpy.mockRestore();
   });
+
+  it('should enable product view reward by default in production and only pause when explicitly disabled', async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevEnabled = process.env.BILLING_PRODUCT_VIEW_REWARD_ENABLED;
+    try {
+      process.env.NODE_ENV = 'production';
+      delete process.env.BILLING_PRODUCT_VIEW_REWARD_ENABLED;
+
+      // Mặc định mở ngay cả khi NODE_ENV=production và chưa khai báo BILLING_PRODUCT_VIEW_REWARD_ENABLED
+      const okRes = await request(ctx.app.getHttpServer())
+        .post('/api/v1/wallet/product-views/start')
+        .set('Authorization', bearer(USER_1))
+        .send({ userId: 1, productId: 501 })
+        .expect(200);
+      expect(okRes.body.sessionId).toBeDefined();
+
+      // Chỉ tạm dừng khi cố tình đặt BILLING_PRODUCT_VIEW_REWARD_ENABLED=false
+      process.env.BILLING_PRODUCT_VIEW_REWARD_ENABLED = 'false';
+      const disabledRes = await request(ctx.app.getHttpServer())
+        .post('/api/v1/wallet/product-views/start')
+        .set('Authorization', bearer(USER_1))
+        .send({ userId: 1, productId: 502 })
+        .expect(403);
+      expect(disabledRes.body.errorCode).toBe(
+        'PRODUCT_VIEW_REWARD_POLICY_NOT_ENABLED',
+      );
+    } finally {
+      if (prevNodeEnv === undefined) {
+        delete process.env.NODE_ENV;
+      } else {
+        process.env.NODE_ENV = prevNodeEnv;
+      }
+      if (prevEnabled === undefined) {
+        delete process.env.BILLING_PRODUCT_VIEW_REWARD_ENABLED;
+      } else {
+        process.env.BILLING_PRODUCT_VIEW_REWARD_ENABLED = prevEnabled;
+      }
+    }
+  });
 });

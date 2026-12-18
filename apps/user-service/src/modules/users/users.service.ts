@@ -14,6 +14,7 @@ import { FileEntity } from '../files/entities/file.entity';
 import { RoleEntity } from '../roles/entities/role.entity';
 import { StatusEntity } from '../statuses/entities/status.entity';
 import { FilesService } from '../files/files.service';
+import { SessionEntity } from '../session/entities/session.entity';
 import { AuthProvidersEnum } from '../auth/auth-providers.enum';
 import { RoleEnum } from '../roles/roles.enum';
 import { StatusEnum } from '../statuses/statuses.enum';
@@ -113,6 +114,13 @@ export class UsersService {
         .join(' ') ||
         null);
 
+    const resolvedAvatarUrl =
+      createUserDto.avatarUrl !== undefined
+        ? createUserDto.avatarUrl
+        : photo
+          ? this.filesService.resolvePublicUrl(photo)
+          : null;
+
     const entity = this.usersRepository.create({
       firstName: createUserDto.firstName,
       lastName: createUserDto.lastName,
@@ -130,13 +138,13 @@ export class UsersService {
       otpCode: createUserDto.otpCode,
       otpExpiresAt: createUserDto.otpExpiresAt,
       referredByCode: createUserDto.referredByCode ?? null,
-      avatarUrl: createUserDto.avatarUrl ?? null,
+      avatarUrl: resolvedAvatarUrl,
     });
 
     return this.usersRepository.save(entity);
   }
 
-  findManyWithPagination({
+  async findManyWithPagination({
     filterOptions,
     sortOptions,
     paginationOptions,
@@ -144,7 +152,7 @@ export class UsersService {
     filterOptions?: FilterUserDto | null;
     sortOptions?: SortUserDto[] | null;
     paginationOptions: IPaginationOptions;
-  }): Promise<UserEntity[]> {
+  }): Promise<{ data: UserEntity[]; totalItems: number }> {
     const where: FindOptionsWhere<UserEntity> = {};
     if (filterOptions?.roles?.length) {
       where.role = filterOptions.roles.map((role) => ({
@@ -152,7 +160,7 @@ export class UsersService {
       }));
     }
 
-    return this.usersRepository.find({
+    const [data, totalItems] = await this.usersRepository.findAndCount({
       skip: (paginationOptions.page - 1) * paginationOptions.limit,
       take: paginationOptions.limit,
       where,
@@ -164,6 +172,8 @@ export class UsersService {
         {},
       ),
     });
+
+    return { data, totalItems };
   }
 
   /**
@@ -250,6 +260,7 @@ export class UsersService {
       entity.email = null;
     }
 
+    let uploadedPhotoUrl: string | undefined;
     if (updateUserDto.photo?.id) {
       const fileObject = await this.filesService.findById(
         updateUserDto.photo.id,
@@ -263,6 +274,7 @@ export class UsersService {
         });
       }
       entity.photo = fileObject;
+      uploadedPhotoUrl = this.filesService.resolvePublicUrl(fileObject);
     } else if (updateUserDto.photo === null) {
       entity.photo = null;
     }
@@ -344,12 +356,29 @@ export class UsersService {
     }
     if (updateUserDto.avatarUrl !== undefined) {
       entity.avatarUrl = updateUserDto.avatarUrl;
+      if (
+        updateUserDto.avatarUrl === null &&
+        updateUserDto.photo === undefined
+      ) {
+        entity.photo = null;
+      }
+    } else if (uploadedPhotoUrl !== undefined) {
+      entity.avatarUrl = uploadedPhotoUrl;
     }
     if (updateUserDto.isOnboarded !== undefined) {
       entity.isOnboarded = updateUserDto.isOnboarded;
     }
 
-    return this.usersRepository.save(entity);
+    if (Number(entity.status?.id) !== Number(StatusEnum.inactive)) {
+      return this.usersRepository.save(entity);
+    }
+
+    // Khóa tài khoản thì thu hồi mọi phiên, để refresh token trên các thiết bị đang đăng nhập hết hiệu lực.
+    return this.usersRepository.manager.transaction(async (manager) => {
+      const saved = await manager.save(entity);
+      await manager.softDelete(SessionEntity, { user: { id: saved.id } });
+      return saved;
+    });
   }
 
   async setReferredByCodeIfEmpty(
@@ -397,5 +426,19 @@ export class UsersService {
 
   async remove(id: UserEntity['id']): Promise<void> {
     await this.usersRepository.softDelete(Number(id));
+  }
+
+  /**
+   * Xóa vĩnh viễn người dùng khỏi DB (dùng cho Admin).
+   * Session bị xóa trước vì FK `session.userId` là `NO ACTION`;
+   * recipient, wishlist... tự xóa theo `ON DELETE CASCADE`.
+   */
+  async hardRemove(id: UserEntity['id']): Promise<void> {
+    const userId = Number(id);
+    await this.usersRepository.manager.transaction(async (manager) => {
+      // Dùng quan hệ của entity để TypeORM tự map đúng tên cột (user_id).
+      await manager.delete(SessionEntity, { user: { id: userId } });
+      await manager.delete(UserEntity, { id: userId });
+    });
   }
 }

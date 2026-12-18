@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { CatalogSeedService } from './database/seeds/catalog-seed.service';
 import {
   AdminListProductsQueryDto,
+  AffiliateStatsPeriod,
   AffiliateStatsResponse,
   CandidateProductsDto,
   CatalogMeaningSummary,
@@ -182,8 +183,10 @@ export class CatalogService {
     return this.discoveryService.deleteDiscoveryCollection(id);
   }
 
-  getAffiliateStats(): Promise<AffiliateStatsResponse> {
-    return this.discoveryService.getAffiliateStats();
+  getAffiliateStats(
+    period?: AffiliateStatsPeriod,
+  ): Promise<AffiliateStatsResponse> {
+    return this.discoveryService.getAffiliateStats(period);
   }
 
   getCandidateProducts(input?: CandidateProductsDto) {

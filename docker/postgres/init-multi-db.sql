@@ -1,6 +1,6 @@
 -- =============================================================================
 -- GIFTMATCH MVP — KHỞI TẠO 5 DATABASES ĐỘC LẬP (DATABASE-PER-SERVICE)
--- Tổng cộng: 35 bảng (31 bảng thực thể chính + 4 bảng nối N-N) kèm dữ liệu mẫu
+-- Tổng cộng: 34 bảng (30 bảng thực thể chính + 4 bảng nối N-N) kèm dữ liệu mẫu
 -- Chạy tự động khi khởi tạo container postgres hoặc chạy lại bất cứ lúc nào:
 -- docker exec -i giftmatch-postgres psql -U postgres < docker/postgres/init-multi-db.sql
 -- =============================================================================
@@ -12,7 +12,7 @@ SELECT 'CREATE DATABASE reminder_db' WHERE NOT EXISTS (SELECT FROM pg_database W
 SELECT 'CREATE DATABASE billing_db' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'billing_db')\gexec
 
 -- =============================================================================
--- 1. DATABASE: user_db — SVC-1: USER & CRM SERVICE (Phụ trách: Tú — 12 bảng)
+-- 1. DATABASE: user_db — SVC-1: USER & CRM SERVICE (Phụ trách: Tú — 11 bảng)
 -- =============================================================================
 \connect user_db
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
@@ -128,31 +128,33 @@ CREATE TABLE IF NOT EXISTS recipient_tag (
   PRIMARY KEY (recipient_id, tag_slug, preference_type)
 );
 
-CREATE TABLE IF NOT EXISTS recipient_gift_history (
+-- Quà theo người nhận: SAVED (đã lưu để tặng) -> GIFTED (đã tặng), một chiều.
+CREATE TABLE IF NOT EXISTS recipient_gift (
   id SERIAL PRIMARY KEY,
   recipient_id INT NOT NULL REFERENCES recipient(id) ON DELETE CASCADE,
-  product_id INT,
-  gift_name VARCHAR(200) NOT NULL,
-  occasion VARCHAR(50),
-  gifted_date DATE,
-  price NUMERIC(12,0),
-  notes TEXT,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS idx_gift_history_recipient_product ON recipient_gift_history(recipient_id, product_id);
-
-CREATE TABLE IF NOT EXISTS recipient_saved_product (
-  id SERIAL PRIMARY KEY,
-  recipient_id INT NOT NULL REFERENCES recipient(id) ON DELETE CASCADE,
+  status VARCHAR(10) NOT NULL DEFAULT 'SAVED',
+  source VARCHAR(10) NOT NULL DEFAULT 'CATALOG',
   product_id INT NOT NULL,
-  matching_session_id UUID,
   product_name_snapshot VARCHAR(200) NOT NULL,
-  price_snapshot NUMERIC(12,0) NOT NULL,
+  product_thumbnail_snapshot VARCHAR(500),
+  affiliate_url_snapshot TEXT,
+  merchant_source_snapshot VARCHAR(50),
+  price NUMERIC(12,0) NOT NULL,
+  occasion VARCHAR(50),
+  matching_session_id UUID,
   match_score NUMERIC(4,1),
-  match_reasons JSONB DEFAULT '[]'::jsonb,
+  match_reasons JSONB NOT NULL DEFAULT '[]'::jsonb,
+  gifted_date DATE,
+  notes TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  CONSTRAINT uq_recipient_saved_product UNIQUE (recipient_id, product_id)
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT chk_recipient_gift_status CHECK (status IN ('SAVED', 'GIFTED')),
+  CONSTRAINT chk_recipient_gift_source CHECK (source IN ('CATALOG', 'MATCHING')),
+  CONSTRAINT chk_recipient_gift_gifted_date CHECK (status = 'SAVED' OR gifted_date IS NOT NULL),
+  CONSTRAINT chk_recipient_gift_price CHECK (price >= 0)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS uq_recipient_gift_saved_product ON recipient_gift(recipient_id, product_id) WHERE status = 'SAVED';
+CREATE INDEX IF NOT EXISTS idx_recipient_gift_recipient_status_date ON recipient_gift(recipient_id, status, gifted_date DESC);
 
 CREATE TABLE IF NOT EXISTS wishlist_item (
   id SERIAL PRIMARY KEY,

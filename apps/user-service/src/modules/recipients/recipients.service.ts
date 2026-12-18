@@ -55,7 +55,7 @@ export class RecipientsService {
   async listByUser(ownerId: number): Promise<RecipientResponseDto[]> {
     const recipients = await this.recipientRepository.find({
       where: { userId: ownerId },
-      relations: { tags: true, giftHistory: true },
+      relations: { tags: true, gifts: true },
       order: { createdAt: 'ASC', id: 'ASC' },
     });
     return recipients.map(toRecipientResponse);
@@ -287,7 +287,7 @@ export class RecipientsService {
   ): Promise<RecipientEntity> {
     const recipient = await this.recipientRepository.findOne({
       where: { id, userId: ownerId },
-      relations: { tags: true, giftHistory: true },
+      relations: { tags: true, gifts: true },
     });
     if (!recipient) {
       throw this.recipientNotFound(id);
@@ -405,54 +405,23 @@ export class RecipientsService {
   }
 
   /**
-   * Gọi SVC-5 thưởng +50 Coin khi hồ sơ đạt ngưỡng hoàn thiện lần đầu.
-   * `idempotencyKey` cố định theo cặp userId + recipientId nên gọi lại nhiều lần vẫn chỉ cộng 1 lần.
-   * Nếu billing-service lỗi, hồ sơ vẫn được lưu và cờ `is_completion_rewarded` giữ `false`
-   * để lần cập nhật sau thử lại.
+   * Nghiệp vụ thưởng +50 Coin khi hoàn thiện hồ sơ >= 80% đã được ngừng áp dụng.
+   * Không gọi `/api/v1/wallet/events/recipient-completed` sang billing-service nữa,
+   * chỉ giữ thông báo sự kiện đủ điều kiện cho luồng mã giới thiệu (Referral).
    */
   private async syncCompletionReward(
     recipient: RewardCandidate,
   ): Promise<RecipientRewardSyncStatus> {
-    if (recipient.isCompletionRewarded) {
-      return 'ALREADY_REWARDED';
-    }
     if (recipient.completenessScore < RECIPIENT_COMPLETION_REWARD_THRESHOLD) {
       return 'NOT_ELIGIBLE';
-    }
-
-    let status: RecipientRewardSyncStatus = 'PENDING_ASYNC_SYNC';
-    try {
-      await this.resilientHttp.request({
-        serviceName: 'billing-service',
-        url: `${this.billingBaseUrl()}/api/v1/wallet/events/recipient-completed`,
-        method: 'POST',
-        headers: this.billingInternalHeaders(),
-        body: {
-          userId: recipient.userId,
-          recipientId: recipient.id,
-          idempotencyKey: `recipient-complete-${recipient.userId}-${recipient.id}`,
-        },
-        timeoutMs: 1500,
-        maxRetries: 1,
-      });
-      await this.recipientRepository.update(
-        { id: recipient.id },
-        { isCompletionRewarded: true },
-      );
-      status = 'REWARDED_50_COINS';
-    } catch (error: unknown) {
-      this.logger.warn(
-        `Chưa đồng bộ được thưởng hoàn thiện hồ sơ #${recipient.id} sang billing-service: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
     }
 
     await this.notifyBillingReferralQualifiedAction(
       recipient.userId,
       recipient.id,
     );
-    return status;
+
+    return recipient.isCompletionRewarded ? 'ALREADY_REWARDED' : 'NOT_ELIGIBLE';
   }
 
   private async notifyBillingReferralQualifiedAction(

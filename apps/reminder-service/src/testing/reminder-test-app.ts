@@ -10,6 +10,7 @@ import { CoreModule } from '../core/core.module';
 import { ReminderDatabaseModule } from '../database/reminder-database.module';
 import { EmailSenderService } from '../modules/delivery/email-sender.service';
 import { AdminModule } from '../modules/admin/admin.module';
+import { BillingNotificationsModule } from '../modules/billing-notifications/billing-notifications.module';
 import { EventsModule } from '../modules/events/events.module';
 import { HealthModule } from '../modules/health/health.module';
 import { HolidaysModule } from '../modules/holidays/holidays.module';
@@ -80,6 +81,7 @@ export async function createReminderTestApp(): Promise<ReminderTestApp> {
       HolidaysModule,
       PushModule,
       AdminModule,
+      BillingNotificationsModule,
       SchedulerModule,
       HealthModule,
     ],

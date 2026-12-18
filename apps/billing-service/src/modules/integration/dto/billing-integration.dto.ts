@@ -156,11 +156,17 @@ export class AdminFailedEventListResponseDto {
   sourceOfTruth!: string;
 
   @ApiProperty({
-    example: 'PERSISTENT_FAILED_EVENT_TABLE',
+    example: 'RABBITMQ_DLX_AND_PERSISTENT_TABLE',
+    enum: [
+      'PERSISTENT_FAILED_EVENT_TABLE',
+      'RABBITMQ_DLX_AND_PERSISTENT_TABLE',
+    ],
     description:
-      'Hàng đợi lỗi bền vững trong PostgreSQL billing_db (KHÔNG mạo nhận là RabbitMQ DLQ khi chưa có broker consumer thật)',
+      'Hàng đợi lỗi bền vững (PostgreSQL billing_db + RabbitMQ DLX khi broker kết nối)',
   })
-  queueTransport!: 'PERSISTENT_FAILED_EVENT_TABLE';
+  queueTransport!:
+    | 'PERSISTENT_FAILED_EVENT_TABLE'
+    | 'RABBITMQ_DLX_AND_PERSISTENT_TABLE';
 
   @ApiProperty({ example: false })
   rabbitMqBrokerConsumerActive!: boolean;
@@ -308,8 +314,16 @@ export class BillingReadinessResponseDto {
   @ApiProperty()
   inFlightJobsCount!: number;
 
-  @ApiProperty({ example: 'PERSISTENT_FAILED_EVENT_TABLE' })
-  failedEventTransport!: 'PERSISTENT_FAILED_EVENT_TABLE';
+  @ApiProperty({
+    example: 'RABBITMQ_DLX_AND_PERSISTENT_TABLE',
+    enum: [
+      'PERSISTENT_FAILED_EVENT_TABLE',
+      'RABBITMQ_DLX_AND_PERSISTENT_TABLE',
+    ],
+  })
+  failedEventTransport!:
+    | 'PERSISTENT_FAILED_EVENT_TABLE'
+    | 'RABBITMQ_DLX_AND_PERSISTENT_TABLE';
 
   @ApiProperty({ example: false })
   rabbitMqBrokerConsumerActive!: boolean;

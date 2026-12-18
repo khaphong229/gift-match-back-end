@@ -59,7 +59,7 @@ gift-match-back-end/src/
 │   ├── mail/                        # Dịch vụ gửi email (Nodemailer + Handlebars)
 │   │   ├── mail-templates/          # Giao diện HTML email: activation.hbs, reset-password.hbs
 │   │   ├── mail.service.ts          # Gửi mail kích hoạt, quên mật khẩu
-│   │   └── mailer.service.ts        # Transporter kết nối SMTP / MailDev
+│   │   └── mailer.service.ts        # Transporter kết nối SMTP
 │   └── home/                        # Healthcheck API (`/api/v1`)
 │
 ├── database/                        # Cấu hình CSDL, Migrations & Seeds
@@ -342,7 +342,7 @@ export class RecipientsModule {}
 | Lệnh | Ý nghĩa |
 | :--- | :--- |
 | `npm run start:dev` (hoặc `pnpm start:dev`) | Chạy server ở chế độ dev (tự reload khi sửa code) |
-| `docker compose up -d postgres maildev` | Bật PostgreSQL và MailDev (giao diện xem mail ảo) |
+| `docker compose up -d postgres` | Bật PostgreSQL |
 | `docker compose stop` | Dừng các container database |
 
 ### 5.2. Database & Migrations
@@ -368,7 +368,6 @@ export class RecipientsModule {}
 ## 6. Địa Chỉ Các Dịch Vụ Khi Chạy Local
 *   **API Base URL**: `http://localhost:3001/api/v1`
 *   **Tài liệu tương tác Swagger UI**: `http://localhost:3001/docs`
-*   **MailDev Web UI** (Xem email gửi đi khi test): `http://localhost:1080`
 *   **Tài khoản đăng nhập mặc định sau khi seed**:
     *   **Admin**: `admin@example.com` / Mật khẩu: `secret`
     *   **User**: `john.doe@example.com` / Mật khẩu: `secret`

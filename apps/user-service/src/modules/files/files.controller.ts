@@ -21,8 +21,9 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { AuthGuard } from '@nestjs/passport';
+import { throwBusinessRuleError } from '@app/common';
 import type { Response as ExpressResponse } from 'express';
-import { FilesService } from './files.service';
+import { FILES_ROOT, FilesService } from './files.service';
 import { FileResponseDto } from './dto/file-response.dto';
 
 @ApiTags('Files')
@@ -62,7 +63,19 @@ export class FilesController {
 
   @Get(':path')
   @ApiExcludeEndpoint()
-  download(@Param('path') path: string, @Response() response: ExpressResponse) {
-    return response.sendFile(path, { root: './files' });
+  async download(
+    @Param('path') path: string,
+    @Response() response: ExpressResponse,
+  ): Promise<void> {
+    // File có trong DB nhưng đã mất trên đĩa (container tạo lại khi chưa có volume) thì trả 404 thay vì 500.
+    if (!(await this.filesService.existsOnDisk(path))) {
+      throwBusinessRuleError(
+        HttpStatus.NOT_FOUND,
+        'FILE_NOT_FOUND',
+        'Không tìm thấy file',
+      );
+    }
+
+    response.sendFile(path, { root: FILES_ROOT });
   }
 }

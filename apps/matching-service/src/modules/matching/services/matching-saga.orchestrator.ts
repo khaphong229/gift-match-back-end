@@ -1,4 +1,5 @@
 import {
+  GatewayTimeoutException,
   Injectable,
   Logger,
   Optional,
@@ -11,12 +12,14 @@ import { CreateMatchingSessionDto } from '../dto/create-matching-session.dto';
 import { ChatRecipientResolution } from '../dto/parse-ai-intent.dto';
 import { MatchingRuleConfigEntity } from '../entities/matching-rule-config.entity';
 import { ChatRecipientResolverService } from './chat-recipient-resolver.service';
+import { GigiRerankerService } from './gigi-reranker.service';
 import {
   CandidateProduct,
   MatchingEngineService,
   RecipientProfileData,
   ScoredRecommendation,
 } from './matching-engine.service';
+import { expandAvoidKeywords } from '../utils/matching-taxonomy.util';
 
 export interface SagaExecutionResult {
   recommendations: ScoredRecommendation[];
@@ -36,12 +39,15 @@ export class MatchingSagaOrchestrator {
     private readonly configService: ConfigService<MatchingConfig, true>,
     @Optional()
     private readonly chatRecipientResolver?: ChatRecipientResolverService,
+    @Optional()
+    private readonly gigiReranker?: GigiRerankerService,
   ) {}
 
   async execute(
     dto: CreateMatchingSessionDto,
     sessionId: string,
     ruleConfigs?: MatchingRuleConfigEntity[],
+    giftedProductIds?: number[],
   ): Promise<SagaExecutionResult> {
     const appConfig = this.configService.get('app', { infer: true });
     const billingUrl = appConfig.billingServiceUrl;
@@ -51,32 +57,54 @@ export class MatchingSagaOrchestrator {
     let walletDeducted = false;
     let walletTxRef: string | undefined;
     const idempotencyKey = `saga-match-${sessionId}`;
+    const billingInternalHeaders: Record<string, string> = {
+      'x-internal-service-name': 'matching-service',
+      ...(appConfig.billingInternalServiceToken
+        ? { 'x-internal-service-token': appConfig.billingInternalServiceToken }
+        : {}),
+    };
 
     // Bước 1 của Saga: Trừ 10 Coin tại SVC-5 nếu bật useCoinBoost
     if (dto.useCoinBoost) {
       this.logger.log(
         `[Saga Step 1] Deducting 10 coins for user ${dto.userId}`,
       );
-      const deductRes = await this.resilientHttp.request<{
-        ledgerId: number;
-        balanceAfter: number;
-      }>({
-        serviceName: 'billing-service',
-        url: `${billingUrl}/api/v1/wallet/deduct`,
-        method: 'POST',
-        body: {
-          userId: dto.userId,
-          amount: 10,
-          reasonCode: 'MATCHING_DEDUCT',
-          refId: sessionId,
-          idempotencyKey,
-        },
-        timeoutMs: appConfig.httpTimeoutMs,
-        maxRetries: 1,
-      });
+      try {
+        const deductRes = await this.resilientHttp.request<{
+          ledgerId: number;
+          balanceAfter: number;
+        }>({
+          serviceName: 'billing-service',
+          url: `${billingUrl}/api/v1/wallet/deduct`,
+          method: 'POST',
+          headers: billingInternalHeaders,
+          body: {
+            userId: dto.userId,
+            amount: 10,
+            reasonCode: 'MATCHING_DEDUCT',
+            refId: sessionId,
+            idempotencyKey,
+          },
+          timeoutMs: appConfig.httpTimeoutMs,
+          maxRetries: 1,
+        });
 
-      walletDeducted = true;
-      walletTxRef = String(deductRes.data.ledgerId);
+        walletDeducted = true;
+        walletTxRef = String(deductRes.data.ledgerId);
+      } catch (deductError: unknown) {
+        if (deductError instanceof GatewayTimeoutException) {
+          throw new ServiceUnavailableException({
+            errorCode: 'MATCHING_SAGA_DEDUCT_TIMEOUT_PENDING',
+            message:
+              'Yêu cầu trừ Coin hết thời gian chờ nên chưa xác định kết quả. Phiên được giữ ở trạng thái PENDING để đối soát an toàn.',
+            sessionId,
+            sessionStatus: 'PENDING',
+            compensationStatus: 'PENDING_RECONCILIATION',
+            downstreamError: deductError.getResponse(),
+          });
+        }
+        throw deductError;
+      }
     }
 
     try {
@@ -176,7 +204,15 @@ export class MatchingSagaOrchestrator {
               dto.interestSlugs && dto.interestSlugs.length > 0
                 ? dto.interestSlugs
                 : (DEFAULT_REL_INTERESTS[dto.relationship.toUpperCase()] ?? []),
-            avoidSlugs: [],
+            avoidSlugs: dto.avoidSlugs ?? [],
+            avoidNotes: dto.avoidNotes,
+            notes: dto.notes,
+            ageGroup: dto.ageGroup,
+            estimatedAge: dto.estimatedAge,
+            gender: dto.gender ? dto.gender.toUpperCase() : undefined,
+            relationshipStage: dto.relationshipStage
+              ? dto.relationshipStage.toUpperCase()
+              : undefined,
           };
           userServiceTelemetry = recipientResolution
             ? {
@@ -202,25 +238,54 @@ export class MatchingSagaOrchestrator {
             recipient.relationship?.toUpperCase() ===
             dto.relationship?.toUpperCase();
 
-          if (!isSameRel || dto.recipientName) {
+          if (!isSameRel && dto.relationship?.toUpperCase() !== 'OTHER') {
             recipient.name =
               dto.recipientName ??
-              (isSameRel
-                ? recipient.name
-                : (RELATIONSHIP_NAME_MAP[dto.relationship.toUpperCase()] ??
-                  dto.relationship));
+              RELATIONSHIP_NAME_MAP[dto.relationship.toUpperCase()] ??
+              dto.relationship;
             recipient.relationship = dto.relationship;
-            recipient.interestSlugs =
-              dto.interestSlugs && dto.interestSlugs.length > 0
-                ? dto.interestSlugs
-                : (DEFAULT_REL_INTERESTS[dto.relationship.toUpperCase()] ?? []);
-          } else if (dto.interestSlugs && dto.interestSlugs.length > 0) {
             recipient.interestSlugs = Array.from(
               new Set([
                 ...(recipient.interestSlugs ?? []),
-                ...dto.interestSlugs,
+                ...(dto.interestSlugs && dto.interestSlugs.length > 0
+                  ? dto.interestSlugs
+                  : (DEFAULT_REL_INTERESTS[dto.relationship.toUpperCase()] ??
+                    [])),
               ]),
             );
+          } else {
+            if (dto.recipientName) {
+              recipient.name = dto.recipientName;
+            }
+            if (dto.interestSlugs && dto.interestSlugs.length > 0) {
+              recipient.interestSlugs = Array.from(
+                new Set([
+                  ...(recipient.interestSlugs ?? []),
+                  ...dto.interestSlugs,
+                ]),
+              );
+            }
+          }
+          if (dto.avoidSlugs && dto.avoidSlugs.length > 0) {
+            recipient.avoidSlugs = Array.from(
+              new Set([...(recipient.avoidSlugs ?? []), ...dto.avoidSlugs]),
+            );
+          }
+          if (dto.avoidNotes) {
+            recipient.avoidNotes = [recipient.avoidNotes, dto.avoidNotes]
+              .filter(Boolean)
+              .join(', ');
+          }
+          if (dto.notes) {
+            recipient.notes = [recipient.notes, dto.notes]
+              .filter(Boolean)
+              .join('. ');
+          }
+          if (dto.ageGroup) {
+            recipient.ageGroup = dto.ageGroup;
+          }
+          if (dto.estimatedAge) {
+            recipient.estimatedAge = dto.estimatedAge;
           }
           if (dto.gender) {
             recipient.gender = dto.gender.toUpperCase();
@@ -245,7 +310,11 @@ export class MatchingSagaOrchestrator {
               dto.interestSlugs && dto.interestSlugs.length > 0
                 ? dto.interestSlugs
                 : (DEFAULT_REL_INTERESTS[dto.relationship.toUpperCase()] ?? []),
-            avoidSlugs: [],
+            avoidSlugs: dto.avoidSlugs ?? [],
+            avoidNotes: dto.avoidNotes,
+            notes: dto.notes,
+            ageGroup: dto.ageGroup,
+            estimatedAge: dto.estimatedAge,
             gender: dto.gender ? dto.gender.toUpperCase() : undefined,
             relationshipStage: dto.relationshipStage
               ? dto.relationshipStage.toUpperCase()
@@ -263,6 +332,18 @@ export class MatchingSagaOrchestrator {
           DEFAULT_REL_INTERESTS[dto.relationship.toUpperCase()];
       }
 
+      if (giftedProductIds && giftedProductIds.length > 0) {
+        recipient.giftedProductIds = Array.from(
+          new Set([...(recipient.giftedProductIds ?? []), ...giftedProductIds]),
+        );
+      }
+
+      const combinedAvoid = expandAvoidKeywords(
+        [...(recipient.avoidSlugs ?? []), ...(dto.avoidSlugs ?? [])],
+        [recipient.avoidNotes, dto.avoidNotes].filter(Boolean).join(', '),
+        [recipient.notes, dto.notes].filter(Boolean).join('. '),
+      );
+
       // Bước 3 của Saga: Lấy danh sách sản phẩm ứng viên từ SVC-2 (Catalog Service)
       this.logger.log(`[Saga Step 3] Fetching product candidates from SVC-2`);
       const candidatesRes = await this.resilientHttp.request<{
@@ -274,17 +355,18 @@ export class MatchingSagaOrchestrator {
         body: {
           budgetMin: dto.budgetMin,
           budgetMax: dto.budgetMax,
-          avoidSlugs: recipient.avoidSlugs,
+          avoidSlugs: combinedAvoid.avoidSlugs,
+          avoidKeywords: combinedAvoid.avoidKeywords,
           gender: dto.gender ?? recipient.gender,
           targetGender: dto.gender ?? recipient.gender,
           simulateDelayMs: dto.simulateCatalogDelayMs,
           simulateFail: dto.simulateCatalogFailure,
         },
-        timeoutMs: 1500,
-        maxRetries: appConfig.httpMaxRetries,
+        timeoutMs: appConfig.httpTimeoutMs,
+        maxRetries: Math.min(appConfig.httpMaxRetries, 1),
       });
 
-      // Bước 4: Chấm điểm 2 tầng & Fallback bằng MatchingEngineService
+      // Bước 4: Chấm điểm 2 tầng + Fallback bằng MatchingEngineService
       const candidateItems: CandidateProduct[] =
         (candidatesRes.data as any)?.items ??
         (candidatesRes.data as any)?.data?.items ??
@@ -293,7 +375,7 @@ export class MatchingSagaOrchestrator {
       this.logger.log(
         `[Saga Step 4] Scoring ${candidateItems.length} candidate products`,
       );
-      const recommendations = this.matchingEngine.scoreAndRank(
+      const scoredShortlist = this.matchingEngine.scoreAndRank(
         candidateItems,
         recipient,
         {
@@ -303,12 +385,40 @@ export class MatchingSagaOrchestrator {
           budgetMin: dto.budgetMin,
           budgetMax: dto.budgetMax,
           tone: dto.tone,
+          avoidSlugs: combinedAvoid.avoidSlugs,
+          avoidNotes: dto.avoidNotes,
+          notes: dto.notes,
+          ageGroup: dto.ageGroup ?? recipient.ageGroup,
+          estimatedAge: dto.estimatedAge ?? recipient.estimatedAge,
+          closeness: dto.closeness,
+          giftStyle: dto.giftStyle,
+          conversationSummary: dto.conversationSummary,
+          daysUntilEvent: dto.daysUntilEvent,
           gender: dto.gender ?? recipient.gender,
           relationshipStage:
             dto.relationshipStage ?? recipient.relationshipStage,
         },
         ruleConfigs,
       );
+
+      // Bước 5 (Tầng 3 Hybrid AI): GiGi AI Re-ranker chọn Top 3 phân tầng tâm lý & viết lý do cá nhân hóa
+      const recommendations = this.gigiReranker
+        ? await this.gigiReranker.rerankAndExplain(scoredShortlist, {
+            recipientName: recipient.name,
+            relationship: dto.relationship,
+            occasionSlug: dto.occasionSlug,
+            budgetMin: dto.budgetMin,
+            budgetMax: dto.budgetMax,
+            ageGroup: dto.ageGroup ?? recipient.ageGroup,
+            gender: dto.gender ?? recipient.gender,
+            interests: recipient.interestSlugs,
+            avoidNotes: dto.avoidNotes ?? recipient.avoidNotes,
+            notes: dto.notes ?? recipient.notes,
+            conversationSummary: dto.conversationSummary,
+            closeness: dto.closeness,
+            giftStyle: dto.giftStyle,
+          })
+        : scoredShortlist;
 
       return {
         recommendations,
@@ -336,6 +446,7 @@ export class MatchingSagaOrchestrator {
             serviceName: 'billing-service',
             url: `${billingUrl}/api/v1/wallet/refund`,
             method: 'POST',
+            headers: billingInternalHeaders,
             body: {
               userId: dto.userId,
               amount: 10,
@@ -363,13 +474,20 @@ export class MatchingSagaOrchestrator {
 
       const errorReason =
         error instanceof Error ? error.message : 'DOWNSTREAM_FAILURE';
+      const isPendingCompensation =
+        compensationStatus === 'PENDING_COMPENSATION_RETRY';
 
       throw new ServiceUnavailableException({
-        errorCode: 'MATCHING_SAGA_FAILED_AND_COMPENSATED',
-        message:
-          'Không thể hoàn tất phiên gợi ý do service phụ thuộc gặp sự cố. Hệ thống đã tự động hoàn tác (Saga Compensation).',
+        errorCode: isPendingCompensation
+          ? 'MATCHING_SAGA_PENDING_COMPENSATION'
+          : 'MATCHING_SAGA_FAILED_AND_COMPENSATED',
+        message: isPendingCompensation
+          ? 'Không thể hoàn tất phiên gợi ý và lệnh hoàn Coin đang chờ thử lại (PENDING_COMPENSATION).'
+          : 'Không thể hoàn tất phiên gợi ý do service phụ thuộc gặp sự cố. Hệ thống đã tự động hoàn tác (Saga Compensation).',
         sessionId,
-        sessionStatus: 'FAILED_COMPENSATED',
+        sessionStatus: isPendingCompensation
+          ? 'PENDING_COMPENSATION'
+          : 'FAILED_COMPENSATED',
         compensationStatus,
         downstreamError:
           error instanceof ServiceUnavailableException

@@ -48,8 +48,13 @@ function enableGatewayRawBodyCapture(httpAdapter: unknown): void {
         _res: unknown,
         next: () => void,
       ): void {
+        // Multipart do GatewayController tự đọc stream; gom ở đây sẽ tranh chunk và làm mất dữ liệu.
+        const contentType = String(
+          req.headers['content-type'] ?? '',
+        ).toLowerCase();
         if (
           req.rawBody === undefined &&
+          !contentType.startsWith('multipart/form-data') &&
           typeof req.on === 'function' &&
           !req.readableEnded
         ) {

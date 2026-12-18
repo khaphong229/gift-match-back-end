@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  HttpException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -69,12 +70,30 @@ export class MatchingService {
     // Lấy cấu hình trọng số tính điểm từ matching_db nếu có
     const rules = await this.ruleConfigRepo.find({ where: { isActive: true } });
 
+    // Lấy lịch sử sản phẩm đã lưu/tặng cho người nhận để tránh gợi ý trùng
+    let giftedProductIds: number[] = [];
+    if (typeof this.savedProductRepo?.find === 'function') {
+      try {
+        const savedRecords = await this.savedProductRepo.find({
+          where: {
+            userId: dto.userId,
+            ...(dto.recipientId ? { recipientId: dto.recipientId } : {}),
+          },
+          select: ['productId'],
+        });
+        giftedProductIds = savedRecords.map((r) => r.productId);
+      } catch {
+        giftedProductIds = [];
+      }
+    }
+
     try {
       // 3. Thực thi Saga phân tán qua MatchingSagaOrchestrator
       const sagaResult = await this.sagaOrchestrator.execute(
         dto,
         savedSession.id,
         rules,
+        giftedProductIds,
       );
 
       // 4. Lưu danh sách món quà gợi ý vào matching_recommendation
@@ -96,6 +115,22 @@ export class MatchingService {
       );
       await this.recommendationRepo.save(recommendationEntities);
 
+      // Gắn metadata Tầng 3 & thông tin chất lượng thật lên response (không làm vỡ schema DB)
+      const enrichedRecommendations = recommendationEntities.map(
+        (entity, index) => {
+          const source = sagaResult.recommendations[index];
+          return Object.assign(entity, {
+            rating: source?.rating,
+            reviewCount: source?.reviewCount,
+            originalPrice: source?.originalPrice,
+            primaryCategory: source?.primaryCategory,
+            psychologicalRole: source?.psychologicalRole,
+            aiReason: source?.aiReason,
+            rerankSource: source?.rerankSource,
+          });
+        },
+      );
+
       // 5. Cập nhật phiên thành COMPLETED (đồng bộ recipientId nếu được tự động tạo/nhận diện)
       if (!savedSession.recipientId && sagaResult.resolvedRecipientId) {
         savedSession.recipientId = sagaResult.resolvedRecipientId;
@@ -104,11 +139,26 @@ export class MatchingService {
       savedSession.walletTxRef = sagaResult.walletTxRef ?? null;
       await this.sessionRepo.save(savedSession);
 
-      savedSession.recommendations = recommendationEntities;
+      savedSession.recommendations = enrichedRecommendations;
       return savedSession;
     } catch (error: unknown) {
-      // Khi Saga thất bại, cập nhật trạng thái FAILED_COMPENSATED
-      savedSession.status = 'FAILED_COMPENSATED';
+      const responsePayload =
+        error instanceof HttpException ? error.getResponse() : null;
+      const reportedStatus =
+        typeof responsePayload === 'object' &&
+        responsePayload !== null &&
+        'sessionStatus' in responsePayload
+          ? (responsePayload as { sessionStatus?: unknown }).sessionStatus
+          : undefined;
+
+      if (reportedStatus === 'PENDING_COMPENSATION') {
+        savedSession.status = 'PENDING_COMPENSATION';
+      } else if (reportedStatus === 'PENDING') {
+        savedSession.status = 'PENDING';
+      } else {
+        savedSession.status = 'FAILED_COMPENSATED';
+      }
+
       savedSession.errorReason =
         error instanceof Error ? error.message : 'DOWNSTREAM_FAILURE';
       await this.sessionRepo.save(savedSession);

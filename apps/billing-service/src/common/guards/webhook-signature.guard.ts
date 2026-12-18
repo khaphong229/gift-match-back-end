@@ -188,6 +188,37 @@ export class WebhookSignatureGuard implements CanActivate {
       );
     }
 
+    const enforceTimestampWindow =
+      isProduction ||
+      (process.env.BILLING_WEBHOOK_ENFORCE_TIMESTAMP_WINDOW ?? '')
+        .trim()
+        .toLowerCase() === 'true';
+    const verifiedAt = new Date();
+    if (enforceTimestampWindow && result.hasExplicitTimestamp) {
+      const ageSeconds =
+        (verifiedAt.getTime() - result.providerTimestamp.getTime()) / 1000;
+      if (ageSeconds > webhook.maxAgeSeconds) {
+        this.logger.warn(
+          `Từ chối webhook ${provider}: timestamp quá hạn (${Math.round(ageSeconds)}s > ${webhook.maxAgeSeconds}s).`,
+        );
+        throw authError(
+          HttpStatus.UNAUTHORIZED,
+          'WEBHOOK_TIMESTAMP_EXPIRED',
+          'Timestamp webhook đã quá hạn cho phép (chống phát lại replay).',
+        );
+      }
+      if (-ageSeconds > webhook.maxFutureSkewSeconds) {
+        this.logger.warn(
+          `Từ chối webhook ${provider}: timestamp vượt quá độ lệch tương lai (${Math.round(-ageSeconds)}s > ${webhook.maxFutureSkewSeconds}s).`,
+        );
+        throw authError(
+          HttpStatus.UNAUTHORIZED,
+          'WEBHOOK_TIMESTAMP_FUTURE_SKEW',
+          'Timestamp webhook vượt quá độ lệch thời gian tương lai cho phép.',
+        );
+      }
+    }
+
     if (result.parsedBody) {
       request.body = result.parsedBody;
     }
@@ -196,7 +227,7 @@ export class WebhookSignatureGuard implements CanActivate {
       provider,
       eventId: result.eventId,
       providerTimestamp: result.providerTimestamp,
-      verifiedAt: new Date(),
+      verifiedAt,
       rawBodyText: result.rawBodyText,
       payloadHash: result.payloadHash,
     };

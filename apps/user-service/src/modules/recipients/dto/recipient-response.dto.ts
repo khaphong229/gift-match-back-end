@@ -71,7 +71,7 @@ export class RecipientResponseDto {
 
   @ApiProperty({
     example: [101],
-    description: 'productId đã tặng (từ recipient_gift_history)',
+    description: 'productId đã tặng (các dòng GIFTED trong recipient_gift)',
   })
   giftedProductIds: number[];
 

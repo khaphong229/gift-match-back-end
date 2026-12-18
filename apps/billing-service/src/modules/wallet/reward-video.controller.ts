@@ -117,14 +117,36 @@ export class RewardVideoController {
         res.status(HttpStatus.PARTIAL_CONTENT);
         res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
         res.setHeader('Content-Length', String(chunkSize));
-        createReadStream(asset.filePath, { start, end }).pipe(res);
+        const rangeStream = createReadStream(asset.filePath, { start, end });
+        rangeStream.on('error', () => {
+          if (!res.headersSent) {
+            res.status(HttpStatus.NOT_FOUND).json({
+              errorCode: 'MEDIA_ASSET_NOT_FOUND',
+              message: 'Không thể đọc tệp media yêu cầu.',
+            });
+          } else {
+            res.end();
+          }
+        });
+        rangeStream.pipe(res);
         return;
       }
     }
 
     res.status(HttpStatus.OK);
     res.setHeader('Content-Length', String(total));
-    createReadStream(asset.filePath).pipe(res);
+    const fullStream = createReadStream(asset.filePath);
+    fullStream.on('error', () => {
+      if (!res.headersSent) {
+        res.status(HttpStatus.NOT_FOUND).json({
+          errorCode: 'MEDIA_ASSET_NOT_FOUND',
+          message: 'Không thể đọc tệp media yêu cầu.',
+        });
+      } else {
+        res.end();
+      }
+    });
+    fullStream.pipe(res);
   }
 
   @Post(':videoId/view-sessions')

@@ -9,7 +9,9 @@ import {
   IsEmail,
   IsNotEmpty,
   IsOptional,
+  IsUrl,
   Matches,
+  MaxLength,
   MinLength,
 } from 'class-validator';
 import { FileDto } from '../../files/dto/file.dto';
@@ -80,6 +82,21 @@ export class CreateUserDto {
 
   referredByCode?: string | null;
 
+  @ApiPropertyOptional({
+    example: 'https://lh3.googleusercontent.com/a/xyz=s96-c',
+    type: String,
+    nullable: true,
+  })
+  @IsOptional()
+  @IsUrl(
+    {
+      protocols: ['https', 'http'],
+      require_protocol: true,
+      require_tld: false,
+    },
+    { message: 'invalidAvatarUrl' },
+  )
+  @MaxLength(2048)
   avatarUrl?: string | null;
 
   isOnboarded?: boolean;

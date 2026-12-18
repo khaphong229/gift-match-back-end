@@ -527,11 +527,27 @@ export class LookupUserBankAccountDto {
   @IsString()
   @MaxLength(32)
   accountNumber!: string;
+
+  @ApiProperty({
+    example: 'NGUYEN VAN A',
+    description:
+      'Tên chủ tài khoản ngân hàng (in hoa không dấu, bắt buộc nhập đầy đủ để đối chiếu khi tra cứu).',
+  })
+  @IsString()
+  @MaxLength(120)
+  accountName!: string;
 }
 
 export class LookupUserBankAccountResponseDto {
   @ApiProperty({ example: true })
   found!: boolean;
+
+  @ApiProperty({
+    example: true,
+    description:
+      'True khi số tài khoản tồn tại tại ngân hàng đã chọn và tên chủ tài khoản trùng khớp hoàn toàn.',
+  })
+  matched!: boolean;
 
   @ApiProperty({ example: '970422' })
   bankBIN!: string;
@@ -549,10 +565,10 @@ export class LookupUserBankAccountResponseDto {
   provider!: 'VIETQR_NAPAS';
 
   @ApiProperty({
-    enum: ['FOUND', 'BANK_ACCOUNT_NOT_FOUND'],
+    enum: ['FOUND', 'BANK_ACCOUNT_NOT_FOUND', 'ACCOUNT_NAME_MISMATCH'],
     example: 'FOUND',
   })
-  reasonCode!: 'FOUND' | 'BANK_ACCOUNT_NOT_FOUND';
+  reasonCode!: 'FOUND' | 'BANK_ACCOUNT_NOT_FOUND' | 'ACCOUNT_NAME_MISMATCH';
 
   @ApiProperty({
     example: 'Đã tra cứu được tên chủ tài khoản ngân hàng qua VietQR.',

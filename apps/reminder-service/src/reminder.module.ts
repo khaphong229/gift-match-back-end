@@ -10,6 +10,7 @@ import { CoreModule } from './core/core.module';
 import { PersistAfterRequestInterceptor } from './core/persist-after-request.interceptor';
 import { ReminderDatabaseModule } from './database/reminder-database.module';
 import { AdminModule } from './modules/admin/admin.module';
+import { BillingNotificationsModule } from './modules/billing-notifications/billing-notifications.module';
 import { EventsModule } from './modules/events/events.module';
 import { HealthModule } from './modules/health/health.module';
 import { HolidaysModule } from './modules/holidays/holidays.module';
@@ -37,6 +38,7 @@ import { SettingsModule } from './modules/settings/settings.module';
     HolidaysModule,
     PushModule,
     AdminModule,
+    BillingNotificationsModule,
     SchedulerModule,
     HealthModule,
   ],

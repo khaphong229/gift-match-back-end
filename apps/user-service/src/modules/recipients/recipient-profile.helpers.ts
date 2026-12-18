@@ -132,9 +132,9 @@ export function toRecipientResponse(
 ): RecipientResponseDto {
   const giftedProductIds = Array.from(
     new Set(
-      (recipient.giftHistory ?? [])
-        .map((history) => history.productId)
-        .filter((productId): productId is number => productId !== null),
+      (recipient.gifts ?? [])
+        .filter((gift) => gift.status === 'GIFTED')
+        .map((gift) => gift.productId),
     ),
   );
 

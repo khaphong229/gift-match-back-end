@@ -13,7 +13,8 @@ import { MatchingRecommendationEntity } from './matching-recommendation.entity';
 export type MatchingSessionStatus =
   | 'PENDING'
   | 'COMPLETED'
-  | 'FAILED_COMPENSATED';
+  | 'FAILED_COMPENSATED'
+  | 'PENDING_COMPENSATION';
 
 @Entity({ name: 'matching_session' })
 export class MatchingSessionEntity {

@@ -551,6 +551,49 @@ describe('Subscription Checkout & Order Verification (M09 payOS QR)', () => {
     expect(res.body.errorCode).toBe('PAYMENT_PROVIDER_NOT_CONFIGURED');
   });
 
+  it('should generate VietQR QuickLink fallback in production when PAYOS_VIETQR_FALLBACK_ENABLED=true and real receiver account is configured', async () => {
+    const prevFallback = process.env.PAYOS_VIETQR_FALLBACK_ENABLED;
+    const prevAccount = process.env.VIETQR_RECEIVER_ACCOUNT_NUMBER;
+    process.env.PAYOS_VIETQR_FALLBACK_ENABLED = 'true';
+    process.env.VIETQR_RECEIVER_ACCOUNT_NUMBER = '19036889900888';
+    try {
+      await setupApp({
+        unconfiguredPayos: true,
+        env: {
+          NODE_ENV: 'production',
+          BILLING_RETURN_URL_ALLOWED_HOSTS: 'app.giftmatch.vn',
+        },
+      });
+      const server = app.getHttpServer();
+
+      const res = await request(server)
+        .post('/api/v1/subscriptions/checkout')
+        .set('Authorization', bearer(USER_7))
+        .send({
+          planCode: 'PLUS_MONTHLY',
+          provider: 'PAYOS',
+          paymentMethod: 'BANK_TRANSFER',
+        })
+        .expect(201);
+
+      expect(String(res.body.qrCodeImage ?? res.body.qrCodeUrl)).toContain(
+        'https://img.vietqr.io/image/',
+      );
+      expect(res.body.qrCode).toBeTruthy();
+    } finally {
+      if (prevFallback === undefined) {
+        delete process.env.PAYOS_VIETQR_FALLBACK_ENABLED;
+      } else {
+        process.env.PAYOS_VIETQR_FALLBACK_ENABLED = prevFallback;
+      }
+      if (prevAccount === undefined) {
+        delete process.env.VIETQR_RECEIVER_ACCOUNT_NUMBER;
+      } else {
+        process.env.VIETQR_RECEIVER_ACCOUNT_NUMBER = prevAccount;
+      }
+    }
+  });
+
   it('should reject pre-VAT underpayment webhook (49000 instead of 53900 with 10% VAT)', async () => {
     const server = app.getHttpServer();
     const created = await request(server)

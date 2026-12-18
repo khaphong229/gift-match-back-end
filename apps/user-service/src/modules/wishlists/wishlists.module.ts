@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { ResilientHttpService } from '@app/common';
+import { CatalogProductsModule } from '../catalog-products/catalog-products.module';
 import { UserEntity } from '../users/entities/user.entity';
 import { WishlistItemEntity } from './entities/wishlist-item.entity';
 import { WishlistShareEntity } from './entities/wishlist-share.entity';
@@ -14,8 +14,9 @@ import { WishlistsService } from './wishlists.service';
       WishlistShareEntity,
       UserEntity,
     ]),
+    CatalogProductsModule,
   ],
   controllers: [WishlistsController],
-  providers: [WishlistsService, ResilientHttpService],
+  providers: [WishlistsService],
 })
 export class WishlistsModule {}

@@ -54,6 +54,7 @@ import { isValidBankLogoUrl } from '../subscription/dto/admin-bank.dto';
 import {
   BankAccountVerificationService,
   normalizeBankHolderNameForComparison,
+  resolveVietQrLookupCredentials,
 } from './bank-account-verification.service';
 import {
   formatViInteger,
@@ -2125,18 +2126,14 @@ export class WalletService {
   }
 
   private resolveProductViewConfig(): ResolvedProductViewConfig {
-    const isProduction =
-      this.configService?.get('app', { infer: true })?.isProduction ??
-      process.env.NODE_ENV === 'production';
+    const rawEnabled = (process.env.BILLING_PRODUCT_VIEW_REWARD_ENABLED ?? '')
+      .trim()
+      .toLowerCase();
 
-    if (
-      isProduction &&
-      process.env.BILLING_PRODUCT_VIEW_REWARD_ENABLED !== 'true'
-    ) {
+    if (rawEnabled === 'false' || rawEnabled === '0') {
       throw new ForbiddenException({
         errorCode: 'PRODUCT_VIEW_REWARD_POLICY_NOT_ENABLED',
-        message:
-          'Chính sách nhận thưởng xem sản phẩm trên Production chưa được kích hoạt.',
+        message: 'Tính năng lướt quà nhận xu hiện đang tạm dừng.',
       });
     }
 
@@ -2369,6 +2366,20 @@ export class WalletService {
       });
     }
     return this.cloudinaryVideoService.resolveLocalMediaAsset(assetName);
+  }
+
+  async resolveLocalWithdrawalBill(
+    assetName: string,
+  ): Promise<LocalMediaAssetDescriptor> {
+    if (!this.cloudinaryVideoService) {
+      throw new NotFoundException({
+        errorCode: 'MEDIA_ASSET_NOT_FOUND',
+        message: 'Không tìm thấy tệp ảnh hóa đơn yêu cầu.',
+      });
+    }
+    return this.cloudinaryVideoService.resolveLocalWithdrawalBillAsset(
+      assetName,
+    );
   }
 
   private async ensureLocalRewardMediaConstraintsIfNeeded(
@@ -3066,21 +3077,6 @@ export class WalletService {
         });
       }
       explicitMaxViewsPerDay = rawMaxViewsPerDay;
-    }
-
-    const isProduction =
-      this.configService?.get('app', { infer: true })?.isProduction ??
-      process.env.NODE_ENV === 'production';
-    if (
-      isProduction &&
-      dto.enabled === true &&
-      process.env.BILLING_VIDEO_REWARD_POLICY_APPROVED !== 'true'
-    ) {
-      throw new ForbiddenException({
-        errorCode: 'VIDEO_REWARD_PRODUCTION_POLICY_NOT_APPROVED',
-        message:
-          'Production mặc định tắt video reward cho tới khi policy được phê duyệt (BILLING_VIDEO_REWARD_POLICY_APPROVED=true).',
-      });
     }
 
     const now = new Date();
@@ -4066,8 +4062,7 @@ export class WalletService {
           DEFAULT_VIDEO_REWARD_MAX_VIEWS_PER_DAY);
 
     const enabled = isProduction
-      ? process.env.BILLING_VIDEO_REWARD_ENABLED === 'true' &&
-        process.env.BILLING_VIDEO_REWARD_POLICY_APPROVED === 'true'
+      ? process.env.BILLING_VIDEO_REWARD_ENABLED === 'true'
       : process.env.BILLING_VIDEO_REWARD_ENABLED !== 'false';
 
     const repeatRewardAllowed =
@@ -5094,9 +5089,7 @@ export class WalletService {
     ) {
       enabled = Boolean(activeRow.enabled);
     } else if (isProduction) {
-      enabled =
-        process.env.BILLING_REFERRAL_REWARD_ENABLED === 'true' &&
-        process.env.BILLING_REFERRAL_REWARD_POLICY_APPROVED === 'true';
+      enabled = process.env.BILLING_REFERRAL_REWARD_ENABLED === 'true';
     } else {
       enabled = process.env.BILLING_REFERRAL_REWARD_ENABLED !== 'false';
     }
@@ -6178,6 +6171,71 @@ export class WalletService {
     };
   }
 
+  private async resolveSandboxBankHolderNameHint(
+    userId: number,
+  ): Promise<string | null> {
+    const { clientId, apiKey } = resolveVietQrLookupCredentials();
+    const hasVietQrKeys = clientId.length > 0 && apiKey.length > 0;
+    const sandboxLookupEnabled =
+      (process.env.VIETQR_SANDBOX_LOOKUP_ENABLED ?? '').trim().toLowerCase() ===
+      'true';
+    if (hasVietQrKeys || !sandboxLookupEnabled) {
+      return null;
+    }
+
+    try {
+      const existingAccounts = await this.walletRepository.findUserBankAccounts(
+        this.dataSource.manager,
+        userId,
+        false,
+      );
+      const existingName = existingAccounts
+        .map((acc) =>
+          typeof acc.account_name === 'string' ? acc.account_name.trim() : '',
+        )
+        .find((name) => name.length > 0);
+      if (existingName) {
+        return existingName;
+      }
+    } catch {
+      // Bỏ qua lỗi đọc DB cục bộ, thử đọc hồ sơ từ user-service
+    }
+
+    if (!this.http) {
+      return null;
+    }
+
+    try {
+      const baseUrl = getServiceUrl('user-service').replace(/\/+$/, '');
+      const userRes = await this.http.request<{
+        fullName?: string | null;
+        firstName?: string | null;
+        lastName?: string | null;
+        name?: string | null;
+      }>({
+        serviceName: 'user-service',
+        url: `${baseUrl}/api/v1/users/${userId}`,
+        method: 'GET',
+        timeoutMs: 2000,
+        maxRetries: 0,
+      });
+      const data = userRes.data;
+      const fullName =
+        (typeof data?.fullName === 'string' && data.fullName.trim()) ||
+        (typeof data?.name === 'string' && data.name.trim()) ||
+        [data?.firstName, data?.lastName]
+          .filter(
+            (part): part is string =>
+              typeof part === 'string' && part.trim().length > 0,
+          )
+          .join(' ')
+          .trim();
+      return fullName.length > 0 ? fullName : null;
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * M10: `POST /api/v1/wallet/bank-accounts/lookup`
    * Tra cứu tên chủ tài khoản ngân hàng trực tiếp qua VietQR (`/v2/lookup`) trước khi người dùng lưu tài khoản nhận tiền.
@@ -6219,12 +6277,28 @@ export class WalletService {
 
     const accountNumber =
       typeof dto.accountNumber === 'string'
-        ? dto.accountNumber.replace(/\s+/g, '').trim()
+        ? dto.accountNumber.replace(/[\s-]+/g, '').trim()
         : '';
-    if (!/^[A-Za-z0-9]{4,32}$/.test(accountNumber)) {
+    if (!/^[0-9]{6,20}$/.test(accountNumber)) {
       throw new BadRequestException({
         errorCode: 'INVALID_BANK_ACCOUNT_NUMBER',
-        message: 'Số tài khoản ngân hàng phải gồm từ 4 đến 32 ký tự chữ/số.',
+        message: 'Số tài khoản ngân hàng phải gồm từ 6 đến 20 chữ số.',
+      });
+    }
+
+    const expectedAccountName =
+      typeof dto.accountName === 'string'
+        ? normalizeBankHolderNameForComparison(dto.accountName)
+        : '';
+    if (
+      expectedAccountName.length < 2 ||
+      expectedAccountName.length > 120 ||
+      !/^[A-Z0-9 .,'-]+$/.test(expectedAccountName)
+    ) {
+      throw new BadRequestException({
+        errorCode: 'INVALID_BANK_ACCOUNT_NAME',
+        message:
+          'Vui lòng nhập đầy đủ tên chủ tài khoản (in hoa không dấu, từ 2 đến 120 ký tự) trước khi tra cứu.',
       });
     }
 
@@ -6247,29 +6321,53 @@ export class WalletService {
       );
     }
 
+    const fallbackAccountNameHint =
+      await this.resolveSandboxBankHolderNameHint(normalizedUserId);
     const inquiry =
       await this.bankAccountVerificationService.inquireAccountHolder({
         bankBin,
         accountNumber,
+        fallbackAccountNameHint,
       });
 
     const checkedAt = new Date().toISOString();
     if (inquiry.status === 'FOUND') {
+      const normalizedProviderName = normalizeBankHolderNameForComparison(
+        inquiry.accountName,
+      );
+      if (normalizedProviderName !== expectedAccountName) {
+        return {
+          found: false,
+          matched: false,
+          bankBIN: bankBin,
+          bankBin,
+          bankName: matchedBank?.shortName ?? matchedBank?.bankName ?? null,
+          accountName: null,
+          provider: 'VIETQR_NAPAS',
+          reasonCode: 'ACCOUNT_NAME_MISMATCH',
+          message:
+            'Tên chủ tài khoản không khớp với số tài khoản tại ngân hàng đã chọn. Vui lòng kiểm tra lại.',
+          checkedAt,
+        };
+      }
+
       return {
         found: true,
+        matched: true,
         bankBIN: bankBin,
         bankBin,
         bankName: matchedBank?.shortName ?? matchedBank?.bankName ?? null,
-        accountName: inquiry.accountName,
+        accountName: normalizedProviderName,
         provider: 'VIETQR_NAPAS',
         reasonCode: 'FOUND',
-        message: 'Đã tra cứu được tên chủ tài khoản ngân hàng qua VietQR.',
+        message: 'Thông tin tài khoản ngân hàng hợp lệ và trùng khớp.',
         checkedAt,
       };
     }
 
     return {
       found: false,
+      matched: false,
       bankBIN: bankBin,
       bankBin,
       bankName: matchedBank?.shortName ?? matchedBank?.bankName ?? null,
@@ -6440,11 +6538,11 @@ export class WalletService {
     const normalizedAccountNumber = rawAccountNumber
       .trim()
       .replace(/[\s-]+/g, '');
-    if (!/^[0-9]{6,24}$/.test(normalizedAccountNumber)) {
+    if (!/^[0-9]{6,20}$/.test(normalizedAccountNumber)) {
       throw new BadRequestException({
         errorCode: 'INVALID_BANK_ACCOUNT_NUMBER',
         message:
-          'Số tài khoản ngân hàng phải gồm từ 6 đến 24 chữ số (không chấp nhận chuỗi đã che hoặc ký tự đặc biệt).',
+          'Số tài khoản ngân hàng phải gồm từ 6 đến 20 chữ số (không chấp nhận chuỗi đã che hoặc ký tự đặc biệt).',
       });
     }
 
@@ -6466,6 +6564,162 @@ export class WalletService {
       1,
       Number(process.env.BILLING_MAX_BANK_ACCOUNTS_PER_USER ?? 5),
     );
+    const isProduction =
+      this.configService?.get('app', { infer: true })?.isProduction ??
+      process.env.NODE_ENV === 'production';
+
+    // Tiền kiểm nhanh (ngoài write-transaction) để tránh gọi VietQR thừa khi replay/trùng/vượt hạn mức
+    if (idempotencyKey) {
+      const existingByKey =
+        await this.walletRepository.findUserBankAccountByUserAndIdempotencyKey(
+          this.dataSource.manager,
+          normalizedUserId,
+          idempotencyKey,
+        );
+      if (existingByKey) {
+        if (
+          existingByKey.bank_bin !== bankBin ||
+          existingByKey.account_number_hash !== accountNumberHash
+        ) {
+          throw new ConflictException({
+            errorCode: 'IDEMPOTENCY_KEY_PAYLOAD_CONFLICT',
+            message:
+              'Idempotency-Key đã được sử dụng cho một thông tin tài khoản ngân hàng khác.',
+          });
+        }
+        const replayConfiguredBanks =
+          await this.walletRepository.findAllConfiguredSupportedBanks(
+            this.dataSource.manager,
+          );
+        const replaySupportedBank =
+          replayConfiguredBanks.find(
+            (bank) => String(bank.bank_bin) === String(existingByKey.bank_bin),
+          ) ?? null;
+        return this.mapUserBankAccountItem(existingByKey, {
+          encryptionKey,
+          supportedBank: replaySupportedBank,
+        });
+      }
+    }
+
+    const preCheckBanks =
+      await this.walletRepository.findAllConfiguredSupportedBanks(
+        this.dataSource.manager,
+      );
+    const preCheckEnforceSupportedBank =
+      preCheckBanks.length > 0 ||
+      process.env.BILLING_ENFORCE_SUPPORTED_BANK_FOR_WALLET === 'true';
+    const preCheckMatchedBank =
+      preCheckBanks.find((bank) => String(bank.bank_bin) === bankBin) ?? null;
+    if (preCheckEnforceSupportedBank) {
+      const isAllowedBank =
+        preCheckMatchedBank !== null &&
+        Boolean(preCheckMatchedBank.enabled) &&
+        preCheckMatchedBank.supports_withdrawal !== false &&
+        (preCheckMatchedBank.deleted_at === null ||
+          preCheckMatchedBank.deleted_at === undefined) &&
+        !(
+          isProduction &&
+          String(preCheckMatchedBank.source ?? '').toUpperCase() === 'TEST_ONLY'
+        );
+      if (!isAllowedBank) {
+        throw new UnprocessableEntityException({
+          errorCode: 'UNSUPPORTED_USER_BANK_BIN',
+          message:
+            'Ngân hàng này hiện chưa được Admin cấu hình cho phép liên kết tài khoản thụ hưởng.',
+          bankBIN: bankBin,
+        });
+      }
+    }
+
+    const preCheckDuplicate =
+      await this.walletRepository.findActiveUserBankAccountByDedupe(
+        this.dataSource.manager,
+        normalizedUserId,
+        bankBin,
+        accountNumberHash,
+      );
+    if (preCheckDuplicate) {
+      throw new ConflictException({
+        errorCode: 'DUPLICATE_BANK_ACCOUNT',
+        message:
+          'Tài khoản ngân hàng này đã tồn tại trong danh sách hoạt động của bạn.',
+      });
+    }
+
+    const preCheckActiveCount =
+      await this.walletRepository.countActiveUserBankAccounts(
+        this.dataSource.manager,
+        normalizedUserId,
+      );
+    if (preCheckActiveCount >= maxAllowedActiveAccounts) {
+      throw new ForbiddenException({
+        errorCode: 'BANK_ACCOUNT_LIMIT_EXCEEDED',
+        message: `Mỗi người dùng chỉ được lưu tối đa ${maxAllowedActiveAccounts} tài khoản ngân hàng đang hoạt động.`,
+        maxAllowedActiveAccounts,
+      });
+    }
+
+    // Xác thực trực tiếp số tài khoản + đối chiếu tên chủ tài khoản qua VietQR trước khi lưu (ngoài DB transaction)
+    const requireVerificationOnCreate =
+      isProduction ||
+      (process.env.BILLING_REQUIRE_BANK_LOOKUP_ON_CREATE ?? '')
+        .trim()
+        .toLowerCase() === 'true' ||
+      Boolean(
+        this.bankAccountVerificationService?.isLookupProviderConfigured(),
+      );
+
+    let verifiedByProvider: {
+      provider: string;
+      verifiedAt: Date;
+    } | null = null;
+
+    if (requireVerificationOnCreate) {
+      if (!this.bankAccountVerificationService) {
+        throw markPassthroughHttpException(
+          new ServiceUnavailableException({
+            errorCode: 'BANK_VERIFICATION_PROVIDER_NOT_CONFIGURED',
+            message:
+              'Dịch vụ tra cứu tài khoản ngân hàng VietQR chưa sẵn sàng.',
+          }),
+        );
+      }
+
+      const fallbackAccountNameHint =
+        await this.resolveSandboxBankHolderNameHint(normalizedUserId);
+      const inquiry =
+        await this.bankAccountVerificationService.inquireAccountHolder({
+          bankBin,
+          accountNumber: normalizedAccountNumber,
+          fallbackAccountNameHint,
+        });
+
+      if (inquiry.status === 'NOT_FOUND') {
+        throw new UnprocessableEntityException({
+          errorCode: 'BANK_ACCOUNT_NOT_FOUND',
+          message:
+            'Không tìm thấy số tài khoản hợp lệ tại ngân hàng đã chọn. Vui lòng kiểm tra lại.',
+        });
+      }
+
+      const expectedHolder = normalizeBankHolderNameForComparison(accountName);
+      const providerHolder = normalizeBankHolderNameForComparison(
+        inquiry.accountName,
+      );
+      if (expectedHolder !== providerHolder) {
+        throw new UnprocessableEntityException({
+          errorCode: 'ACCOUNT_NAME_MISMATCH',
+          message:
+            'Tên chủ tài khoản không khớp với số tài khoản tại ngân hàng đã chọn. Vui lòng kiểm tra lại.',
+        });
+      }
+
+      verifiedByProvider = {
+        provider: inquiry.provider,
+        verifiedAt: new Date(),
+      };
+    }
 
     return this.dataSource.transaction(async (manager) => {
       if (idempotencyKey) {
@@ -6507,9 +6761,6 @@ export class WalletService {
       const enforceSupportedBank =
         configuredBanks.length > 0 ||
         process.env.BILLING_ENFORCE_SUPPORTED_BANK_FOR_WALLET === 'true';
-      const isProduction =
-        this.configService?.get('app', { infer: true })?.isProduction ??
-        process.env.NODE_ENV === 'production';
       const matchedSupportedBank =
         configuredBanks.find((bank) => String(bank.bank_bin) === bankBin) ??
         null;
@@ -6577,10 +6828,15 @@ export class WalletService {
           accountNumberHash,
           accountLast4,
           maskedAccount,
+          isVerified: Boolean(verifiedByProvider),
+          verificationStatus: verifiedByProvider ? 'VERIFIED' : 'UNVERIFIED',
+          verifiedAt: verifiedByProvider ? verifiedByProvider.verifiedAt : null,
           idempotencyKey,
           auditMetadata: {
             encryptionScheme: 'AES-256-GCM:enc:v1',
-            verificationSource: 'NONE_PROVIDER_NOT_VERIFIED',
+            verificationSource: verifiedByProvider
+              ? verifiedByProvider.provider
+              : 'NONE_PROVIDER_NOT_VERIFIED',
             supportedBankChecked: enforceSupportedBank,
             supportedBankCode: matchedSupportedBank?.bank_code ?? null,
             createdAtIso: now.toISOString(),
@@ -8348,6 +8604,19 @@ export class WalletService {
         at: now.toISOString(),
       });
 
+      const persistedPayoutEvidence: Record<string, unknown> | null =
+        dto.skipAutoPayout === true
+          ? {
+              ...(row.payout_evidence && typeof row.payout_evidence === 'object'
+                ? row.payout_evidence
+                : {}),
+              payoutMode: 'MANUAL',
+              skipAutoPayout: true,
+              manualApprovedAt: now.toISOString(),
+              manualApprovedByAdminId: normalizedAdminId,
+            }
+          : (row.payout_evidence ?? null);
+
       const updated = await this.walletRepository.updateCoinWithdrawalStateCas(
         manager,
         {
@@ -8362,7 +8631,7 @@ export class WalletService {
           completedAt: null,
           paidAt: null,
           bankTransferReference: row.bank_transfer_reference ?? null,
-          payoutEvidence: row.payout_evidence ?? null,
+          payoutEvidence: persistedPayoutEvidence,
           captureLedgerId:
             row.capture_ledger_id !== null &&
             row.capture_ledger_id !== undefined
@@ -9431,6 +9700,20 @@ export class WalletService {
       });
     }
 
+    const previewPayoutTx =
+      await this.walletRepository.findCoinPayoutTransactionByWithdrawalId(
+        this.dataSource.manager,
+        existingPreview.id,
+      );
+    if (this.isActiveOrSucceededPayosPayoutTx(previewPayoutTx)) {
+      throw new ConflictException({
+        errorCode: 'PAYOS_PAYOUT_ALREADY_IN_PROGRESS_OR_SUCCEEDED',
+        message:
+          'Đơn rút tiền này đã có lệnh chi hộ tự động payOS đang xử lý hoặc đã hoàn tất; nghiêm cấm xác nhận chuyển khoản thủ công để tránh chi trả trùng lặp.',
+        payoutTransactionStatus: previewPayoutTx?.status ?? null,
+      });
+    }
+
     const compactShort = existingPreview.id
       .replace(/-/g, '')
       .slice(0, 10)
@@ -9529,6 +9812,20 @@ export class WalletService {
             message: `Chỉ có thể xác nhận chuyển khoản thủ công cho đơn rút đang ở trạng thái Chờ duyệt, Đã duyệt hoặc Đang chi trả (trạng thái hiện tại: ${currentStatus}).`,
             currentStatus,
             targetStatus: 'PAID',
+          });
+        }
+
+        const existingPayoutTxInTx =
+          await this.walletRepository.findCoinPayoutTransactionByWithdrawalId(
+            manager,
+            row.id,
+          );
+        if (this.isActiveOrSucceededPayosPayoutTx(existingPayoutTxInTx)) {
+          throw new ConflictException({
+            errorCode: 'PAYOS_PAYOUT_ALREADY_IN_PROGRESS_OR_SUCCEEDED',
+            message:
+              'Đơn rút tiền này đã có lệnh chi hộ tự động payOS đang xử lý hoặc đã hoàn tất; nghiêm cấm xác nhận chuyển khoản thủ công để tránh chi trả trùng lặp.',
+            payoutTransactionStatus: existingPayoutTxInTx?.status ?? null,
           });
         }
 
@@ -9831,6 +10128,17 @@ export class WalletService {
             message: `Chỉ có thể thực thi chi hộ tự động từ trạng thái APPROVED (trạng thái hiện tại: ${currentStatus}).`,
             currentStatus,
             targetStatus: 'PROCESSING_PAYOUT',
+          });
+        }
+
+        if (
+          actorType === 'SYSTEM_JOB' &&
+          this.isManualSkipAutoPayoutOrder(row.payout_evidence)
+        ) {
+          throw new ConflictException({
+            errorCode: 'WITHDRAWAL_MANUAL_MODE_SKIP_AUTO_PAYOUT',
+            message:
+              'Đơn rút tiền này đã được Admin phê duyệt ở chế độ chuyển khoản thủ công (skipAutoPayout=true); worker tự động không được phát lệnh chi hộ payOS.',
           });
         }
 
@@ -10426,6 +10734,9 @@ export class WalletService {
         );
       for (const approvedRow of approvedPage.rows) {
         try {
+          if (this.isManualSkipAutoPayoutOrder(approvedRow.payout_evidence)) {
+            continue;
+          }
           const existingTx =
             await this.walletRepository.findCoinPayoutTransactionByWithdrawalId(
               this.dataSource.manager,
@@ -10652,8 +10963,29 @@ export class WalletService {
         : `RUTCOIN ${effectiveRefCode}`.slice(0, 25));
     const attemptNo = Math.max(1, Number(payloadObj?.attemptNo ?? 1));
 
+    const payoutInboxMessageId = `${webhookCtx?.eventId ?? bankReference ?? payoutId ?? effectiveReferenceId ?? withdrawalRow.id}:${normalizedOutcome}`;
+    const payoutInboxPayload: Record<string, unknown> = {
+      withdrawalId: withdrawalRow.id,
+      outcome: normalizedOutcome,
+      payoutId,
+      referenceId: effectiveReferenceId,
+      bankReference,
+      amount: rawAmount,
+    };
+
     const currentStatusUpper = String(withdrawalRow.status).toUpperCase();
     if (currentStatusUpper === 'PAID') {
+      await this.durableInbox?.recordProcessedInTransaction(
+        this.dataSource.manager,
+        {
+          source: 'PAYOS_PAYOUT_WEBHOOK',
+          messageId: payoutInboxMessageId,
+          messageType: `PAYOS_PAYOUT_${normalizedOutcome}`,
+          payload: payoutInboxPayload,
+          signatureVerified: Boolean(webhookCtx),
+          replayed: true,
+        },
+      );
       return {
         code: '00',
         message: 'Lệnh rút tiền đã ở trạng thái PAID (idempotent replay).',
@@ -10673,6 +11005,17 @@ export class WalletService {
     }
 
     if (currentStatusUpper === 'FAILED') {
+      await this.durableInbox?.recordProcessedInTransaction(
+        this.dataSource.manager,
+        {
+          source: 'PAYOS_PAYOUT_WEBHOOK',
+          messageId: payoutInboxMessageId,
+          messageType: `PAYOS_PAYOUT_${normalizedOutcome}`,
+          payload: payoutInboxPayload,
+          signatureVerified: Boolean(webhookCtx),
+          replayed: true,
+        },
+      );
       return {
         code: '00',
         message:
@@ -10713,6 +11056,17 @@ export class WalletService {
           payoutId,
         },
       });
+      await this.durableInbox?.recordProcessedInTransaction(
+        this.dataSource.manager,
+        {
+          source: 'PAYOS_PAYOUT_WEBHOOK',
+          messageId: payoutInboxMessageId,
+          messageType: 'PAYOS_PAYOUT_SUCCEEDED',
+          payload: payoutInboxPayload,
+          signatureVerified: Boolean(webhookCtx),
+          replayed: settled.idempotentReplay,
+        },
+      );
       return {
         code: '00',
         message: 'Đã đối soát hoàn tất giao dịch chi hộ payOS.',
@@ -10742,6 +11096,17 @@ export class WalletService {
         actorType: 'WEBHOOK',
         actorId: `WEBHOOK:${webhookCtx?.provider ?? 'PAYOS_PAYOUT'}`,
       });
+      await this.durableInbox?.recordProcessedInTransaction(
+        this.dataSource.manager,
+        {
+          source: 'PAYOS_PAYOUT_WEBHOOK',
+          messageId: payoutInboxMessageId,
+          messageType: 'PAYOS_PAYOUT_FAILED',
+          payload: payoutInboxPayload,
+          signatureVerified: Boolean(webhookCtx),
+          replayed: failed.idempotentReplay,
+        },
+      );
       return {
         code: '00',
         message:
@@ -10770,6 +11135,17 @@ export class WalletService {
       actorId: `WEBHOOK:${webhookCtx?.provider ?? 'PAYOS_PAYOUT'}`,
       note: 'Nhận webhook chi hộ payOS ở trạng thái đang xử lý; giữ PROCESSING_PAYOUT chờ xác nhận cuối.',
     });
+    await this.durableInbox?.recordProcessedInTransaction(
+      this.dataSource.manager,
+      {
+        source: 'PAYOS_PAYOUT_WEBHOOK',
+        messageId: payoutInboxMessageId,
+        messageType: 'PAYOS_PAYOUT_PROCESSING',
+        payload: payoutInboxPayload,
+        signatureVerified: Boolean(webhookCtx),
+        replayed: false,
+      },
+    );
     return {
       code: '00',
       message: 'Giao dịch chi hộ payOS vẫn đang xử lý; chờ đối soát hoàn tất.',
@@ -11952,15 +12328,12 @@ export class WalletService {
     );
     const envEnabled =
       process.env.BILLING_WITHDRAWAL_AUTO_REJECT_ENABLED === 'true';
-    const envProdApproved =
-      process.env.BILLING_WITHDRAWAL_AUTO_REJECT_POLICY_APPROVED === 'true';
 
-    // Không tự hardcode số giờ nếu chưa được phê duyệt; trên Production không tự bật nếu thiếu cấu hình Admin version hoặc cờ phê duyệt rõ ràng
     if (
       Number.isInteger(envHours) &&
       envHours >= 1 &&
       envHours <= 720 &&
-      (!isProduction || (envEnabled && envProdApproved))
+      (!isProduction || envEnabled)
     ) {
       return {
         enabled: true,
@@ -12018,6 +12391,47 @@ export class WalletService {
         at: entry.at,
       },
     ];
+  }
+
+  private isManualSkipAutoPayoutOrder(
+    payoutEvidence: Record<string, unknown> | null | undefined,
+  ): boolean {
+    if (!payoutEvidence || typeof payoutEvidence !== 'object') {
+      return false;
+    }
+    if (payoutEvidence.skipAutoPayout === true) {
+      return true;
+    }
+    const mode =
+      typeof payoutEvidence.payoutMode === 'string'
+        ? payoutEvidence.payoutMode.trim().toUpperCase()
+        : '';
+    return mode === 'MANUAL';
+  }
+
+  private isActiveOrSucceededPayosPayoutTx(
+    tx: CoinPayoutTransactionRow | null | undefined,
+  ): boolean {
+    if (!tx) {
+      return false;
+    }
+    const provider = String(tx.provider ?? '')
+      .trim()
+      .toUpperCase();
+    if (provider !== 'PAYOS') {
+      return false;
+    }
+    const status = String(tx.status ?? '')
+      .trim()
+      .toUpperCase();
+    return (
+      status === 'INITIATED' ||
+      status === 'PENDING' ||
+      status === 'PROCESSING' ||
+      status === 'IN_PROGRESS' ||
+      status === 'SUCCEEDED' ||
+      status === 'COMPLETED'
+    );
   }
 
   private extractMaskedBankSnapshot(
@@ -14877,8 +15291,11 @@ export class WalletService {
       });
       const debitLedgerId = String(debitLedger.ledgerId);
 
-      // Cờ kiểm thử mô phỏng lỗi phát hành sau bước trừ Coin để chứng minh rollback toàn bộ transaction
-      if (dto?.simulateIssueFailure === true) {
+      // Cờ kiểm thử mô phỏng lỗi phát hành sau bước trừ Coin (bị vô hiệu hóa tuyệt đối trên Production)
+      const isProductionEnv =
+        this.configService?.get('app', { infer: true })?.isProduction ??
+        process.env.NODE_ENV === 'production';
+      if (!isProductionEnv && dto?.simulateIssueFailure === true) {
         throw new ConflictException({
           errorCode: 'VOUCHER_ISSUE_ATOMIC_FAILURE',
           message:
@@ -15809,30 +16226,6 @@ export class WalletService {
           1000,
           'INVALID_COIN_SETTINGS_BOUNDS',
         );
-
-        const isProduction = this.isProductionRuntime();
-        if (
-          isProduction &&
-          referralEnabled &&
-          process.env.BILLING_REFERRAL_REWARD_POLICY_APPROVED !== 'true'
-        ) {
-          throw new ForbiddenException({
-            errorCode: 'REFERRAL_PRODUCTION_POLICY_NOT_APPROVED',
-            message:
-              'Chương trình thưởng giới thiệu (Referral) trên Production mặc định khóa cho tới khi được phê duyệt chính sách (BILLING_REFERRAL_REWARD_POLICY_APPROVED=true).',
-          });
-        }
-        if (
-          isProduction &&
-          luckySpinPaidEnabled &&
-          process.env.BILLING_PAID_LUCKY_SPIN_POLICY_APPROVED !== 'true'
-        ) {
-          throw new ForbiddenException({
-            errorCode: 'PAID_SPIN_PRODUCTION_POLICY_NOT_APPROVED',
-            message:
-              'Tính năng mua lượt quay bằng Coin trên Production mặc định khóa cho tới khi được phê duyệt chính sách (BILLING_PAID_LUCKY_SPIN_POLICY_APPROVED=true).',
-          });
-        }
 
         const isImmediate = effectiveAt.getTime() <= now.getTime();
         const nextStatus: AdminSettingsVersionStatus = isImmediate
@@ -16965,16 +17358,6 @@ export class WalletService {
     }
 
     if (withdrawablePolicyEnabled) {
-      if (
-        this.isProductionRuntime() &&
-        process.env.BILLING_WITHDRAWAL_POLICY_APPROVED !== 'true'
-      ) {
-        throw new ForbiddenException({
-          errorCode: 'WITHDRAWAL_PRODUCTION_POLICY_NOT_APPROVED',
-          message:
-            'Chính sách rút tiền mặt từ Gift Coin trên môi trường Production chưa được phê duyệt (BILLING_WITHDRAWAL_POLICY_APPROVED=true).',
-        });
-      }
       if (explicitSourcesProvided && normalizedSources.length === 0) {
         throw new UnprocessableEntityException({
           errorCode: 'WITHDRAWABLE_SOURCES_REQUIRED',
@@ -17027,7 +17410,10 @@ export class WalletService {
     const baseCoins = Math.max(1, Number(override.checkin_base_coins ?? 10));
     const tierDays = Math.max(
       2,
-      Number(override.checkin_milestone_streak_days ?? 10),
+      Number(
+        override.checkin_milestone_streak_days ??
+          DEFAULT_CHECKIN_REWARD_POLICY.tierDays,
+      ),
     );
     const milestoneCoins = Math.max(
       baseCoins,
@@ -17079,9 +17465,9 @@ export class WalletService {
       checkin: {
         enabled: true,
         baseCoins: 10,
-        tierDays: 10,
+        tierDays: 7,
         tierStepCoins: 10,
-        milestoneStreakDays: 10,
+        milestoneStreakDays: 7,
         milestoneCoins: 20,
         scheduleDays: 7,
       },
@@ -17100,7 +17486,7 @@ export class WalletService {
       effectiveAt: defaultIso,
       updatedByAdminId: null,
       changeReason:
-        'Default v1 coin settings (tiered 10-day check-in +10 coins/tier, referral & paid spin fail-closed)',
+        'Default v1 coin settings (tiered 7-day check-in +10 coins/tier, referral & paid spin fail-closed)',
       auditMetadata: { source: 'migration_seed', provisionalPolicy: false },
       createdAt: defaultIso,
       updatedAt: defaultIso,
@@ -19039,19 +19425,6 @@ export class WalletService {
           });
         }
         const draftVersion = Number(draftRow.version);
-
-        if (
-          Boolean(draftRow.paid_spin_enabled) &&
-          this.isProductionRuntime() &&
-          process.env.BILLING_PAID_SPIN_POLICY_APPROVED !== 'true' &&
-          process.env.BILLING_PAID_LUCKY_SPIN_POLICY_APPROVED !== 'true'
-        ) {
-          throw new ForbiddenException({
-            errorCode: 'PAID_SPIN_PRODUCTION_POLICY_NOT_APPROVED',
-            message:
-              'Không thể phát hành cấu hình bật lượt quay trả phí (paidSpinEnabled=true) trên Production khi chưa phê duyệt BILLING_PAID_SPIN_POLICY_APPROVED=true.',
-          });
-        }
 
         const fallbackEffectiveAt = draftRow.effective_at
           ? new Date(draftRow.effective_at)

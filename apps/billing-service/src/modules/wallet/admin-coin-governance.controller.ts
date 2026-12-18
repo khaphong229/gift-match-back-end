@@ -61,8 +61,7 @@ export class AdminCoinGovernanceController {
   })
   @ApiResponse({
     status: 403,
-    description:
-      'FORBIDDEN_ROLE, REFERRAL_PRODUCTION_POLICY_NOT_APPROVED hoặc PAID_SPIN_PRODUCTION_POLICY_NOT_APPROVED',
+    description: 'FORBIDDEN_ROLE (chỉ ADMIN mới được phép truy cập)',
   })
   @ApiResponse({
     status: 409,
@@ -107,8 +106,7 @@ export class AdminCoinGovernanceController {
   })
   @ApiResponse({
     status: 403,
-    description:
-      'FORBIDDEN_ROLE hoặc WITHDRAWAL_PRODUCTION_POLICY_NOT_APPROVED',
+    description: 'FORBIDDEN_ROLE (chỉ ADMIN mới được phép truy cập)',
   })
   @ApiResponse({
     status: 409,
@@ -158,8 +156,7 @@ export class AdminCoinGovernanceController {
   })
   @ApiResponse({
     status: 403,
-    description:
-      'FORBIDDEN_ROLE hoặc WITHDRAWAL_PRODUCTION_POLICY_NOT_APPROVED',
+    description: 'FORBIDDEN_ROLE (chỉ ADMIN mới được phép truy cập)',
   })
   @ApiResponse({
     status: 409,

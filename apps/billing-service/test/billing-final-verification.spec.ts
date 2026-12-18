@@ -402,6 +402,11 @@ const EXPECTED_BILLING_ENDPOINTS: ReadonlyArray<{
   },
   { reqId: 'A27', method: 'GET', openApiPath: '/api/v1/admin/withdrawals' },
   {
+    reqId: 'A28B',
+    method: 'GET',
+    openApiPath: '/api/v1/admin/withdrawals/bills/{assetName}',
+  },
+  {
     reqId: 'A28',
     method: 'GET',
     openApiPath: '/api/v1/admin/withdrawals/{id}',
@@ -570,8 +575,8 @@ describe('[FINAL VERIFICATION — PROMPT 40] API Catalog, OpenAPI Swagger, Scope
     }
   });
 
-  it('should register all 119 expected REST endpoints across S01-S16, W01-W07, V01-V05, R01-R03, C01-C02, B01-B05, X01-X03, Q01-Q04, A01-A42, D5 and Ops addenda without duplicate routes', () => {
-    expect(EXPECTED_BILLING_ENDPOINTS).toHaveLength(119);
+  it('should register all 120 expected REST endpoints across S01-S16, W01-W07, V01-V05, R01-R03, C01-C02, B01-B05, X01-X03, Q01-Q04, A01-A42, D5 and Ops addenda without duplicate routes', () => {
+    expect(EXPECTED_BILLING_ENDPOINTS).toHaveLength(120);
 
     const verbs: readonly HttpVerb[] = [
       'get',
@@ -597,7 +602,7 @@ describe('[FINAL VERIFICATION — PROMPT 40] API Catalog, OpenAPI Swagger, Scope
     // 1. Không trùng lặp trong danh mục chuẩn
     expect(new Set(expectedKeys).size).toBe(expectedKeys.length);
 
-    // 2. Khớp chính xác 119/119 endpoints (không thiếu route yêu cầu, không dư route mồ côi)
+    // 2. Khớp chính xác 120/120 endpoints (không thiếu route yêu cầu, không dư route mồ côi)
     expect([...actualKeys].sort()).toEqual([...expectedKeys].sort());
 
     // 3. Kiểm tra không có hai handler trùng (method, path) trong Express router stack
@@ -636,7 +641,7 @@ describe('[FINAL VERIFICATION — PROMPT 40] API Catalog, OpenAPI Swagger, Scope
     expect(duplicateExpressRoutes).toEqual([]);
   });
 
-  it('should serve GET /health outside /api/v1 and OpenAPI /docs + /docs/json with @ApiTags and Vietnamese @ApiOperation summaries on all 119 endpoints', async () => {
+  it('should serve GET /health outside /api/v1 and OpenAPI /docs + /docs/json with @ApiTags and Vietnamese @ApiOperation summaries on all 120 endpoints', async () => {
     const server = app.getHttpServer() as Parameters<typeof request>[0];
 
     const healthRes = await request(server).get('/health').expect(200);
@@ -815,7 +820,7 @@ describe('[FINAL VERIFICATION — PROMPT 40] API Catalog, OpenAPI Swagger, Scope
     }
 
     expect(healthRoutes).toBe(1);
-    expect(routedByGatewayPrefix).toBe(114);
+    expect(routedByGatewayPrefix).toBe(115);
     expect(missingClientRoutes).toBe(0);
     expect(missingAdminRoutes).toBe(0);
     expect(internalOnlyRoutes).toBe(4); // /internal/subscriptions/{renewal-reminders,expire-downgrade,process-lifecycle} + /internal/referrals/eligible-event
@@ -825,6 +830,6 @@ describe('[FINAL VERIFICATION — PROMPT 40] API Catalog, OpenAPI Swagger, Scope
         missingClientRoutes +
         missingAdminRoutes +
         internalOnlyRoutes,
-    ).toBe(119);
+    ).toBe(120);
   });
 });

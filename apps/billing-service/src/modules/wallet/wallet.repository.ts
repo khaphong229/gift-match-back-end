@@ -3462,7 +3462,7 @@ export class WalletRepository {
          updated_at
        )
        VALUES (
-         $1, $2, $3, $4, $5, $6, $7, $8, $9, FALSE, 'UNVERIFIED', NULL, 'ACTIVE', NULL, NULL, $10, $11::jsonb, $12, $12
+         $1, $2, $3, $4, $5, $6, $7, $8, $9, $13, $14, $15, 'ACTIVE', NULL, NULL, $10, $11::jsonb, $12, $12
        )
        RETURNING id,
                  user_id,
@@ -3496,6 +3496,9 @@ export class WalletRepository {
         input.idempotencyKey,
         JSON.stringify(input.auditMetadata),
         input.now,
+        Boolean(input.isVerified === true),
+        input.verificationStatus ?? 'UNVERIFIED',
+        input.verifiedAt ?? null,
       ],
     );
     return rows[0];
@@ -9101,6 +9104,13 @@ export interface InsertUserBankAccountInput {
   accountNumberHash: string;
   accountLast4: string;
   maskedAccount: string;
+  isVerified?: boolean;
+  verificationStatus?:
+    | 'UNVERIFIED'
+    | 'PENDING_PROVIDER'
+    | 'VERIFIED'
+    | 'FAILED';
+  verifiedAt?: Date | null;
   idempotencyKey: string | null;
   auditMetadata: Record<string, unknown>;
   now: Date;

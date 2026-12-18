@@ -11,7 +11,7 @@ import { diskStorage } from 'multer';
 import { AllConfigType } from '../../config/config.type';
 import { FileEntity } from './entities/file.entity';
 import { FilesController } from './files.controller';
-import { FilesService } from './files.service';
+import { FILES_ROOT, FilesService } from './files.service';
 
 @Module({
   imports: [
@@ -36,7 +36,7 @@ import { FilesService } from './files.service';
           callback(null, true);
         },
         storage: diskStorage({
-          destination: './files',
+          destination: FILES_ROOT,
           filename: (request, file, callback) => {
             callback(
               null,

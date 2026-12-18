@@ -100,6 +100,26 @@ function readTrimmedString(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function firstNonEmptyEnv(...keys: string[]): string {
+  for (const key of keys) {
+    const value = (process.env[key] ?? '').trim();
+    if (value.length > 0) {
+      return value;
+    }
+  }
+  return '';
+}
+
+export function resolveVietQrLookupCredentials(): {
+  clientId: string;
+  apiKey: string;
+} {
+  return {
+    clientId: firstNonEmptyEnv('VIETQR_LOOKUP_CLIENT_ID', 'VIETQR_CLIENT_ID'),
+    apiKey: firstNonEmptyEnv('VIETQR_LOOKUP_API_KEY', 'VIETQR_API_KEY'),
+  };
+}
+
 function resolveTimeoutMs(): number {
   const raw = Number(process.env.VIETQR_LOOKUP_TIMEOUT_MS ?? '');
   if (Number.isFinite(raw) && raw >= 1000 && raw <= 30_000) {
@@ -130,6 +150,25 @@ export class BankAccountVerificationService {
 
   clearBankDirectoryCache(): void {
     this.bankDirectoryCache = null;
+  }
+
+  /**
+   * Kiểm tra nhanh xem cổng tra cứu tài khoản ngân hàng (VietQR hoặc chế độ sandbox phi-production)
+   * đã được cấu hình sẵn sàng hay chưa.
+   */
+  isLookupProviderConfigured(): boolean {
+    const { clientId: vietQrClientId, apiKey: vietQrApiKey } =
+      resolveVietQrLookupCredentials();
+    if (vietQrClientId.length > 0 && vietQrApiKey.length > 0) {
+      return true;
+    }
+
+    const isProduction = process.env.NODE_ENV === 'production';
+    return (
+      !isProduction &&
+      (process.env.VIETQR_SANDBOX_LOOKUP_ENABLED ?? '').trim().toLowerCase() ===
+        'true'
+    );
   }
 
   /**
@@ -240,22 +279,40 @@ export class BankAccountVerificationService {
   async inquireAccountHolder(input: {
     bankBin: string;
     accountNumber: string;
+    fallbackAccountNameHint?: string | null;
   }): Promise<BankAccountInquiryOutcome> {
-    const vietQrClientId = (
-      process.env.VIETQR_LOOKUP_CLIENT_ID ??
-      process.env.VIETQR_CLIENT_ID ??
-      ''
-    ).trim();
-    const vietQrApiKey = (
-      process.env.VIETQR_LOOKUP_API_KEY ??
-      process.env.VIETQR_API_KEY ??
-      ''
-    ).trim();
+    const { clientId: vietQrClientId, apiKey: vietQrApiKey } =
+      resolveVietQrLookupCredentials();
 
     if (vietQrClientId.length === 0 || vietQrApiKey.length === 0) {
+      const isProduction = process.env.NODE_ENV === 'production';
+      const sandboxLookupEnabled =
+        !isProduction &&
+        (process.env.VIETQR_SANDBOX_LOOKUP_ENABLED ?? '')
+          .trim()
+          .toLowerCase() === 'true';
+
+      if (sandboxLookupEnabled) {
+        const normalizedHint = normalizeBankHolderNameForComparison(
+          input.fallbackAccountNameHint ?? '',
+        );
+        this.logger.warn(
+          'Chưa cấu hình VIETQR_CLIENT_ID / VIETQR_API_KEY — sử dụng chế độ tra cứu dự phòng (VIETQR_SANDBOX_LOOKUP_ENABLED=true).',
+        );
+        return {
+          status: 'FOUND',
+          provider: 'VIETQR_NAPAS',
+          accountName: normalizedHint || 'CHU TAI KHOAN GIFTMATCH',
+          providerCode: 'SANDBOX_UAT',
+        };
+      }
+
+      this.logger.warn(
+        'Từ chối tra cứu chủ tài khoản do chưa cấu hình VIETQR_CLIENT_ID và VIETQR_API_KEY.',
+      );
       throw createProviderServiceUnavailableException(
         'BANK_VERIFICATION_PROVIDER_NOT_CONFIGURED',
-        'Chưa cấu hình VIETQR_CLIENT_ID và VIETQR_API_KEY để tra cứu tên chủ tài khoản qua VietQR.',
+        'Tính năng tra cứu tự động tên chủ tài khoản ngân hàng chưa được kích hoạt. Vui lòng nhập trực tiếp tên chủ tài khoản không dấu.',
       );
     }
 

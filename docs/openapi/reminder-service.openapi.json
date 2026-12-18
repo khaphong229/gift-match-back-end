@@ -99,6 +99,14 @@
             "schema": {
               "type": "number"
             }
+          },
+          {
+            "name": "userId",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -120,6 +128,14 @@
             "in": "path",
             "schema": {
               "type": "number"
+            }
+          },
+          {
+            "name": "userId",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -152,6 +168,14 @@
             "in": "path",
             "schema": {
               "type": "number"
+            }
+          },
+          {
+            "name": "userId",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -197,6 +221,45 @@
         "summary": "M06: Gửi nhắc quà ngay kèm 3 gợi ý từ SVC-2 (catalog sập/timeout → vẫn gửi với SENT_WITH_FALLBACK)",
         "tags": [
           "Events (M06)"
+        ]
+      }
+    },
+    "/api/v1/internal/events/recipients/{recipientId}": {
+      "delete": {
+        "operationId": "InternalEventsController_removeRecipientData_v1",
+        "parameters": [
+          {
+            "name": "recipientId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "x-internal-service-name",
+            "required": true,
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-internal-service-token",
+            "required": true,
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "InternalEvents"
         ]
       }
     },
@@ -876,6 +939,64 @@
         ]
       }
     },
+    "/api/v1/internal/notifications": {
+      "post": {
+        "operationId": "BillingNotificationsController_receiveInternalNotification_v1",
+        "parameters": [
+          {
+            "name": "x-internal-service-name",
+            "required": true,
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-internal-service-token",
+            "required": true,
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-idempotency-key",
+            "required": true,
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-request-id",
+            "required": true,
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InternalBillingNotificationDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": ""
+          }
+        },
+        "summary": "API nội bộ cho SVC-5 (Billing): tiếp nhận thông báo gói thành viên / giao dịch khi fallback HTTP hoặc gửi trực tiếp",
+        "tags": [
+          "Internal Notifications"
+        ]
+      }
+    },
     "/health": {
       "get": {
         "operationId": "ReminderHealthController_health",
@@ -1043,6 +1164,11 @@
               "type": "string"
             }
           },
+          "giftPrepared": {
+            "type": "boolean",
+            "example": false,
+            "description": "Sự kiện đã có quà / đã chuẩn bị quà"
+          },
           "notes": {
             "type": "string",
             "example": "Chị thích trà thảo mộc, tránh nước hoa mùi gắt",
@@ -1157,6 +1283,11 @@
             "items": {
               "type": "string"
             }
+          },
+          "giftPrepared": {
+            "type": "boolean",
+            "example": false,
+            "description": "Sự kiện đã có quà / đã chuẩn bị quà"
           },
           "notes": {
             "type": "string",
@@ -1295,7 +1426,20 @@
       },
       "TestDispatchNotificationDto": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "scenario": {
+            "type": "string",
+            "description": "Kịch bản thử nghiệm lỗi",
+            "enum": [
+              "NORMAL",
+              "EMAIL_FAILURE",
+              "WEB_PUSH_FAILURE",
+              "CATALOG_FALLBACK",
+              "NO_GIFT",
+              "MISSED"
+            ]
+          }
+        }
       },
       "TriggerCronScanDto": {
         "type": "object",
@@ -1343,6 +1487,40 @@
           "body",
           "date",
           "remindTime"
+        ]
+      },
+      "InternalBillingNotificationDto": {
+        "type": "object",
+        "properties": {
+          "userId": {
+            "type": "number",
+            "example": 5
+          },
+          "notificationType": {
+            "type": "string",
+            "example": "VIP_ACTIVATED"
+          },
+          "title": {
+            "type": "string",
+            "example": "Nâng cấp gói PLUS thành công"
+          },
+          "body": {
+            "type": "string",
+            "example": "Bạn đã mở khóa tối đa 50 hồ sơ người nhận quà."
+          },
+          "actionUrl": {
+            "type": "string",
+            "example": "/billing"
+          },
+          "actionLabel": {
+            "type": "string",
+            "example": "Xem gói thành viên"
+          }
+        },
+        "required": [
+          "userId",
+          "title",
+          "body"
         ]
       }
     }

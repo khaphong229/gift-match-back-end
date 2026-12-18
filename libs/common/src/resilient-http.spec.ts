@@ -238,4 +238,41 @@ describe('ResilientHttpService & Shared Contracts', () => {
       failureCount: 0,
     });
   });
+
+  it('should preserve downstream 5xx errorCode and message instead of reporting connection failure', async () => {
+    const mockFetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 503,
+      text: () =>
+        Promise.resolve(
+          JSON.stringify({
+            errorCode: 'PAYMENT_PROVIDER_NOT_CONFIGURED',
+            message: 'Cổng thanh toán PAYOS chưa được cấu hình đầy đủ.',
+          }),
+        ),
+    });
+    global.fetch = mockFetch as unknown as typeof global.fetch;
+
+    let caught: unknown;
+    try {
+      await service.request({
+        serviceName: 'billing-service',
+        url: 'http://localhost:3005/api/v1/subscriptions/checkout',
+        method: 'POST',
+        maxRetries: 0,
+      });
+    } catch (error: unknown) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(ServiceUnavailableException);
+    const body = (
+      caught as ServiceUnavailableException
+    ).getResponse() as Record<string, unknown>;
+    expect(body.errorCode).toBe('PAYMENT_PROVIDER_NOT_CONFIGURED');
+    expect(body.message).toBe(
+      'Cổng thanh toán PAYOS chưa được cấu hình đầy đủ.',
+    );
+    expect(body.downstreamStatus).toBe(503);
+  });
 });

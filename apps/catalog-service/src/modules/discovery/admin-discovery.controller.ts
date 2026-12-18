@@ -9,6 +9,7 @@ import {
   ParseIntPipe,
   Patch,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
@@ -16,6 +17,7 @@ import { ResponseMessage } from '@app/common';
 import { CatalogAdminGuard } from '../../common/catalog-admin.guard';
 import { DiscoveryService } from './discovery.service';
 import {
+  AffiliateStatsQueryDto,
   CreateDiscoveryCollectionDto,
   UpdateDiscoveryCollectionDto,
 } from './dto/discovery.dto';
@@ -71,9 +73,9 @@ export class AdminDiscoveryController {
   @ResponseMessage('Lấy thống kê Affiliate thành công')
   @ApiOperation({
     summary:
-      'Thống kê Affiliate toàn Catalog theo sàn, màn hình nguồn và top sản phẩm',
+      'Thống kê Affiliate toàn Catalog theo sàn, màn hình nguồn, chuỗi ngày thực tế và top sản phẩm',
   })
-  getAffiliateStats() {
-    return this.discoveryService.getAffiliateStats();
+  getAffiliateStats(@Query() query?: AffiliateStatsQueryDto) {
+    return this.discoveryService.getAffiliateStats(query?.period);
   }
 }

@@ -12,6 +12,7 @@ export interface MatchingStatsResponse {
   pendingSessions: number;
   successRatePercentage: number;
   occasionBreakdown: Array<{ occasionSlug: string; count: number }>;
+  relationshipBreakdown: Array<{ relationship: string; count: number }>;
   averageBudget: {
     avgBudgetMin: number;
     avgBudgetMax: number;
@@ -40,7 +41,7 @@ export class MatchingAdminService {
    */
   async updateRule(
     id: number,
-    data: { scoreDelta?: number; isActive?: boolean },
+    data: { scoreDelta?: number; maxCap?: number | null; isActive?: boolean },
   ): Promise<MatchingRuleConfigEntity> {
     if (!this.ruleRepo) {
       throw new NotFoundException('Rule repository not initialized');
@@ -53,6 +54,9 @@ export class MatchingAdminService {
     }
     if (data.scoreDelta !== undefined) {
       rule.scoreDelta = data.scoreDelta;
+    }
+    if (data.maxCap !== undefined) {
+      rule.maxCap = data.maxCap;
     }
     if (data.isActive !== undefined) {
       rule.isActive = data.isActive;
@@ -90,10 +94,40 @@ export class MatchingAdminService {
         .orderBy('count', 'DESC')
         .getRawMany();
 
-    const occasionBreakdown = rawOccasions.map((o) => ({
-      occasionSlug: o.occasion_slug ?? 'other',
-      count: parseInt(o.count, 10),
-    }));
+    const occasionCounts = new Map<string, number>();
+    for (const o of rawOccasions) {
+      const slug = o.occasion_slug?.trim().toLowerCase() || 'other';
+      const count = parseInt(o.count, 10) || 0;
+      occasionCounts.set(slug, (occasionCounts.get(slug) ?? 0) + count);
+    }
+    const occasionBreakdown = Array.from(occasionCounts.entries())
+      .map(([occasionSlug, count]) => ({ occasionSlug, count }))
+      .sort((a, b) => b.count - a.count);
+
+    // Thống kê phân bố theo đối tượng nhận quà
+    const rawRelationships: Array<{
+      relationship: string | null;
+      count: string;
+    }> = await this.sessionRepo
+      .createQueryBuilder('session')
+      .select('session.relationship', 'relationship')
+      .addSelect('COUNT(*)', 'count')
+      .groupBy('session.relationship')
+      .orderBy('count', 'DESC')
+      .getRawMany();
+
+    const relationshipCounts = new Map<string, number>();
+    for (const r of rawRelationships) {
+      const relationship = r.relationship?.trim().toUpperCase() || 'OTHER';
+      const count = parseInt(r.count, 10) || 0;
+      relationshipCounts.set(
+        relationship,
+        (relationshipCounts.get(relationship) ?? 0) + count,
+      );
+    }
+    const relationshipBreakdown = Array.from(relationshipCounts.entries())
+      .map(([relationship, count]) => ({ relationship, count }))
+      .sort((a, b) => b.count - a.count);
 
     // Thống kê mức ngân sách trung bình
     const rawBudget = await this.sessionRepo
@@ -109,6 +143,7 @@ export class MatchingAdminService {
       pendingSessions,
       successRatePercentage,
       occasionBreakdown,
+      relationshipBreakdown,
       averageBudget: {
         avgBudgetMin: Math.round(Number(rawBudget?.avg_min ?? 0)),
         avgBudgetMax: Math.round(Number(rawBudget?.avg_max ?? 0)),

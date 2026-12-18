@@ -473,29 +473,29 @@ export class CheckinRewardScheduleItemDto {
 }
 
 export class CheckinRewardPolicyDto {
-  @ApiProperty({ example: 'tiered-10d-v2' })
+  @ApiProperty({ example: 'tiered-7d-v2' })
   version: string;
 
   @ApiProperty({
     example: 10,
-    description: 'Mức xu nhận mỗi ngày trong 10 ngày đầu',
+    description: 'Mức xu nhận mỗi ngày trong 7 ngày đầu',
   })
   baseCoins: number;
 
   @ApiProperty({
-    example: 10,
-    description: 'Số ngày liên tiếp mỗi bậc thưởng (10 ngày)',
+    example: 7,
+    description: 'Số ngày liên tiếp mỗi bậc thưởng (7 ngày)',
   })
   tierDays: number;
 
   @ApiProperty({
     example: 10,
     description:
-      'Số xu cộng thêm cho mỗi lần nhận sau mỗi chu kỳ 10 ngày liên tiếp',
+      'Số xu cộng thêm cho mỗi lần nhận sau mỗi chu kỳ 7 ngày liên tiếp',
   })
   tierStepCoins: number;
 
-  @ApiProperty({ example: 10 })
+  @ApiProperty({ example: 7 })
   milestoneStreakDays: number;
 
   @ApiProperty({ example: 20 })
@@ -607,7 +607,7 @@ export class CheckinResponseDto {
   @ApiProperty({ example: 8 })
   nextStreakDay: number;
 
-  @ApiProperty({ example: 10 })
+  @ApiProperty({ example: 20 })
   nextRewardCoins: number;
 
   @ApiProperty({ example: false })
