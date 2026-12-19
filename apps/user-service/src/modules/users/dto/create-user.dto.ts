@@ -29,6 +29,7 @@ export class CreateUserDto {
   @ApiProperty({ example: 'Password123' })
   @IsNotEmpty({ message: 'Vui lòng nhập mật khẩu' })
   @MinLength(8, { message: 'Mật khẩu phải có tối thiểu 8 ký tự' })
+  @MaxLength(64, { message: 'Mật khẩu không được vượt quá 64 ký tự' })
   @Matches(/^(?=.*[A-Za-z])(?=.*\d).+$/, {
     message: 'Mật khẩu phải bao gồm cả chữ cái và chữ số',
   })
