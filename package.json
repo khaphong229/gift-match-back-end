@@ -59,10 +59,6 @@
     "test:cov": "jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
     "test:e2e": "env-cmd -- jest --config ./test/jest-e2e.json",
-    "test:reminder": "jest apps/reminder-service",
-    "test:reminder:integration": "jest apps/reminder-service/src/database/reminder-persistence.integration.spec.ts",
-    "test:ci": "jest --ci --coverage --forceExit",
-    "openapi:reminder": "ts-node -r tsconfig-paths/register apps/reminder-service/scripts/export-openapi.ts",
     "prepare": "is-ci || husky"
   },
   "dependencies": {

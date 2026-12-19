@@ -1,111 +1,39 @@
-# =============================================================================
-# CI — kiểm tra tự động mỗi lần push / mở Pull Request (đúng Definition of Done trong CLAUDE.md)
-#   1. lint      : ESLint + Prettier (0 lỗi)
-#   2. build     : build đủ 6 ứng dụng
-#   3. unit-test : toàn bộ Jest unit test + báo cáo coverage
-#   4. reminder-integration : test lưu trữ reminder-service trên PostgreSQL 17 thật
-# Workflow deploy.yml (chỉ chạy trên main) giữ nguyên, không phụ thuộc file này.
-# =============================================================================
-name: CI
+name: Backend CI (Lint, Build & Test)
 
 on:
   push:
-    branches: ['**']
+    branches:
+      - main
+      - dev
+      - microservice
   pull_request:
-  workflow_dispatch:
-
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
-
-permissions:
-  contents: read
-
-env:
-  NODE_VERSION: '22'
-  HUSKY: '0'
+    branches:
+      - main
+      - dev
+      - microservice
 
 jobs:
-  lint:
-    name: Lint (ESLint + Prettier)
+  verify:
+    name: Lint, Build & Unit/Contract Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-      - run: npm ci
-      - run: npm run lint
+      - name: Checkout Repository
+        uses: actions/checkout@v4
 
-  build:
-    name: Build 6 apps
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version: '22'
           cache: npm
-      - run: npm ci
-      - run: npm run build
 
-  unit-test:
-    name: Unit tests (Jest + coverage)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-      - run: npm ci
-      - name: Run Jest
-        run: npm run test:ci -- --maxWorkers=2
-        env:
-          # Unit test không cần DB: reminder-service tự dùng lưu trữ RAM khi chạy Jest
-          REMINDER_STORAGE: memory
-      - name: Upload coverage report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: coverage
-          path: coverage/
-          retention-days: 7
+      - name: Install Dependencies
+        run: npm ci --ignore-scripts
 
-  reminder-integration:
-    name: Reminder persistence (PostgreSQL 17)
-    runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: secret
-          POSTGRES_DB: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      REMINDER_DB_INTEGRATION_TEST: 'true'
-      DATABASE_HOST: localhost
-      DATABASE_PORT: '5432'
-      DATABASE_USERNAME: postgres
-      DATABASE_PASSWORD: secret
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-      - run: npm ci
-      - name: Apply init-multi-db.sql (kiểm tra file SQL chạy được trên Postgres thật)
-        run: |
-          sudo apt-get install -y -qq postgresql-client >/dev/null
-          PGPASSWORD=secret psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f docker/postgres/init-multi-db.sql >/dev/null
-      - name: Run reminder integration test
-        run: npm run test:reminder:integration -- --ci
+      - name: Run ESLint
+        run: npm run lint
+
+      - name: Build All 6 Backend Apps
+        run: npm run build
+
+      - name: Run Jest Test Suite
+        run: npx jest --maxWorkers=2

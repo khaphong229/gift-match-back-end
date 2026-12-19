@@ -99,12 +99,6 @@ export class DeleteRecipientResponseDto {
   @ApiProperty({ example: true })
   deleted: boolean;
 
-  @ApiProperty({ example: 1 })
+  @ApiProperty({ example: 3 })
   id: number;
-
-  @ApiProperty({
-    enum: ['REMINDER_CLEANED', 'REMINDER_CLEANUP_PENDING'],
-    example: 'REMINDER_CLEANED',
-  })
-  reminderCleanup: 'REMINDER_CLEANED' | 'REMINDER_CLEANUP_PENDING';
 }

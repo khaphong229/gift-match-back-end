@@ -65,15 +65,6 @@ export class RecipientsService {
     return toRecipientResponse(await this.findOwnedEntityOrFail(ownerId, id));
   }
 
-  /** Tra cứu nội bộ không dùng ownerId, phục vụ reconciliation của reminder-service. */
-  async findNameById(id: number): Promise<{ id: number; name: string } | null> {
-    const recipient = await this.recipientRepository.findOne({
-      where: { id },
-      select: { id: true, name: true },
-    });
-    return recipient ? { id: recipient.id, name: recipient.name } : null;
-  }
-
   async create(
     ownerId: number,
     dto: CreateRecipientDto,
@@ -247,34 +238,7 @@ export class RecipientsService {
       throw this.recipientNotFound(id);
     }
     await this.recipientRepository.softDelete({ id, userId: ownerId });
-    const reminderCleanup = await this.cleanupRecipientReminders(id);
-    return { deleted: true, id, reminderCleanup };
-  }
-
-  /** Xóa sự kiện/lịch nhắc gắn recipientId sau khi recipient đã được xóa mềm. */
-  private async cleanupRecipientReminders(
-    recipientId: number,
-  ): Promise<'REMINDER_CLEANED' | 'REMINDER_CLEANUP_PENDING'> {
-    const token = process.env.INTERNAL_SERVICE_TOKEN?.trim();
-    try {
-      await this.resilientHttp.request({
-        serviceName: 'reminder-service',
-        url: `${getServiceUrl('reminder-service').replace(/\/+$/, '')}/api/v1/internal/events/recipients/${recipientId}`,
-        method: 'DELETE',
-        headers: {
-          'x-internal-service-name': 'user-service',
-          ...(token ? { 'x-internal-service-token': token } : {}),
-        },
-        timeoutMs: 3000,
-        maxRetries: 1,
-      });
-      return 'REMINDER_CLEANED';
-    } catch (error: unknown) {
-      this.logger.warn(
-        `[Recipient Cleanup] Không xóa được dữ liệu reminder của recipient #${recipientId}: ${error instanceof Error ? error.message : String(error)}`,
-      );
-      return 'REMINDER_CLEANUP_PENDING';
-    }
+    return { deleted: true, id };
   }
 
   /**
