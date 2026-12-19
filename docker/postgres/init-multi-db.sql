@@ -515,7 +515,10 @@ ON CONFLICT (rule_code) DO NOTHING;
 
 
 -- =============================================================================
--- 4. DATABASE: reminder_db — SVC-4: REMINDER SERVICE (Phụ trách: Hòa — 3 bảng)
+-- 4. DATABASE: reminder_db — SVC-4: REMINDER SERVICE (Phụ trách: Hòa — 6 bảng)
+-- Sinh tự động từ apps/reminder-service/src/database/reminder-schema.sql.ts
+-- (reminder-service cũng tự chạy lại các lệnh này khi khởi động — idempotent).
+-- Không seed ở đây: service tự ghi dữ liệu demo khi reminder_db còn trống.
 -- =============================================================================
 \connect reminder_db
 
@@ -540,25 +543,35 @@ CREATE TABLE IF NOT EXISTS recipient_event (
   is_active BOOLEAN NOT NULL DEFAULT true,
   notes TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  CONSTRAINT uq_recipient_event_duplicate UNIQUE (user_id, recipient_id, event_type, event_day, event_month)
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-ALTER TABLE recipient_event
-  ADD COLUMN IF NOT EXISTS recipient_relationship VARCHAR(100);
-CREATE INDEX IF NOT EXISTS idx_event_active_next_solar ON recipient_event(is_active, next_occurrence_solar);
-
+ALTER TABLE recipient_event ADD COLUMN IF NOT EXISTS recipient_relationship VARCHAR(100);
+ALTER TABLE recipient_event ADD COLUMN IF NOT EXISTS user_email VARCHAR(150);
+ALTER TABLE recipient_event ADD COLUMN IF NOT EXISTS schedule_changed_at TIMESTAMPTZ;
+ALTER TABLE recipient_event ADD COLUMN IF NOT EXISTS gift_prepared BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE recipient_event DROP CONSTRAINT IF EXISTS uq_recipient_event_duplicate;
+DROP INDEX IF EXISTS uq_recipient_event_duplicate;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_recipient_event_duplicate
+   ON recipient_event (user_id, recipient_id, event_type, event_day, event_month, title)
+   WHERE recipient_id > 0;
+CREATE INDEX IF NOT EXISTS idx_event_active_next_solar ON recipient_event (is_active, next_occurrence_solar);
+CREATE INDEX IF NOT EXISTS idx_event_user_id ON recipient_event (user_id);
+CREATE INDEX IF NOT EXISTS idx_event_recipient_id ON recipient_event (recipient_id);
 CREATE TABLE IF NOT EXISTS push_subscription (
   id SERIAL PRIMARY KEY,
   user_id INT NOT NULL,
   endpoint TEXT NOT NULL UNIQUE,
   p256dh_key TEXT NOT NULL,
   auth_key TEXT NOT NULL,
-  user_agent VARCHAR(255),
+  user_agent TEXT,
   is_active BOOLEAN NOT NULL DEFAULT true,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-
+ALTER TABLE push_subscription ADD COLUMN IF NOT EXISTS user_email VARCHAR(150);
+ALTER TABLE push_subscription ADD COLUMN IF NOT EXISTS gone_at TIMESTAMPTZ;
+ALTER TABLE push_subscription ALTER COLUMN user_agent TYPE TEXT;
+CREATE INDEX IF NOT EXISTS idx_push_subscription_user ON push_subscription (user_id, is_active);
 CREATE TABLE IF NOT EXISTS notification_log (
   id BIGSERIAL PRIMARY KEY,
   user_id INT NOT NULL,
@@ -566,23 +579,74 @@ CREATE TABLE IF NOT EXISTS notification_log (
   occurrence_date DATE,
   days_before SMALLINT,
   channel VARCHAR(20) NOT NULL,
-  title VARCHAR(200) NOT NULL,
+  title TEXT NOT NULL,
   body TEXT NOT NULL,
   suggested_products JSONB DEFAULT '[]'::jsonb,
   send_status VARCHAR(20) NOT NULL DEFAULT 'PENDING',
   is_read BOOLEAN NOT NULL DEFAULT false,
   sent_at TIMESTAMPTZ,
   read_at TIMESTAMPTZ,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  CONSTRAINT uq_notification_event_reminder UNIQUE (event_id, occurrence_date, days_before, channel)
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-
--- Seed dữ liệu mẫu cho reminder_db
-INSERT INTO recipient_event (id, user_id, recipient_id, recipient_name_snapshot, title, event_type, calendar_type, event_day, event_month, next_occurrence_solar)
-VALUES
-  (1, 1, 1, 'Mẹ', 'Sinh nhật Mẹ (Âm lịch)', 'BIRTHDAY', 'LUNAR', 15, 10, '2026-11-24')
-ON CONFLICT (id) DO NOTHING;
-SELECT setval(pg_get_serial_sequence('recipient_event', 'id'), GREATEST((SELECT MAX(id) FROM recipient_event), 1));
+ALTER TABLE notification_log ALTER COLUMN title TYPE TEXT;
+ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS target_email VARCHAR(255);
+ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS campaign VARCHAR(30);
+ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS broadcast_id VARCHAR(60);
+ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS holiday_key VARCHAR(40);
+ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS category VARCHAR(20) NOT NULL DEFAULT 'REMINDER';
+ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS icon_type VARCHAR(30) NOT NULL DEFAULT 'GIGI_REMINDER';
+ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS action_url TEXT;
+ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS action_label VARCHAR(60);
+ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS is_mandatory BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS retry_count INT NOT NULL DEFAULT 0;
+ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS last_error TEXT;
+ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS fallback_reason TEXT;
+ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS event_title TEXT;
+ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS recipient_name TEXT;
+ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS user_note TEXT;
+ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS progress JSONB;
+ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS scheduled_at TIMESTAMPTZ;
+ALTER TABLE notification_log DROP CONSTRAINT IF EXISTS uq_notification_event_reminder;
+CREATE INDEX IF NOT EXISTS idx_notification_user_channel ON notification_log (user_id, channel);
+CREATE INDEX IF NOT EXISTS idx_notification_event_status ON notification_log (event_id, send_status);
+CREATE INDEX IF NOT EXISTS idx_notification_campaign_date ON notification_log (campaign, occurrence_date);
+CREATE TABLE IF NOT EXISTS user_notification_setting (
+  user_id INT PRIMARY KEY,
+  account_security BOOLEAN NOT NULL DEFAULT true,
+  critical_transactions BOOLEAN NOT NULL DEFAULT true,
+  remind_event_7_days BOOLEAN NOT NULL DEFAULT true,
+  remind_event_3_days BOOLEAN NOT NULL DEFAULT true,
+  remind_event_1_day BOOLEAN NOT NULL DEFAULT true,
+  remind_event_same_day BOOLEAN NOT NULL DEFAULT true,
+  gift_recommendations BOOLEAN NOT NULL DEFAULT true,
+  price_drop_alerts BOOLEAN NOT NULL DEFAULT true,
+  promotions_and_vouchers BOOLEAN NOT NULL DEFAULT false,
+  daily_checkin_reminder BOOLEAN NOT NULL DEFAULT true,
+  daily_checkin_remind_time VARCHAR(5) NOT NULL DEFAULT '21:00',
+  lucky_spin_reminder BOOLEAN NOT NULL DEFAULT true,
+  remind_special_holidays BOOLEAN NOT NULL DEFAULT true,
+  special_holiday_remind_time VARCHAR(5) NOT NULL DEFAULT '08:00',
+  special_holiday_days_before SMALLINT NOT NULL DEFAULT 3,
+  channel_web_push BOOLEAN NOT NULL DEFAULT true,
+  channel_email BOOLEAN NOT NULL DEFAULT true,
+  channel_in_app BOOLEAN NOT NULL DEFAULT true,
+  checkin_changed_at TIMESTAMPTZ,
+  holiday_changed_at TIMESTAMPTZ,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS admin_broadcast (
+  id VARCHAR(60) PRIMARY KEY,
+  title VARCHAR(200) NOT NULL,
+  body TEXT NOT NULL,
+  remind_date DATE NOT NULL,
+  remind_time VARCHAR(5) NOT NULL,
+  scheduled_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS notification_delivery_key (
+  delivery_key TEXT PRIMARY KEY,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 
 
 -- =============================================================================
