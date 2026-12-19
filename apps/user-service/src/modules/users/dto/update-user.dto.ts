@@ -24,6 +24,7 @@ export class UpdateUserDto extends PartialType(CreateUserDto) {
   @ApiPropertyOptional()
   @IsOptional()
   @MinLength(6)
+  @MaxLength(64, { message: 'Mật khẩu không được vượt quá 64 ký tự' })
   password?: string;
 
   provider?: string;

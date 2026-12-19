@@ -89,6 +89,7 @@ export class AuthUpdateDto {
   @IsOptional()
   @IsNotEmpty()
   @MinLength(6)
+  @MaxLength(64, { message: 'Mật khẩu không được vượt quá 64 ký tự' })
   password?: string;
 
   @ApiPropertyOptional()

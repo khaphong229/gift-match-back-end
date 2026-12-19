@@ -6,12 +6,13 @@ import { RecipientEntity } from './entities/recipient.entity';
 import { RecipientTagEntity } from './entities/recipient-tag.entity';
 import { RecipientsController } from './recipients.controller';
 import { RecipientsService } from './recipients.service';
+import { InternalRecipientsController } from './internal-recipients.controller';
 
 @Module({
   imports: [
     TypeOrmModule.forFeature([RecipientEntity, RecipientTagEntity, UserEntity]),
   ],
-  controllers: [RecipientsController],
+  controllers: [RecipientsController, InternalRecipientsController],
   providers: [RecipientsService, ResilientHttpService],
   exports: [RecipientsService],
 })

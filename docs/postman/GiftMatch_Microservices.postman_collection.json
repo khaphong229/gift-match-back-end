@@ -590,6 +590,50 @@
           }
         },
         {
+          "name": "15b. [Rule 4xx] POST /api/v1/events — Tạo trùng sự kiện cùng người nhận, loại và ngày (409 DUPLICATE_EVENT)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP Status is 409', function () { pm.response.to.have.status(409); });",
+                  "pm.test('ErrorCode matches DUPLICATE_EVENT', function () { const json = pm.response.json(); pm.expect(JSON.stringify(json)).to.include('DUPLICATE_EVENT'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{jwt_token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{gateway_url}}/api/v1/events",
+              "host": [
+                "{{gateway_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "events"
+              ]
+            },
+            "description": "Kiểm thử Quy tắc nghiệp vụ: 1 người dùng không được tạo 2 sự kiện cùng người nhận (recipientId > 0), cùng loại, cùng ngày/tháng. Dữ liệu demo đã có sự kiện #1 (user 1, người nhận 1, BIRTHDAY, 03/10 Dương lịch) nên request này trả 409 DUPLICATE_EVENT. Khớp unique index uq_recipient_event_duplicate trong reminder_db.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"userId\": 1,\n  \"recipientId\": 1,\n  \"recipientNameSnapshot\": \"Chị Lan\",\n  \"title\": \"Sinh nhật Chị Lan (tạo trùng)\",\n  \"eventType\": \"BIRTHDAY\",\n  \"calendarType\": \"SOLAR\",\n  \"eventDay\": 3,\n  \"eventMonth\": 10\n}"
+            }
+          }
+        },
+        {
           "name": "19. [Fault #3 — Graceful Degradation] POST /api/v1/events/1/trigger-reminder (SENT_WITH_FALLBACK khi SVC-2 tắt)",
           "event": [
             {
