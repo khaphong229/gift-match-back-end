@@ -21,6 +21,11 @@ export interface RerankContext {
   giftStyle?: string;
 }
 
+export interface RerankOptions {
+  enableLlm?: boolean;
+  maxResults?: number;
+}
+
 interface GeminiRerankPick {
   role: PsychologicalRole;
   productId: number;
@@ -110,11 +115,14 @@ export class GigiRerankerService {
   async rerankAndExplain(
     candidates: ScoredRecommendation[],
     context: RerankContext,
+    options?: RerankOptions,
   ): Promise<ScoredRecommendation[]> {
     if (candidates.length === 0) {
       return [];
     }
 
+    const enableLlm = options?.enableLlm ?? true;
+    const maxResults = options?.maxResults ?? 10;
     const shortlist = candidates.slice(0, 12);
     const deadlineAt = Date.now() + 5500;
     const providers: Array<'groq' | 'gemini'> =
@@ -122,45 +130,57 @@ export class GigiRerankerService {
         ? ['gemini', 'groq']
         : ['groq', 'gemini'];
 
-    for (let idx = 0; idx < providers.length; idx++) {
-      const provider = providers[idx];
-      if (idx > 0 && deadlineAt - Date.now() < 1000) {
-        break;
-      }
-
-      if (provider === 'groq' && this.groqApiKeys.length > 0) {
-        try {
-          const groqPicks = await this.callGroqReranker(
-            shortlist,
-            context,
-            deadlineAt,
-          );
-          if (groqPicks) {
-            return this.assembleRankedList(candidates, groqPicks, 'groq');
-          }
-        } catch (err) {
-          this.logger.warn(
-            `[Tier 3 Re-ranker] Groq unavailable or timed out: ${
-              err instanceof Error ? err.message : String(err)
-            }`,
-          );
+    if (enableLlm) {
+      for (let idx = 0; idx < providers.length; idx++) {
+        const provider = providers[idx];
+        if (idx > 0 && deadlineAt - Date.now() < 1000) {
+          break;
         }
-      } else if (provider === 'gemini' && this.geminiApiKeys.length > 0) {
-        try {
-          const aiPicks = await this.callGeminiReranker(
-            shortlist,
-            context,
-            deadlineAt,
-          );
-          if (aiPicks) {
-            return this.assembleRankedList(candidates, aiPicks, 'gemini');
+
+        if (provider === 'groq' && this.groqApiKeys.length > 0) {
+          try {
+            const groqPicks = await this.callGroqReranker(
+              shortlist,
+              context,
+              deadlineAt,
+            );
+            if (groqPicks) {
+              return this.assembleRankedList(
+                candidates,
+                groqPicks,
+                'groq',
+                maxResults,
+              );
+            }
+          } catch (err) {
+            this.logger.warn(
+              `[Tier 3 Re-ranker] Groq unavailable or timed out: ${
+                err instanceof Error ? err.message : String(err)
+              }`,
+            );
           }
-        } catch (err) {
-          this.logger.warn(
-            `[Tier 3 Re-ranker] Gemini unavailable or timed out: ${
-              err instanceof Error ? err.message : String(err)
-            }`,
-          );
+        } else if (provider === 'gemini' && this.geminiApiKeys.length > 0) {
+          try {
+            const aiPicks = await this.callGeminiReranker(
+              shortlist,
+              context,
+              deadlineAt,
+            );
+            if (aiPicks) {
+              return this.assembleRankedList(
+                candidates,
+                aiPicks,
+                'gemini',
+                maxResults,
+              );
+            }
+          } catch (err) {
+            this.logger.warn(
+              `[Tier 3 Re-ranker] Gemini unavailable or timed out: ${
+                err instanceof Error ? err.message : String(err)
+              }`,
+            );
+          }
         }
       }
     }
@@ -173,6 +193,7 @@ export class GigiRerankerService {
       candidates,
       fallbackPicks,
       'deterministic_stratified',
+      maxResults,
     );
   }
 
@@ -579,6 +600,7 @@ export class GigiRerankerService {
     candidates: ScoredRecommendation[],
     picks: GeminiRerankPick[],
     source: 'gemini' | 'groq' | 'deterministic_stratified',
+    maxResults = 10,
   ): ScoredRecommendation[] {
     const byId = new Map<number, ScoredRecommendation>();
     for (const c of candidates) {
@@ -608,7 +630,7 @@ export class GigiRerankerService {
     }
 
     for (const item of candidates) {
-      if (result.length >= 10) break;
+      if (result.length >= maxResults) break;
       if (includedIds.has(item.productId)) continue;
       includedIds.add(item.productId);
       result.push({
