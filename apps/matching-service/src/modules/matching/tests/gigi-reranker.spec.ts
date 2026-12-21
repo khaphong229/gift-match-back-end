@@ -366,4 +366,35 @@ describe('GigiRerankerService (Tier 3 Hybrid AI)', () => {
     expect(auth1).toBe('Bearer fake-groq-1');
     expect(auth2).toBe('Bearer fake-groq-2');
   });
+
+  it('should skip LLM calls and cap results when enableLlm is false and maxResults is 5', async () => {
+    const configMock = {
+      get: jest.fn((key: string) => {
+        if (key === 'app.groqApiKey') return 'fake-groq-key';
+        if (key === 'app.geminiApiKey') return 'fake-gemini-key';
+        if (key === 'app.aiPrimaryProvider') return 'groq';
+        return undefined;
+      }),
+    } as unknown as ConfigService;
+
+    const fetchSpy = jest.spyOn(global, 'fetch');
+    const extendedCandidates = Array.from({ length: 8 }, (_, idx) => ({
+      ...sampleCandidates[0],
+      productId: 200 + idx,
+      productName: `Sản phẩm thử ${idx + 1}`,
+      price: 200000 + idx * 50000,
+      primaryCategory: `cat-${idx}`,
+      rankOrder: idx + 1,
+    }));
+
+    const service = new GigiRerankerService(configMock);
+    const ranked = await service.rerankAndExplain(extendedCandidates, context, {
+      enableLlm: false,
+      maxResults: 5,
+    });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(ranked[0].rerankSource).toBe('deterministic_stratified');
+    expect(ranked.length).toBeLessThanOrEqual(5);
+  });
 });

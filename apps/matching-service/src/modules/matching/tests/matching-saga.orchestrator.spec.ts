@@ -5,6 +5,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { ResilientHttpService, ResilientRequestOptions } from '@app/common';
 import { MatchingConfig } from '../../../config/matching-config.type';
+import { GigiRerankerService } from '../services/gigi-reranker.service';
 import { MatchingEngineService } from '../services/matching-engine.service';
 import { MatchingSagaOrchestrator } from '../services/matching-saga.orchestrator';
 
@@ -195,5 +196,128 @@ describe('MatchingSagaOrchestrator (Internal Auth, Timeout & Compensation)', () 
     expect(response.errorCode).toBe('MATCHING_SAGA_PENDING_COMPENSATION');
     expect(response.sessionStatus).toBe('PENDING_COMPENSATION');
     expect(response.compensationStatus).toBe('PENDING_COMPENSATION_RETRY');
+  });
+
+  it('should skip LLM reranking and cap to 5 recommendations when useCoinBoost is false', async () => {
+    const rerankerMock = {
+      rerankAndExplain: jest
+        .fn()
+        .mockImplementation((items: unknown[]) => Promise.resolve(items)),
+    } as unknown as GigiRerankerService;
+
+    const orchWithReranker = new MatchingSagaOrchestrator(
+      resilientHttp,
+      matchingEngine,
+      configService,
+      undefined,
+      rerankerMock,
+    );
+
+    const requestSpy = jest
+      .spyOn(resilientHttp, 'request')
+      .mockImplementation((opts) => {
+        if (opts.url.endsWith('/api/v1/internal/products/candidates')) {
+          return Promise.resolve({
+            data: { items: [] },
+            telemetry: {
+              serviceName: 'catalog-service',
+              attempts: 1,
+              durationMs: 5,
+              circuitState: 'CLOSED',
+            },
+          });
+        }
+        return Promise.reject(new Error(`Unexpected URL: ${opts.url}`));
+      });
+
+    const result = await orchWithReranker.execute(
+      {
+        userId: 1,
+        relationship: 'MOTHER',
+        budgetMin: 200000,
+        budgetMax: 1000000,
+        useCoinBoost: false,
+      },
+      'sess-free-1',
+    );
+
+    expect(
+      requestSpy.mock.calls.some(([opts]) =>
+        opts.url.endsWith('/api/v1/wallet/deduct'),
+      ),
+    ).toBe(false);
+    expect(rerankerMock.rerankAndExplain).toHaveBeenCalledWith(
+      expect.any(Array),
+      expect.any(Object),
+      { enableLlm: false, maxResults: 5 },
+    );
+    expect(result.telemetry?.matchingMode).toBe('FREE_RULE_BASED');
+  });
+
+  it('should enable LLM reranking and allow up to 10 recommendations when useCoinBoost is true', async () => {
+    const rerankerMock = {
+      rerankAndExplain: jest
+        .fn()
+        .mockImplementation((items: unknown[]) => Promise.resolve(items)),
+    } as unknown as GigiRerankerService;
+
+    const orchWithReranker = new MatchingSagaOrchestrator(
+      resilientHttp,
+      matchingEngine,
+      configService,
+      undefined,
+      rerankerMock,
+    );
+
+    const requestSpy = jest
+      .spyOn(resilientHttp, 'request')
+      .mockImplementation((opts) => {
+        if (opts.url.endsWith('/api/v1/wallet/deduct')) {
+          return Promise.resolve({
+            data: { ledgerId: 77, balanceAfter: 90 },
+            telemetry: {
+              serviceName: 'billing-service',
+              attempts: 1,
+              durationMs: 5,
+              circuitState: 'CLOSED',
+            },
+          });
+        }
+        if (opts.url.endsWith('/api/v1/internal/products/candidates')) {
+          return Promise.resolve({
+            data: { items: [] },
+            telemetry: {
+              serviceName: 'catalog-service',
+              attempts: 1,
+              durationMs: 5,
+              circuitState: 'CLOSED',
+            },
+          });
+        }
+        return Promise.reject(new Error(`Unexpected URL: ${opts.url}`));
+      });
+
+    const result = await orchWithReranker.execute(
+      {
+        userId: 1,
+        relationship: 'MOTHER',
+        budgetMin: 200000,
+        budgetMax: 1000000,
+        useCoinBoost: true,
+      },
+      'sess-boost-1',
+    );
+
+    expect(
+      requestSpy.mock.calls.some(([opts]) =>
+        opts.url.endsWith('/api/v1/wallet/deduct'),
+      ),
+    ).toBe(true);
+    expect(rerankerMock.rerankAndExplain).toHaveBeenCalledWith(
+      expect.any(Array),
+      expect.any(Object),
+      { enableLlm: true, maxResults: 10 },
+    );
+    expect(result.telemetry?.matchingMode).toBe('COIN_BOOST_DEEP_AI');
   });
 });

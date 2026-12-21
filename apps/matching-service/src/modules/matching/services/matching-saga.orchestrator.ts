@@ -401,24 +401,36 @@ export class MatchingSagaOrchestrator {
         ruleConfigs,
       );
 
-      // Bước 5 (Tầng 3 Hybrid AI): GiGi AI Re-ranker chọn Top 3 phân tầng tâm lý & viết lý do cá nhân hóa
+      // Bước 5 (Tầng 3 Hybrid AI): Chỉ gọi LLM phân tích sâu & mở rộng tối đa 10 gợi ý khi dùng 10 xu (useCoinBoost)
+      const isCoinBoost = Boolean(dto.useCoinBoost);
+      const maxResults = isCoinBoost ? 10 : 5;
+      const matchingMode = isCoinBoost
+        ? 'COIN_BOOST_DEEP_AI'
+        : 'FREE_RULE_BASED';
       const recommendations = this.gigiReranker
-        ? await this.gigiReranker.rerankAndExplain(scoredShortlist, {
-            recipientName: recipient.name,
-            relationship: dto.relationship,
-            occasionSlug: dto.occasionSlug,
-            budgetMin: dto.budgetMin,
-            budgetMax: dto.budgetMax,
-            ageGroup: dto.ageGroup ?? recipient.ageGroup,
-            gender: dto.gender ?? recipient.gender,
-            interests: recipient.interestSlugs,
-            avoidNotes: dto.avoidNotes ?? recipient.avoidNotes,
-            notes: dto.notes ?? recipient.notes,
-            conversationSummary: dto.conversationSummary,
-            closeness: dto.closeness,
-            giftStyle: dto.giftStyle,
-          })
-        : scoredShortlist;
+        ? await this.gigiReranker.rerankAndExplain(
+            scoredShortlist,
+            {
+              recipientName: recipient.name,
+              relationship: dto.relationship,
+              occasionSlug: dto.occasionSlug,
+              budgetMin: dto.budgetMin,
+              budgetMax: dto.budgetMax,
+              ageGroup: dto.ageGroup ?? recipient.ageGroup,
+              gender: dto.gender ?? recipient.gender,
+              interests: recipient.interestSlugs,
+              avoidNotes: dto.avoidNotes ?? recipient.avoidNotes,
+              notes: dto.notes ?? recipient.notes,
+              conversationSummary: dto.conversationSummary,
+              closeness: dto.closeness,
+              giftStyle: dto.giftStyle,
+            },
+            {
+              enableLlm: isCoinBoost,
+              maxResults,
+            },
+          )
+        : scoredShortlist.slice(0, maxResults);
 
       return {
         recommendations,
@@ -426,6 +438,7 @@ export class MatchingSagaOrchestrator {
         resolvedRecipientId,
         recipientResolution,
         telemetry: {
+          matchingMode,
           userServiceTelemetry,
           catalogServiceTelemetry: candidatesRes.telemetry,
         },
