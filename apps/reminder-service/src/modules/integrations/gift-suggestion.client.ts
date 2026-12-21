@@ -58,7 +58,10 @@ export class GiftSuggestionClient {
     private readonly preferences: NotificationPreferenceService,
   ) {}
 
-  /** Gợi ý theo ngữ cảnh người nhận từ SVC-3 matching-service (dùng cho nhắc sự kiện theo lịch) */
+  /**
+   * Gợi ý quà cho nhắc sự kiện theo lịch: ưu tiên SVC-3 matching-service (theo ngữ cảnh người nhận),
+   * matching lỗi/timeout hoặc không có kết quả → lấy ứng viên chung từ SVC-2 catalog-service.
+   */
   async getEventGiftSuggestions(
     event: ReminderEventRecord,
   ): Promise<SuggestedProduct[]> {
@@ -68,6 +71,17 @@ export class GiftSuggestionClient {
     ) {
       return [];
     }
+    const matched = await this.fetchMatchingSuggestions(event);
+    if (matched.length > 0) return matched;
+
+    const { products } = await this.fetchCatalogCandidates();
+    return products;
+  }
+
+  /** Gợi ý theo ngữ cảnh người nhận từ SVC-3 matching-service; lỗi hạ tầng → danh sách rỗng */
+  private async fetchMatchingSuggestions(
+    event: ReminderEventRecord,
+  ): Promise<SuggestedProduct[]> {
     const app = this.configService.get('app', { infer: true });
 
     try {
@@ -134,7 +148,7 @@ export class GiftSuggestionClient {
         .slice(0, GIFT_SUGGESTION_LIMIT);
     } catch (error: unknown) {
       this.logger.warn(
-        `[GiftSuggestions] Matching service unavailable for event #${event.id}: ${errorMessage(error)}`,
+        `[GiftSuggestions] Matching service unavailable for event #${event.id}, dùng gợi ý từ catalog: ${errorMessage(error)}`,
       );
       return [];
     }

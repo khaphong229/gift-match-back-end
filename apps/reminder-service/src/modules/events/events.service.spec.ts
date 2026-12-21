@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   HttpException,
   NotFoundException,
 } from '@nestjs/common';
@@ -145,6 +146,54 @@ describe('EventsService (CRUD sự kiện & rule 4xx)', () => {
     });
     expect(first.id).not.toBe(second.id);
     expect(second.title).toBe('Đám cưới Chị Lan');
+  });
+
+  it('should reject an identical event for the same recipient with 409 DUPLICATE_EVENT', async () => {
+    const dto = {
+      userId: 1,
+      recipientId: 1,
+      recipientNameSnapshot: 'Chị Lan',
+      title: 'Sinh nhật Chị Lan',
+      eventType: 'BIRTHDAY',
+      calendarType: 'SOLAR' as const,
+      eventDay: 18,
+      eventMonth: 12,
+    };
+    await events.create(dto);
+
+    const error = await events.create(dto).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ConflictException);
+    expect(errorCodeOf(error)).toBe('DUPLICATE_EVENT');
+    // recipientId = 0 (người nhận chưa lưu hồ sơ) không bị chặn, giống unique index của DB
+    await expect(
+      events.create({ ...dto, recipientId: 0 }),
+    ).resolves.toBeDefined();
+    await expect(
+      events.create({ ...dto, recipientId: 0 }),
+    ).resolves.toBeDefined();
+  });
+
+  it('should reject renaming an event into a duplicate with 409 DUPLICATE_EVENT', async () => {
+    const base = {
+      userId: 1,
+      recipientId: 1,
+      recipientNameSnapshot: 'Chị Lan',
+      eventType: 'BIRTHDAY',
+      calendarType: 'SOLAR' as const,
+      eventDay: 18,
+      eventMonth: 12,
+    };
+    await events.create({ ...base, title: 'Sinh nhật Chị Lan' });
+    const other = await events.create({ ...base, title: 'Tiệc Chị Lan' });
+
+    const error = await events
+      .update(other.id, { title: 'Sinh nhật Chị Lan' })
+      .catch((e: unknown) => e);
+    expect(errorCodeOf(error)).toBe('DUPLICATE_EVENT');
+    // Sửa trường khác của chính nó thì không tính là trùng
+    await expect(
+      events.update(other.id, { notes: 'mang hoa' }),
+    ).resolves.toBeDefined();
   });
 
   it('should list upcoming events sorted by days left ascending', () => {

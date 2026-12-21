@@ -24,6 +24,39 @@ function resolveStorage(env: Env): ReminderStorageMode {
   return env.JEST_WORKER_ID ? 'memory' : 'postgres';
 }
 
+/**
+ * SMTP của reminder: ưu tiên SMTP_* riêng; trống thì dùng chung MAIL_* (cấu hình gửi mail theo tên miền
+ * mà user-service đang dùng, vd. Resend). Trước đây chỉ đọc SMTP_* → .env chuyển sang MAIL_* thì reminder
+ * mất cấu hình, rơi vào chế độ không gửi thật mà vẫn báo "đã gửi".
+ */
+function resolveSmtp(env: Env): ReminderAppConfig['smtp'] {
+  if (env.SMTP_HOST) {
+    return {
+      host: env.SMTP_HOST,
+      port: toInt(env.SMTP_PORT, 587),
+      secure: env.SMTP_SECURE === 'true',
+      user: env.SMTP_USER || undefined,
+      pass: env.SMTP_PASS || undefined,
+    };
+  }
+  return {
+    host: env.MAIL_HOST || undefined,
+    port: toInt(env.MAIL_PORT, 587),
+    secure: env.MAIL_SECURE === 'true',
+    user: env.MAIL_USER || undefined,
+    pass: env.MAIL_PASSWORD || undefined,
+  };
+}
+
+/** Địa chỉ gửi phải thuộc tên miền đã xác thực ở nhà cung cấp SMTP (Resend từ chối tên miền lạ) */
+function resolveMailFrom(env: Env): string {
+  if (env.MAIL_FROM) return env.MAIL_FROM;
+  if (env.MAIL_DEFAULT_EMAIL) {
+    return `"${env.MAIL_DEFAULT_NAME || 'GiftMatch'}" <${env.MAIL_DEFAULT_EMAIL}>`;
+  }
+  return '"GiftMatch" <no-reply@giftmatch.vn>';
+}
+
 export function buildReminderAppConfig(
   env: Env = process.env,
 ): ReminderAppConfig {
@@ -41,14 +74,8 @@ export function buildReminderAppConfig(
     billingServiceUrl: env.BILLING_SERVICE_URL ?? 'http://localhost:3005',
     internalServiceToken: env.INTERNAL_SERVICE_TOKEN || undefined,
     appUrl: env.APP_URL ?? 'https://giftmatch.vn',
-    mailFrom: env.MAIL_FROM || '"GiftMatch" <no-reply@giftmatch.vn>',
-    smtp: {
-      host: env.SMTP_HOST || undefined,
-      port: toInt(env.SMTP_PORT, 587),
-      secure: env.SMTP_SECURE === 'true',
-      user: env.SMTP_USER || undefined,
-      pass: env.SMTP_PASS || undefined,
-    },
+    mailFrom: resolveMailFrom(env),
+    smtp: resolveSmtp(env),
     vapid: {
       publicKey: env.VAPID_PUBLIC_KEY || DEV_VAPID_PUBLIC_KEY,
       privateKey: env.VAPID_PRIVATE_KEY || DEV_VAPID_PRIVATE_KEY,

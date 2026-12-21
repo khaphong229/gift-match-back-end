@@ -49,10 +49,10 @@ export const HTTP_POLICY = {
   userDirectory: { timeoutMs: 3000, maxRetries: 1 },
   /** billing-service: trạng thái điểm danh (chạy nền) */
   checkinStatus: { timeoutMs: 3000, maxRetries: 1 },
-  /** catalog-service: gợi ý quà khi gửi nhắc (có fallback) */
-  catalogCandidates: { timeoutMs: 1500, maxRetries: 1 },
+  /** catalog-service: gợi ý quà khi gửi nhắc (có fallback) — catalog trả toàn bộ ứng viên (~1MB), lần đầu khi cache nguội mất 1–3s */
+  catalogCandidates: { timeoutMs: 4000, maxRetries: 1 },
   /** matching-service: gợi ý quà theo ngữ cảnh người nhận (có fallback, không retry vì tạo session) */
-  matchingSession: { timeoutMs: 5000, maxRetries: 0 },
+  matchingSession: { timeoutMs: 10000, maxRetries: 0 },
 } as const;
 
 export const CATALOG_FALLBACK_REASON =

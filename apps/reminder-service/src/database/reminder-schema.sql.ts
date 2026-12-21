@@ -101,6 +101,10 @@ export const REMINDER_SCHEMA_STATEMENTS: string[] = [
   `ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS user_note TEXT`,
   `ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS progress JSONB`,
   `ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS scheduled_at TIMESTAMPTZ`,
+  // Bảng tạo từ bản cũ có cột VARCHAR ngắn → nới ra cho khớp entity (đổi sang kiểu rộng hơn, không mất dữ liệu)
+  `ALTER TABLE notification_log ALTER COLUMN target_email TYPE VARCHAR(255)`,
+  `ALTER TABLE notification_log ALTER COLUMN action_url TYPE TEXT`,
+  `ALTER TABLE notification_log ALTER COLUMN fallback_reason TYPE TEXT`,
   // Bản cũ có UNIQUE (event_id, occurrence_date, days_before, channel) → chặn nhầm "gửi lại" / "nhắc thủ công".
   // Chống gửi trùng nay do bảng notification_delivery_key đảm nhận.
   `ALTER TABLE notification_log DROP CONSTRAINT IF EXISTS uq_notification_event_reminder`,
@@ -133,6 +137,11 @@ export const REMINDER_SCHEMA_STATEMENTS: string[] = [
     holiday_changed_at TIMESTAMPTZ,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
   )`,
+  // Production tạo bảng này từ seed-real-data.sql bản cũ (id SERIAL + user_id UNIQUE, thiếu 2 cột mốc thay đổi).
+  // Thiếu 2 cột này là nguyên nhân bản refactor đầu tiên sập lúc khởi động (SELECT cột không tồn tại).
+  `ALTER TABLE user_notification_setting ADD COLUMN IF NOT EXISTS checkin_changed_at TIMESTAMPTZ`,
+  `ALTER TABLE user_notification_setting ADD COLUMN IF NOT EXISTS holiday_changed_at TIMESTAMPTZ`,
+  `ALTER TABLE user_notification_setting ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now()`,
 
   // ---------------------------------------------------------------- admin_broadcast
   `CREATE TABLE IF NOT EXISTS admin_broadcast (

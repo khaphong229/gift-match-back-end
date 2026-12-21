@@ -41,6 +41,8 @@ import { PersistenceStatus, ReminderPersistence } from './reminder-persistence';
 import { REMINDER_SCHEMA_STATEMENTS } from './reminder-schema.sql';
 
 const CHUNK_SIZE = 200;
+/** Khoảng cách giữa 2 lần thử nạp lại dữ liệu khi khởi động không nạp được */
+const HYDRATE_RETRY_MS = 30_000;
 
 /**
  * Theo dõi bản ghi nào đã khớp với DB bằng "dấu vân tay" JSON.
@@ -98,6 +100,7 @@ export class PostgresReminderPersistence
   private readonly reportedFailures = new Set<string>();
   private readonly state: PersistenceStatus = {
     mode: 'postgres',
+    ready: false,
     hydratedFrom: 'empty',
     lastFlushAt: null,
     lastFlushDurationMs: null,
@@ -123,6 +126,7 @@ export class PostgresReminderPersistence
     string
   >((r) => r.id);
   private readonly persistedDeliveryKeys = new Set<string>();
+  private lastHydrateAttemptAt = 0;
 
   constructor(
     private readonly store: ReminderStore,
@@ -144,9 +148,17 @@ export class PostgresReminderPersistence
     super();
   }
 
+  /**
+   * Không bao giờ ném lỗi ra ngoài: lỗi DB lúc khởi động không được làm sập cả service
+   * (gateway sẽ trả 503 cho mọi API reminder). Lỗi được ghi log + hiện ở GET /health.
+   */
   async onModuleInit(): Promise<void> {
     await this.ensureSchema();
-    await this.hydrate();
+    await this.tryHydrate('startup');
+  }
+
+  isReady(): boolean {
+    return this.state.ready;
   }
 
   async onApplicationShutdown(): Promise<void> {
@@ -172,14 +184,62 @@ export class PostgresReminderPersistence
     return { ...this.state };
   }
 
-  /** Chạy DDL idempotent — DB tạo từ phiên bản cũ cũng tự được bổ sung cột/bảng mới */
+  /**
+   * Chạy DDL idempotent — DB tạo từ phiên bản cũ cũng tự được bổ sung cột/bảng mới.
+   * Từng lệnh lỗi riêng (vd. tài khoản DB không có quyền DDL) chỉ ghi cảnh báo, không chặn khởi động.
+   */
   private async ensureSchema(): Promise<void> {
+    let failed = 0;
     for (const statement of REMINDER_SCHEMA_STATEMENTS) {
-      await this.dataSource.query(statement);
+      try {
+        await this.dataSource.query(statement);
+      } catch (error: unknown) {
+        failed += 1;
+        this.logger.warn(
+          `Bỏ qua 1 lệnh DDL reminder_db: ${errorMessage(error)} :: ${statement.replace(/\s+/g, ' ').slice(0, 120)}`,
+        );
+      }
     }
-    this.logger.log(
-      `Schema reminder_db sẵn sàng (${REMINDER_SCHEMA_STATEMENTS.length} lệnh DDL idempotent)`,
-    );
+    const total = REMINDER_SCHEMA_STATEMENTS.length;
+    if (failed === 0) {
+      this.logger.log(
+        `Schema reminder_db sẵn sàng (${total} lệnh DDL idempotent)`,
+      );
+    } else {
+      this.logger.warn(
+        `Schema reminder_db: ${failed}/${total} lệnh DDL lỗi (xem cảnh báo phía trên)`,
+      );
+    }
+  }
+
+  /**
+   * Nạp dữ liệu; lỗi → chế độ giới hạn: xóa dữ liệu trong RAM (không dùng dữ liệu demo cho user thật),
+   * không ghi DB, bộ quét tạm dừng gửi. flush() sau đó tự thử nạp lại mỗi HYDRATE_RETRY_MS.
+   */
+  private async tryHydrate(reason: string): Promise<boolean> {
+    this.lastHydrateAttemptAt = Date.now();
+    try {
+      await this.hydrate();
+      this.state.ready = true;
+      return true;
+    } catch (error: unknown) {
+      this.state.ready = false;
+      this.state.hydratedFrom = 'empty';
+      this.state.lastError = `hydrate: ${errorMessage(error)}`;
+      this.store.replaceAll({
+        events: [],
+        notificationLogs: [],
+        pushSubscriptions: [],
+        userSettings: new Map(),
+        broadcastScheduleChangedAt: new Map(),
+        adminBroadcasts: new Map(),
+        deliveredKeys: new Set(),
+      });
+      this.logger.error(
+        `[${reason}] Không nạp được dữ liệu từ reminder_db → chạy chế độ giới hạn (không ghi DB, tạm dừng gửi theo lịch, thử lại sau ${HYDRATE_RETRY_MS / 1000}s): ${this.state.lastError}`,
+      );
+      return false;
+    }
   }
 
   /** Nạp dữ liệu từ reminder_db; DB trống → giữ dữ liệu demo (nếu bật) và ghi xuống */
@@ -195,7 +255,9 @@ export class PostgresReminderPersistence
       this.logger.log(
         `reminder_db đang trống → ${seedDemoData ? 'ghi dữ liệu demo xuống DB' : 'bắt đầu với dữ liệu rỗng'}`,
       );
-      await this.flush('initial-seed');
+      // Gọi thẳng doFlush (không qua hàng đợi flush) vì hydrate có thể chạy bên trong doFlush khi thử lại
+      this.state.ready = true;
+      await this.doFlush('initial-seed');
       return;
     }
 
@@ -247,6 +309,16 @@ export class PostgresReminderPersistence
   }
 
   private async doFlush(reason: string): Promise<void> {
+    if (!this.state.ready) {
+      // Chưa nạp được DB: tuyệt đối không ghi (tránh ghi đè/xóa dữ liệu thật bằng RAM rỗng)
+      if (Date.now() - this.lastHydrateAttemptAt < HYDRATE_RETRY_MS) return;
+      if (await this.tryHydrate(`retry:${reason}`)) {
+        this.logger.log(
+          'Đã nạp lại reminder_db thành công, thoát chế độ giới hạn',
+        );
+      }
+      return;
+    }
     const startedAt = Date.now();
     let writes = 0;
     let failures = 0;

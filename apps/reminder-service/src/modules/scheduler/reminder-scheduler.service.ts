@@ -77,6 +77,9 @@ export class ReminderSchedulerService
     if (this.isRunning) return;
     this.isRunning = true;
     try {
+      // DB chưa nạp được: không gửi gì (khóa chống trùng chưa có → dễ gửi trùng cho user thật).
+      // flush() ở finally sẽ tự thử nạp lại.
+      if (!this.persistence.isReady()) return;
       await this.userDirectory.refresh();
       await this.runScheduledReminderScan();
       await this.checkin.runDailyCheckinReminder();

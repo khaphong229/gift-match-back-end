@@ -606,6 +606,9 @@ ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS recipient_name TEXT;
 ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS user_note TEXT;
 ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS progress JSONB;
 ALTER TABLE notification_log ADD COLUMN IF NOT EXISTS scheduled_at TIMESTAMPTZ;
+ALTER TABLE notification_log ALTER COLUMN target_email TYPE VARCHAR(255);
+ALTER TABLE notification_log ALTER COLUMN action_url TYPE TEXT;
+ALTER TABLE notification_log ALTER COLUMN fallback_reason TYPE TEXT;
 ALTER TABLE notification_log DROP CONSTRAINT IF EXISTS uq_notification_event_reminder;
 CREATE INDEX IF NOT EXISTS idx_notification_user_channel ON notification_log (user_id, channel);
 CREATE INDEX IF NOT EXISTS idx_notification_event_status ON notification_log (event_id, send_status);
@@ -634,6 +637,9 @@ CREATE TABLE IF NOT EXISTS user_notification_setting (
   holiday_changed_at TIMESTAMPTZ,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE user_notification_setting ADD COLUMN IF NOT EXISTS checkin_changed_at TIMESTAMPTZ;
+ALTER TABLE user_notification_setting ADD COLUMN IF NOT EXISTS holiday_changed_at TIMESTAMPTZ;
+ALTER TABLE user_notification_setting ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
 CREATE TABLE IF NOT EXISTS admin_broadcast (
   id VARCHAR(60) PRIMARY KEY,
   title VARCHAR(200) NOT NULL,

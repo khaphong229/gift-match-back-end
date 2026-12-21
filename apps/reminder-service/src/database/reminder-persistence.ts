@@ -3,6 +3,8 @@ import type { ReminderStorageMode } from '../config/reminder-config.type';
 
 export interface PersistenceStatus {
   mode: ReminderStorageMode;
+  /** false = chưa nạp được dữ liệu từ DB: không ghi DB, bộ quét tạm dừng gửi, tự thử nạp lại */
+  ready: boolean;
   /** Nguồn dữ liệu lúc khởi động */
   hydratedFrom: 'database' | 'seed' | 'empty' | 'memory';
   lastFlushAt: string | null;
@@ -24,6 +26,8 @@ export abstract class ReminderPersistence {
   /** Kiểm tra kết nối DB cho /health */
   abstract ping(): Promise<boolean>;
   abstract status(): PersistenceStatus;
+  /** Dữ liệu trong RAM đã khớp DB, an toàn để bộ quét gửi thông báo theo lịch */
+  abstract isReady(): boolean;
 }
 
 @Injectable()
@@ -36,9 +40,14 @@ export class InMemoryReminderPersistence extends ReminderPersistence {
     return Promise.resolve(true);
   }
 
+  isReady(): boolean {
+    return true;
+  }
+
   status(): PersistenceStatus {
     return {
       mode: 'memory',
+      ready: true,
       hydratedFrom: 'memory',
       lastFlushAt: null,
       lastFlushDurationMs: null,

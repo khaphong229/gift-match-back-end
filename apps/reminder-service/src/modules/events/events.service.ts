@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -125,6 +126,15 @@ export class EventsService {
       this.assertCreateRemindTimeInFuture(dto, nextOccurrenceSolar);
     }
 
+    this.assertNotDuplicate({
+      userId: dto.userId,
+      recipientId,
+      eventType: dto.eventType,
+      eventDay: dto.eventDay,
+      eventMonth: dto.eventMonth,
+      title: dto.title,
+    });
+
     const nowIso = new Date().toISOString();
     const created: ReminderEventRecord = {
       id: this.store.nextEventId(),
@@ -209,6 +219,18 @@ export class EventsService {
       (field) =>
         body[field] !== undefined &&
         JSON.stringify(body[field]) !== JSON.stringify(found[field]),
+    );
+
+    this.assertNotDuplicate(
+      {
+        userId: found.userId,
+        recipientId: body.recipientId ?? found.recipientId,
+        eventType: body.eventType ?? found.eventType,
+        eventDay,
+        eventMonth,
+        title: body.title ?? found.title,
+      },
+      found.id,
     );
 
     if (body.remindTime !== undefined && body.remindTime !== found.remindTime) {
@@ -317,6 +339,44 @@ export class EventsService {
       throw new BadRequestException({
         errorCode: 'REMIND_TIME_IN_PAST',
         message: `Giờ nhắc hôm nay đã qua. Vui lòng chọn giờ sau ${pad2(now.hours)}:${pad2(now.minutes)}.`,
+      });
+    }
+  }
+
+  /**
+   * 409 DUPLICATE_EVENT: khớp đúng unique index uq_recipient_event_duplicate của reminder_db
+   * (cùng user, cùng người nhận > 0, cùng loại, cùng ngày/tháng, cùng tên). Không chặn ở đây thì
+   * RAM nhận bản trùng nhưng ghi DB lỗi mãi và sự kiện mất khi khởi động lại.
+   * Cùng người nhận, cùng ngày nhưng KHÁC tên vẫn được phép.
+   */
+  private assertNotDuplicate(
+    candidate: Pick<
+      ReminderEventRecord,
+      | 'userId'
+      | 'recipientId'
+      | 'eventType'
+      | 'eventDay'
+      | 'eventMonth'
+      | 'title'
+    >,
+    ignoreId?: number,
+  ): void {
+    if (candidate.recipientId <= 0) return;
+    const duplicate = this.store.events.find(
+      (e) =>
+        e.id !== ignoreId &&
+        e.userId === candidate.userId &&
+        e.recipientId === candidate.recipientId &&
+        e.eventType === candidate.eventType &&
+        e.eventDay === candidate.eventDay &&
+        e.eventMonth === candidate.eventMonth &&
+        e.title === candidate.title,
+    );
+    if (duplicate) {
+      throw new ConflictException({
+        errorCode: 'DUPLICATE_EVENT',
+        message: `Người nhận này đã có sự kiện "${candidate.title}" vào ngày ${candidate.eventDay}/${candidate.eventMonth} (sự kiện #${duplicate.id}).`,
+        existingEventId: duplicate.id,
       });
     }
   }

@@ -185,4 +185,55 @@ describe('PostgresReminderPersistence (ghi phần thay đổi xuống reminder_d
     await expect(persistence.flush('test')).resolves.toBeUndefined();
     expect(persistence.status().lastError).toContain('connection lost');
   });
+
+  it('should keep booting when a DDL statement fails (no DDL permission)', async () => {
+    query.mockImplementation((sql: string) =>
+      sql.startsWith('ALTER TABLE push_subscription ALTER COLUMN')
+        ? Promise.reject(new Error('must be owner of table push_subscription'))
+        : Promise.resolve([]),
+    );
+    const persistence = build();
+
+    await expect(persistence.onModuleInit()).resolves.toBeUndefined();
+    expect(persistence.isReady()).toBe(true);
+  });
+
+  it('should start in limited mode without demo data when loading reminder_db fails', async () => {
+    repos.event.count.mockRejectedValue(
+      new Error(
+        'column UserNotificationSettingEntity.checkin_changed_at does not exist',
+      ),
+    );
+    const persistence = build();
+
+    await expect(persistence.onModuleInit()).resolves.toBeUndefined();
+    expect(persistence.isReady()).toBe(false);
+    expect(persistence.status().lastError).toContain('checkin_changed_at');
+    // Không giữ dữ liệu demo (tránh gửi nhắc giả cho user thật) và không ghi gì xuống DB
+    expect(store.events).toHaveLength(0);
+    await persistence.flush('test');
+    expect(repos.event.upsert).not.toHaveBeenCalled();
+    expect(repos.log.delete).not.toHaveBeenCalled();
+  });
+
+  it('should leave limited mode once reminder_db can be loaded again', async () => {
+    const nowSpy = jest.spyOn(Date, 'now');
+    nowSpy.mockReturnValue(1_000_000);
+    const saved = { ...store.events[0], title: 'Từ database' };
+    repos.event = fakeRepo([eventToEntity(saved)]);
+    repos.event.count.mockRejectedValueOnce(new Error('connection lost'));
+    const persistence = build();
+    await persistence.onModuleInit();
+    expect(persistence.isReady()).toBe(false);
+
+    // Chưa đủ 30s → chưa thử lại
+    await persistence.flush('early');
+    expect(persistence.isReady()).toBe(false);
+
+    nowSpy.mockReturnValue(1_000_000 + 31_000);
+    await persistence.flush('later');
+    expect(persistence.isReady()).toBe(true);
+    expect(store.events.map((e) => e.title)).toEqual(['Từ database']);
+    nowSpy.mockRestore();
+  });
 });

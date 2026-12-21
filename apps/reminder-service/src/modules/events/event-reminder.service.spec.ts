@@ -206,6 +206,45 @@ describe('EventReminderService (gửi nhắc theo lịch & thủ công)', () => 
     expect(suggestions).toEqual([{ id: 42, name: 'Trà sen', price: 300000 }]);
   });
 
+  it('should fall back to catalog candidates when Matching times out', async () => {
+    app.http.mockImplementation((req: { serviceName: string }) =>
+      req.serviceName === 'catalog-service'
+        ? Promise.resolve(
+            fakeHttpResult(
+              { items: [{ id: 7, name: 'Khăn lụa', price: 450000 }] },
+              'catalog-service',
+            ),
+          )
+        : Promise.reject(new Error('matching timeout')),
+    );
+    const event: ReminderEventRecord = {
+      id: 502,
+      userId: 5,
+      recipientId: 1,
+      recipientNameSnapshot: 'Mẹ',
+      recipientRelationship: 'Gia đình',
+      title: 'Sinh nhật Mẹ',
+      eventType: 'BIRTHDAY',
+      calendarType: 'SOLAR',
+      eventDay: 29,
+      eventMonth: 11,
+      repeatYearly: true,
+      nextOccurrenceSolar: '2026-11-29',
+      remindDaysBefore: [0],
+      remindTime: '10:00',
+      notifyChannels: ['IN_APP'],
+      isActive: true,
+      createdAt: '2026-11-01T00:00:00.000Z',
+      updatedAt: '2026-11-01T00:00:00.000Z',
+    };
+
+    const suggestions = await app
+      .get(GiftSuggestionClient)
+      .getEventGiftSuggestions(event);
+
+    expect(suggestions).toEqual([{ id: 7, name: 'Khăn lụa', price: 450000 }]);
+  });
+
   it('should apply notification settings immediately when toggled', async () => {
     const settings = app.get(NotificationSettingsService);
     const notifications = app.get(NotificationsService);

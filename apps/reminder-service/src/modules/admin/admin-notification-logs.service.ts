@@ -1,4 +1,9 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import type { NotificationRecord } from '../../common/types/reminder.types';
 import { generateReminderEmailHtml } from '../../common/utils/email-template.util';
 import { paginate } from '../../common/utils/query.util';
@@ -13,7 +18,20 @@ import {
 } from './dto/admin-notification-log.dto';
 import { getLogReferenceTime } from './broadcast-run-id.util';
 
-const DEMO_TARGET_EMAIL = 'tranghz2003@gmail.com';
+/**
+ * Không còn email mặc định: trước đây thiếu email thì gửi tới 1 hộp thư thật cố định (gửi nhầm người).
+ * Thiếu email → 400 TARGET_EMAIL_REQUIRED.
+ */
+function requireTargetEmail(email: string | null | undefined): string {
+  const trimmed = email?.trim();
+  if (!trimmed) {
+    throw new BadRequestException({
+      errorCode: 'TARGET_EMAIL_REQUIRED',
+      message: 'Thiếu email nhận thông báo (targetEmail / customTargetEmail).',
+    });
+  }
+  return trimmed;
+}
 
 /** Nhật ký gửi thông báo đa kênh cho Admin: xem, lọc, xóa, gửi lại, gửi thử */
 @Injectable()
@@ -143,29 +161,32 @@ export class AdminNotificationLogsService {
       });
     }
 
+    // Chỉ gửi lại bản ghi lỗi thật — gửi lại log SENT/PENDING sẽ gửi trùng cho người dùng
+    if (notif.sendStatus !== 'FAILED') {
+      throw new ConflictException({
+        errorCode: 'NOTIFICATION_NOT_RESENDABLE',
+        message: `Chỉ gửi lại được thông báo FAILED (nhật ký #${id} đang ${notif.sendStatus}).`,
+        sendStatus: notif.sendStatus,
+      });
+    }
+
+    const rawEmail = body.customTargetEmail || notif.targetEmail || null;
     const targetEmail =
-      body.customTargetEmail || notif.targetEmail || DEMO_TARGET_EMAIL;
+      notif.channel === 'EMAIL' ? requireTargetEmail(rawEmail) : rawEmail;
     notif.targetEmail = targetEmail;
     notif.retryCount = (notif.retryCount || 0) + 1;
 
     let errorMessage: string | null = null;
     if (notif.channel === 'EMAIL') {
       const res = await this.emailSender.send({
-        to: targetEmail,
-        subject: `[GiftMatch Re-send] ${notif.title}`,
-        html: generateReminderEmailHtml({
-          recipientName: notif.title,
-          eventTitle: notif.title,
-          daysLeft: 3,
-          eventDate: new Date().toISOString().slice(0, 10),
-          suggestedProducts: notif.suggestedProducts,
-          actionUrl: notif.actionUrl ?? undefined,
-        }),
+        to: requireTargetEmail(targetEmail),
+        subject: `[GiftMatch Nhắc hẹn] ${notif.title}`,
+        html: generateReminderEmailHtml(this.resendEmailContent(notif)),
       });
       if (!res.success) errorMessage = res.error ?? 'Lỗi gửi email';
     } else if (notif.channel === 'WEB_PUSH') {
       const res = await this.webPushSender.send(
-        { userId: notif.userId, email: targetEmail },
+        { userId: notif.userId, email: targetEmail ?? undefined },
         {
           title: notif.title,
           body: notif.body,
@@ -192,78 +213,83 @@ export class AdminNotificationLogsService {
     return {
       success,
       message: success
-        ? `Gửi lại thông báo thành công tới ${targetEmail}`
+        ? `Gửi lại thông báo thành công tới ${targetEmail ?? `người dùng #${notif.userId}`}`
         : `Gửi lại thông báo thất bại: ${errorMessage}`,
       log: notif,
     };
   }
 
-  /** Gửi thử 1 thông báo tới email / thiết bị Web Push (kiểm tra cấu hình SMTP & VAPID) */
-  async testDispatch(dto: TestDispatchNotificationDto) {
-    const targetEmail = dto.targetEmail || DEMO_TARGET_EMAIL;
-    let lastError: string | null = null;
-    let fallbackReason: string | null = null;
-    let sendStatus: NotificationRecord['sendStatus'] = 'SENT';
-    const scenario = dto.scenario ?? 'NORMAL';
+  /**
+   * BUG-055: email gửi lại phải giống email gốc (tên người nhận, tên sự kiện, số ngày còn lại, ngày diễn ra),
+   * không lấy tiêu đề thông báo làm tên người nhận / cố định "còn 3 ngày".
+   * Ưu tiên dữ liệu sự kiện hiện tại, sau đó tới snapshot lưu trong log.
+   */
+  private resendEmailContent(notif: NotificationRecord) {
+    const event = notif.eventId
+      ? this.store.findEvent(notif.eventId)
+      : undefined;
+    return {
+      recipientName:
+        event?.recipientNameSnapshot ?? notif.recipientName ?? 'Người thân',
+      eventTitle: event?.title ?? notif.eventTitle ?? notif.title,
+      daysLeft: Math.max(0, notif.daysBefore ?? 0),
+      eventDate:
+        notif.occurrenceDate ??
+        event?.nextOccurrenceSolar ??
+        new Date().toISOString().slice(0, 10),
+      suggestedProducts: notif.suggestedProducts,
+      actionUrl: notif.actionUrl ?? undefined,
+    };
+  }
 
-    if (scenario === 'EMAIL_FAILURE') {
-      sendStatus = 'FAILED';
-      lastError = 'SMTP Connection timeout: không thể kết nối máy chủ Email';
-    } else if (scenario === 'WEB_PUSH_FAILURE') {
-      sendStatus = 'FAILED';
-      lastError =
-        'Web Push subscription hết hạn hoặc không phản hồi (410 Gone)';
-    } else if (scenario === 'CATALOG_FALLBACK') {
-      sendStatus = 'SENT_WITH_FALLBACK';
-      fallbackReason = 'SIMULATED_CATALOG_OUTAGE';
-    } else if (scenario === 'NO_GIFT') {
-      sendStatus = 'SENT_WITH_FALLBACK';
-      fallbackReason = 'NO_GIFT_AVAILABLE';
-    } else if (scenario === 'MISSED') {
-      sendStatus = 'MISSED';
-      lastError = 'REMINDER_TIME_PASSED';
-    } else {
-      if (dto.channel === 'EMAIL') {
-        const res = await this.emailSender.send({
-          to: targetEmail,
-          subject: `[GiftMatch Test] ${dto.title}`,
-          html: generateReminderEmailHtml({
-            recipientName: 'Bạn (Tài khoản kiểm thử)',
-            eventTitle: dto.title,
-            daysLeft: 3,
-            eventDate: new Date().toISOString().slice(0, 10),
-            suggestedProducts: [
-              {
-                id: 101,
-                name: 'Bộ quà Trà Thảo Mộc Thượng Hạng',
-                price: 650000,
-              },
-              {
-                id: 102,
-                name: 'Khăn Lụa Tơ Tằm Bảo Lộc Cao Cấp',
-                price: 890000,
-              },
-              { id: 103, name: 'Hộp Bánh Thơm Macaron Pháp', price: 320000 },
-            ],
-            actionUrl: dto.actionUrl || 'https://giftmatch.vn/trang-chu',
-          }),
-        });
-        if (!res.success) {
-          sendStatus = 'FAILED';
-          lastError = res.error ?? 'Gửi email test thất bại';
-        }
-      } else if (dto.channel === 'WEB_PUSH') {
-        const res = await this.webPushSender.send(
-          { email: targetEmail },
-          { title: dto.title, body: dto.body, url: dto.actionUrl },
-        );
-        if (res.sent === 0) {
-          sendStatus = 'FAILED';
-          lastError =
-            res.failed > 0
-              ? `Web push subscription không sẵn sàng hoặc đã hết hạn (mã ${res.lastStatusCode ?? 'không rõ'}).`
-              : `Tài khoản ${targetEmail} chưa có thiết bị nào kích hoạt Web Push!`;
-        }
+  /**
+   * Gửi thử THẬT 1 thông báo tới email / thiết bị Web Push (kiểm tra cấu hình SMTP & VAPID).
+   * Không còn kịch bản lỗi giả lập: lỗi trong nhật ký luôn là lỗi thật (xem docs/postman/README cách tạo lỗi thật).
+   */
+  async testDispatch(dto: TestDispatchNotificationDto) {
+    const targetEmail = requireTargetEmail(dto.targetEmail);
+    let lastError: string | null = null;
+    let sendStatus: NotificationRecord['sendStatus'] = 'SENT';
+    if (dto.channel === 'EMAIL') {
+      const res = await this.emailSender.send({
+        to: targetEmail,
+        subject: `[GiftMatch Test] ${dto.title}`,
+        html: generateReminderEmailHtml({
+          recipientName: 'Bạn (Tài khoản kiểm thử)',
+          eventTitle: dto.title,
+          daysLeft: 3,
+          eventDate: new Date().toISOString().slice(0, 10),
+          suggestedProducts: [
+            {
+              id: 101,
+              name: 'Bộ quà Trà Thảo Mộc Thượng Hạng',
+              price: 650000,
+            },
+            {
+              id: 102,
+              name: 'Khăn Lụa Tơ Tằm Bảo Lộc Cao Cấp',
+              price: 890000,
+            },
+            { id: 103, name: 'Hộp Bánh Thơm Macaron Pháp', price: 320000 },
+          ],
+          actionUrl: dto.actionUrl || 'https://giftmatch.vn/trang-chu',
+        }),
+      });
+      if (!res.success) {
+        sendStatus = 'FAILED';
+        lastError = res.error ?? 'Gửi email test thất bại';
+      }
+    } else if (dto.channel === 'WEB_PUSH') {
+      const res = await this.webPushSender.send(
+        { email: targetEmail },
+        { title: dto.title, body: dto.body, url: dto.actionUrl },
+      );
+      if (res.sent === 0) {
+        sendStatus = 'FAILED';
+        lastError =
+          res.failed > 0
+            ? `Web push subscription không sẵn sàng hoặc đã hết hạn (mã ${res.lastStatusCode ?? 'không rõ'}).`
+            : `Tài khoản ${targetEmail} chưa có thiết bị nào kích hoạt Web Push!`;
       }
     }
     const nowIso = new Date().toISOString();
@@ -282,11 +308,10 @@ export class AdminNotificationLogsService {
       channel: dto.channel,
       retryCount: 0,
       lastError,
-      fallbackReason,
+      fallbackReason: null,
       isRead: false,
       scheduledAt: nowIso,
-      sentAt:
-        sendStatus === 'MISSED' || sendStatus === 'FAILED' ? null : nowIso,
+      sentAt: sendStatus === 'FAILED' ? null : nowIso,
       createdAt: nowIso,
     };
     this.store.notificationLogs.unshift(newLog);

@@ -106,55 +106,39 @@ export class ResendNotificationDto {
 }
 
 export class TestDispatchNotificationDto {
+  @ApiPropertyOptional({ example: 'admin@giftmatch.vn' })
   @IsOptional()
-  @IsEmail()
+  @IsEmail({}, { message: 'targetEmail phải là email hợp lệ' })
   targetEmail?: string;
 
+  @ApiProperty({ enum: ['WEB_PUSH', 'EMAIL', 'IN_APP'], example: 'EMAIL' })
   @IsString()
   @IsIn(['WEB_PUSH', 'EMAIL', 'IN_APP'])
-  channel: string;
+  channel: 'WEB_PUSH' | 'EMAIL' | 'IN_APP';
 
+  @ApiProperty({ example: 'Kiểm tra cấu hình SMTP' })
   @IsString()
+  @IsNotEmpty()
+  @MaxLength(200)
   title: string;
 
+  @ApiProperty({ example: 'Nội dung gửi thử' })
   @IsString()
+  @IsNotEmpty()
+  @MaxLength(5000)
   body: string;
 
+  @ApiPropertyOptional({ example: '/trang-chu' })
   @IsOptional()
   @IsString()
+  @MaxLength(500)
   actionUrl?: string;
 
+  @ApiPropertyOptional({ example: 'Xem ngay' })
   @IsOptional()
   @IsString()
+  @MaxLength(60)
   actionLabel?: string;
-
-  @ApiPropertyOptional({
-    description: 'Kịch bản thử nghiệm lỗi',
-    enum: [
-      'NORMAL',
-      'EMAIL_FAILURE',
-      'WEB_PUSH_FAILURE',
-      'CATALOG_FALLBACK',
-      'NO_GIFT',
-      'MISSED',
-    ],
-  })
-  @IsOptional()
-  @IsIn([
-    'NORMAL',
-    'EMAIL_FAILURE',
-    'WEB_PUSH_FAILURE',
-    'CATALOG_FALLBACK',
-    'NO_GIFT',
-    'MISSED',
-  ])
-  scenario?:
-    | 'NORMAL'
-    | 'EMAIL_FAILURE'
-    | 'WEB_PUSH_FAILURE'
-    | 'CATALOG_FALLBACK'
-    | 'NO_GIFT'
-    | 'MISSED';
 }
 
 export class CreateAdminBroadcastDto {

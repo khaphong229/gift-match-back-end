@@ -27,13 +27,14 @@ export class ReminderHealthController {
     const databaseUp = await this.persistence.ping();
     const { name } = this.configService.get('database', { infer: true });
     return {
-      status: databaseUp ? 'ok' : 'degraded',
+      status: databaseUp && persistence.ready ? 'ok' : 'degraded',
       service: 'reminder-service (SVC-4)',
       owner: 'Hòa',
       database: {
         name,
         storage: persistence.mode,
         up: databaseUp,
+        ready: persistence.ready,
         hydratedFrom: persistence.hydratedFrom,
         lastFlushAt: persistence.lastFlushAt,
         lastFlushDurationMs: persistence.lastFlushDurationMs,
