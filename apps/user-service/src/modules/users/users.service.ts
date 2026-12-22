@@ -4,7 +4,14 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { FindOptionsWhere, In, IsNull, Not, Repository } from 'typeorm';
+import {
+  FindOptionsWhere,
+  In,
+  IsNull,
+  MoreThan,
+  Not,
+  Repository,
+} from 'typeorm';
 import bcrypt from 'bcryptjs';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
@@ -210,6 +217,60 @@ export class UsersService {
     if (!email) return Promise.resolve(null);
     return this.usersRepository.findOne({
       where: { email },
+    });
+  }
+
+  async savePasswordResetOtp(
+    id: number,
+    digest: string,
+    expiresAt: Date,
+  ): Promise<void> {
+    await this.usersRepository.update(
+      { id, provider: AuthProvidersEnum.email, deletedAt: IsNull() },
+      { resetOtpDigest: digest, resetOtpExpiresAt: expiresAt },
+    );
+  }
+
+  /** So khớp và xóa trong cùng một UPDATE để hai request không đổi được cùng một OTP. */
+  async consumePasswordResetOtp(id: number, digest: string): Promise<boolean> {
+    const result = await this.usersRepository.update(
+      {
+        id,
+        provider: AuthProvidersEnum.email,
+        deletedAt: IsNull(),
+        resetOtpDigest: digest,
+        resetOtpExpiresAt: MoreThan(new Date()),
+      },
+      { resetOtpDigest: null, resetOtpExpiresAt: null },
+    );
+    return result.affected === 1;
+  }
+
+  /** Chỉ một yêu cầu được đổi mật khẩu và thu hồi phiên với cùng mật khẩu cũ. */
+  async replaceForgottenPassword(
+    user: UserEntity,
+    password: string,
+  ): Promise<boolean> {
+    const passwordHash = await bcrypt.hash(password, 10);
+    return this.usersRepository.manager.transaction(async (manager) => {
+      const result = await manager.update(
+        UserEntity,
+        {
+          id: user.id,
+          email: user.email ?? IsNull(),
+          password: user.password ?? IsNull(),
+          provider: AuthProvidersEnum.email,
+          deletedAt: IsNull(),
+        },
+        {
+          password: passwordHash,
+          resetOtpDigest: null,
+          resetOtpExpiresAt: null,
+        },
+      );
+      if (result.affected !== 1) return false;
+      await manager.softDelete(SessionEntity, { user: { id: user.id } });
+      return true;
     });
   }
 

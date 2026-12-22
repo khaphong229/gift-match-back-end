@@ -114,6 +114,25 @@ export class UserEntity extends EntityRelationalHelper {
   @Column({ name: 'otp_expires_at', type: 'timestamptz', nullable: true })
   otpExpiresAt?: Date | null;
 
+  @Exclude()
+  @Column({
+    name: 'reset_otp_digest',
+    type: 'varchar',
+    length: 64,
+    nullable: true,
+    select: false,
+  })
+  resetOtpDigest?: string | null;
+
+  @Exclude()
+  @Column({
+    name: 'reset_otp_expires_at',
+    type: 'timestamptz',
+    nullable: true,
+    select: false,
+  })
+  resetOtpExpiresAt?: Date | null;
+
   @ApiProperty({ type: String, example: 'GM0000045D7E5E', nullable: true })
   @Column({
     name: 'referred_by_code',

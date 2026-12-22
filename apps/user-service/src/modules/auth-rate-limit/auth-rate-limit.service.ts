@@ -7,6 +7,7 @@ export enum AuthRateLimitAction {
   OTP_VERIFY = 'OTP_VERIFY',
   OTP_RESEND = 'OTP_RESEND',
   PASSWORD_RESET = 'PASSWORD_RESET',
+  PASSWORD_RESET_OTP_VERIFY = 'PASSWORD_RESET_OTP_VERIFY',
 }
 
 export type WindowLimits = {

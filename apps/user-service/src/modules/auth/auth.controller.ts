@@ -24,7 +24,11 @@ import { ResponseMessage } from '@app/common';
 
 import { AuthService } from './auth.service';
 import { AuthEmailLoginDto } from './dto/auth-email-login.dto';
-import { AuthForgotPasswordDto } from './dto/auth-forgot-password.dto';
+import {
+  AuthForgotPasswordDto,
+  PasswordResetGrantDto,
+  VerifyPasswordResetOtpDto,
+} from './dto/auth-forgot-password.dto';
 import { AuthConfirmEmailDto } from './dto/auth-confirm-email.dto';
 import { AuthResetPasswordDto } from './dto/auth-reset-password.dto';
 import { AuthUpdateDto } from './dto/auth-update.dto';
@@ -155,17 +159,19 @@ export class AuthController {
 
   /**
    * POST /api/v1/auth/forgot/password
-   * Yêu cầu gửi link đặt lại mật khẩu qua email
+   * Mặc định gửi liên kết để tương thích với các client cũ.
    */
   @Post('forgot/password')
   @ResponseMessage(
     'Yêu cầu đặt lại mật khẩu đã được gửi đến email của bạn. Vui lòng kiểm tra hộp thư.',
   )
   @ApiOperation({
-    summary: 'Yêu cầu gửi liên kết đặt lại mật khẩu qua Email (M01)',
+    summary: 'Gửi liên kết (mặc định) hoặc OTP đặt lại mật khẩu qua email',
+    description:
+      'Chọn method = otp để nhận mã 6 chữ số có hiệu lực 5 phút. Gửi lại bằng cùng API này.',
   })
   @ApiOkResponse({
-    description: 'Đã gửi liên kết khôi phục mật khẩu qua email',
+    description: 'Đã tiếp nhận yêu cầu khôi phục mật khẩu',
   })
   @ApiUnprocessableEntityResponse({
     description:
@@ -180,7 +186,32 @@ export class AuthController {
   async forgotPassword(
     @Body() forgotPasswordDto: AuthForgotPasswordDto,
   ): Promise<void> {
-    return this.service.forgotPassword(forgotPasswordDto.email);
+    return this.service.forgotPassword(
+      forgotPasswordDto.email,
+      forgotPasswordDto.method,
+    );
+  }
+
+  @Post('forgot/password/verify-otp')
+  @HttpCode(HttpStatus.OK)
+  @ResponseMessage('Xác thực mã đặt lại mật khẩu thành công.')
+  @ApiOperation({ summary: 'Đổi OTP quên mật khẩu lấy hash dùng một lần' })
+  @ApiOkResponse({
+    type: PasswordResetGrantDto,
+    description: 'Lấy data.hash để đặt lại mật khẩu trong 5 phút.',
+  })
+  @ApiUnprocessableEntityResponse({
+    description: 'INVALID_PASSWORD_RESET_OTP: mã sai, hết hạn hoặc đã sử dụng',
+  })
+  @ApiResponse({
+    status: HttpStatus.TOO_MANY_REQUESTS,
+    description:
+      'PASSWORD_RESET_OTP_TOO_MANY_REQUESTS: vượt giới hạn xác minh OTP',
+  })
+  verifyPasswordResetOtp(
+    @Body() dto: VerifyPasswordResetOtpDto,
+  ): Promise<PasswordResetGrantDto> {
+    return this.service.verifyPasswordResetOtp(dto);
   }
 
   /**
