@@ -171,6 +171,7 @@
     },
     "/api/v1/auth/forgot/password": {
       "post": {
+        "description": "Chọn method = otp để nhận mã 6 chữ số có hiệu lực 5 phút. Gửi lại bằng cùng API này.",
         "operationId": "AuthController_forgotPassword_v1",
         "parameters": [],
         "requestBody": {
@@ -185,7 +186,7 @@
         },
         "responses": {
           "200": {
-            "description": "Đã gửi liên kết khôi phục mật khẩu qua email"
+            "description": "Đã tiếp nhận yêu cầu khôi phục mật khẩu"
           },
           "422": {
             "description": "Email không tồn tại, hoặc SOCIAL_ACCOUNT_NO_PASSWORD: tài khoản đăng nhập bằng Google không có mật khẩu để đặt lại"
@@ -194,7 +195,45 @@
             "description": "PASSWORD_RESET_TOO_MANY_REQUESTS: gửi lại trong vòng 60 giây hoặc quá 5 lần/15 phút, kèm details.retryAfterSeconds"
           }
         },
-        "summary": "Yêu cầu gửi liên kết đặt lại mật khẩu qua Email (M01)",
+        "summary": "Gửi liên kết (mặc định) hoặc OTP đặt lại mật khẩu qua email",
+        "tags": [
+          "Auth"
+        ]
+      }
+    },
+    "/api/v1/auth/forgot/password/verify-otp": {
+      "post": {
+        "operationId": "AuthController_verifyPasswordResetOtp_v1",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyPasswordResetOtpDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Lấy data.hash để đặt lại mật khẩu trong 5 phút.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasswordResetGrantDto"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "INVALID_PASSWORD_RESET_OTP: mã sai, hết hạn hoặc đã sử dụng"
+          },
+          "429": {
+            "description": "PASSWORD_RESET_OTP_TOO_MANY_REQUESTS: vượt giới hạn xác minh OTP"
+          }
+        },
+        "summary": "Đổi OTP quên mật khẩu lấy hash dùng một lần",
         "tags": [
           "Auth"
         ]
@@ -1965,10 +2004,48 @@
           "email": {
             "type": "string",
             "example": "test1@example.com"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "link",
+              "otp"
+            ],
+            "default": "link"
           }
         },
         "required": [
           "email"
+        ]
+      },
+      "VerifyPasswordResetOtpDto": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string",
+            "example": "test1@example.com"
+          },
+          "otp": {
+            "type": "string",
+            "example": "123456",
+            "pattern": "^[0-9]{6}$"
+          }
+        },
+        "required": [
+          "email",
+          "otp"
+        ]
+      },
+      "PasswordResetGrantDto": {
+        "type": "object",
+        "properties": {
+          "hash": {
+            "type": "string",
+            "description": "Gửi hash này cùng mật khẩu mới đến POST /api/v1/auth/reset/password trong 5 phút."
+          }
+        },
+        "required": [
+          "hash"
         ]
       },
       "AuthResetPasswordDto": {

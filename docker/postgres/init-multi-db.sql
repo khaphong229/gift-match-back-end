@@ -63,6 +63,9 @@ ALTER TABLE "user"
   ADD COLUMN IF NOT EXISTS referred_by_code VARCHAR(32);
 ALTER TABLE "user"
   ADD COLUMN IF NOT EXISTS avatar_url TEXT;
+ALTER TABLE "user"
+  ADD COLUMN IF NOT EXISTS reset_otp_digest VARCHAR(64),
+  ADD COLUMN IF NOT EXISTS reset_otp_expires_at TIMESTAMPTZ;
 -- Bộ đếm chống spam OTP / mail đặt lại mật khẩu đã chuyển sang bảng auth_rate_limit:
 -- dọn các cột cũ nếu DB từng chạy bản trước.
 ALTER TABLE "user"
