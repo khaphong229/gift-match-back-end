@@ -350,8 +350,13 @@ COMMIT;
 -- 2. USER_DB — Đồng bộ schema Wishlist (PR #37) & dọn Wishlist trỏ vào link giả GM-TEA-101
 -- =============================================================================
 \connect user_db
-BEGIN;
 
+-- Cập nhật riêng để không giữ khóa bảng user trong lúc dọn wishlist.
+ALTER TABLE "user"
+  ADD COLUMN IF NOT EXISTS reset_otp_digest VARCHAR(64),
+  ADD COLUMN IF NOT EXISTS reset_otp_expires_at TIMESTAMPTZ;
+
+BEGIN;
 DO $$
 BEGIN
   IF EXISTS (

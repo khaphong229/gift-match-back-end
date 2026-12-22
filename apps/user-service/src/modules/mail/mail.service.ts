@@ -79,19 +79,36 @@ export class MailService {
     };
   }
 
-  async sendSignUpOtp(
+  sendSignUpOtp(
     mailData: MailData<{ otp: string; minutes: number }>,
   ): Promise<void> {
-    const emailTitle = '[GiftMatch] Mã xác thực OTP';
+    return this.sendOtp(mailData, 'xác thực tài khoản');
+  }
+
+  sendPasswordResetOtp(
+    mailData: MailData<{ otp: string; minutes: number }>,
+  ): Promise<void> {
+    return this.sendOtp(mailData, 'đặt lại mật khẩu');
+  }
+
+  private async sendOtp(
+    mailData: MailData<{ otp: string; minutes: number }>,
+    purpose: 'xác thực tài khoản' | 'đặt lại mật khẩu',
+  ): Promise<void> {
+    const emailTitle =
+      purpose === 'đặt lại mật khẩu'
+        ? '[GiftMatch] Mã OTP đặt lại mật khẩu'
+        : '[GiftMatch] Mã xác thực OTP';
 
     await this.mailerService.sendMail({
       to: mailData.to,
       subject: emailTitle,
-      text: `Mã xác thực GiftMatch của bạn là: ${mailData.data.otp}. Mã này có hiệu lực trong vòng ${mailData.data.minutes} phút và chỉ có thể sử dụng một lần.`,
+      text: `Mã ${purpose} GiftMatch của bạn là ${mailData.data.otp}. Mã có hiệu lực trong ${mailData.data.minutes} phút và chỉ dùng được một lần. Không chia sẻ mã này với bất kỳ ai.`,
       templatePath: this.getTemplatePath('activation-otp.hbs'),
       attachments: [this.getLogoAttachment()],
       context: {
         title: emailTitle,
+        purpose,
         otp: mailData.data.otp,
         digits: mailData.data.otp.split(''),
         minutes: mailData.data.minutes,

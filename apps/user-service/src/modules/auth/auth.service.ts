@@ -21,6 +21,7 @@ import { AuthUpdateDto } from './dto/auth-update.dto';
 import { AuthProvidersEnum } from './auth-providers.enum';
 import { AuthRegisterLoginDto } from './dto/auth-register-login.dto';
 import { AuthVerifyOtpDto, AuthResendOtpDto } from './dto/auth-verify-otp.dto';
+import { VerifyPasswordResetOtpDto } from './dto/auth-forgot-password.dto';
 import { NullableType } from '../../utils/types/nullable.type';
 import { LoginResponseDto } from './dto/login-response.dto';
 import { JwtRefreshPayloadType } from './strategies/types/jwt-refresh-payload.type';
@@ -50,6 +51,7 @@ const OTP_LOCK_MINUTES = 15;
 const PASSWORD_RESET_COOLDOWN_SECONDS = 60;
 const PASSWORD_RESET_MAX_REQUESTS = 5;
 const PASSWORD_RESET_WINDOW_MINUTES = 15;
+const PASSWORD_RESET_OTP_MINUTES = 5;
 
 /** Chống spam mail gửi lại OTP: cách nhau tối thiểu 60 giây, tối đa 5 lần mỗi 15 phút. */
 const OTP_RESEND_COOLDOWN_SECONDS = 60;
@@ -698,7 +700,10 @@ export class AuthService {
   /**
    * Yêu cầu khôi phục mật khẩu qua Email
    */
-  async forgotPassword(email: string): Promise<void> {
+  async forgotPassword(
+    email: string,
+    method: 'link' | 'otp' = 'link',
+  ): Promise<void> {
     const user = await this.usersService.findByEmail(email);
 
     if (!user) {
@@ -745,6 +750,26 @@ export class AuthService {
       );
     }
 
+    if (method === 'otp') {
+      const otp = crypto.randomInt(100000, 1000000).toString();
+      await this.usersService.savePasswordResetOtp(
+        user.id,
+        this.passwordResetDigest(user, otp),
+        new Date(Date.now() + PASSWORD_RESET_OTP_MINUTES * 60_000),
+      );
+      void this.mailService
+        .sendPasswordResetOtp({
+          to: email,
+          data: { otp, minutes: PASSWORD_RESET_OTP_MINUTES },
+        })
+        .catch(() => {
+          this.logger.error(
+            `Không gửi được OTP đặt lại mật khẩu cho userId=${user.id}`,
+          );
+        });
+      return;
+    }
+
     const tokenExpiresIn = this.configService.getOrThrow('auth.forgotExpires', {
       infer: true,
     });
@@ -772,9 +797,61 @@ export class AuthService {
       });
   }
 
-  /**
-   * Đặt lại mật khẩu mới bằng mã hash nhận được từ email
-   */
+  private passwordResetDigest(user: UserEntity, otp: string): string {
+    return crypto
+      .createHmac('sha256', this.getForgotSecret(user))
+      .update(JSON.stringify(['password-reset', user.id, user.email, otp]))
+      .digest('hex');
+  }
+
+  async verifyPasswordResetOtp(
+    dto: VerifyPasswordResetOtpDto,
+  ): Promise<{ hash: string }> {
+    const user = await this.usersService.findByEmail(dto.email);
+    if (user?.provider !== AuthProvidersEnum.email) {
+      return this.invalidPasswordResetOtp();
+    }
+    // Giữ lượt trước khi kiểm tra để các request đồng thời cũng chịu giới hạn.
+    const action = AuthRateLimitAction.PASSWORD_RESET_OTP_VERIFY;
+    const key = AuthRateLimitService.userKey(user.id);
+    const slot = await this.rateLimit.consumeWindow(action, key, {
+      cooldownSeconds: 1,
+      maxRequests: OTP_MAX_FAILED_ATTEMPTS,
+      windowSeconds: OTP_LOCK_MINUTES * 60,
+    });
+    if (!slot.allowed) {
+      this.throwMailRateLimited(
+        'PASSWORD_RESET_OTP_TOO_MANY_REQUESTS',
+        'Bạn đã xác minh mã đặt lại mật khẩu quá nhiều lần.',
+        slot.retryAfterSeconds,
+      );
+    }
+    const consumed = await this.usersService.consumePasswordResetOtp(
+      user.id,
+      this.passwordResetDigest(user, dto.otp),
+    );
+    if (!consumed) return this.invalidPasswordResetOtp();
+    await this.rateLimit.reset(action, key);
+    return {
+      hash: await this.jwtService.signAsync(
+        { forgotUserId: user.id, forgotEmail: user.email },
+        {
+          secret: this.getForgotSecret(user),
+          expiresIn: PASSWORD_RESET_OTP_MINUTES * 60,
+        },
+      ),
+    };
+  }
+
+  private invalidPasswordResetOtp(): never {
+    return throwBusinessRuleError(
+      HttpStatus.UNPROCESSABLE_ENTITY,
+      'INVALID_PASSWORD_RESET_OTP',
+      'Mã đặt lại mật khẩu không hợp lệ hoặc đã hết hạn.',
+    );
+  }
+
+  /** Dùng chung cho liên kết qua email và hash nhận sau khi xác minh OTP. */
   async resetPassword(hash: string, password: string): Promise<void> {
     let userId: UserEntity['id'] | undefined;
 
@@ -806,10 +883,16 @@ export class AuthService {
     }
 
     try {
-      await this.jwtService.verifyAsync(hash, {
-        secret: this.getForgotSecret(user),
-        algorithms: ['HS256'],
-      });
+      const grant = await this.jwtService.verifyAsync<{ forgotEmail?: string }>(
+        hash,
+        {
+          secret: this.getForgotSecret(user),
+          algorithms: ['HS256'],
+        },
+      );
+      if (grant.forgotEmail !== undefined && grant.forgotEmail !== user.email) {
+        throw new Error('Email đã thay đổi');
+      }
     } catch {
       throw new UnprocessableEntityException({
         status: HttpStatus.UNPROCESSABLE_ENTITY,
@@ -824,9 +907,13 @@ export class AuthService {
       this.throwSocialAccountNoPassword(user.provider);
     }
 
-    user.password = password;
-    await this.sessionService.deleteByUserId({ userId: user.id });
-    await this.usersService.update(user.id, user);
+    if (!(await this.usersService.replaceForgottenPassword(user, password))) {
+      throwBusinessRuleError(
+        HttpStatus.UNPROCESSABLE_ENTITY,
+        'INVALID_PASSWORD_RESET_HASH',
+        'Mã đặt lại mật khẩu đã hết hạn hoặc đã được sử dụng.',
+      );
+    }
   }
 
   // 4. Nhóm Quản lý phiên (Refresh Token & Logout)
