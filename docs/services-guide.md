@@ -55,7 +55,7 @@ sequenceDiagram
   - `src/modules/auth/*` & `src/modules/users/*`: Đăng ký, đăng nhập Email, đăng nhập Google OAuth, quên mật khẩu, JWT Refresh Token, quản lý User, Upload ảnh (`files`), gửi mail (`mail`).
   - `src/modules/recipients/*`:
     - `GET /api/v1/recipients`, `GET /api/v1/recipients/:id`, `POST /api/v1/recipients`, `PUT /api/v1/recipients/:id`, `DELETE /api/v1/recipients/:id`.
-    - **Quy tắc lỗi `4xx` đã cài sẵn**: Tài khoản gói `FREE` tạo quá 3 hồ sơ người nhận sẽ bị chặn với lỗi `403 FORBIDDEN_FREE_PLAN_LIMIT`.
+    - Tài khoản `FREE` tạo hồ sơ không giới hạn, kể cả khi `maxRecipientsQuota` vẫn là 3. Gói `PLUS` và `PRO` vẫn nhận lỗi `403 FORBIDDEN_FREE_PLAN_LIMIT` khi đạt hạn mức.
     - **Đồng bộ bất đồng bộ qua RabbitMQ (`SVC-5 -> SVC-1`)**: `SubscriptionTierConsumer` lắng nghe queue `user.subscription_tier.q` (DLQ: `user.subscription_tier.dlq`), kiểm tra idempotency qua bảng `user_processed_event` để đồng bộ hạn mức gói thành viên (giữ API `PATCH /api/v1/internal/users/:userId/subscription-tier` làm fallback).
     - **Lưu ý nghiệp vụ**: Nghiệp vụ cũ *"hoàn thiện hồ sơ >= 80% thưởng +50 Coin"* đã được **gỡ bỏ**.
   - `src/modules/wishlists/*` (M08, lưu `wishlist_item` + `wishlist_share`, chủ wishlist lấy từ JWT):

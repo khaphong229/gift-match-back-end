@@ -203,7 +203,7 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('Created (201) or FREE limit reached (403)', function () { pm.expect([201, 403]).to.include(pm.response.code); });"
+                  "pm.test('Recipient created', function () { pm.response.to.have.status(201); });"
                 ]
               }
             }
@@ -226,15 +226,14 @@
           }
         },
         {
-          "name": "07. [Rule 4xx] POST /api/v1/recipients — Vượt giới hạn 3 người nhận gói FREE (403 FORBIDDEN_FREE_PLAN_LIMIT)",
+          "name": "07. POST /api/v1/recipients — Tạo thêm hồ sơ khi tài khoản FREE đã có 3 người nhận",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('HTTP Status is 403 when FREE limit exceeded', function () { pm.response.to.have.status(403); });",
-                  "pm.test('ErrorCode is FORBIDDEN_FREE_PLAN_LIMIT', function () { pm.expect(pm.response.text()).to.include('FORBIDDEN_FREE_PLAN_LIMIT'); });"
+                  "pm.test('FREE can create a fourth recipient', function () { pm.response.to.have.status(201); });"
                 ]
               }
             }

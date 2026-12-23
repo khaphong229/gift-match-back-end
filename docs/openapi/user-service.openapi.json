@@ -744,7 +744,7 @@
             "description": "Thiếu hoặc sai Bearer JWT"
           },
           "403": {
-            "description": "FORBIDDEN_FREE_PLAN_LIMIT"
+            "description": "FORBIDDEN_FREE_PLAN_LIMIT khi gói PLUS hoặc PRO hết hạn mức"
           },
           "404": {
             "description": "USER_NOT_FOUND"
@@ -755,7 +755,7 @@
             "bearer": []
           }
         ],
-        "summary": "M02: Tạo hồ sơ người nhận quà (Quy tắc nghiệp vụ 4xx: giới hạn số hồ sơ theo max_recipients_quota của gói FREE / PLUS / PRO)",
+        "summary": "M02: Tạo hồ sơ người nhận quà (FREE không giới hạn, PLUS và PRO áp dụng hạn mức của tài khoản)",
         "tags": [
           "Recipients (M02)"
         ]
