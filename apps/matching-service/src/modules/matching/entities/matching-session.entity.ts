@@ -41,6 +41,21 @@ export class MatchingSessionEntity {
   relationship: string;
 
   @Column({
+    name: 'recipient_name',
+    type: 'varchar',
+    length: 120,
+    nullable: true,
+  })
+  recipientName: string | null;
+
+  @Column({
+    name: 'notes',
+    type: 'text',
+    nullable: true,
+  })
+  notes: string | null;
+
+  @Column({
     name: 'meaning_slugs',
     type: 'text',
     array: true,

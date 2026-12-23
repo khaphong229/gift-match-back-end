@@ -62,6 +62,8 @@ export class MatchingService {
     const session = this.sessionRepo.create({
       userId: dto.userId,
       recipientId: dto.recipientId,
+      recipientName: dto.recipientName?.trim() || null,
+      notes: dto.notes?.trim() || null,
       relationship: dto.relationship,
       occasionSlug: dto.occasionSlug ?? 'sinh-nhat',
       meaningSlugs: dto.meaningSlugs ?? [],
@@ -139,9 +141,16 @@ export class MatchingService {
         },
       );
 
-      // 5. Cập nhật phiên thành COMPLETED (đồng bộ recipientId nếu được tự động tạo/nhận diện)
+      // 5. Cập nhật phiên thành COMPLETED (đồng bộ recipientId/recipientName nếu được tự động tạo/nhận diện)
       if (!savedSession.recipientId && sagaResult.resolvedRecipientId) {
         savedSession.recipientId = sagaResult.resolvedRecipientId;
+      }
+      if (
+        !savedSession.recipientName &&
+        sagaResult.recipientResolution?.recipient?.name
+      ) {
+        savedSession.recipientName =
+          sagaResult.recipientResolution.recipient.name;
       }
       savedSession.status = 'COMPLETED';
       savedSession.walletTxRef = sagaResult.walletTxRef ?? null;
@@ -242,7 +251,15 @@ export class MatchingService {
   async filterRecommendations(
     sessionId: string,
     filterDto: FilterRecommendationsDto,
-  ): Promise<MatchingRecommendationEntity[]> {
+  ): Promise<{
+    items: Array<
+      MatchingRecommendationEntity & {
+        matchReasons: string[];
+        reasonSummary: string | null;
+      }
+    >;
+    total: number;
+  }> {
     // Đảm bảo phiên tồn tại
     await this.getSession(sessionId);
 
@@ -274,7 +291,8 @@ export class MatchingService {
     }
 
     const recs = await qb.getMany();
-    return recs.map((r) => enrichRecommendation(r));
+    const items = recs.map((r) => enrichRecommendation(r));
+    return { items, total: items.length };
   }
 
   /**

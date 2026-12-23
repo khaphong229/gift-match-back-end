@@ -2,6 +2,7 @@ import { INestApplication, ServiceUnavailableException } from '@nestjs/common';
 import request from 'supertest';
 import { ResilientHttpService } from '@app/common';
 import { MatchingController } from '../../../../matching-service/src/matching.controller';
+import { createInMemoryMatchingService } from '../../../../matching-service/src/modules/matching/tests/in-memory-matching.helper';
 import { BillingAuthModule } from '../../../src/common/auth/billing-auth.module';
 import {
   ADMIN_1,
@@ -136,7 +137,9 @@ describe('Matching Saga Deduct/Refund (M10 <-> SVC-3 contract & invariants)', ()
       throw new Error(`Unexpected URL: ${opts.url}`);
     });
 
-    const matchingController = new MatchingController(bridgeHttp);
+    const matchingController = new MatchingController(
+      createInMemoryMatchingService(bridgeHttp),
+    );
 
     // 1. Luồng Saga lỗi ở bước SVC-2 -> tự động gọi POST /api/v1/wallet/refund (không gửi reasonCode) và hoàn lại 10 Coin
     await expect(

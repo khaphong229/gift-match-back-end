@@ -583,6 +583,10 @@ COMMIT;
 \connect matching_db
 BEGIN;
 
+ALTER TABLE matching_session
+  ADD COLUMN IF NOT EXISTS recipient_name VARCHAR(120),
+  ADD COLUMN IF NOT EXISTS notes TEXT;
+
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'gm_dev') THEN

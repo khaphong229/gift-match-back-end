@@ -475,6 +475,8 @@ CREATE TABLE IF NOT EXISTS matching_session (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   user_id INT NOT NULL,
   recipient_id INT,
+  recipient_name VARCHAR(120),
+  notes TEXT,
   occasion_slug VARCHAR(80),
   relationship VARCHAR(50) NOT NULL,
   meaning_slugs TEXT[] DEFAULT '{}',
