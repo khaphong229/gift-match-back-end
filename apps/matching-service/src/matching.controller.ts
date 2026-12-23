@@ -37,6 +37,12 @@ import {
 import { ChatRecipientResolverService } from './modules/matching/services/chat-recipient-resolver.service';
 import { MatchingService } from './modules/matching/services/matching.service';
 import { GigiAiService } from './modules/matching/services/gigi-ai.service';
+import {
+  enrichRecommendation,
+  enrichSession,
+  getMatchingOptions,
+  MatchingOptionsResponse,
+} from './modules/matching/utils/matching-presentation.util';
 
 export { CreateMatchingSessionDto, ParseAiIntentDto };
 export { MatchingHealthController } from './modules/health/matching-health.controller';
@@ -524,6 +530,15 @@ export class MatchingController {
     return this.standaloneSessions.filter((s) => s.userId === Number(uid));
   }
 
+  @Get('options')
+  @ApiOperation({
+    summary:
+      'M04: Lấy danh sách tùy chọn matching (quan hệ, dịp, sở thích, thông điệp, giới tính, ngân sách nhanh)',
+  })
+  getOptions(): MatchingOptionsResponse {
+    return getMatchingOptions();
+  }
+
   @Get('sessions/:id')
   @ApiOperation({ summary: 'M04: Xem chi tiết kết quả 1 phiên gợi ý quà' })
   getSession(@Param('id') id: string) {
@@ -537,7 +552,7 @@ export class MatchingController {
         message: `Không tìm thấy phiên gợi ý '${id}'`,
       });
     }
-    return found;
+    return enrichSession(found);
   }
 
   @Get('sessions/:id/recommendations')
@@ -578,7 +593,7 @@ export class MatchingController {
     } else {
       recs.sort((a, b) => b.matchScore - a.matchScore);
     }
-    return recs;
+    return recs.map((r) => enrichRecommendation(r));
   }
 
   @Post('saved-products')

@@ -105,9 +105,19 @@ export class ParseAiIntentDto {
   currentStep?: GigiConversationStep;
 }
 
+export interface GigiQuickReply {
+  label: string;
+  message: string;
+  action?: 'send' | 'recommend';
+  budgetMin?: number;
+  budgetMax?: number;
+  gender?: 'male' | 'female';
+}
+
 export interface GigiExtractedCriteria {
   recipientId?: number;
   relationship?: string;
+  relationshipLabel?: string;
   recipientName?: string;
   gender?: 'male' | 'female' | 'unknown'; // MỚI
   ageRange?: string; // MỚI: vd "50-65", "18-25"
@@ -119,6 +129,7 @@ export interface GigiExtractedCriteria {
     | 'unknown'; // MỚI
   occasion?: string;
   occasionSlug?: string;
+  occasionLabel?: string;
   budgetMin?: number;
   budgetMax?: number;
   interestSlugs?: string[];
@@ -201,6 +212,9 @@ export interface GigiAiParsedResult {
   replyMessage?: string;
   nextStep?: GigiConversationStep;
   readyToRecommend?: boolean;
+  guideHint?: string;
+  placeholder?: string;
+  quickReplies?: GigiQuickReply[];
   extractedCriteria: GigiExtractedCriteria;
   recipientResolution?: ChatRecipientResolution;
   source: 'gemini' | 'groq' | 'rule_based_fallback' | 'cache';

@@ -3,6 +3,11 @@ import {
   GigiConversationContext,
   GigiExtractedCriteria,
 } from '../../dto/parse-ai-intent.dto';
+import {
+  buildQuickRepliesForStep,
+  getOccasionLabel,
+  getRelationshipLabel,
+} from '../../utils/matching-presentation.util';
 import { expandAvoidKeywords } from '../../utils/matching-taxonomy.util';
 import {
   INTEREST_TAG_MAP,
@@ -747,6 +752,14 @@ export function parseRuleBasedFallback(
   } else if (waitingForGender) {
     nextStep = 'gender';
   }
+  if (extracted.relationship) {
+    extracted.relationshipLabel = getRelationshipLabel(extracted.relationship);
+  }
+  if (extracted.occasion || extracted.occasionSlug) {
+    extracted.occasionLabel =
+      extracted.occasion || getOccasionLabel(extracted.occasionSlug);
+  }
+
   const replyMessage = buildConsultativeReply(
     text,
     extracted,
@@ -754,12 +767,14 @@ export function parseRuleBasedFallback(
     nextStep,
     readyToRecommend,
   );
+  const uxMeta = buildQuickRepliesForStep(nextStep, readyToRecommend);
 
   return {
     isGiftRelated: true,
     replyMessage,
     nextStep,
     readyToRecommend,
+    ...uxMeta,
     extractedCriteria: extracted,
     source: 'rule_based_fallback',
   };

@@ -1149,6 +1149,15 @@ describe('GigiAiService (Semantic Intent Extractor & Strict Guardrails)', () => 
       );
       expect(maleFriendRes.extractedCriteria.gender).toBe('male');
       expect(maleFriendRes.nextStep).toBe('budget');
+      expect(maleFriendRes.extractedCriteria.relationshipLabel).toBe('Bạn bè');
+      expect(maleFriendRes.guideHint).toBeDefined();
+      expect(maleFriendRes.quickReplies?.length).toBeGreaterThanOrEqual(3);
+      expect(maleFriendRes.quickReplies?.[0].budgetMax).toBeGreaterThan(0);
+
+      expect(neutralRes.quickReplies?.map((q) => q.gender)).toEqual([
+        'male',
+        'female',
+      ]);
     });
   });
 });

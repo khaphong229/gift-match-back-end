@@ -7,6 +7,11 @@ import {
   GigiCurrentCriteriaContext,
   GigiExtractedCriteria,
 } from '../dto/parse-ai-intent.dto';
+import {
+  buildQuickRepliesForStep,
+  getOccasionLabel,
+  getRelationshipLabel,
+} from '../utils/matching-presentation.util';
 import { inferOccasionSlugFromText } from '../utils/matching-taxonomy.util';
 import {
   REFUSAL_DEFAULT_MESSAGE,
@@ -662,11 +667,24 @@ export class GigiAiService {
             )
           : rawReply;
 
+    if (extracted.relationship) {
+      extracted.relationshipLabel = getRelationshipLabel(
+        extracted.relationship,
+      );
+    }
+    if (extracted.occasion || extracted.occasionSlug) {
+      extracted.occasionLabel =
+        extracted.occasion || getOccasionLabel(extracted.occasionSlug);
+    }
+
+    const uxMeta = buildQuickRepliesForStep(nextStep, shouldAutoRecommend);
+
     return {
       isGiftRelated: true,
       replyMessage,
       nextStep,
       readyToRecommend: shouldAutoRecommend,
+      ...uxMeta,
       extractedCriteria: extracted,
       source,
     };
