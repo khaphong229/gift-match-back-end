@@ -25,7 +25,7 @@ Mọi thành viên trong nhóm (**Tú, Phong, Minh, Hòa, Phúc**) bắt buộc 
    - Đường dẫn `GET /health` ở mọi Service phải luôn hoạt động và không bị chặn bởi tiền tố `/api/v1`.
 2. **Mọi lỗi vi phạm quy tắc nghiệp vụ phải trả về mã `4xx` kèm `errorCode` viết hoa**:
    - `400 Bad Request` (`BadRequestException`): Dữ liệu đầu vào vi phạm quy tắc (ví dụ: `INVALID_BUDGET_RANGE`, `INVALID_CALENDAR_DATE`, `INSUFFICIENT_COIN_BALANCE`).
-   - `403 Forbidden` (`ForbiddenException`): Vượt quá quyền lợi gói dịch vụ (ví dụ: `FORBIDDEN_FREE_PLAN_LIMIT` khi tài khoản Free tạo quá 3 người nhận).
+   - `403 Forbidden` (`ForbiddenException`) áp dụng khi tài khoản PLUS hoặc PRO đã đạt hạn mức hồ sơ người nhận. API giữ mã `FORBIDDEN_FREE_PLAN_LIMIT` để tương thích với các client cũ.
    - `404 Not Found` (`NotFoundException`): Không tìm thấy bản ghi theo ID.
    - `409 Conflict` (`ConflictException`): Trùng lặp dữ liệu hoặc thao tác lặp (ví dụ: `DUPLICATE_SKU`, `ALREADY_CHECKED_IN_TODAY`, `PLAN_ALREADY_ACTIVE`).
    - `422 Unprocessable Entity` (`UnprocessableEntityException`): Giá trị không hợp lệ về mặt nghiệp vụ (ví dụ: `INVALID_PRODUCT_PRICE` khi giá `<= 0`).

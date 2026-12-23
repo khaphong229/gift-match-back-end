@@ -103,13 +103,15 @@ export class RecipientsController {
   @ResponseMessage('Tạo hồ sơ người nhận thành công')
   @ApiOperation({
     summary:
-      'M02: Tạo hồ sơ người nhận quà (Quy tắc nghiệp vụ 4xx: giới hạn số hồ sơ theo max_recipients_quota của gói FREE / PLUS / PRO)',
+      'M02: Tạo hồ sơ người nhận quà (FREE không giới hạn, PLUS và PRO áp dụng hạn mức của tài khoản)',
   })
   @ApiCreatedResponse({ type: CreateRecipientResponseDto })
   @ApiBadRequestResponse({
     description: 'INVALID_BUDGET_RANGE hoặc CONFLICTING_RECIPIENT_TAGS',
   })
-  @ApiForbiddenResponse({ description: 'FORBIDDEN_FREE_PLAN_LIMIT' })
+  @ApiForbiddenResponse({
+    description: 'FORBIDDEN_FREE_PLAN_LIMIT khi gói PLUS hoặc PRO hết hạn mức',
+  })
   @ApiNotFoundResponse({ description: 'USER_NOT_FOUND' })
   createRecipient(
     @Request() request: AuthenticatedRequest,

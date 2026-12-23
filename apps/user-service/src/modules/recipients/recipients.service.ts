@@ -329,13 +329,16 @@ export class RecipientsService {
       });
     }
 
+    // Billing vẫn có thể đồng bộ hạn mức cũ cho FREE.
+    if (owner.subscriptionTier === 'FREE') return;
+
     const currentCount = await manager.count(RecipientEntity, {
       where: { userId },
     });
     if (currentCount >= owner.maxRecipientsQuota) {
       throw new ForbiddenException({
         errorCode: 'FORBIDDEN_FREE_PLAN_LIMIT',
-        message: `Tài khoản gói ${owner.subscriptionTier} chỉ được tạo tối đa ${owner.maxRecipientsQuota} hồ sơ người nhận. Vui lòng nâng cấp gói PLUS hoặc PRO để tạo thêm.`,
+        message: `Tài khoản gói ${owner.subscriptionTier} chỉ được tạo tối đa ${owner.maxRecipientsQuota} hồ sơ người nhận.`,
         details: {
           currentCount,
           maxAllowed: owner.maxRecipientsQuota,
