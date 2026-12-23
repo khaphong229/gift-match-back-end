@@ -15,6 +15,7 @@ import {
 import { extractQualitativeBudget } from './gigi-ai/gigi-budget-parser.util';
 import {
   buildConsultativeReply,
+  needsGenderStep,
   normalizeCriteria,
   resolveNextStep,
 } from './gigi-ai/gigi-criteria-normalizer.util';
@@ -214,6 +215,11 @@ export class GigiAiService {
       if (cur.recipientName || cur.relationship) {
         parts.push(
           `Người nhận: ${cur.recipientName || 'Chưa rõ'} (quan hệ: ${cur.relationship || 'chưa rõ'})`,
+        );
+      }
+      if (cur.gender && cur.gender !== 'unknown') {
+        parts.push(
+          `Giới tính: ${cur.gender.toLowerCase() === 'male' ? 'Nam' : 'Nữ'}`,
         );
       }
       parts.push(`Dịp tặng: ${cur.occasion || 'Chưa chọn'}`);
@@ -559,6 +565,7 @@ export class GigiAiService {
 
     const validSteps: GigiConversationStep[] = [
       'recipient',
+      'gender',
       'occasion',
       'budget',
       'interests',
@@ -567,13 +574,21 @@ export class GigiAiService {
     let nextStep =
       parsed.nextStep && validSteps.includes(parsed.nextStep)
         ? parsed.nextStep
-        : resolveNextStep(extracted, context?.currentCriteria);
+        : resolveNextStep(
+            extracted,
+            context?.currentCriteria,
+            context?.currentStep,
+          );
 
     if (
       nextStep === 'occasion' &&
       (extracted.occasion || context?.currentCriteria?.occasion)
     ) {
-      nextStep = resolveNextStep(extracted, context?.currentCriteria);
+      nextStep = resolveNextStep(
+        extracted,
+        context?.currentCriteria,
+        context?.currentStep,
+      );
     }
 
     const mergedRel =
@@ -596,7 +611,15 @@ export class GigiAiService {
         message,
       );
     const isAnsweringInterests = context?.currentStep === 'interests';
+    const waitingForGender =
+      !explicitSkipOrInstant &&
+      needsGenderStep(
+        extracted,
+        context?.currentCriteria,
+        context?.currentStep,
+      );
     const canRecommend = Boolean(
+      !waitingForGender &&
       mergedRel &&
       mergedBudgetMax >= 50_000 &&
       (hasInterests || isAnsweringInterests || explicitSkipOrInstant),
@@ -611,23 +634,33 @@ export class GigiAiService {
 
     if (shouldAutoRecommend) {
       nextStep = 'results';
+    } else if (waitingForGender) {
+      nextStep = 'gender';
     } else if (mergedRel && mergedBudgetMax >= 50_000 && !hasInterests) {
-      nextStep = resolveNextStep(extracted, context?.currentCriteria);
+      nextStep = resolveNextStep(
+        extracted,
+        context?.currentCriteria,
+        context?.currentStep,
+      );
     }
 
     const rawReply = parsed.replyMessage?.trim() || extracted.greetingAdvice;
     const replyMessage =
       !shouldAutoRecommend &&
-      nextStep === 'interests' &&
-      (!rawReply || !/sở thích|thích|tránh|lưu ý|dị ứng/iu.test(rawReply))
-        ? buildConsultativeReply(
-            message,
-            extracted,
-            context,
-            'interests',
-            false,
-          )
-        : rawReply;
+      nextStep === 'gender' &&
+      (!rawReply || !/nam|nữ|giới tính/iu.test(rawReply))
+        ? buildConsultativeReply(message, extracted, context, 'gender', false)
+        : !shouldAutoRecommend &&
+            nextStep === 'interests' &&
+            (!rawReply || !/sở thích|thích|tránh|lưu ý|dị ứng/iu.test(rawReply))
+          ? buildConsultativeReply(
+              message,
+              extracted,
+              context,
+              'interests',
+              false,
+            )
+          : rawReply;
 
     return {
       isGiftRelated: true,

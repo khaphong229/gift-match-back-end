@@ -13,6 +13,7 @@ import { parseBudget } from './gigi-budget-parser.util';
 import {
   buildConsultativeReply,
   detectInterestsAndMeaningsFromText,
+  needsGenderStep,
   normalizeCommonVietnameseTypos,
   resolveNextStep,
 } from './gigi-criteria-normalizer.util';
@@ -512,19 +513,28 @@ export function parseRuleBasedFallback(
   }
 
   // 5. Nhận diện giới tính (gender)
+  const hasContext = Boolean(
+    context?.history?.length ||
+    context?.currentCriteria ||
+    context?.currentStep,
+  );
   if (
-    /(?<=^|[^\p{L}\p{N}])(cô|mẹ|má|bà|chị|em gái|bạn gái|vợ|bà xã|nữ)(?=[^\p{L}\p{N}]|$)/iu.test(
+    /(?<=^|[^\p{L}\p{N}])(cô|mẹ|má|bà|chị|em gái|bạn gái|vợ|bà xã|nữ|con gái|bé gái|phụ nữ|bạn nữ)(?=[^\p{L}\p{N}]|$)/iu.test(
       lower,
     )
   ) {
     extracted.gender = 'female';
   } else if (
-    /(?<=^|[^\p{L}\p{N}])(thầy|bố|ba|cha|ông|anh|bạn trai|chồng|ông xã|nam)(?=[^\p{L}\p{N}]|$)/iu.test(
+    /(?<=^|[^\p{L}\p{N}])(thầy|bố|ba|cha|ông|anh|bạn trai|chồng|ông xã|nam|con trai|bé trai|đàn ông|bạn nam|thằng)(?=[^\p{L}\p{N}]|$)/iu.test(
       lower,
     )
   ) {
     extracted.gender = 'male';
-  } else {
+  } else if (extracted.relationship === 'mother') {
+    extracted.gender = 'female';
+  } else if (extracted.relationship === 'father') {
+    extracted.gender = 'male';
+  } else if (!hasContext) {
     extracted.gender = 'unknown';
   }
 
@@ -692,7 +702,11 @@ export function parseRuleBasedFallback(
     extracted.giftStyle = 'luxury';
   }
 
-  let nextStep = resolveNextStep(extracted, context?.currentCriteria);
+  let nextStep = resolveNextStep(
+    extracted,
+    context?.currentCriteria,
+    context?.currentStep,
+  );
   const mergedRel =
     extracted.relationship || context?.currentCriteria?.relationship;
   const mergedBudgetMax =
@@ -715,7 +729,11 @@ export function parseRuleBasedFallback(
       lower,
     );
   const isAnsweringInterests = context?.currentStep === 'interests';
+  const waitingForGender =
+    !explicitSkipOrInstant &&
+    needsGenderStep(extracted, context?.currentCriteria, context?.currentStep);
   const readyToRecommend = Boolean(
+    !waitingForGender &&
     mergedRel &&
     mergedBudgetMax >= 50_000 &&
     (hasInterests || isAnsweringInterests || explicitSkipOrInstant) &&
@@ -726,6 +744,8 @@ export function parseRuleBasedFallback(
   );
   if (readyToRecommend) {
     nextStep = 'results';
+  } else if (waitingForGender) {
+    nextStep = 'gender';
   }
   const replyMessage = buildConsultativeReply(
     text,

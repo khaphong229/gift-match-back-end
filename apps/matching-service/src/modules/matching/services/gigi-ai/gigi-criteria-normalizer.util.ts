@@ -87,14 +87,86 @@ export function detectInterestsAndMeaningsFromText(rawText: string): {
   return { slugs, labels, meaningSlugs, meaningLabels };
 }
 
+const GENDER_NEUTRAL_RELS = new Set([
+  'lover',
+  'friend',
+  'colleague',
+  'boss',
+  'partner',
+  'teacher',
+  'child',
+  'parent',
+  'other',
+]);
+
+const FEMALE_NAME_REGEX =
+  /(?<=^|[^\p{L}\p{N}])(cô|mẹ|má|bà|chị|em gái|bạn gái|vợ|bà xã|nữ|bé gái|con gái)(?=[^\p{L}\p{N}]|$)/iu;
+
+const MALE_NAME_REGEX =
+  /(?<=^|[^\p{L}\p{N}])(thầy|bố|ba|cha|ông|anh|bạn trai|chồng|ông xã|nam|bé trai|con trai|thằng)(?=[^\p{L}\p{N}]|$)/iu;
+
+export function resolveEffectiveGender(
+  extracted: GigiExtractedCriteria,
+  current?: GigiCurrentCriteriaContext,
+): 'male' | 'female' | 'unknown' {
+  if (extracted.gender === 'male' || extracted.gender === 'female') {
+    return extracted.gender;
+  }
+  const curGender = current?.gender?.toLowerCase();
+  if (curGender === 'male' || curGender === 'female') {
+    return curGender;
+  }
+  const rel = (
+    extracted.relationship ||
+    current?.relationship ||
+    ''
+  ).toLowerCase();
+  if (rel === 'mother') return 'female';
+  if (rel === 'father') return 'male';
+  const name = (
+    extracted.recipientName ||
+    current?.recipientName ||
+    ''
+  ).toLowerCase();
+  if (name) {
+    if (FEMALE_NAME_REGEX.test(name)) return 'female';
+    if (MALE_NAME_REGEX.test(name)) return 'male';
+  }
+  return 'unknown';
+}
+
+export function needsGenderStep(
+  extracted: GigiExtractedCriteria,
+  current?: GigiCurrentCriteriaContext,
+  currentStep?: GigiConversationStep,
+): boolean {
+  const rel = (
+    extracted.relationship ||
+    current?.relationship ||
+    ''
+  ).toLowerCase();
+  if (!rel || !GENDER_NEUTRAL_RELS.has(rel)) return false;
+  if (
+    currentStep === 'gender' ||
+    currentStep === 'occasion' ||
+    currentStep === 'budget' ||
+    currentStep === 'interests'
+  ) {
+    return false;
+  }
+  return resolveEffectiveGender(extracted, current) === 'unknown';
+}
+
 export function resolveNextStep(
   extracted: GigiExtractedCriteria,
   current?: GigiCurrentCriteriaContext,
+  currentStep?: GigiConversationStep,
 ): GigiConversationStep {
   const rel = extracted.relationship || current?.relationship;
   const occ = extracted.occasion || current?.occasion;
   const budgetMax = extracted.budgetMax ?? current?.budgetMax ?? 0;
   if (!rel) return 'recipient';
+  if (needsGenderStep(extracted, current, currentStep)) return 'gender';
   if (!occ) return 'occasion';
   if (budgetMax < 50_000) return 'budget';
   return 'interests';
@@ -124,6 +196,7 @@ export function buildConsultativeReply(
       ? extracted.interests
       : remainingCurInterests;
   const avoidNotes = extracted.avoidNotes || cur?.avoidNotes;
+  const effectiveGender = resolveEffectiveGender(extracted, cur);
 
   if (
     /đây không phải|đây là một dịp|không phải sở thích|nhầm rồi/iu.test(lower)
@@ -140,6 +213,10 @@ export function buildConsultativeReply(
     interests.length > 0 ? `, với gu ${interests.slice(0, 3).join(', ')}` : '';
   const avoidHint = avoidNotes ? ` (tránh ${avoidNotes})` : '';
 
+  if (nextStep === 'gender') {
+    return `Để GiGi chọn quà thật chuẩn gu cho ${targetName}, cho mình hỏi ${targetName} là nam hay nữ vậy bạn? 😊`;
+  }
+
   if (readyToRecommend) {
     return `Tuyệt vời! GiGi đã nắm đủ thông tin cho ${targetName}${occ ? ` nhân dịp ${occ}` : ''}${interestHint}${avoidHint}. Để GiGi lọc ngay 3 phương án quà tinh tế nhất trong tầm giá của bạn nhé! 🎁`;
   }
@@ -149,7 +226,9 @@ export function buildConsultativeReply(
       'những món quà tinh tế, hợp gu và có câu chuyện ý nghĩa đi kèm';
     if (/hâm nóng|tỏ tình|hẹn hò|lãng mạn/iu.test(occ) || rel === 'lover') {
       direction =
-        'những món quà tạo cảm giác bất ngờ nhẹ nhàng và gắn kết cảm xúc như nến thơm thư giãn, mỹ phẩm chăm sóc bản thân hoặc trang sức nhỏ tinh tế';
+        effectiveGender === 'male'
+          ? 'những món quà tinh tế, nam tính và dễ dùng hằng ngày như đồ da, phụ kiện công nghệ, đồng hồ hoặc nước hoa nam'
+          : 'những món quà tạo cảm giác bất ngờ nhẹ nhàng và gắn kết cảm xúc như nến thơm thư giãn, mỹ phẩm chăm sóc bản thân hoặc trang sức nhỏ tinh tế';
     } else if (/xin lỗi|làm hòa/iu.test(occ)) {
       direction =
         'những món quà dịu nhẹ, mang thông điệp quan tâm chân thành để xoa dịu cảm xúc';
@@ -377,8 +456,21 @@ export function normalizeCriteria(
     rawRelKey && RELATIONSHIP_MAP[rawRelKey] ? rawRelKey : relKey;
 
   const validGenders = ['male', 'female', 'unknown'];
-  if (c.gender && !validGenders.includes(c.gender)) {
-    c.gender = 'unknown';
+  if (typeof c.gender === 'string') {
+    const lowGender = c.gender.trim().toLowerCase();
+    c.gender = validGenders.includes(lowGender)
+      ? (lowGender as 'male' | 'female' | 'unknown')
+      : 'unknown';
+  }
+  if (hasExistingContext && c.gender === 'unknown') {
+    c.gender = undefined;
+  }
+  if (!c.gender) {
+    if (relKey === 'mother') {
+      c.gender = 'female';
+    } else if (relKey === 'father') {
+      c.gender = 'male';
+    }
   }
 
   const validTones = [
