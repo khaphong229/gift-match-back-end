@@ -99,4 +99,18 @@ describe('MatchingController (SVC-3 Saga & 4xx Business Rules)', () => {
     const sessions = controller.listSessions('1');
     expect(sessions[0].status).toBe('FAILED_COMPENSATED');
   });
+
+  it('should return server-driven matching options including presets and labels', () => {
+    const opts = controller.getOptions();
+    expect(opts.relationships.length).toBeGreaterThan(0);
+    expect(opts.occasions.length).toBeGreaterThan(0);
+    expect(opts.interests.length).toBeGreaterThan(0);
+    expect(opts.meanings.length).toBeGreaterThan(0);
+    expect(opts.genders).toEqual([
+      { value: 'male', label: 'Nam' },
+      { value: 'female', label: 'Nữ' },
+    ]);
+    expect(opts.budgetPresets.length).toBeGreaterThanOrEqual(4);
+    expect(opts.starterPrompts.length).toBeGreaterThanOrEqual(3);
+  });
 });

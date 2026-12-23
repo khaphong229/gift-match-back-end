@@ -17,6 +17,10 @@ import { MatchingRecommendationEntity } from '../entities/matching-recommendatio
 import { MatchingRuleConfigEntity } from '../entities/matching-rule-config.entity';
 import { MatchingSessionEntity } from '../entities/matching-session.entity';
 import { RecipientSavedProductEntity } from '../entities/recipient-saved-product.entity';
+import {
+  enrichRecommendation,
+  enrichSession,
+} from '../utils/matching-presentation.util';
 import { MatchingSagaOrchestrator } from './matching-saga.orchestrator';
 
 @Injectable()
@@ -109,7 +113,11 @@ export class MatchingService {
           tierMatched: rec.tierMatched,
           scoreBreakdown: rec.scoreBreakdown,
           matchReasons: rec.matchReasons,
-          meaningStatement: rec.meaningStatement,
+          meaningStatement:
+            (rec.aiReason?.trim() || rec.meaningStatement?.trim() || '').slice(
+              0,
+              300,
+            ) || null,
           rankOrder: rec.rankOrder,
         }),
       );
@@ -140,7 +148,7 @@ export class MatchingService {
       await this.sessionRepo.save(savedSession);
 
       savedSession.recommendations = enrichedRecommendations;
-      return savedSession;
+      return enrichSession(savedSession);
     } catch (error: unknown) {
       const responsePayload =
         error instanceof HttpException ? error.getResponse() : null;
@@ -196,7 +204,12 @@ export class MatchingService {
     }
 
     const [items, total] = await qb.getManyAndCount();
-    return { items, total, page, limit };
+    return {
+      items: items.map((s) => enrichSession(s)),
+      total,
+      page,
+      limit,
+    };
   }
 
   /**
@@ -220,7 +233,7 @@ export class MatchingService {
       });
     }
 
-    return session;
+    return enrichSession(session);
   }
 
   /**
@@ -260,7 +273,8 @@ export class MatchingService {
         break;
     }
 
-    return qb.getMany();
+    const recs = await qb.getMany();
+    return recs.map((r) => enrichRecommendation(r));
   }
 
   /**
