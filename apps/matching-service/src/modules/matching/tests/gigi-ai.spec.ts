@@ -291,11 +291,7 @@ describe('GigiAiService (Semantic Intent Extractor & Strict Guardrails)', () => 
     });
 
     it('should route request through GigiAiService properly', async () => {
-      const controller = new MatchingController(
-        undefined,
-        undefined,
-        gigiServiceFallback,
-      );
+      const controller = new MatchingController(undefined, gigiServiceFallback);
 
       const res = await controller.parseAiIntent({
         message: 'Tìm quà sinh nhật cho mẹ tầm 500k',
@@ -356,7 +352,6 @@ describe('GigiAiService (Semantic Intent Extractor & Strict Guardrails)', () => 
 
       const controller = new MatchingController(
         undefined,
-        resilientHttp,
         gigiServiceFallback,
         resolver,
       );
@@ -439,11 +434,7 @@ describe('GigiAiService (Semantic Intent Extractor & Strict Guardrails)', () => 
         json: () => Promise.resolve(mockGeminiResponse),
       } as Response);
 
-      const controller = new MatchingController(
-        undefined,
-        undefined,
-        gigiServiceWithKey,
-      );
+      const controller = new MatchingController(undefined, gigiServiceWithKey);
 
       const res = await controller.parseAiIntent({
         message: 'khoảng 500k nhé',

@@ -233,4 +233,53 @@ describe('MatchingService (M04 Domain Logic)', () => {
       { isSavedToProfile: true },
     );
   });
+
+  it('should persist recipientName and notes in createSession and return { items, total } from filterRecommendations', async () => {
+    const mockSession = new MatchingSessionEntity();
+    mockSession.id = 'sess-ctx-1';
+    mockSession.status = 'PENDING';
+    sessionRepo.create.mockImplementation((data) =>
+      Object.assign(mockSession, data),
+    );
+    sessionRepo.save.mockResolvedValue(mockSession);
+    sessionRepo.findOne.mockResolvedValue(mockSession);
+    ruleRepo.find.mockResolvedValue([]);
+    sagaOrchestrator.execute.mockResolvedValue({
+      recommendations: [],
+    });
+
+    const created = await service.createSession({
+      userId: 1,
+      recipientName: 'Mẹ Lan',
+      notes: 'Thích hộp gỗ lịch sự',
+      relationship: 'MOTHER',
+      budgetMin: 200000,
+      budgetMax: 800000,
+    });
+
+    expect(created.recipientName).toBe('Mẹ Lan');
+    expect(created.notes).toBe('Thích hộp gỗ lịch sự');
+
+    const rec = new MatchingRecommendationEntity();
+    rec.id = 5;
+    rec.price = 300000;
+    rec.matchReasons = ['sinh-nhat'];
+    const qb = {
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      orderBy: jest.fn().mockReturnThis(),
+      addOrderBy: jest.fn().mockReturnThis(),
+      getMany: jest.fn().mockResolvedValue([rec]),
+    };
+    recRepo.createQueryBuilder.mockReturnValue(
+      qb as unknown as ReturnType<
+        Repository<MatchingRecommendationEntity>['createQueryBuilder']
+      >,
+    );
+
+    const filtered = await service.filterRecommendations('sess-ctx-1', {});
+    expect(filtered.total).toBe(1);
+    expect(filtered.items).toHaveLength(1);
+    expect(filtered.items[0].matchReasons[0]).toBe('Sinh nhật');
+  });
 });

@@ -8,6 +8,8 @@ import { ResilientHttpService } from '@app/common';
 import request from 'supertest';
 import { MatchingController } from '../../../matching.controller';
 import { CandidateProduct } from '../services/matching-engine.service';
+import { MatchingService } from '../services/matching.service';
+import { createInMemoryMatchingService } from './in-memory-matching.helper';
 
 interface ErrorBody {
   errorCode?: string;
@@ -127,7 +129,12 @@ describe('MatchingController HTTP Test Cases (TC-M01, M02, M03, M07, M08)', () =
 
     const moduleRef = await Test.createTestingModule({
       controllers: [MatchingController],
-      providers: [{ provide: ResilientHttpService, useValue: resilientHttp }],
+      providers: [
+        {
+          provide: MatchingService,
+          useValue: createInMemoryMatchingService(resilientHttp),
+        },
+      ],
     }).compile();
 
     app = moduleRef.createNestApplication();
@@ -240,7 +247,12 @@ describe('MatchingController HTTP Test Cases (TC-M01, M02, M03, M07, M08)', () =
       .query({ minPrice: 200000, maxPrice: 500000, sortBy: 'PRICE_ASC' });
 
     expect(filtered.status).toBe(200);
-    const recs = filtered.body as RecommendationBody[];
+    const body = filtered.body as {
+      items: RecommendationBody[];
+      total: number;
+    };
+    const recs = body.items;
+    expect(body.total).toBe(recs.length);
     expect(recs.length).toBeGreaterThanOrEqual(2);
     for (let i = 0; i < recs.length; i += 1) {
       expect(recs[i].price).toBeGreaterThanOrEqual(200000);
@@ -274,7 +286,12 @@ describe('MatchingController HTTP Test Cases (TC-M01, M02, M03, M07, M08)', () =
       .query({ tier: 1, sortBy: 'PRICE_DESC' });
 
     expect(filtered.status).toBe(200);
-    const recs = filtered.body as RecommendationBody[];
+    const body = filtered.body as {
+      items: RecommendationBody[];
+      total: number;
+    };
+    const recs = body.items;
+    expect(body.total).toBe(recs.length);
     expect(recs.length).toBeGreaterThanOrEqual(2);
     for (let i = 0; i < recs.length; i += 1) {
       expect(recs[i].tierMatched).toBe(1);

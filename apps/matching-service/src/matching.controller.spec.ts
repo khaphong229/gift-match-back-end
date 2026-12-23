@@ -4,6 +4,7 @@ import {
 } from '@nestjs/common';
 import { ResilientHttpService } from '@app/common';
 import { MatchingController } from './matching.controller';
+import { createInMemoryMatchingService } from './modules/matching/tests/in-memory-matching.helper';
 
 describe('MatchingController (SVC-3 Saga & 4xx Business Rules)', () => {
   let controller: MatchingController;
@@ -11,7 +12,9 @@ describe('MatchingController (SVC-3 Saga & 4xx Business Rules)', () => {
 
   beforeEach(() => {
     resilientHttp = new ResilientHttpService();
-    controller = new MatchingController(resilientHttp);
+    controller = new MatchingController(
+      createInMemoryMatchingService(resilientHttp),
+    );
   });
 
   it('should reject invalid budget range with 400 BadRequestException (Business Rule 4xx)', async () => {
@@ -96,8 +99,8 @@ describe('MatchingController (SVC-3 Saga & 4xx Business Rules)', () => {
       true,
     );
 
-    const sessions = controller.listSessions('1');
-    expect(sessions[0].status).toBe('FAILED_COMPENSATED');
+    const sessions = await controller.listSessions('1');
+    expect(sessions.items[0].status).toBe('FAILED_COMPENSATED');
   });
 
   it('should return server-driven matching options including presets and labels', () => {
