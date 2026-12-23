@@ -13,6 +13,7 @@ import {
 
 export type GigiConversationStep =
   | 'recipient'
+  | 'gender'
   | 'occasion'
   | 'budget'
   | 'interests'

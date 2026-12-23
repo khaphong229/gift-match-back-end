@@ -1120,5 +1120,35 @@ describe('GigiAiService (Semantic Intent Extractor & Strict Guardrails)', () => 
       );
       expect(slangRes.nextStep).toBe('budget');
     });
+
+    it('should ask for gender only when relationship is neutral and gender is unknown', async () => {
+      const neutralRes = await gigiServiceFallback.parseUserIntent(
+        'tìm quà cho người yêu',
+      );
+      expect(neutralRes.nextStep).toBe('gender');
+      expect(neutralRes.readyToRecommend).toBe(false);
+      expect(neutralRes.replyMessage).toMatch(/nam|nữ/iu);
+
+      const answerGenderRes = await gigiServiceFallback.parseUserIntent('Nữ', {
+        currentStep: 'gender',
+        currentCriteria: {
+          recipientName: 'Người yêu',
+          relationship: 'lover',
+        },
+      });
+      expect(answerGenderRes.extractedCriteria.gender).toBe('female');
+      expect(answerGenderRes.nextStep).toBe('occasion');
+
+      const motherRes =
+        await gigiServiceFallback.parseUserIntent('quà sinh nhật mẹ');
+      expect(motherRes.extractedCriteria.gender).toBe('female');
+      expect(motherRes.nextStep).toBe('budget');
+
+      const maleFriendRes = await gigiServiceFallback.parseUserIntent(
+        'quà sinh nhật bạn thân nam',
+      );
+      expect(maleFriendRes.extractedCriteria.gender).toBe('male');
+      expect(maleFriendRes.nextStep).toBe('budget');
+    });
   });
 });

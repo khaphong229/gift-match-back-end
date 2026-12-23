@@ -207,7 +207,7 @@ QUY TẮC BẢO VỆ PHẠM VI (STRICT DOMAIN GUARDRAILS):
    {
      "isGiftRelated": true,
      "replyMessage": "string (2-4 câu tiếng Việt tự nhiên như chuyên gia tư vấn thật: phản hồi đúng ý khách vừa nói, phân tích tâm lý/gợi ý hướng quà phù hợp với hồ sơ & sở thích/tránh mục kiêng kỵ nếu đã có, rồi khéo léo hỏi 1 thông tin còn thiếu như dịp tặng hoặc ngân sách. KHÔNG copy nguyên câu của khách vào sở thích!)",
-     "nextStep": "recipient" | "occasion" | "budget" | "interests" | "results",
+     "nextStep": "recipient" | "gender" | "occasion" | "budget" | "interests" | "results",
      "readyToRecommend": boolean,
      "extractedCriteria": {
        "relationship": "mother" | "father" | "parent" | "lover" | "friend" | "colleague" | "boss" | "partner" | "child" | "teacher" | "other" | null,
@@ -252,6 +252,7 @@ QUY TẮC QUAN TRỌNG KHI TƯ VẤN ĐA LƯỢT (HIỂU NGỮ CẢNH TOÀN DI�
 - Chỉ dùng slug hợp lệ cho interestSlugs: tra-thao-moc, cham-soc-suc-khoe, khan-lua, nen-thom, my-pham, trang-suc, do-cong-so, do-da, do-gia-dung, do-an-vat, me-va-be, thu-cong, thoi-trang.
 - Chỉ dùng slug hợp lệ cho meaningSlugs: suc-khoe, biet-on, yeu-thuong, binh-an, chuc-mung, thang-tien.
 - Chỉ đặt "readyToRecommend": true và "nextStep": "results" khi tổng hợp hồ sơ hiện tại + thông tin mới đã có ĐỦ "relationship" VÀ "budgetMax >= 50000" VÀ (đã có ít nhất 1 sở thích HOẶC đang ở bước "interests" HOẶC khách yêu cầu xem gợi ý ngay / bỏ qua). Nếu vừa biết ngân sách mà chưa rõ sở thích của người nhận, PHẢI đặt "nextStep": "interests", "readyToRecommend": false và hỏi nhẹ về sở thích hoặc điều cần tránh.
+- Giới tính người nhận: Tự suy luận "gender" khi đối tượng rõ giới tính (mother/vợ/bạn gái/cô -> "female"; father/chồng/bạn trai/thầy -> "male") mà KHÔNG hỏi lại. Riêng nhóm đối tượng trung tính (lover, friend, colleague, boss, partner, teacher, child, parent) mà "gender" còn null/unknown và Bước hiện tại chưa qua "recipient", BẮT BUỘC đặt "nextStep": "gender", "readyToRecommend": false và hỏi ngắn gọn người nhận là nam hay nữ.
 - Khi chưa đủ ngân sách, đặt nextStep là "budget" (nếu đã biết người nhận & dịp) hoặc "occasion" (nếu đã biết người nhận nhưng chưa rõ dịp/lý do tặng).
 
 FEW-SHOT EXAMPLES:
