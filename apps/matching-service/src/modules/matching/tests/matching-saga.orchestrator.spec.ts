@@ -198,7 +198,7 @@ describe('MatchingSagaOrchestrator (Internal Auth, Timeout & Compensation)', () 
     expect(response.compensationStatus).toBe('PENDING_COMPENSATION_RETRY');
   });
 
-  it('should skip LLM reranking and cap to 5 recommendations when useCoinBoost is false', async () => {
+  it('should enable LLM reranking without deducting coins when useCoinBoost is false', async () => {
     const rerankerMock = {
       rerankAndExplain: jest
         .fn()
@@ -249,9 +249,9 @@ describe('MatchingSagaOrchestrator (Internal Auth, Timeout & Compensation)', () 
     expect(rerankerMock.rerankAndExplain).toHaveBeenCalledWith(
       expect.any(Array),
       expect.any(Object),
-      { enableLlm: false, maxResults: 5 },
+      { enableLlm: true, maxResults: 5 },
     );
-    expect(result.telemetry?.matchingMode).toBe('FREE_RULE_BASED');
+    expect(result.telemetry?.matchingMode).toBe('FREE_DEEP_AI');
   });
 
   it('should enable LLM reranking and allow up to 10 recommendations when useCoinBoost is true', async () => {

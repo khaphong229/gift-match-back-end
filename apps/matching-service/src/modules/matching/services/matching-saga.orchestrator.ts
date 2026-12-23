@@ -401,12 +401,10 @@ export class MatchingSagaOrchestrator {
         ruleConfigs,
       );
 
-      // Bước 5 (Tầng 3 Hybrid AI): Chỉ gọi LLM phân tích sâu & mở rộng tối đa 10 gợi ý khi dùng 10 xu (useCoinBoost)
+      // Bước 5 (Tầng 3 Hybrid AI): Luôn bật LLM phân tích sâu cho cả phiên miễn phí và dùng xu (chỉ mở rộng tối đa 10 gợi ý khi dùng xu)
       const isCoinBoost = Boolean(dto.useCoinBoost);
       const maxResults = isCoinBoost ? 10 : 5;
-      const matchingMode = isCoinBoost
-        ? 'COIN_BOOST_DEEP_AI'
-        : 'FREE_RULE_BASED';
+      const matchingMode = isCoinBoost ? 'COIN_BOOST_DEEP_AI' : 'FREE_DEEP_AI';
       const recommendations = this.gigiReranker
         ? await this.gigiReranker.rerankAndExplain(
             scoredShortlist,
@@ -426,7 +424,7 @@ export class MatchingSagaOrchestrator {
               giftStyle: dto.giftStyle,
             },
             {
-              enableLlm: isCoinBoost,
+              enableLlm: true,
               maxResults,
             },
           )
